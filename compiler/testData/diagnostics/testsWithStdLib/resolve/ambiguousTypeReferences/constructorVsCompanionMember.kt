@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65789
 // DIAGNOSTICS: -DEBUG_INFO_LEAKING_THIS
 
@@ -30,3 +30,6 @@ val ownerCompanionFoo = take<Owner.Companion.Foo>(Owner.Companion.Foo("2"))
 
 val ownerBar = take<Unit>(Owner.Bar("3"))
 val ownerCompanionBar = take<Owner.Companion.Bar>(Owner.Companion.Bar("4"))
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, nestedClass, nullableType,
+objectDeclaration, primaryConstructor, propertyDeclaration, stringLiteral, typeParameter */

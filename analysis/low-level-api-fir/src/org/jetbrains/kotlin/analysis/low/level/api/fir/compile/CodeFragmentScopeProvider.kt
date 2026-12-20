@@ -8,7 +8,9 @@ package org.jetbrains.kotlin.analysis.low.level.api.fir.compile
 import com.intellij.psi.impl.compiled.ClsTypeElementImpl
 import com.intellij.psi.impl.compiled.SignatureParsing
 import com.intellij.psi.impl.compiled.StubBuildingVisitor
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinForeignValueProviderService
+import org.jetbrains.kotlin.analysis.low.level.api.fir.LLFirInternals
 import org.jetbrains.kotlin.descriptors.EffectiveVisibility
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
@@ -22,6 +24,7 @@ import org.jetbrains.kotlin.fir.java.JavaTypeParameterStack
 import org.jetbrains.kotlin.fir.java.resolveIfJavaType
 import org.jetbrains.kotlin.fir.moduleData
 import org.jetbrains.kotlin.fir.scopes.impl.FirLocalScope
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.types.FirTypeRef
 import org.jetbrains.kotlin.fir.types.jvm.buildJavaTypeRef
@@ -31,15 +34,18 @@ import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtCodeFragment
 import org.jetbrains.org.objectweb.asm.Type
 
+@LLFirInternals
 val FirSession.codeFragmentScopeProvider: CodeFragmentScopeProvider by FirSession.sessionComponentAccessor()
 
 private object ForeignValueMarkerDataKey : FirDeclarationDataKey()
 
 private var FirProperty.foreignValueMarker: Boolean? by FirDeclarationDataRegistry.data(ForeignValueMarkerDataKey)
 
+@KaImplementationDetail
 val FirPropertySymbol.isForeignValue: Boolean
     get() = fir.foreignValueMarker == true
 
+@KaImplementationDetail
 class CodeFragmentScopeProvider(private val session: FirSession) : FirSessionComponent {
     private val foreignValueProvider = KotlinForeignValueProviderService.getInstance()
 
@@ -70,20 +76,20 @@ class CodeFragmentScopeProvider(private val session: FirSession) : FirSessionCom
     private fun getForeignValuesScope(ktCodeFragment: KtCodeFragment, foreignValues: Map<String, String>): FirLocalScope {
         var result = FirLocalScope(session)
 
-        for ((variableNameString, typeDescriptor) in foreignValues) {
+        for ([variableNameString, typeDescriptor] in foreignValues) {
             val variableName = Name.identifier(variableNameString)
 
             val variable = buildProperty {
                 resolvePhase = FirResolvePhase.BODY_RESOLVE
                 moduleData = session.moduleData
-                origin = FirDeclarationOrigin.Source
+                origin = FirDeclarationOrigin.ForeignValue
                 status = FirResolvedDeclarationStatusImpl(Visibilities.Local, Modality.FINAL, EffectiveVisibility.Local)
+                isLocal = true
                 returnTypeRef = typeCache.getValue(typeDescriptor, ktCodeFragment)
                 deprecationsProvider = EmptyDeprecationsProvider
                 name = variableName
                 isVar = false
-                symbol = FirPropertySymbol(variableName)
-                isLocal = true
+                symbol = FirLocalPropertySymbol()
             }
 
             variable.foreignValueMarker = true

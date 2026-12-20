@@ -1,32 +1,30 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.scopes.impl
 
 import org.jetbrains.kotlin.KtFakeSourceElementKind
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.EffectiveVisibility
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
-import org.jetbrains.kotlin.fakeElement
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSessionComponent
 import org.jetbrains.kotlin.fir.caches.FirCache
 import org.jetbrains.kotlin.fir.caches.FirCachesFactory
 import org.jetbrains.kotlin.fir.caches.createCache
 import org.jetbrains.kotlin.fir.caches.firCachesFactory
-import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
-import org.jetbrains.kotlin.fir.declarations.FirRegularClass
-import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
-import org.jetbrains.kotlin.fir.declarations.FirSimpleFunction
-import org.jetbrains.kotlin.fir.declarations.builder.FirSimpleFunctionBuilder
-import org.jetbrains.kotlin.fir.declarations.builder.buildSimpleFunction
+import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.builder.FirNamedFunctionBuilder
+import org.jetbrains.kotlin.fir.declarations.builder.buildNamedFunction
 import org.jetbrains.kotlin.fir.declarations.builder.buildValueParameter
 import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusImpl
-import org.jetbrains.kotlin.fir.declarations.isEquals
+import org.jetbrains.kotlin.fir.declarations.utils.equalityBoundType
 import org.jetbrains.kotlin.fir.declarations.utils.isData
-import org.jetbrains.kotlin.fir.declarations.utils.isInline
+import org.jetbrains.kotlin.fir.declarations.utils.isInlineOrValue
+import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
 import org.jetbrains.kotlin.fir.resolve.defaultType
@@ -38,12 +36,14 @@ import org.jetbrains.kotlin.fir.scopes.scopeForSupertype
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.ConeClassLikeLookupTag
+import org.jetbrains.kotlin.fir.types.constructStarProjectedType
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitBooleanTypeRef
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitIntTypeRef
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitNullableAnyTypeRef
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitStringTypeRef
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.resolve.ReturnValueStatus
 import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
@@ -58,7 +58,8 @@ class FirClassAnySynthesizedMemberScope(
 ) : FirContainingNamesAwareScope() {
     private val originForFunctions = when {
         klass.isData -> FirDeclarationOrigin.Synthetic.DataClassMember
-        klass.isInline -> FirDeclarationOrigin.Synthetic.ValueClassMember
+        klass.isFullValueClass -> FirDeclarationOrigin.Synthetic.FullValueClassMember
+        klass.isInlineOrValue -> FirDeclarationOrigin.Synthetic.InlineClassMember
         else -> error("This scope should not be created for non-data and non-value class. ${klass.render()}")
     }
     private val lookupTag = klass.symbol.toLookupTag()
@@ -68,8 +69,6 @@ class FirClassAnySynthesizedMemberScope(
     private val dispatchReceiverType = klass.defaultType()
 
     private val synthesizedCache = session.synthesizedStorage.synthesizedCacheByScope.getValue(lookupTag, null)
-
-    private val synthesizedSource = klass.source?.fakeElement(KtFakeSourceElementKind.DataClassGeneratedMembers)
 
     private val superKlassScope = lookupSuperTypes(
         klass, lookupInterfaces = false, deep = false, useSiteSession = session, substituteTypes = true
@@ -123,12 +122,11 @@ class FirClassAnySynthesizedMemberScope(
 
     private fun FirNamedFunctionSymbol.matchesSomeAnyMember(name: Name): Boolean {
         return when (name) {
-            OperatorNameConventions.HASH_CODE, OperatorNameConventions.TO_STRING -> {
-                valueParameterSymbols.isEmpty() && !isExtension && fir.contextReceivers.isEmpty()
-            }
+            OperatorNameConventions.HASH_CODE -> isHashCode()
+            OperatorNameConventions.TO_STRING -> isToString()
             else -> {
                 lazyResolveToPhase(FirResolvePhase.TYPES)
-                fir.isEquals(session)
+                isEquals(session)
             }
         }
     }
@@ -141,50 +139,76 @@ class FirClassAnySynthesizedMemberScope(
             else -> shouldNotBeCalled()
         }.symbol
 
-    private fun generateEqualsFunction(): FirSimpleFunction =
-        buildSimpleFunction {
-            generateSyntheticFunction(OperatorNameConventions.EQUALS, isOperator = true)
+    private fun generateEqualsFunction(): FirNamedFunction =
+        buildNamedFunction {
+            generateSyntheticFunction(
+                OperatorNameConventions.EQUALS,
+                KtFakeSourceElementKind.DataClassGeneratedMembers.EqualsFunction,
+                isOperator = true,
+            )
+
             returnTypeRef = FirImplicitBooleanTypeRef(source)
             this.valueParameters.add(
                 buildValueParameter {
+                    val valueParameterSourceElement = klass.source
+                        ?.fakeElement(KtFakeSourceElementKind.DataClassGeneratedMembers.EqualsFunction.Parameter)
+
+                    source = valueParameterSourceElement
                     this.name = Name.identifier("other")
                     origin = originForFunctions
                     moduleData = baseModuleData
+                    resolvePhase = FirResolvePhase.BODY_RESOLVE
                     this.returnTypeRef = FirImplicitNullableAnyTypeRef(null)
-                    this.symbol = FirValueParameterSymbol(this.name)
-                    containingFunctionSymbol = this@buildSimpleFunction.symbol
+                    this.symbol = FirValueParameterSymbol()
+                    containingDeclarationSymbol = this@buildNamedFunction.symbol
                     isCrossinline = false
                     isNoinline = false
                     isVararg = false
+                }.apply {
+                    if (session.languageVersionSettings.supportsFeature(LanguageFeature.StrictEquals)) {
+                        equalityBoundType = klass.symbol.constructStarProjectedType()
+                    }
                 }
             )
         }
 
-    private fun generateHashCodeFunction(): FirSimpleFunction =
-        buildSimpleFunction {
-            generateSyntheticFunction(OperatorNameConventions.HASH_CODE)
+    private fun generateHashCodeFunction(): FirNamedFunction =
+        buildNamedFunction {
+            generateSyntheticFunction(
+                OperatorNameConventions.HASH_CODE,
+                KtFakeSourceElementKind.DataClassGeneratedMembers.HashCodeFunction,
+            )
             returnTypeRef = FirImplicitIntTypeRef(source)
         }
 
-    private fun generateToStringFunction(): FirSimpleFunction =
-        buildSimpleFunction {
-            generateSyntheticFunction(OperatorNameConventions.TO_STRING)
+    private fun generateToStringFunction(): FirNamedFunction =
+        buildNamedFunction {
+            generateSyntheticFunction(
+                OperatorNameConventions.TO_STRING,
+                KtFakeSourceElementKind.DataClassGeneratedMembers.ToStringFunction,
+            )
             returnTypeRef = FirImplicitStringTypeRef(source)
         }
 
-    private fun FirSimpleFunctionBuilder.generateSyntheticFunction(
+    private fun FirNamedFunctionBuilder.generateSyntheticFunction(
         name: Name,
+        sourceKind: KtFakeSourceElementKind,
         isOperator: Boolean = false,
     ) {
-        this.source = synthesizedSource
+        this.source = klass.source?.fakeElement(sourceKind)
         moduleData = baseModuleData
         origin = originForFunctions
         this.name = name
         status = FirResolvedDeclarationStatusImpl(Visibilities.Public, Modality.OPEN, EffectiveVisibility.Public).apply {
             this.isOperator = isOperator
+
+            // kotlin.Any is compiled in FULL mode, so overrides of Any functions have to be must-use
+            this.returnValueStatus = ReturnValueStatus.MustUse
         }
+        isLocal = klass.isLocal
         symbol = FirNamedFunctionSymbol(CallableId(lookupTag.classId, name))
         dispatchReceiverType = this@FirClassAnySynthesizedMemberScope.dispatchReceiverType
+        resolvePhase = FirResolvePhase.BODY_RESOLVE
     }
 
     @DelicateScopeAPI

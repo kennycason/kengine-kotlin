@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KFunction2
@@ -14,3 +14,6 @@ fun Foo.bar(vararg x: Int) = ""
 fun actualTest() {
     test(Foo::bar)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration, nullableType,
+outProjection, stringLiteral, vararg */

@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests
 
 import com.android.build.api.variant.AndroidComponentsExtension
@@ -24,6 +22,7 @@ class WhenEvaluatedTest {
         val project = buildProject()
         project.androidLibrary { compileSdk = 33 }
         project.applyMultiplatformPlugin()
+        @Suppress("DEPRECATION")
         project.multiplatformExtension.androidTarget()
 
         val onVariantsCalled = AtomicBoolean(false)

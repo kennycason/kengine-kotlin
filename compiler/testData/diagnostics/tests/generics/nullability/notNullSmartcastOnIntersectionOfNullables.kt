@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface A
@@ -12,6 +13,9 @@ fun test(a: A?, b: B?) {
     a as B?
     val c = select(a, b)
     if (c != null) {
-        <!DEBUG_INFO_SMARTCAST!>c<!>.test()
+        c.test()
     }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, equalityExpression, functionDeclaration, ifExpression, interfaceDeclaration,
+intersectionType, localProperty, nullableType, propertyDeclaration, smartcast, typeParameter */

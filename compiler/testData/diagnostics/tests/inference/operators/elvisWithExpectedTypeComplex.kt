@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-73031
 
 fun foo(reason: String): String = ""
@@ -16,3 +17,6 @@ fun main() {
         } ?: unitFun()
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, elvisExpression, functionDeclaration, functionalType, lambdaLiteral,
+nullableType, stringLiteral, typeParameter */

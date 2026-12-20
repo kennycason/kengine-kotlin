@@ -1,17 +1,20 @@
 /*
- * Copyright 2010-2020 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.fir.components
 
-import org.jetbrains.kotlin.analysis.api.components.KaCompletionCandidateChecker
 import org.jetbrains.kotlin.analysis.api.components.KaCompletionExtensionCandidateChecker
 import org.jetbrains.kotlin.analysis.api.components.KaExtensionApplicabilityResult
 import org.jetbrains.kotlin.analysis.api.components.KaExtensionApplicabilityResult.*
 import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
 import org.jetbrains.kotlin.analysis.api.fir.symbols.KaFirSymbol
-import org.jetbrains.kotlin.analysis.api.impl.base.components.KaSessionComponent
+import org.jetbrains.kotlin.analysis.api.fir.utils.createSubstitutorFromTypeArguments
+import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseSessionComponent
+import org.jetbrains.kotlin.analysis.api.impl.base.components.withPsiValidityAssertion
+import org.jetbrains.kotlin.analysis.api.internals.KaInternalsCompletionCandidateChecker
+import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaReceiverParameterSymbol
@@ -25,9 +28,12 @@ import org.jetbrains.kotlin.analysis.low.level.api.fir.util.ContextCollector
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.FirFile
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
+import org.jetbrains.kotlin.fir.expressions.FirCallableReferenceAccess
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
 import org.jetbrains.kotlin.fir.expressions.FirSafeCallExpression
-import org.jetbrains.kotlin.fir.resolve.SessionHolderImpl
+import org.jetbrains.kotlin.fir.expressions.builder.buildExpressionStub
+import org.jetbrains.kotlin.fir.resolve.CallableReferenceLhsAsType
 import org.jetbrains.kotlin.fir.resolve.calls.ImplicitReceiverValue
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.FirErrorReferenceWithCandidate
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
@@ -41,92 +47,99 @@ import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 
 internal class KaFirCompletionCandidateChecker(
     override val analysisSessionProvider: () -> KaFirSession
-) : KaSessionComponent<KaFirSession>(), KaCompletionCandidateChecker, KaFirSessionComponent {
+) : KaBaseSessionComponent<KaFirSession>(), KaInternalsCompletionCandidateChecker, KaFirSessionComponent {
     override fun createExtensionCandidateChecker(
         originalFile: KtFile,
         nameExpression: KtSimpleNameExpression,
         explicitReceiver: KtExpression?
-    ): KaCompletionExtensionCandidateChecker = analysisSession.withValidityAssertion {
-        return KaLazyCompletionExtensionCandidateChecker {
-            // Double validity check is needed, as the checker may be requested some time later
-            analysisSession.withValidityAssertion {
-                KaFirCompletionExtensionCandidateChecker(analysisSession, nameExpression, explicitReceiver, originalFile)
-            }
+    ): KaCompletionExtensionCandidateChecker = withPsiValidityAssertion(originalFile, nameExpression, explicitReceiver) {
+        KaLazyCompletionExtensionCandidateChecker(analysisSession.token) {
+            KaFirCompletionExtensionCandidateChecker(analysisSession, nameExpression, explicitReceiver, originalFile)
         }
     }
 }
 
 private class KaFirCompletionExtensionCandidateChecker(
-    override val analysisSession: KaFirSession,
+    private val analysisSession: KaFirSession,
     private val nameExpression: KtSimpleNameExpression,
     explicitReceiver: KtExpression?,
     originalFile: KtFile,
-) : KaCompletionExtensionCandidateChecker, KaFirSessionComponent {
+) : KaCompletionExtensionCandidateChecker {
+    private val resolutionFacade = analysisSession.resolutionFacade
+
     private val implicitReceivers: List<ImplicitReceiverValue<*>>
     private val firCallSiteSession: FirSession
     private val firOriginalFile: FirFile
-    private val firExplicitReceiver: FirExpression?
+    private val explicitReceiverInfo: ExplicitReceiverInfo?
+    private val candidateResolver: SingleCandidateResolver
+    private val containingCallableReference: KtCallableReferenceExpression?
 
     init {
         val fakeFile = nameExpression.containingKtFile
-        val firFakeFile = fakeFile.getOrBuildFirFile(firResolveSession)
+        val firFakeFile = fakeFile.getOrBuildFirFile(resolutionFacade)
 
+        containingCallableReference = explicitReceiver?.parent as? KtCallableReferenceExpression
         implicitReceivers = computeImplicitReceivers(firFakeFile)
         firCallSiteSession = firFakeFile.llFirSession
-        firOriginalFile = originalFile.getOrBuildFirFile(firResolveSession)
-        firExplicitReceiver = explicitReceiver?.let(::findReceiverFirExpression)
+        firOriginalFile = originalFile.getOrBuildFirFile(resolutionFacade)
+        explicitReceiverInfo = explicitReceiver?.let(::getExplicitReceiverInfo)
+        candidateResolver = SingleCandidateResolver(firCallSiteSession, firOriginalFile)
     }
 
-    override fun computeApplicability(candidate: KaCallableSymbol): KaExtensionApplicabilityResult {
+    override val token: KaLifetimeToken
+        get() = analysisSession.token
+
+    override fun computeApplicability(candidate: KaCallableSymbol): KaExtensionApplicabilityResult = withValidityAssertion {
         if (candidate is KaReceiverParameterSymbol) {
-            return NonApplicable(analysisSession.token)
+            return NonApplicable(token)
         }
 
         require(candidate is KaFirSymbol<*>)
 
-        analysisSession.withValidityAssertion {
-            val firSymbol = candidate.firSymbol as FirCallableSymbol<*>
-            firSymbol.lazyResolveToPhase(FirResolvePhase.STATUS)
+        val firSymbol = candidate.firSymbol as FirCallableSymbol<*>
+        firSymbol.lazyResolveToPhase(FirResolvePhase.STATUS)
 
-            val resolver = SingleCandidateResolver(firCallSiteSession, firOriginalFile)
-            val token = analysisSession.token
+        val resolutionMode = if (containingCallableReference != null) {
+            SingleCandidateResolutionMode.CHECK_EXTENSION_CALLABlE_REFERENCE_FOR_COMPLETION
+        } else {
+            SingleCandidateResolutionMode.CHECK_EXTENSION_FOR_COMPLETION
+        }
 
-            fun processReceiver(implicitReceiverValue: ImplicitReceiverValue<*>?): KaExtensionApplicabilityResult? {
-                val resolutionParameters = ResolutionParameters(
-                    singleCandidateResolutionMode = SingleCandidateResolutionMode.CHECK_EXTENSION_FOR_COMPLETION,
-                    callableSymbol = firSymbol,
-                    implicitReceiver = implicitReceiverValue,
-                    explicitReceiver = firExplicitReceiver,
-                    allowUnsafeCall = true,
-                    allowUnstableSmartCast = true,
-                )
+        fun processReceiver(implicitReceiverValue: ImplicitReceiverValue<*>?): KaExtensionApplicabilityResult? {
+            val resolutionParameters = ResolutionParameters(
+                singleCandidateResolutionMode = resolutionMode,
+                callableSymbol = firSymbol,
+                implicitReceiver = implicitReceiverValue,
+                explicitReceiver = explicitReceiverInfo?.receiverExpression,
+                allowUnsafeCall = true,
+                allowUnstableSmartCast = true,
+                callableReferenceLhsAsType = explicitReceiverInfo?.callableReferenceLhsAsType
+            )
 
-                val firResolvedCall = resolver.resolveSingleCandidate(resolutionParameters) ?: return null
-                val substitutor = firResolvedCall.createSubstitutorFromTypeArguments() ?: return null
+            val firResolvedCall = candidateResolver.resolveSingleCandidate(resolutionParameters) ?: return null
+            val substitutor = firResolvedCall.createSubstitutorFromTypeArguments(analysisSession) ?: return null
 
-                val receiverCastRequired = firResolvedCall.calleeReference is FirErrorReferenceWithCandidate
+            val receiverCastRequired = firResolvedCall.calleeReference is FirErrorReferenceWithCandidate
 
-                if (firSymbol is FirVariableSymbol<*> && firSymbol.resolvedReturnType.receiverType(firCallSiteSession) != null) {
-                    return ApplicableAsFunctionalVariableCall(substitutor, receiverCastRequired, token)
-                }
-
-                return ApplicableAsExtensionCallable(substitutor, receiverCastRequired, token)
+            if (firSymbol is FirVariableSymbol<*> && firSymbol.resolvedReturnType.receiverType(firCallSiteSession) != null) {
+                return ApplicableAsFunctionalVariableCall(substitutor, receiverCastRequired, token)
             }
 
-            return implicitReceivers.firstNotNullOfOrNull(::processReceiver)
-                ?: processReceiver(null)
-                ?: NonApplicable(token)
+            return ApplicableAsExtensionCallable(substitutor, receiverCastRequired, token)
         }
+
+        return implicitReceivers.firstNotNullOfOrNull(::processReceiver)
+            ?: processReceiver(null)
+            ?: NonApplicable(token)
     }
 
     private fun computeImplicitReceivers(firFakeFile: FirFile): List<ImplicitReceiverValue<*>> {
-        val sessionHolder = run {
-            val firSession = firFakeFile.llFirSession
-            val scopeSession = firResolveSession.getScopeSessionFor(firSession)
-            SessionHolderImpl(firSession, scopeSession)
-        }
-
-        val elementContext = ContextCollector.process(firFakeFile, sessionHolder, nameExpression, bodyElement = null)
+        val elementContext = ContextCollector.process(
+            resolutionFacade = resolutionFacade,
+            file = firFakeFile,
+            targetElement = nameExpression,
+            preferBodyContext = false
+        )
 
         val towerDataContext = elementContext?.towerDataContext
             ?: errorWithAttachment("Cannot find enclosing declaration for ${nameExpression::class}") {
@@ -134,15 +147,12 @@ private class KaFirCompletionExtensionCandidateChecker(
             }
 
         return buildList {
-            addAll(towerDataContext.implicitReceiverStack)
-            for (towerDataElement in towerDataContext.towerDataElements) {
-                addAll(towerDataElement.contextReceiverGroup.orEmpty())
-            }
+            addAll(towerDataContext.implicitValueStorage.implicitReceivers)
         }
     }
 
     /**
-     * Returns a [FirExpression] matching the given PSI [receiverExpression].
+     * Returns a [ExplicitReceiverInfo] matching the given PSI [receiverExpression].
      *
      * @param receiverExpression a qualified expression receiver (e.g., `foo` in `foo?.bar()`, or in `foo.bar`).
      *
@@ -150,28 +160,75 @@ private class KaFirCompletionExtensionCandidateChecker(
      * is (FirCheckedSafeCallSubject)[org.jetbrains.kotlin.fir.expressions.FirCheckedSafeCallSubject] which requires additional unwrapping
      * to be used for call resolution.
      */
-    private fun findReceiverFirExpression(receiverExpression: KtExpression): FirExpression? {
+    private fun getExplicitReceiverInfo(receiverExpression: KtExpression): ExplicitReceiverInfo? {
         if (receiverExpression is KtStatementExpression) {
             // FIR for 'KtStatementExpression' is not a 'FirExpression'
             return null
         }
 
         val parentCall = receiverExpression.getQualifiedExpressionForReceiver()
-        if (parentCall !is KtSafeQualifiedExpression) {
-            return receiverExpression.getOrBuildFirOfType<FirExpression>(firResolveSession)
+        if (parentCall is KtSafeQualifiedExpression) {
+            val firSafeCall = parentCall.getOrBuildFirOfType<FirSafeCallExpression>(resolutionFacade)
+            return ExplicitReceiverInfo(firSafeCall.checkedSubjectRef.value)
         }
 
-        val firSafeCall = parentCall.getOrBuildFirOfType<FirSafeCallExpression>(firResolveSession)
-        return firSafeCall.checkedSubjectRef.value
+        val receiverExpressionFir = receiverExpression.getOrBuildFirOfType<FirExpression>(resolutionFacade)
+
+        val callableReferenceLhsAsType =
+            if (containingCallableReference != null) {
+                val callableReferenceFir = containingCallableReference.getOrBuildFirOfType<FirCallableReferenceAccess>(resolutionFacade)
+                val resolver = SingleCandidateResolver(firCallSiteSession, firOriginalFile)
+                val components = resolver.bodyResolveComponents
+                val context = components.context
+                context.withFile(firOriginalFile, holder = components) {
+                    components.callableReferenceLhsResolver.resolveLhsAsType(callableReferenceFir)
+                }
+            } else {
+                null
+            }
+
+        val refinedReceiverExpression =
+            if (containingCallableReference != null &&
+                receiverExpressionFir is FirResolvedQualifier &&
+                callableReferenceLhsAsType != null
+            ) {
+                /**
+                 * If it's a callable reference completion and the LHS is a regular name reference,
+                 * we need to create a stub expression with the type of the referenced class.
+                 * Otherwise, the type of the receiver would be `Unit`.
+                 * The same mechanism is used when creating callable reference info in the compiler.
+                 *
+                 * ```kotlin
+                 * class A
+                 *
+                 * fun A.foo() {}
+                 *
+                 * val x = A::foo
+                 * ```
+                 */
+                buildExpressionStub {
+                    source = receiverExpressionFir.source
+                    coneTypeOrNull = callableReferenceLhsAsType.type
+                }
+            } else {
+                receiverExpressionFir
+            }
+
+        return ExplicitReceiverInfo(refinedReceiverExpression, callableReferenceLhsAsType)
     }
+
+    private data class ExplicitReceiverInfo(
+        val receiverExpression: FirExpression?,
+        val callableReferenceLhsAsType: CallableReferenceLhsAsType? = null
+    )
 }
 
 private class KaLazyCompletionExtensionCandidateChecker(
-    delegateFactory: () -> KaCompletionExtensionCandidateChecker
+    override val token: KaLifetimeToken,
+    delegateFactory: () -> KaCompletionExtensionCandidateChecker,
 ) : KaCompletionExtensionCandidateChecker {
     private val delegate: KaCompletionExtensionCandidateChecker by lazy(delegateFactory)
 
-    override fun computeApplicability(candidate: KaCallableSymbol): KaExtensionApplicabilityResult {
-        return delegate.computeApplicability(candidate)
-    }
+    override fun computeApplicability(candidate: KaCallableSymbol): KaExtensionApplicabilityResult =
+        withValidityAssertion { delegate.computeApplicability(candidate) }
 }

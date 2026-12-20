@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58033
 // MODULE: m1-common
 // FILE: common.kt
@@ -9,3 +9,5 @@ expect sealed class Frame private constructor()
 // FILE: jvm.kt
 
 actual sealed class Frame actual constructor()
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, primaryConstructor, sealed */

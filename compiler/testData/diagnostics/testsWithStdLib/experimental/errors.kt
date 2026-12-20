@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.RequiresOptIn
 // FILE: api.kt
 
@@ -26,3 +26,5 @@ class Derived : Base() {
 fun test(b: Base) {
     b.<!OPT_IN_USAGE_ERROR!>foo<!>()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, override */

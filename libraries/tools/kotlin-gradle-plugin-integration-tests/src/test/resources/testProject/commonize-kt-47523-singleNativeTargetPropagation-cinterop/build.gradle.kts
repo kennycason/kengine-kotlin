@@ -1,6 +1,5 @@
-
-import org.jetbrains.kotlin.com.intellij.openapi.util.SystemInfo.*
 import org.jetbrains.kotlin.gradle.plugin.sources.DefaultKotlinSourceSet
+import org.jetbrains.kotlin.konan.target.HostManager
 
 plugins {
     kotlin("multiplatform") apply true
@@ -13,15 +12,15 @@ repositories {
 
 kotlin {
     val nativePlatform = when {
-        isMac -> macosX64("nativePlatform")
-        isLinux -> linuxX64("nativePlatform")
-        isWindows -> mingwX64("nativePlatform")
+        HostManager.hostIsMac -> macosArm64("nativePlatform")
+        HostManager.hostIsLinux -> linuxX64("nativePlatform")
+        HostManager.hostIsMingw -> mingwX64("nativePlatform")
         else -> throw IllegalStateException("Unsupported host")
     }
 
-    val commonMain by sourceSets.getting
-    val nativePlatformMain by sourceSets.getting
-    val nativeMain by sourceSets.creating
+    val commonMain = sourceSets.getByName("commonMain")
+    val nativePlatformMain = sourceSets.getByName("nativePlatformMain")
+    val nativeMain = sourceSets.create("nativeMain")
 
     nativeMain.dependsOn(commonMain)
     nativePlatformMain.dependsOn(nativeMain)
@@ -31,21 +30,3 @@ kotlin {
         compilerOpts.add("-Ilibs/include")
     }
 }
-
-fun createListDependenciesTask(sourceSetName: String) {
-    tasks.create("list${sourceSetName.capitalize()}Dependencies") {
-        val sourceSet = kotlin.sourceSets[sourceSetName] as DefaultKotlinSourceSet
-        val metadataFiles = project.configurations[sourceSet.intransitiveMetadataConfigurationName].incoming.artifacts.artifactFiles
-        dependsOn(metadataFiles)
-        dependsOn("cinteropDummyNativePlatform")
-        doFirst {
-            metadataFiles.forEach { dependencyFile ->
-                logger.quiet("Dependency: $dependencyFile")
-            }
-        }
-    }
-}
-
-createListDependenciesTask("nativePlatformMain")
-createListDependenciesTask("nativeMain")
-createListDependenciesTask("commonMain")

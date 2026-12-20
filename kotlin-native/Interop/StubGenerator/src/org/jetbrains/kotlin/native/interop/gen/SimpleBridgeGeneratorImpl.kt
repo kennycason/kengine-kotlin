@@ -17,9 +17,11 @@
 package org.jetbrains.kotlin.native.interop.gen
 
 import org.jetbrains.kotlin.native.interop.gen.jvm.KotlinPlatform
+import org.jetbrains.kotlin.native.interop.indexer.Compilation
 import org.jetbrains.kotlin.native.interop.indexer.CompilationWithPCH
 import org.jetbrains.kotlin.native.interop.indexer.Language
 import org.jetbrains.kotlin.native.interop.indexer.mapFragmentIsCompilable
+import org.jetbrains.kotlin.native.interop.indexer.precompileHeaders
 
 internal val INVALID_CLANG_IDENTIFIER_REGEX = "[^a-zA-Z1-9_]".toRegex()
 
@@ -27,7 +29,8 @@ class SimpleBridgeGeneratorImpl(
         private val platform: KotlinPlatform,
         private val pkgName: String,
         private val jvmFileClassName: String,
-        private val libraryForCStubs: CompilationWithPCH,
+        private val libraryForCStubs: Compilation,
+        private val headerMode: Boolean,
         override val topLevelNativeScope: NativeScope,
         private val topLevelKotlinScope: KotlinScope
 ) : SimpleBridgeGenerator {
@@ -101,7 +104,7 @@ class SimpleBridgeGeneratorImpl(
             "p${it.index}" to it.value.type.nativeType
         }
 
-        val joinedCParameters = cFunctionParameters.joinToString { (name, type) -> "$type $name" }
+        val joinedCParameters = cFunctionParameters.joinToString { [name, type] -> "$type $name" }
         val cReturnType = returnType.nativeType
 
         val cFunctionHeader = when (platform) {
@@ -130,7 +133,7 @@ class SimpleBridgeGeneratorImpl(
         nativeLines.add(cFunctionHeader + " {")
 
         buildNativeCodeLines(topLevelNativeScope) {
-            val cExpr = block(cFunctionParameters.takeLast(kotlinValues.size).map { (name, _) -> name })
+            val cExpr = block(cFunctionParameters.takeLast(kotlinValues.size).map { [name, _] -> name })
             if (returnType != BridgedType.VOID) {
                 out("return ($cReturnType)$cExpr;")
             }
@@ -179,7 +182,7 @@ class SimpleBridgeGeneratorImpl(
         val cFunctionParameters = nativeValues.withIndex().map {
             "p${it.index}" to it.value.type.nativeType
         }
-        val joinedCParameters = cFunctionParameters.joinToString { (name, type) -> "$type $name" }
+        val joinedCParameters = cFunctionParameters.joinToString { [name, type] -> "$type $name" }
         val cReturnType = returnType.nativeType
 
         val symbolName = pkgName.replace(INVALID_CLANG_IDENTIFIER_REGEX, "_") + "_$kotlinFunctionName"
@@ -191,13 +194,8 @@ class SimpleBridgeGeneratorImpl(
         kotlinLines.add("private fun $kotlinFunctionName($joinedKotlinParameters): $kotlinReturnType {")
 
         buildKotlinCodeLines(topLevelKotlinScope) {
-            var kotlinExpr = block(kotlinParameters.map { (name, _) -> name })
-            if (returnType == BridgedType.OBJC_POINTER) {
-                // The Kotlin code may lose the ownership on this pointer after returning from the bridge,
-                // so retain the pointer and autorelease it:
-                kotlinExpr = "objc_retainAutoreleaseReturnValue($kotlinExpr)"
-                // (Objective-C does the same for returned pointers).
-            }
+            var kotlinExpr = block(kotlinParameters.map { [name, _] -> name })
+            require(returnType != BridgedType.OBJC_POINTER) { "Objective-C interop should not reach here" }
             returnResult(kotlinExpr)
         }.forEach {
             kotlinLines.add("    $it")
@@ -219,18 +217,33 @@ class SimpleBridgeGeneratorImpl(
     private val nativeBridges = mutableListOf<Pair<NativeBacked, NativeBridge>>()
 
     override fun prepare(): NativeBridges {
+        // In header mode we return a stub NativeBridges implementation to bypass
+        // native verification since native bridge code is not compiled or generated.
+        if (headerMode) {
+            return object : NativeBridges {
+                override val kotlinLines: Sequence<String>
+                    get() = nativeBridges.asSequence().flatMap { it.second.kotlinLines.asSequence() }
+
+                override val nativeLines: Sequence<String>
+                    get() = nativeBridges.asSequence().flatMap { it.second.nativeLines.asSequence() }
+
+                override fun isSupported(nativeBacked: NativeBacked): Boolean = true
+            }
+        }
         val includedBridges = mutableListOf<NativeBridge>()
         val excludedClients = mutableSetOf<NativeBacked>()
 
+        val libraryWithPCH = if (libraryForCStubs is CompilationWithPCH) libraryForCStubs else libraryForCStubs.precompileHeaders()
+
         nativeBridges.map { it.second.nativeLines }
-                .mapFragmentIsCompilable(libraryForCStubs)
+                .mapFragmentIsCompilable(libraryWithPCH)
                 .forEachIndexed { index, isCompilable ->
                     if (!isCompilable) {
                         excludedClients.add(nativeBridges[index].first)
                     }
                 }
 
-        nativeBridges.mapNotNullTo(includedBridges) { (nativeBacked, nativeBridge) ->
+        nativeBridges.mapNotNullTo(includedBridges) { [nativeBacked, nativeBridge] ->
             if (nativeBacked in excludedClients) {
                 null
             } else {

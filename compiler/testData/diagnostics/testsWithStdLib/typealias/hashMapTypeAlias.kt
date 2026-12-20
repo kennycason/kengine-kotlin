@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 import kotlin.test.*
 import java.util.*
 
@@ -19,3 +19,7 @@ fun test() {
     assertEquals(namesByTeam, mutableNamesByTeam1)
     assertEquals(namesByTeam, mutableNamesByTeam2)
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, functionDeclaration, inProjection, javaFunction, lambdaLiteral, nullableType,
+propertyDeclaration, stringLiteral, typeAliasDeclaration, typeAliasDeclarationWithTypeParameter, typeConstraint,
+typeParameter */

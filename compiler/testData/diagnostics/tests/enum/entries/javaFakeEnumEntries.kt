@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +EnumEntries -PrioritizedEnumEntries
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // FIR_DUMP
 
@@ -26,3 +25,5 @@ fun test() {
     entries.length
     somethingElse.length
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, javaProperty, propertyDeclaration */

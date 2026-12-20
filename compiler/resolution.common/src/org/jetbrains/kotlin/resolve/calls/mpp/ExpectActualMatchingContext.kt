@@ -13,7 +13,7 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.resolve.multiplatform.ExpectActualCheckingCompatibility
+import org.jetbrains.kotlin.resolve.multiplatform.ExpectActualIncompatibility
 import org.jetbrains.kotlin.resolve.multiplatform.ExpectActualMatchingCompatibility
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.model.KotlinTypeMarker
@@ -50,9 +50,11 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
 
     val RegularClassSymbolMarker.isCompanion: Boolean
     val RegularClassSymbolMarker.isInner: Boolean
-    val RegularClassSymbolMarker.isInline: Boolean
-    val RegularClassSymbolMarker.isValue: Boolean
+    val RegularClassSymbolMarker.isInlineOrValue: Boolean
     val RegularClassSymbolMarker.isFun: Boolean
+
+    val RegularClassSymbolMarker.containingClass: ClassLikeSymbolMarker?
+
     val ClassLikeSymbolMarker.typeParameters: List<TypeParameterSymbolMarker>
 
     val ClassLikeSymbolMarker.modality: Modality?
@@ -60,6 +62,28 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
 
     val CallableSymbolMarker.modality: Modality?
     val CallableSymbolMarker.visibility: Visibility
+
+    val mustUseMatcher: MustUseMatcher?
+        get() = null
+
+    interface MustUseMatcher {
+        fun matches(
+            expectCallable: CallableSymbolMarker,
+            actualCallable: CallableSymbolMarker,
+            containingExpectClass: RegularClassSymbolMarker?,
+        ): Boolean
+    }
+
+    val equalityBoundMatcher: EqualityBoundMatcher?
+        get() = null
+
+    interface EqualityBoundMatcher {
+        fun matches(
+            expectSimpleFunction: CallableSymbolMarker,
+            actualSimpleFunction: CallableSymbolMarker,
+            substitutorMarker: TypeSubstitutorMarker,
+        ): Boolean
+    }
 
     val RegularClassSymbolMarker.superTypes: List<KotlinTypeMarker>
     val RegularClassSymbolMarker.superTypesRefs: List<TypeRefMarker>
@@ -79,6 +103,7 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
 
     val PropertySymbolMarker.getter: FunctionSymbolMarker?
     val PropertySymbolMarker.setter: FunctionSymbolMarker?
+    val PropertySymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
 
     fun createExpectActualTypeParameterSubstitutor(
         expectActualTypeParameters: List<Pair<TypeParameterSymbolMarker, TypeParameterSymbolMarker>>,
@@ -99,6 +124,7 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
     val CallableSymbolMarker.returnTypeRef: TypeRefMarker
     val CallableSymbolMarker.typeParameters: List<TypeParameterSymbolMarker>
     val FunctionSymbolMarker.valueParameters: List<ValueParameterSymbolMarker>
+    val FunctionSymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
 
     /**
      * Returns all symbols that are overridden by [this] symbol, including self
@@ -107,6 +133,13 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
 
     val CallableSymbolMarker.valueParameters: List<ValueParameterSymbolMarker>
         get() = (this as? FunctionSymbolMarker)?.valueParameters ?: emptyList()
+
+    val CallableSymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
+        get() = when (this) {
+            is FunctionSymbolMarker -> contextParameters
+            is PropertySymbolMarker -> contextParameters
+            else -> emptyList()
+        }
 
     val ValueParameterSymbolMarker.isVararg: Boolean
     val ValueParameterSymbolMarker.isNoinline: Boolean
@@ -141,6 +174,8 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
 
     val CallableSymbolMarker.hasStableParameterNames: Boolean
 
+    val CallableSymbolMarker.shouldMatchByParameterNames: Boolean
+
     val CallableSymbolMarker.isJavaField: Boolean
     val CallableSymbolMarker.canBeActualizedByJavaField: Boolean
 
@@ -153,7 +188,8 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
 
     fun onIncompatibleMembersFromClassScope(
         expectSymbol: DeclarationSymbolMarker,
-        actualSymbolsByIncompatibility: Map<ExpectActualCheckingCompatibility.Incompatible<*>, List<DeclarationSymbolMarker>>,
+        actualSymbol: DeclarationSymbolMarker,
+        incompatibility: ExpectActualIncompatibility<*>,
         containingExpectClassSymbol: RegularClassSymbolMarker?,
         containingActualClassSymbol: RegularClassSymbolMarker?,
     ) {}
@@ -180,6 +216,7 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
         val classId: ClassId?
         val isRetentionSource: Boolean
         val isOptIn: Boolean
+        val isOptionalExpectation: Boolean
     }
 
     val checkClassScopesForAnnotationCompatibility: Boolean
@@ -197,6 +234,13 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
         get() = true
 
     /**
+     * If true, missing annotation on actual declaration won't be reported, if this annotation
+     * has a `@OptionalExpectation` annotation (see KT-77337)
+     */
+    val skipOptionalAnnotationMismatch: Boolean
+        get() = false
+
+    /**
      * Determines whether it is needed to skip checking annotations on class member in [AbstractExpectActualAnnotationMatchChecker].
      *
      * This is needed to prevent checking member twice if it is real `actual` member (not fake override or member of
@@ -209,6 +253,8 @@ interface ExpectActualMatchingContext<T : DeclarationSymbolMarker> : TypeSystemC
      * ```
      */
     fun skipCheckingAnnotationsOfActualClassMember(actualMember: DeclarationSymbolMarker): Boolean
+
+    fun skipCheckingOnExpectActualPair(expectMember: DeclarationSymbolMarker, actualMember: DeclarationSymbolMarker): Boolean = false
 
     fun findPotentialExpectClassMembersForActual(
         expectClass: RegularClassSymbolMarker,

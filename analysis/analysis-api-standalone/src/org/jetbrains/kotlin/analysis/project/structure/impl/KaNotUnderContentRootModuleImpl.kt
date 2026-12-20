@@ -9,7 +9,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiFile
 import com.intellij.psi.search.GlobalSearchScope
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.platform.projectStructure.computeTransitiveDependsOnDependencies
+import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KaModuleBase
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaNotUnderContentRootModule
 import org.jetbrains.kotlin.platform.TargetPlatform
@@ -25,11 +25,19 @@ internal class KaNotUnderContentRootModuleImpl(
     override val file: PsiFile? = null,
     override val moduleDescription: String,
     override val project: Project,
-) : KaNotUnderContentRootModule, KtModuleWithPlatform {
-    override val transitiveDependsOnDependencies: List<KaModule> by lazy {
-        computeTransitiveDependsOnDependencies(directDependsOnDependencies)
+) : KaNotUnderContentRootModule, KtModuleWithPlatform, KaModuleBase() {
+    override val baseContentScope: GlobalSearchScope =
+        if (file != null) GlobalSearchScope.fileScope(file) else GlobalSearchScope.EMPTY_SCOPE
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is KaNotUnderContentRootModuleImpl) return false
+        return file == other.file && project == other.project
     }
 
-    override val contentScope: GlobalSearchScope =
-        if (file != null) GlobalSearchScope.fileScope(file) else GlobalSearchScope.EMPTY_SCOPE
+    override fun hashCode(): Int {
+        var result = file.hashCode()
+        result = 31 * result + project.hashCode()
+        return result
+    }
 }

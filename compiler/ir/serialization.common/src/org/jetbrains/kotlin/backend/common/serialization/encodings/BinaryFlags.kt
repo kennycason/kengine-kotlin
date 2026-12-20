@@ -8,22 +8,24 @@ package org.jetbrains.kotlin.backend.common.serialization.encodings
 import org.jetbrains.kotlin.backend.common.serialization.IrFlags
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersionSettings
-import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassKind
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.Visibility
+import org.jetbrains.kotlin.descriptors.toDescriptorVisibility
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
 import org.jetbrains.kotlin.metadata.ProtoBuf
+import org.jetbrains.kotlin.metadata.deserialization.Flags
 import org.jetbrains.kotlin.serialization.deserialization.ProtoEnumFlags
-import org.jetbrains.kotlin.serialization.deserialization.descriptorVisibility
-import org.jetbrains.kotlin.serialization.deserialization.memberKind
 import org.jetbrains.kotlin.types.Variance
 
 @JvmInline
 value class ClassFlags(val flags: Long) {
 
     val modality: Modality get() = ProtoEnumFlags.modality(IrFlags.MODALITY.get(flags.toInt()))
-    val visibility: DescriptorVisibility get() = ProtoEnumFlags.descriptorVisibility(IrFlags.VISIBILITY.get(flags.toInt()))
+    val visibility: DescriptorVisibility get() = ProtoEnumFlags.visibility(IrFlags.VISIBILITY.get(flags.toInt())).toDescriptorVisibility()
     val kind: ClassKind get() = ProtoEnumFlags.classKind(IrFlags.CLASS_KIND.get(flags.toInt()))
 
     val isCompanion: Boolean get() = IrFlags.CLASS_KIND.get(flags.toInt()) == ProtoBuf.Class.Kind.COMPANION_OBJECT
@@ -39,7 +41,7 @@ value class ClassFlags(val flags: Long) {
         fun encode(clazz: IrClass, languageVersionSettings: LanguageVersionSettings): Long {
             return clazz.run {
                 val hasAnnotation = annotations.isNotEmpty()
-                val visibility = ProtoEnumFlags.descriptorVisibility(visibility.normalize())
+                val visibility = ProtoEnumFlags.visibility(visibility.normalize().delegate)
                 val modality = ProtoEnumFlags.modality(modality)
                 val kind = ProtoEnumFlags.classKind(kind, isCompanion)
 
@@ -61,7 +63,7 @@ value class ClassFlags(val flags: Long) {
 value class FunctionFlags(val flags: Long) {
 
     val modality: Modality get() = ProtoEnumFlags.modality(IrFlags.MODALITY.get(flags.toInt()))
-    val visibility: DescriptorVisibility get() = ProtoEnumFlags.descriptorVisibility(IrFlags.VISIBILITY.get(flags.toInt()))
+    val visibility: DescriptorVisibility get() = ProtoEnumFlags.visibility(IrFlags.VISIBILITY.get(flags.toInt())).toDescriptorVisibility()
 
     val isOperator: Boolean get() = IrFlags.IS_OPERATOR.get(flags.toInt())
     val isInfix: Boolean get() = IrFlags.IS_INFIX.get(flags.toInt())
@@ -70,24 +72,26 @@ value class FunctionFlags(val flags: Long) {
     val isExternal: Boolean get() = IrFlags.IS_EXTERNAL_FUNCTION.get(flags.toInt())
     val isSuspend: Boolean get() = IrFlags.IS_SUSPEND.get(flags.toInt())
     val isExpect: Boolean get() = IrFlags.IS_EXPECT_FUNCTION.get(flags.toInt())
-    val isFakeOverride: Boolean get() = kind() == CallableMemberDescriptor.Kind.FAKE_OVERRIDE
-
+    val isFakeOverride: Boolean get() = kind() == ProtoBuf.MemberKind.FAKE_OVERRIDE
     val isPrimary: Boolean get() = IrFlags.IS_PRIMARY.get(flags.toInt())
 
-    private fun kind(): CallableMemberDescriptor.Kind = ProtoEnumFlags.memberKind(IrFlags.MEMBER_KIND.get(flags.toInt()))
+    private fun kind(): ProtoBuf.MemberKind? = IrFlags.MEMBER_KIND.get(flags.toInt())
 
     companion object {
         fun encode(function: IrSimpleFunction): Long {
             function.run {
                 val hasAnnotation = annotations.isNotEmpty()
-                val visibility = ProtoEnumFlags.descriptorVisibility(visibility.normalize())
+                val visibility = ProtoEnumFlags.visibility(visibility.normalize().delegate)
                 val modality = ProtoEnumFlags.modality(modality)
                 val kind = if (isFakeOverride) ProtoBuf.MemberKind.FAKE_OVERRIDE else ProtoBuf.MemberKind.DECLARATION
 
                 val flags = IrFlags.getFunctionFlags(
                     hasAnnotation, visibility, modality, kind,
                     isOperator, isInfix, isInline, isTailrec, isExternal, isSuspend, isExpect,
-                    true // hasStableParameterNames does not make sense for Ir, just pass the default value
+                    /* hasStableParameterNames = */ true,
+                    /* isStatic = */ false,
+                    ProtoBuf.ReturnValueStatus.UNSPECIFIED
+                    // hasStableParameterNames/hasMustUseReturnValue do not make sense for Ir, just pass the default value
                 )
 
                 return flags.toLong()
@@ -97,7 +101,7 @@ value class FunctionFlags(val flags: Long) {
         fun encode(constructor: IrConstructor): Long {
             constructor.run {
                 val hasAnnotation = annotations.isNotEmpty()
-                val visibility = ProtoEnumFlags.descriptorVisibility(visibility.normalize())
+                val visibility = ProtoEnumFlags.visibility(visibility.normalize().delegate)
                 val flags = IrFlags.getConstructorFlags(hasAnnotation, visibility, isInline, isExternal, isExpect, isPrimary)
 
                 return flags.toLong()
@@ -112,7 +116,8 @@ value class FunctionFlags(val flags: Long) {
 value class PropertyFlags(val flags: Long) {
 
     val modality: Modality get() = ProtoEnumFlags.modality(IrFlags.MODALITY.get(flags.toInt()))
-    val visibility: DescriptorVisibility get() = ProtoEnumFlags.descriptorVisibility(IrFlags.VISIBILITY.get(flags.toInt()))
+
+    val visibility: DescriptorVisibility get() = ProtoEnumFlags.visibility(IrFlags.VISIBILITY.get(flags.toInt())).toDescriptorVisibility()
 
     val isVar: Boolean get() = IrFlags.IS_VAR.get(flags.toInt())
     val isConst: Boolean get() = IrFlags.IS_CONST.get(flags.toInt())
@@ -120,15 +125,15 @@ value class PropertyFlags(val flags: Long) {
     val isExternal: Boolean get() = IrFlags.IS_EXTERNAL_PROPERTY.get(flags.toInt())
     val isDelegated: Boolean get() = IrFlags.IS_DELEGATED.get(flags.toInt())
     val isExpect: Boolean get() = IrFlags.IS_EXPECT_PROPERTY.get(flags.toInt())
-    val isFakeOverride: Boolean get() = kind() == CallableMemberDescriptor.Kind.FAKE_OVERRIDE
+    val isFakeOverride: Boolean get() = kind() == ProtoBuf.MemberKind.FAKE_OVERRIDE
 
-    private fun kind(): CallableMemberDescriptor.Kind = ProtoEnumFlags.memberKind(IrFlags.MEMBER_KIND.get(flags.toInt()))
+    private fun kind(): ProtoBuf.MemberKind? = IrFlags.MEMBER_KIND.get(flags.toInt())
 
     companion object {
         fun encode(property: IrProperty): Long {
             return property.run {
                 val hasAnnotation = annotations.isNotEmpty()
-                val visibility = ProtoEnumFlags.descriptorVisibility(visibility.normalize())
+                val visibility = ProtoEnumFlags.visibility(visibility.normalize().delegate)
                 val modality = ProtoEnumFlags.modality(modality)
                 val kind = if (isFakeOverride) ProtoBuf.MemberKind.FAKE_OVERRIDE else ProtoBuf.MemberKind.DECLARATION
                 val hasGetter = getter != null
@@ -136,7 +141,9 @@ value class PropertyFlags(val flags: Long) {
 
                 val flags = IrFlags.getPropertyFlags(
                     hasAnnotation, visibility, modality, kind,
-                    isVar, hasGetter, hasSetter, false, isConst, isLateinit, isExternal, isDelegated, isExpect
+                    isVar, hasGetter, hasSetter, false, isConst, isLateinit, isExternal, isDelegated, isExpect,
+                    /* isStatic = */ false,
+                    ProtoBuf.ReturnValueStatus.UNSPECIFIED
                 )
 
                 flags.toLong()
@@ -176,17 +183,10 @@ value class ValueParameterFlags(val flags: Long) {
 @JvmInline
 value class TypeAliasFlags(val flags: Long) {
 
-    val visibility: DescriptorVisibility get() = ProtoEnumFlags.descriptorVisibility(IrFlags.VISIBILITY.get(flags.toInt()))
+    val visibility: DescriptorVisibility get() = ProtoEnumFlags.visibility(IrFlags.VISIBILITY.get(flags.toInt())).toDescriptorVisibility()
     val isActual: Boolean get() = IrFlags.IS_ACTUAL.get(flags.toInt())
 
     companion object {
-        fun encode(typeAlias: IrTypeAlias): Long {
-            return typeAlias.run {
-                val visibility = ProtoEnumFlags.descriptorVisibility(visibility.normalize())
-                IrFlags.getTypeAliasFlags(annotations.isNotEmpty(), visibility, isActual).toLong()
-            }
-        }
-
         fun decode(code: Long) = TypeAliasFlags(code)
     }
 }
@@ -212,7 +212,7 @@ value class TypeParameterFlags(val flags: Long) {
 @JvmInline
 value class FieldFlags(val flags: Long) {
 
-    val visibility: DescriptorVisibility get() = ProtoEnumFlags.descriptorVisibility(IrFlags.VISIBILITY.get(flags.toInt()))
+    val visibility: DescriptorVisibility get() = ProtoEnumFlags.visibility(IrFlags.VISIBILITY.get(flags.toInt())).toDescriptorVisibility()
     val isFinal: Boolean get() = IrFlags.IS_FINAL.get(flags.toInt())
     val isExternal: Boolean get() = IrFlags.IS_EXTERNAL_FIELD.get(flags.toInt())
     val isStatic: Boolean get() = IrFlags.IS_STATIC.get(flags.toInt())
@@ -220,7 +220,7 @@ value class FieldFlags(val flags: Long) {
     companion object {
         fun encode(field: IrField): Long {
             return field.run {
-                val visibility = ProtoEnumFlags.descriptorVisibility(visibility.normalize())
+                val visibility = ProtoEnumFlags.visibility(visibility.normalize().delegate)
                 IrFlags.getFieldFlags(annotations.isNotEmpty(), visibility, isFinal, isExternal, isStatic).toLong()
             }
         }
@@ -252,3 +252,31 @@ value class LocalVariableFlags(val flags: Long) {
         fun decode(code: Long) = LocalVariableFlags(code)
     }
 }
+
+@JvmInline
+value class RichFunctionReferenceFlags(val flags: Long) {
+    val hasUnitConversion: Boolean get() = HAS_UNIT_CONVERSION.get(flags.toInt())
+    val hasSuspendConversion: Boolean get() = HAS_SUSPEND_CONVERSION.get(flags.toInt())
+    val hasVarargConversion: Boolean get() = HAS_VARARG_CONVERSION.get(flags.toInt())
+    val isRestrictedSuspension: Boolean get() = IS_RESTRICTED_SUSPENSION.get(flags.toInt())
+
+    companion object {
+        val HAS_UNIT_CONVERSION: Flags.BooleanFlagField = Flags.FlagField.booleanFirst()
+        val HAS_SUSPEND_CONVERSION: Flags.BooleanFlagField = Flags.FlagField.booleanAfter(HAS_UNIT_CONVERSION)
+        val HAS_VARARG_CONVERSION: Flags.BooleanFlagField = Flags.FlagField.booleanAfter(HAS_SUSPEND_CONVERSION)
+        val IS_RESTRICTED_SUSPENSION: Flags.BooleanFlagField = Flags.FlagField.booleanAfter(HAS_VARARG_CONVERSION)
+
+        fun encode(reference: IrRichFunctionReference): Long {
+            return reference.run {
+                HAS_UNIT_CONVERSION.toFlags(hasUnitConversion) or
+                        HAS_SUSPEND_CONVERSION.toFlags(hasSuspendConversion) or
+                        HAS_VARARG_CONVERSION.toFlags(hasVarargConversion) or
+                        IS_RESTRICTED_SUSPENSION.toFlags(isRestrictedSuspension)
+            }.toLong()
+        }
+
+        fun decode(code: Long) = RichFunctionReferenceFlags(code)
+    }
+}
+
+private fun Visibility.toDescriptorVisibility(): DescriptorVisibility = DescriptorVisibilities.toDescriptorVisibility(this)

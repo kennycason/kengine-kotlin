@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-57100
 // WITH_STDLIB
 
@@ -10,5 +11,7 @@ interface C07I02{
 }
 
 class C07C01: C07I01, C07I02 {
-    <!CONFLICTING_OVERLOADS!>override fun some()<!> {}
+    override fun <!CONFLICTING_INHERITED_MEMBERS!>some<!>() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, override, suspend */

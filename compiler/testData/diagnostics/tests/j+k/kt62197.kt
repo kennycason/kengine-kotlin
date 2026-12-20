@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: main.kt
 
 fun main() {
@@ -33,3 +33,5 @@ public class MutableLong extends Number {
         return this.longValue();
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

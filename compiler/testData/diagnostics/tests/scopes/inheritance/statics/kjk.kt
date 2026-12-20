@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: K.kt
 
 open class K {
@@ -36,3 +36,6 @@ fun test() {
     K2.<!UNRESOLVED_REFERENCE!>foo<!>()
     K2.baz()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, javaFunction, javaProperty,
+objectDeclaration */

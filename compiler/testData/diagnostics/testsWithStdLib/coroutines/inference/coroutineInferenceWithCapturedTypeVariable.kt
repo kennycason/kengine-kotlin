@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // OPT_IN: kotlin.RequiresOptIn
 
@@ -17,3 +17,6 @@ interface iFlowCollector<S> {
 }
 
 interface iFlow<out V>
+
+/* GENERATED_FIR_TAGS: classReference, functionDeclaration, functionalType, inProjection, integerLiteral,
+interfaceDeclaration, lambdaLiteral, nullableType, out, suspend, typeParameter, typeWithExtension */

@@ -1,7 +1,8 @@
 // LANGUAGE: +MultiPlatformProjects
-// IGNORE_BACKEND: JVM, JVM_IR
+// IGNORE_BACKEND: JVM
+// IGNORE_HMPP: JVM
 // ISSUE: KT-69201
-// Notes: Ignore JVM backends because of `Platform declaration clash`
+// Notes: Ignore JVM backend because of "Platform declaration clash".
 
 // The test emulates KT-68396 but with an example `f` function
 // Originally, K1 somehow matches some incorrect pairs of expect/actual functions like `copyOf`
@@ -17,7 +18,6 @@
 // To fix that issue, it was decided to mark newly added `actual` by `@Deprecated` annotation with `HIDDEN` level and fix resolving.
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 // FILE: common.kt
 
 expect fun <T> Array<T>.f(): String

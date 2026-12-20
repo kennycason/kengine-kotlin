@@ -8,15 +8,13 @@ package org.jetbrains.kotlin.ir.generator.print.symbol
 import org.jetbrains.kotlin.generators.tree.*
 import org.jetbrains.kotlin.generators.tree.AbstractField.SymbolFieldRole
 import org.jetbrains.kotlin.generators.tree.printer.*
+import org.jetbrains.kotlin.generators.util.printBlock
+import org.jetbrains.kotlin.ir.generator.*
 import org.jetbrains.kotlin.ir.generator.Model
-import org.jetbrains.kotlin.ir.generator.TREE_GENERATOR_README
-import org.jetbrains.kotlin.ir.generator.declaredSymbolRemapperType
-import org.jetbrains.kotlin.ir.generator.emptySymbolRemapperType
 import org.jetbrains.kotlin.ir.generator.model.Element
 import org.jetbrains.kotlin.ir.generator.model.symbol.Symbol
 import org.jetbrains.kotlin.ir.generator.model.symbol.findFieldsWithSymbols
 import org.jetbrains.kotlin.ir.generator.model.symbol.symbolRemapperMethodName
-import org.jetbrains.kotlin.ir.generator.referencedSymbolRemapperType
 import org.jetbrains.kotlin.utils.addToStdlib.ifNotEmpty
 import java.io.File
 
@@ -107,7 +105,7 @@ internal abstract class AbstractSymbolRemapperPrinter(
                         if (symbolRemapperSuperTypes.isEmpty()) {
                             val kDoc = buildString {
                                 append("Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):")
-                                for ((_, fieldName, _, element) in fields) {
+                                for ((val _ = symbolType, val fieldName, val _ = role, val element = fieldContainer) in fields) {
                                     appendLine()
                                     append("- [${element.render()}.$fieldName]")
                                 }
@@ -197,13 +195,4 @@ private class EmptySymbolRemapperPrinter(
     ) {
         println(" = ", symbolParameter.name)
     }
-}
-
-internal fun printSymbolRemapper(
-    generationPath: File,
-    model: Model,
-    type: ClassRef<*>,
-    makePrinter: (ImportCollectingPrinter, List<Element>, ClassRef<*>) -> AbstractSymbolRemapperPrinter,
-) = printGeneratedType(generationPath, TREE_GENERATOR_README, type.packageName, type.simpleName) {
-    makePrinter(this, model.elements, type).printSymbolRemapper()
 }

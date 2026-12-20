@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
 
 package kotlin
@@ -7,5 +8,7 @@ package kotlin
 fun foo() {}
 
 fun test() {
-    <!DEPRECATION("foo(): Unit; foo test")!>foo<!>()
+    <!DEPRECATION!>foo<!>()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, stringLiteral */

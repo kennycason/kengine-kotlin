@@ -3,27 +3,46 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-package org.jetbrains.kotlin.buildtools.api.tests.compilation.scenario
+package org.jetbrains.kotlin.buildtools.tests.compilation.scenario
 
-import org.jetbrains.kotlin.buildtools.api.CompilerExecutionStrategyConfiguration
-import org.jetbrains.kotlin.buildtools.api.SourcesChanges
-import org.jetbrains.kotlin.buildtools.api.jvm.IncrementalJvmCompilationConfiguration
-import org.jetbrains.kotlin.buildtools.api.jvm.JvmCompilationConfiguration
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.assertions.assertOutputs
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.BaseCompilationTest
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.CompilationOutcome
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.*
+import org.jetbrains.kotlin.buildtools.api.*
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.CompilationOutcome
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.ExecutionOutcome
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.LinkableModule
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.LogLevel
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.Module
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.ModuleContext
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.*
 
-internal class ScenarioModuleImpl(
-    internal val module: Module,
-    internal val outputs: MutableSet<String>,
-    private val strategyConfig: CompilerExecutionStrategyConfiguration,
-    private val compilationOptionsModifier: ((JvmCompilationConfiguration) -> Unit)?,
-    private val incrementalCompilationOptionsModifier: ((IncrementalJvmCompilationConfiguration<*>) -> Unit)?,
+internal abstract class BaseScenarioModule<B : BaseCompilationOperation.Builder, IC : BaseIncrementalCompilationConfiguration.Builder> private constructor(
+    internal val module: Module<*, B, IC>,
+    internal val outputs: MutableSet<FileKey>,
+    private val strategyConfig: ExecutionPolicy,
+    private val icOptionsConfigAction: ((IC) -> Unit),
 ) : ScenarioModule {
+    // make a copy of the outputs to avoid them being shared between different tests
+    constructor(
+        module: Module<*, B, IC>,
+        outputs: Collection<FileKey>,
+        strategyConfig: ExecutionPolicy,
+        icOptionsConfigAction: (IC) -> Unit,
+    ) : this(module, outputs.toMutableSet(), strategyConfig, icOptionsConfigAction)
+
+    val outputFiles: Set<String> get() = outputs.map { it.relativeFilePath }.toSet()
+
+    fun addOutputFiles(outputRelativePaths: Set<String>) {
+        outputRelativePaths.forEach { outputRelativePath ->
+            val file = module.outputDirectory.resolve(outputRelativePath)
+            outputs.add(FileKey(outputRelativePath, file.getLastModifiedTime().toMillis(), file.fileSize()))
+        }
+    }
+
+    fun removeOutputFiles(outputRelativePaths: Set<String>) {
+        outputs.removeAll { it.relativeFilePath in outputRelativePaths }
+    }
+
     override fun changeFile(
         fileName: String,
         transform: (String) -> String,
@@ -37,13 +56,11 @@ internal class ScenarioModuleImpl(
         val chosenRevision = module.sourcesDirectory.resolve("$fileName.$version")
         Files.delete(file)
         Files.copy(chosenRevision, file)
-        addToModifiedFiles(file)
     }
 
     override fun deleteFile(fileName: String) {
         val file = module.sourcesDirectory.resolve(fileName)
         file.deleteExisting()
-        addToRemovedFiles(file)
     }
 
     override fun createFile(fileName: String, content: String) {
@@ -54,13 +71,113 @@ internal class ScenarioModuleImpl(
         val file = module.sourcesDirectory.resolve(fileName)
         val chosenRevision = module.sourcesDirectory.resolve("$fileName.$version")
         Files.copy(chosenRevision, file)
+    }
+
+    protected open fun writeFile(fileName: String, newContent: String) {
+        val file = module.sourcesDirectory.resolve(fileName)
+        file.writeText(newContent)
+    }
+
+    protected abstract fun getSourcesChanges(): SourcesChanges
+
+    override fun compile(
+        forceOutput: LogLevel?,
+        assertions: context(ModuleContext, ScenarioModule) CompilationOutcome.() -> Unit,
+    ) {
+        module.compileIncrementally(
+            getSourcesChanges(),
+            strategyConfig,
+            forceOutput,
+            icOptionsConfigAction = icOptionsConfigAction,
+            assertions = {
+                assertions(this)
+            })
+    }
+
+    override fun link(forceOutput: LogLevel?, assertions: context(ModuleContext, ScenarioModule) CompilationOutcome.() -> Unit) {
+        if (module is LinkableModule<*, *>) {
+            module.link(
+                strategyConfig,
+                forceOutput,
+                assertions = {
+                    assertions(this)
+                }
+            )
+        }
+    }
+
+    override fun executeCompiledCode(
+        mainClassFqn: String,
+        assertions: ExecutionOutcome.() -> Unit,
+    ) {
+        module.executeCompiledClass(
+            mainClassFqn,
+            assertions
+        )
+    }
+}
+
+internal class ExternallyTrackedScenarioModuleImpl<B : BaseCompilationOperation.Builder, IC : BaseIncrementalCompilationConfiguration.Builder>(
+    module: Module<*, B, IC>,
+    outputs: MutableSet<FileKey>,
+    strategyConfig: ExecutionPolicy,
+    icOptionsConfigAction: (IC) -> Unit,
+    val dependencies: List<ScenarioModule>,
+) : BaseScenarioModule<B, IC>(module, outputs, strategyConfig, icOptionsConfigAction) {
+    private var sourcesChanges = SourcesChanges.Known(emptyList(), emptyList())
+
+    override fun replaceFileWithVersion(fileName: String, version: String) {
+        super.replaceFileWithVersion(fileName, version)
+        val file = module.sourcesDirectory.resolve(fileName)
         addToModifiedFiles(file)
     }
 
-    private fun writeFile(fileName: String, newContent: String) {
+    override fun deleteFile(fileName: String) {
+        super.deleteFile(fileName)
         val file = module.sourcesDirectory.resolve(fileName)
-        file.writeText(newContent)
+        addToRemovedFiles(file)
+    }
+
+    override fun createPredefinedFile(fileName: String, version: String) {
+        super.createPredefinedFile(fileName, version)
+        val file = module.sourcesDirectory.resolve(fileName)
         addToModifiedFiles(file)
+    }
+
+    override fun writeFile(fileName: String, newContent: String) {
+        super.writeFile(fileName, newContent)
+        val file = module.sourcesDirectory.resolve(fileName)
+        addToModifiedFiles(file)
+    }
+
+    fun getOutputChanges() = SourcesChanges.Known(
+        modifiedFiles = module.outputDirectory.walk().toList().filter {
+            val name = it.relativeTo(module.outputDirectory).toString()
+            !outputs.contains(FileKey(name, it.getLastModifiedTime().toMillis(), it.fileSize()))
+        }.map { it.absolute().toFile() },
+        removedFiles = outputs.map { module.outputDirectory.resolve(it.relativeFilePath).absolute().toFile() }.filter { !it.exists() }
+    )
+
+    override fun getSourcesChanges() =
+        sourcesChanges + dependencies.filterIsInstance<ExternallyTrackedScenarioModuleImpl<*, *>>().map { it.getOutputChanges() }
+            .fold(SourcesChanges.Known(emptyList(), emptyList())) { acc, changes -> acc + changes }
+
+    operator fun SourcesChanges.Known.plus(other: SourcesChanges.Known): SourcesChanges.Known = SourcesChanges.Known(
+        this.modifiedFiles + other.modifiedFiles,
+        this.removedFiles + other.removedFiles,
+    )
+
+    override fun compile(
+        forceOutput: LogLevel?,
+        assertions: context(ModuleContext, ScenarioModule) CompilationOutcome.() -> Unit,
+    ) {
+        super.compile(forceOutput) {
+            assertions()
+
+            if (actualResult == CompilationResult.COMPILATION_SUCCESS) {
+                sourcesChanges = SourcesChanges.Known(emptyList(), emptyList())
+            }
+        }
     }
 
     private fun addToModifiedFiles(file: Path) {
@@ -76,45 +193,13 @@ internal class ScenarioModuleImpl(
             removedFiles = sourcesChanges.removedFiles + file.toFile(),
         )
     }
-
-    private var sourcesChanges = SourcesChanges.Known(emptyList(), emptyList())
-
-    override fun compile(
-        forceOutput: LogLevel?,
-        assertions: CompilationOutcome.(Module, ScenarioModule) -> Unit,
-    ) {
-        module.compileIncrementally(
-            sourcesChanges,
-            strategyConfig,
-            forceOutput,
-            compilationConfigAction = { compilationOptionsModifier?.invoke(it) },
-            incrementalCompilationConfigAction = { incrementalCompilationOptionsModifier?.invoke(it) },
-            assertions = {
-                assertions(this, module, this@ScenarioModuleImpl)
-            })
-    }
 }
 
-private class ScenarioDsl(
-    private val project: Project,
-    private val strategyConfig: CompilerExecutionStrategyConfiguration,
-) : Scenario {
-    @Synchronized
-    override fun module(
-        moduleName: String,
-        dependencies: List<ScenarioModule>,
-        additionalCompilationArguments: List<String>,
-        compilationOptionsModifier: ((JvmCompilationConfiguration) -> Unit)?,
-        incrementalCompilationOptionsModifier: ((IncrementalJvmCompilationConfiguration<*>) -> Unit)?,
-    ): ScenarioModule {
-        val transformedDependencies = dependencies.map { (it as ScenarioModuleImpl).module }
-        val module =
-            project.module(moduleName, transformedDependencies, additionalCompilationArguments)
-        return GlobalCompiledProjectsCache.getProjectFromCache(module, strategyConfig, compilationOptionsModifier, incrementalCompilationOptionsModifier)
-            ?: GlobalCompiledProjectsCache.putProjectIntoCache(module, strategyConfig, compilationOptionsModifier, incrementalCompilationOptionsModifier)
-    }
-}
-
-fun BaseCompilationTest.scenario(strategyConfig: CompilerExecutionStrategyConfiguration, action: Scenario.() -> Unit) {
-    action(ScenarioDsl(Project(strategyConfig, workingDirectory), strategyConfig))
+internal class AutoTrackedScenarioModuleImpl<B : BaseCompilationOperation.Builder, IC : BaseIncrementalCompilationConfiguration.Builder>(
+    module: Module<*, B, IC>,
+    outputs: MutableSet<FileKey>,
+    strategyConfig: ExecutionPolicy,
+    icOptionsConfigAction: (IC) -> Unit,
+) : BaseScenarioModule<B, IC>(module, outputs, strategyConfig, icOptionsConfigAction) {
+    override fun getSourcesChanges() = SourcesChanges.ToBeCalculated
 }

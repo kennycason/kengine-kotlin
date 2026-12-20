@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-56520 (case 4, unbound)
 // FIR_DUMP
 // FULL_JDK
@@ -18,3 +18,5 @@ fun test() =
     // Ok in both K1 & K2.
     // K1 & K2 resolve this to kotlin.collections.HashMap.
     HashMap<String, String>::size
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration */

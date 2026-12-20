@@ -1,12 +1,9 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
     application
 }
-
-val runtimeOnly by configurations
-val compileOnly by configurations
-runtimeOnly.extendsFrom(compileOnly)
 
 dependencies {
     implementation(project(":generators"))
@@ -15,8 +12,7 @@ dependencies {
     implementation(project(":compiler:frontend.common"))
     implementation(project(":compiler:fir:cones"))
 
-    compileOnly(intellijCore())
-
+    implementation(intellijCore())
     runtimeOnly(intellijJDom())
 }
 

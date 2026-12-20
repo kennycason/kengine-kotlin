@@ -5,7 +5,9 @@
 
 package org.jetbrains.kotlin.analysis.project.structure.impl
 
+import com.intellij.core.CoreApplicationEnvironment
 import com.intellij.ide.highlighter.JavaFileType
+import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiManager
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
@@ -13,7 +15,7 @@ import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.Kotlin
 import org.jetbrains.kotlin.analysis.project.structure.builder.*
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreProjectEnvironment
 import org.jetbrains.kotlin.cli.jvm.config.javaSourceRoots
-import org.jetbrains.kotlin.cli.jvm.config.jvmClasspathRoots
+import org.jetbrains.kotlin.cli.jvm.config.jvmClasspathNioRoots
 import org.jetbrains.kotlin.cli.jvm.config.jvmModularRoots
 import org.jetbrains.kotlin.config.CommonConfigurationKeys
 import org.jetbrains.kotlin.config.CompilerConfiguration
@@ -30,8 +32,9 @@ import kotlin.io.path.extension
 /**
  * Collect source file path as [String] from the given source roots in [compilerConfig].
  *
- * Such source roots are either [KotlinSourceRoot] or [JavaSourceRoot], and thus
- * this util collects all `.kt` and `.java` files under source roots.
+ * Such source roots are either [KotlinSourceRoot][org.jetbrains.kotlin.cli.common.config.KotlinSourceRoot]
+ * or [JavaSourceRoot][org.jetbrains.kotlin.cli.jvm.config.JavaSourceRoot], and thus this util collects all `.kt` and `.java`
+ * files under source roots.
  */
 internal fun getSourceFilePaths(
     compilerConfig: CompilerConfiguration,
@@ -68,8 +71,10 @@ internal fun collectSourceFilePaths(root: Path): List<Path> {
     // With [Files#walkFileTree] with a custom visitor, we can take control of exception handling.
     val result = mutableListOf<Path>()
     Files.walkFileTree(
-        root,
-        object : SimpleFileVisitor<Path>() {
+        /* start = */ root,
+        /* options = */ setOf(FileVisitOption.FOLLOW_LINKS),
+        /* maxDepth = */ Int.MAX_VALUE,
+        /* visitor = */ object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
                 return if (Files.isReadable(dir))
                     FileVisitResult.CONTINUE
@@ -127,55 +132,60 @@ internal inline fun <reified T : PsiFileSystemItem> getPsiFilesFromPaths(
 
 @OptIn(KaExperimentalApi::class)
 internal fun buildKtModuleProviderByCompilerConfiguration(
-    kotlinCoreProjectEnvironment: KotlinCoreProjectEnvironment,
+    coreApplicationEnvironment: CoreApplicationEnvironment,
+    project: Project,
     compilerConfig: CompilerConfiguration,
     ktFiles: List<KtFile>,
-): KotlinStaticProjectStructureProvider = buildProjectStructureProvider(kotlinCoreProjectEnvironment) {
-    val (scriptFiles, _) = ktFiles.partition { it.isScript() }
-    val platform = JvmPlatforms.defaultJvmPlatform
+): KotlinStaticProjectStructureProvider {
+    val [moduleContainer, platform] = buildModuleContainer(coreApplicationEnvironment, project) {
+        val [scriptFiles, _] = ktFiles.partition { it.isScript() }
+        val platform = JvmPlatforms.defaultJvmPlatform
 
-    fun KtModuleBuilder.addModuleDependencies(moduleName: String) {
-        val libraryRoots = compilerConfig.jvmModularRoots + compilerConfig.jvmClasspathRoots
-        addRegularDependency(
-            buildKtLibraryModule {
-                this.platform = platform
-                addBinaryRoots(libraryRoots.map { it.toPath() })
-                libraryName = "Library for $moduleName"
-            }
-        )
-        compilerConfig.get(JVMConfigurationKeys.JDK_HOME)?.let { jdkHome ->
+        fun KtModuleBuilder.addModuleDependencies(moduleName: String) {
+            val libraryRoots = compilerConfig.jvmModularRoots.asSequence().map { it.toPath() } + compilerConfig.jvmClasspathNioRoots()
             addRegularDependency(
-                buildKtSdkModule {
+                buildKtLibraryModule {
                     this.platform = platform
-                    addBinaryRootsFromJdkHome(jdkHome.toPath(), isJre = false)
-                    libraryName = "JDK for $moduleName"
+                    addBinaryRoots(libraryRoots.toList())
+                    libraryName = "Library for $moduleName"
                 }
             )
+            compilerConfig[JVMConfigurationKeys.JDK_HOME]?.let { jdkHome ->
+                addRegularDependency(
+                    buildKtSdkModule {
+                        this.platform = platform
+                        addBinaryRootsFromJdkHome(jdkHome.toPath(), isJre = false)
+                        libraryName = "JDK for $moduleName"
+                    }
+                )
+            }
         }
-    }
 
-    val configLanguageVersionSettings = compilerConfig[CommonConfigurationKeys.LANGUAGE_VERSION_SETTINGS]
+        val configLanguageVersionSettings = compilerConfig[CommonConfigurationKeys.LANGUAGE_VERSION_SETTINGS]
 
-    for (scriptFile in scriptFiles) {
-        buildKtScriptModule {
+        for (scriptFile in scriptFiles) {
+            buildKtScriptModule {
+                configLanguageVersionSettings?.let { this.languageVersionSettings = it }
+                this.platform = platform
+                this.file = scriptFile
+
+                addModuleDependencies("Script " + scriptFile.name)
+            }.apply(::addModule)
+        }
+
+        buildKtSourceModule {
             configLanguageVersionSettings?.let { this.languageVersionSettings = it }
             this.platform = platform
-            this.file = scriptFile
+            this.moduleName = compilerConfig[CommonConfigurationKeys.MODULE_NAME] ?: "<no module name provided>"
 
-            addModuleDependencies("Script " + scriptFile.name)
+            addModuleDependencies(moduleName)
+
+            addSourceRoots(compilerConfig.javaSourceRoots.map { Paths.get(it) })
         }.apply(::addModule)
+
+
+        this.platform = platform
     }
 
-    buildKtSourceModule {
-        configLanguageVersionSettings?.let { this.languageVersionSettings = it }
-        this.platform = platform
-        this.moduleName = compilerConfig.get(CommonConfigurationKeys.MODULE_NAME) ?: "<no module name provided>"
-
-        addModuleDependencies(moduleName)
-
-        addSourceRoots(compilerConfig.javaSourceRoots.map { Paths.get(it) })
-    }.apply(::addModule)
-
-
-    this.platform = platform
+    return KotlinStandaloneProjectStructureProvider(platform, project, moduleContainer)
 }

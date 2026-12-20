@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-52407
 
@@ -17,3 +17,5 @@ import x.*
 fun main() {
     Throws().test()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration */

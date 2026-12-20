@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58943
 
 class A {
@@ -15,3 +15,6 @@ class A {
 }
 
 fun takeInt(x: Int) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, integerLiteral,
+lambdaLiteral, localFunction, localProperty, propertyDeclaration, stringLiteral, typeWithExtension */

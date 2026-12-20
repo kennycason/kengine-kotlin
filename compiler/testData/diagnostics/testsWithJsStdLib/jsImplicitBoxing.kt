@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69511
 
 fun compareDynamicWithInt(n: dynamic): Boolean {

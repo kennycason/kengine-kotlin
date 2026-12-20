@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 suspend fun foo() {}
@@ -28,3 +28,6 @@ suspend fun test2(a: A) {
     val z1 = a::ext
     val z2 = A::ext
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration, localProperty,
+propertyDeclaration, suspend */

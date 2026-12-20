@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FULL_JDK
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VARIABLE
@@ -23,3 +22,7 @@ fun bar(): Int {
         }
     }.baz()
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, equalityExpression, flexibleType,
+funWithExtensionReceiver, functionDeclaration, functionalType, ifExpression, infix, integerLiteral, javaFunction,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, typeParameter, typeWithExtension */

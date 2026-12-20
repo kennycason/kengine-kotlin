@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class A() {
     operator infix fun plus(i : Int) {}
     operator fun unaryMinus() {}
@@ -39,3 +39,6 @@ fun test(x : Int?, a : A?) {
     a<!UNSAFE_CALL!>.<!>contains(1)
     a?.contains(1)
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, funWithExtensionReceiver, functionDeclaration, infix,
+integerLiteral, multiplicativeExpression, nullableType, operator, primaryConstructor, safeCall, unaryExpression */

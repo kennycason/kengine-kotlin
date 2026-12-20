@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-71159
 enum class Foo(val v: Int) {
     A0(0),
@@ -2002,3 +2002,5 @@ enum class Foo(val v: Int) {
     A1998(1998),
     A1999(1999)
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, primaryConstructor, propertyDeclaration */

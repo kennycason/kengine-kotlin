@@ -5,21 +5,40 @@
 
 package org.jetbrains.kotlin.gradle
 
+import org.gradle.api.logging.LogLevel
+import org.gradle.kotlin.dsl.kotlin
+import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.commonizer.CommonizerTarget
 import org.jetbrains.kotlin.commonizer.identityString
+import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinBinaryDependency
 import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinDependency
 import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinResolvedBinaryDependency
+import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinSourceDependency.Type.Regular
 import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinUnresolvedBinaryDependency
 import org.jetbrains.kotlin.gradle.idea.tcs.extras.*
 import org.jetbrains.kotlin.gradle.idea.testFixtures.tcs.*
+import org.jetbrains.kotlin.gradle.idea.testFixtures.utils.*
+import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.PropertyNames.KOTLIN_KMP_STRICT_RESOLVE_IDE_DEPENDENCIES
+import org.jetbrains.kotlin.gradle.plugin.ide.IdeDependencyResolver
+import org.jetbrains.kotlin.gradle.plugin.ide.IdeMultiplatformImport
+import org.jetbrains.kotlin.gradle.plugin.ide.IdeMultiplatformImportImpl
+import org.jetbrains.kotlin.gradle.plugin.ide.IdeMultiplatformImportLogger
+import org.jetbrains.kotlin.gradle.plugin.ide.kotlinIdeMultiplatformImport
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.testbase.TestVersions.AgpCompatibilityMatrix
+import org.jetbrains.kotlin.gradle.uklibs.PublisherConfiguration
+import org.jetbrains.kotlin.gradle.uklibs.addPublishedProjectToRepositories
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
+import org.jetbrains.kotlin.gradle.uklibs.include
+import org.jetbrains.kotlin.gradle.uklibs.publish
 import org.jetbrains.kotlin.gradle.util.*
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.target.KonanTarget.*
-import org.junit.AssumptionViolatedException
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.ByteBuffer
@@ -32,10 +51,77 @@ import kotlin.test.fail
 @MppGradlePluginTests
 @DisplayName("Multiplatform IDE dependency resolution")
 class MppIdeDependencyResolutionIT : KGPBaseTest() {
+
     override val defaultBuildOptions: BuildOptions
-        get() = super.defaultBuildOptions
-            .disableConfigurationCache_KT70416()
-            .enableKmpIsolatedProjectSupport()
+        get() = super.defaultBuildOptions.copy(
+            gradleDaemonMemoryLimitInMb = 3 * 1024
+        )
+
+    @GradleTest
+    fun `import of modular dependencies in platform source sets - passes only platform artifacts to IDE and doesn't leak artifacts to source sets where the dependency is not declared`(
+        gradleVersion: GradleVersion,
+    ) {
+        val targets: KotlinMultiplatformExtension.() -> Unit = {
+            jvm()
+            linuxX64()
+            linuxArm64()
+        }
+        val producer = project("empty", gradleVersion) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    targets()
+                    sourceSets.commonMain.get().compileSource("fun common() {}")
+                }
+            }
+        }.publish(
+            publisherConfiguration = PublisherConfiguration(
+                group = "producer",
+            )
+        )
+
+        project("empty", gradleVersion) {
+            addPublishedProjectToRepositories(producer)
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    targets()
+                    listOf(
+                        sourceSets.jvmMain.get(),
+                        sourceSets.linuxArm64Main.get(),
+                        sourceSets.linuxX64Main.get(),
+                    ).forEach {
+                        it.dependencies {
+                            implementation(producer.rootCoordinate)
+                        }
+                    }
+                }
+            }
+        }.resolveIdeDependencies {
+            it["commonMain"].assertMatches(
+                kotlinStdlibDependencies,
+            )
+            it["linuxMain"].assertMatches(
+                kotlinNativeDistributionDependencies,
+                anyDependsOnDependency(),
+            )
+            it["jvmMain"].assertMatches(
+                kotlinStdlibDependencies,
+                jetbrainsAnnotationDependencies,
+                binaryCoordinates("producer:empty-jvm:1.0"),
+                anyDependsOnDependency(),
+            )
+            it["linuxArm64Main"].assertMatches(
+                kotlinNativeDistributionDependencies,
+                binaryCoordinates("producer:empty-linuxarm64:1.0"),
+                anyDependsOnDependency(),
+            )
+        }
+    }
 
     @GradleTest
     fun testCommonizedPlatformDependencyResolution(gradleVersion: GradleVersion) {
@@ -53,6 +139,7 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
                 val nativeTestDependencies = dependencies["nativeTest"].filterNativePlatformDependencies()
                 val linuxMainDependencies = dependencies["linuxMain"].filterNativePlatformDependencies()
                 val linuxTestDependencies = dependencies["linuxTest"].filterNativePlatformDependencies()
+                val linuxArm64MainDependencies = dependencies["linuxArm64Main"].filterNativePlatformDependencies()
 
                 /* Check test and main receive the same dependencies */
                 run {
@@ -65,9 +152,12 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
                     nativeMainDependencies.plus(linuxMainDependencies).forEach { dependency ->
                         if (!dependency.isCommonized) fail("$dependency is not marked as 'isCommonized'")
                     }
+                    linuxArm64MainDependencies.forEach { dependency ->
+                        if (dependency.isCommonized) fail("$dependency is marked as 'isCommonized'")
+                    }
 
                     val nativeMainTarget = CommonizerTarget(
-                        LINUX_X64, LINUX_ARM64, MACOS_X64, MACOS_ARM64, IOS_X64, IOS_ARM64, IOS_SIMULATOR_ARM64, MINGW_X64
+                        LINUX_X64, LINUX_ARM64, MACOS_ARM64, IOS_X64, IOS_ARM64, IOS_SIMULATOR_ARM64, MINGW_X64
                     )
 
                     nativeMainDependencies.forEach { dependency ->
@@ -101,7 +191,8 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
         project(
             projectName = "cinteropImport",
             gradleVersion = gradleVersion,
-            localRepoDir = defaultLocalRepo(gradleVersion)
+            localRepoDir = defaultLocalRepo(gradleVersion),
+            buildOptions = defaultBuildOptions.disableIsolatedProjects()
         ) {
             build(":dep-with-cinterop:publishAllPublicationsToBuildRepository")
 
@@ -217,7 +308,7 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
     }
 
     @GradleTest
-    fun `test cinterops - are stored in root gradle folder`(
+    fun `test cinterops - are stored in project-wide persistent cache folder`(
         gradleVersion: GradleVersion,
     ) {
         project(
@@ -236,7 +327,7 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
                     if (cinterop.classpath.isEmpty()) fail("Missing classpath for $cinterop")
                     cinterop.classpath.forEach { cinteropFile ->
                         /* Check file was copied into root .gradle folder */
-                        assertEquals(persistentCInteropsCache.toFile().canonicalFile, cinteropFile.parentFile.canonicalFile)
+                        assertEquals(persistentCInteropsCache.toFile().canonicalPath, cinteropFile.parentFile.canonicalPath)
 
                         /* Check crc in file name */
                         val crc = CRC32()
@@ -278,9 +369,7 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
 
     @GradleTest
     fun `test cinterops - commonized interop name should include targets unsupported on host`(gradleVersion: GradleVersion) {
-        if (HostManager.hostIsMac) {
-            throw AssumptionViolatedException("Host shouldn't support ios target")
-        }
+        assumeTrue(!HostManager.hostIsMac) { "Host shouldn't support ios target" }
 
         project("cinterop-ios", gradleVersion) {
             resolveIdeDependencies { dependencies ->
@@ -300,13 +389,7 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
         ) {
             resolveIdeDependencies(":p3") { dependencies ->
                 /* Check that no compile-tasks are executed */
-                run {
-                    val compileTaskRegex = Regex(".*[cC]ompile.*")
-                    val compileTasks = tasks.filter { task -> task.path.matches(compileTaskRegex) }
-                    if (compileTasks.isNotEmpty()) {
-                        fail("Expected no compile tasks to be executed. Found $compileTasks")
-                    }
-                }
+                assertNoCompileTasksGotExecuted()
 
                 dependencies["nativeMain"].cinteropDependencies().assertMatches(
                     binaryCoordinates(Regex(".*p1-cinterop-simple.*")),
@@ -391,12 +474,20 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
     fun `test native project dependencies resolve leniently`(gradleVersion: GradleVersion) {
         project("kt-61466-lenient-dependency-resolution", gradleVersion) {
             resolveIdeDependencies(":consumer") { dependencies ->
+                val unresolvedProjectName = if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_6)) {
+                    "project :producer"
+                } else {
+                    "project ':producer'"
+                }
+
                 dependencies["commonMain"].assertMatches(
                     kotlinNativeDistributionDependencies,
+                    unresolvedDependenciesDiagnosticMatcher(unresolvedProjectName),
                 )
 
                 dependencies["linuxMain"].assertMatches(
                     kotlinNativeDistributionDependencies,
+                    unresolvedDependenciesDiagnosticMatcher(unresolvedProjectName),
                     dependsOnDependency(":consumer/commonMain"),
                     dependsOnDependency(":consumer/nativeMain")
                 )
@@ -409,7 +500,7 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
                     binaryCoordinates("this:does:not-exist"),
                     IdeaKotlinDependencyMatcher("Project Dependency: producer") { dependency ->
                         dependency is IdeaKotlinUnresolvedBinaryDependency && ":producer" in dependency.cause.orEmpty()
-                    }
+                    },
                 )
             }
         }
@@ -489,6 +580,604 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
         }
     }
 
+    @GradleTest
+    fun `KT-71074 jvmMain depends on kotlin jvm project`(gradleVersion: GradleVersion) {
+        project("base-kotlin-multiplatform-library", gradleVersion) {
+            includeOtherProjectAsSubmodule("base-kotlin-jvm-library", newSubmoduleName = "jvm")
+
+            buildScriptInjection {
+                kotlinMultiplatform.apply {
+                    jvm()
+                    linuxX64()
+
+                    sourceSets.jvmMain.dependencies {
+                        api(project(":jvm"))
+                    }
+                }
+            }
+
+            resolveIdeDependencies { dependencies ->
+                assertNoCompileTasksGotExecuted()
+                dependencies.assertResolvedDependenciesOnly()
+
+                dependencies["jvmMain"].getOrFail(
+                    projectArtifactDependency(
+                        Regular,
+                        ":jvm",
+                        FilePathRegex(".*/jvm.jar")
+                    )
+                )
+            }
+        }
+    }
+
+    @GradleTest
+    fun `KT-74727 intermediate platform-specific source set with project dependency`(gradleVersion: GradleVersion) {
+        project("base-kotlin-multiplatform-library", gradleVersion) {
+            includeOtherProjectAsSubmodule("base-kotlin-multiplatform-library", newSubmoduleName = "kmp-lib") {
+                buildScriptInjection {
+                    kotlinMultiplatform.apply {
+                        jvm()
+                        linuxX64()
+                    }
+                }
+            }
+
+            buildScriptInjection {
+                kotlinMultiplatform.apply {
+                    jvm()
+                    sourceSets.commonMain.dependencies { // since only jvm is declared commonMain here is JVM-specific source set
+                        api(project(":kmp-lib"))
+                    }
+                }
+            }
+
+            resolveIdeDependencies { dependencies ->
+                assertNoCompileTasksGotExecuted()
+                dependencies.assertResolvedDependenciesOnly()
+
+                val expectedJvmDependencies = listOf(
+                    jetbrainsAnnotationDependencies,
+                    kotlinStdlibDependencies,
+                    // FIXME: KT-74782 This is technically a bug, as we should expect that "kmp-lib" would be resolved
+                    //  as bunch of regular source dependencies. i.e. :kmp-lib:commonMain and :kmp-lib:jvmMain
+                    //  but IDEA is smart enough to convert this projectArtifactDependency to beforementioned source dependencies
+                    projectArtifactDependency(
+                        Regular,
+                        ":kmp-lib",
+                        FilePathRegex(".*/kmp-lib-jvm.jar")
+                    )
+                )
+                dependencies["commonMain"]
+                    .assertMatches(expectedJvmDependencies)
+                dependencies["jvmMain"]
+                    .assertMatches(expectedJvmDependencies + dependsOnDependency(":/commonMain"))
+
+                val friendDependencies = listOf(
+                    friendSourceDependency(":/commonMain"),
+                    friendSourceDependency(":/jvmMain"),
+                )
+
+                dependencies["commonTest"]
+                    .assertMatches(expectedJvmDependencies + friendDependencies)
+                dependencies["jvmTest"]
+                    .assertMatches(expectedJvmDependencies + friendDependencies + dependsOnDependency(":/commonTest"))
+            }
+        }
+    }
+
+    @GradleTest
+    fun `KT-75605 dependency to kmp project from test source set`(gradleVersion: GradleVersion) {
+        project("base-kotlin-multiplatform-library", gradleVersion) {
+            includeOtherProjectAsSubmodule("base-kotlin-multiplatform-library", newSubmoduleName = "test-utils") {
+                buildScriptInjection {
+                    kotlinMultiplatform.apply {
+                        jvm()
+                        linuxX64()
+                        linuxArm64()
+                        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
+                        iosX64()
+                    }
+                }
+            }
+
+            buildScriptInjection {
+                kotlinMultiplatform.apply {
+                    jvm()
+                    linuxX64()
+                    linuxArm64()
+                    @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
+                    iosX64()
+
+                    sourceSets.commonTest.dependencies {
+                        api(project(":test-utils"))
+                    }
+                }
+            }
+
+            resolveIdeDependencies { dependencies ->
+                assertNoCompileTasksGotExecuted()
+                dependencies.assertResolvedDependenciesOnly()
+
+                dependencies["commonTest"].assertMatches(
+                    friendSourceDependency(":/commonMain"),
+                    regularSourceDependency(":test-utils/commonMain"),
+                    kotlinStdlibDependencies
+                )
+                dependencies["nativeTest"].assertMatches(
+                    friendSourceDependency(":/commonMain"),
+                    friendSourceDependency(":/nativeMain"),
+                    dependsOnDependency(":/commonTest"),
+                    regularSourceDependency(":test-utils/commonMain"),
+                    regularSourceDependency(":test-utils/nativeMain"),
+                    kotlinNativeDistributionDependencies, // kotlin-stdlib is part of native distribution
+                )
+            }
+        }
+    }
+
+    @OptIn(ExternalKotlinTargetApi::class)
+    @GradleTest
+    fun `IDE resolution strict mode`(gradleVersion: GradleVersion) {
+        class Foo : Exception()
+        class Bar : Exception()
+
+        val baz = "baz"
+        val project = project("empty", gradleVersion) {
+            plugins { kotlin("multiplatform") }
+            buildScriptInjection {
+                kotlinMultiplatform.jvm()
+                project.kotlinIdeMultiplatformImport.registerDependencyResolver(
+                    resolver = IdeDependencyResolver { throw Foo() },
+                    constraint = IdeMultiplatformImport.SourceSetConstraint.unconstrained,
+                    phase = IdeMultiplatformImport.DependencyResolutionPhase.PreDependencyResolution,
+                )
+                project.kotlinIdeMultiplatformImport.registerDependencyResolver(
+                    resolver = IdeDependencyResolver { throw Bar() },
+                    constraint = IdeMultiplatformImport.SourceSetConstraint.unconstrained,
+                    phase = IdeMultiplatformImport.DependencyResolutionPhase.SourcesAndDocumentationResolution,
+                )
+                project.kotlinIdeMultiplatformImport.registerDependencyResolver(
+                    resolver = IdeDependencyResolver {
+                        (project.kotlinIdeMultiplatformImport as IdeMultiplatformImportImpl).importLogger.warn(baz)
+                        emptySet()
+                    },
+                    constraint = IdeMultiplatformImport.SourceSetConstraint.unconstrained,
+                    phase = IdeMultiplatformImport.DependencyResolutionPhase.SourceDependencyResolution,
+                )
+            }
+        }
+        project.resolveIdeDependencies(strictMode = false) {
+            assertOutputContains("e: org.jetbrains.kotlin.gradle.plugin.ide")
+        }
+        assertThrows<Exception> { project.resolveIdeDependencies(strictMode = true) {} }
+
+        val events =
+            project.catchBuildFailures<IdeMultiplatformImportLogger.Events>().buildAndReturn(
+                ":resolveIdeDependencies", "-P${KOTLIN_KMP_STRICT_RESOLVE_IDE_DEPENDENCIES}=true",
+                // Important: use the same build options configuration for this invocation of :resolveIdeDependencies
+                // as the one used by resolveIdeDependencies().
+                deriveBuildOptions = { buildOptions.disableConfigurationCache_KT70416() }
+            ).unwrap().single()
+        assertEquals<List<Class<*>>>(
+            listOf(
+                Foo::class.java,
+                Bar::class.java,
+            ),
+            events.errors.map { it.cause!!.javaClass }
+        )
+        assertEquals(
+            listOf(baz),
+            events.warnings.map { it.message }
+        )
+    }
+
+    @GradleTest
+    fun `KT-77414 detached source sets don't fail IDE resolution`(gradleVersion: GradleVersion) {
+        project("empty", gradleVersion) {
+            val producer = project("empty", gradleVersion) {
+                plugins { kotlin("multiplatform") }
+                buildScriptInjection { kotlinMultiplatform.jvm() }
+            }
+            val producerName = "producer"
+            include(producer, producerName)
+
+            plugins { kotlin("multiplatform") }
+            buildScriptInjection {
+                kotlinMultiplatform.jvm()
+                kotlinMultiplatform.sourceSets.create("detached").dependencies {
+                    implementation(project(":${producerName}"))
+                }
+            }
+        }.resolveIdeDependencies(strictMode = true) {}
+    }
+
+    @GradleAndroidTest
+    fun `KT-77404 jvm+android commonTest sees stdlib and annotations`(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "base-kotlin-multiplatform-android-library",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion),
+        ) {
+            buildScriptInjection {
+                applyDefaultAndroidLibraryConfiguration()
+
+                kotlinMultiplatform.jvm()
+                @Suppress("DEPRECATION")
+                kotlinMultiplatform.androidTarget()
+            }
+        }.resolveIdeDependencies() { dependencies ->
+            dependencies["commonMain"].assertMatches(
+                kotlinStdlibDependencies,
+                jetbrainsAnnotationDependencies,
+            )
+            dependencies["commonTest"].assertMatches(
+                kotlinStdlibDependencies,
+                jetbrainsAnnotationDependencies,
+                friendSourceDependency(":/commonMain")
+            )
+        }
+    }
+
+    @GradleTest
+    fun `resolveIdeDependencies doesn't fail with CC serialization errors`(version: GradleVersion) {
+        project("empty", version) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    jvm()
+                    linuxArm64()
+                }
+            }
+
+            resolveIdeDependencies {}
+        }
+    }
+
+    @GradleTest
+    fun `KT-81724 transitive dependency with different scopes lead to false positive green code in common source set`(
+        gradleVersion: GradleVersion,
+    ) {
+        fun TestProject.defaultKmpSetup() = buildScriptInjection {
+            project.applyMultiplatform {
+                jvm()
+                js().browser()
+                wasmJs()
+                linuxX64()
+                linuxArm64()
+            }
+        }
+
+        val lib = project("empty", gradleVersion) {
+            addKgpToBuildScriptCompilationClasspath()
+            defaultKmpSetup()
+            buildScriptInjection {
+                kotlinMultiplatform.apply {
+                    sourceSets.commonMain.dependencies {
+                        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+                        // ^ -- implementation scope!
+                    }
+                }
+            }
+        }
+
+        project("empty", gradleVersion) {
+            include(lib, "lib")
+            addKgpToBuildScriptCompilationClasspath()
+            defaultKmpSetup()
+            buildScriptInjection {
+                kotlinMultiplatform.apply {
+                    sourceSets.commonMain.dependencies {
+                        implementation(project(":lib"))
+                    }
+                }
+            }
+        }.resolveIdeDependencies { dependencies ->
+            dependencies["commonMain"].assertMatches(
+                // no coroutines!
+                kotlinStdlibDependencies,
+                regularSourceDependency(":lib/commonMain"),
+            )
+            dependencies["linuxMain"].assertMatches(
+                kotlinNativeDistributionDependencies,
+                anyDependsOnDependency(),
+                regularSourceDependency(":lib/commonMain"),
+                regularSourceDependency(":lib/nativeMain"),
+                regularSourceDependency(":lib/linuxMain"),
+
+                // In linuxMain coroutines + atomicfu is expected
+                binaryCoordinates("org.jetbrains.kotlinx:kotlinx-coroutines-core:commonMain:1.10.2"),
+                binaryCoordinates("org.jetbrains.kotlinx:kotlinx-coroutines-core:concurrentMain:1.10.2"),
+                binaryCoordinates("org.jetbrains.kotlinx:kotlinx-coroutines-core:nativeMain:1.10.2"),
+                binaryCoordinates("org.jetbrains.kotlinx:kotlinx-coroutines-core:nativeOtherMain:1.10.2"),
+                binaryCoordinates("org.jetbrains.kotlinx:atomicfu:commonMain:0.23.1"),
+                binaryCoordinates("org.jetbrains.kotlinx:atomicfu:nativeMain:0.23.1"),
+            )
+            dependencies["jvmMain"].assertMatches(
+                // no coroutines!
+                kotlinStdlibDependencies,
+                jetbrainsAnnotationDependencies,
+                anyDependsOnDependency(),
+                projectArtifactDependency(
+                    Regular,
+                    ":lib",
+                    FilePathRegex(".*/lib-jvm.jar")
+                )
+            )
+            dependencies["jsMain"].assertMatches(
+                // no coroutines!
+                kotlinStdlibDependencies,
+                binaryCoordinates(".*kotlin-dom-api-compat.*".toRegex()),
+                anyDependsOnDependency(),
+                projectArtifactDependency(
+                    Regular,
+                    ":lib",
+                    FilePathRegex(".*/js/main")
+                )
+            )
+            dependencies["wasmJsMain"].assertMatches(
+                // no coroutines!
+                kotlinStdlibDependencies,
+                anyDependsOnDependency(),
+                projectArtifactDependency(
+                    Regular,
+                    ":lib",
+                    FilePathRegex(".*/wasmJs/main")
+                )
+            )
+        }
+    }
+
+    @GradleAndroidTest
+    fun `KT-81944 producer-consumer mpp with jvm+android+linux - metadata and ide resolution`(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        // Producer library project providing commonMain sources
+        val producer = project(
+            "empty",
+            gradleVersion,
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion),
+            buildJdk = jdkVersion.location,
+        ) {
+            addKgpToBuildScriptCompilationClasspath()
+            addAgpToBuildScriptCompilationClasspath(agpVersion)
+
+            buildScriptInjection {
+                project.plugins.apply("com.android.library")
+                applyDefaultAndroidLibraryConfiguration()
+
+                project.applyMultiplatform {
+                    jvm()
+                    @Suppress("DEPRECATION")
+                    androidTarget()
+                    linuxX64()
+
+                    // Shared source set between JVM and Android
+                    val shared = sourceSets.create("jvmAndroidMain")
+                    sourceSets.getByName("jvmMain").dependsOn(shared)
+                    sourceSets.getByName("androidMain").dependsOn(shared)
+
+                    sourceSets.commonMain.get().compileSource("interface Producer")
+                }
+
+                // Configure Android flavors
+                androidLibrary.apply {
+                    flavorDimensions += "tier"
+                    productFlavors.create("free") { it.dimension = "tier" }
+                    productFlavors.create("paid") { it.dimension = "tier" }
+                }
+            }
+        }
+
+        // Consumer project depending on producer from commonMain
+        project(
+            "empty",
+            gradleVersion,
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion),
+            buildJdk = jdkVersion.location,
+        ) {
+            addKgpToBuildScriptCompilationClasspath()
+            addAgpToBuildScriptCompilationClasspath(agpVersion)
+            include(producer, "producer")
+
+            buildScriptInjection {
+                project.plugins.apply("com.android.library")
+                applyDefaultAndroidLibraryConfiguration()
+
+                project.applyMultiplatform {
+                    jvm()
+                    @Suppress("DEPRECATION")
+                    androidTarget()
+                    linuxX64()
+
+                    // Shared source set between JVM and Android
+                    val shared = sourceSets.create("jvmAndroidMain")
+                    sourceSets.getByName("jvmMain").dependsOn(shared)
+                    sourceSets.getByName("androidMain").dependsOn(shared)
+
+                    // Consumer depends on producer from commonMain
+                    sourceSets.getByName("commonMain").dependencies {
+                        implementation(project(":producer"))
+                    }
+
+                    sourceSets.commonMain.get().compileSource("class Consumer : Producer")
+                }
+
+                // Configure Android flavors similarly to producer
+                androidLibrary.apply {
+                    flavorDimensions += "tier"
+                    productFlavors.create("free") { it.dimension = "tier" }
+                    productFlavors.create("paid") { it.dimension = "tier" }
+                }
+            }
+
+            // Verify that common metadata compilation works
+            build(":compileCommonMainKotlinMetadata") {
+                assertTasksExecuted(":compileCommonMainKotlinMetadata")
+            }
+
+            resolveIdeDependencies(
+                buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
+            ) { dependencies ->
+                dependencies["commonMain"].assertMatches(
+                    kotlinStdlibDependencies,
+                    regularSourceDependency(":producer/commonMain"),
+                )
+
+                /**
+                 * Resolvers from [org.jetbrains.kotlin.gradle.plugin.ide.IdeDependencyResolver]
+                 * is not applicable for android-specific source sets. but it doesn't fail
+                 * but just returns "dependsOn" dependencies.
+                 */
+                dependencies["androidMain"].assertMatches(
+                    dependsOnDependency(":/commonMain"),
+                    dependsOnDependency(":/jvmAndroidMain"),
+                )
+
+                dependencies["jvmMain"].assertMatches(
+                    kotlinStdlibDependencies,
+                    jetbrainsAnnotationDependencies,
+                    dependsOnDependency(":/commonMain"),
+                    dependsOnDependency(":/jvmAndroidMain"),
+                    // FIXME: KT-74782 This is technically a bug, as we should expect that "kmp-lib" would be resolved
+                    //  as bunch of regular source dependencies. i.e. :producer:commonMain, jvmAndAndroid & jvmMain
+                    //  but IDEA is smart enough to convert this projectArtifactDependency to beforementioned source dependencies
+                    projectArtifactDependency(
+                        Regular,
+                        ":producer",
+                        FilePathRegex(".*/producer-jvm.jar")
+                    )
+                )
+            }
+        }
+    }
+
+    @GradleTest
+    fun `KT-81973_npe_when_strange_dependency_is-added`(gradleVersion: GradleVersion) {
+        // it covers this bug https://github.com/gradle/gradle/issues/36284
+        // info is needed to check case when the "bad" error is logged out
+        val withLogLevelInfo = defaultBuildOptions.copy(logLevel = LogLevel.INFO)
+        project("empty", gradleVersion, buildOptions = withLogLevelInfo) {
+            plugins { kotlin("multiplatform") }
+            buildScriptInjection {
+                kotlinMultiplatform.jvm()
+                kotlinMultiplatform.sourceSets.getByName("commonMain").dependencies {
+                    api("androidx.room:room-sqlite-wrapper:2.8.3")
+                    api("androidx.room:room-runtime:2.8.3")
+                }
+            }
+        }.resolveIdeDependencies { dependencies ->
+            if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_6)) {
+                val cause =
+                    "Got class org.gradle.internal.resolve.ModuleVersionResolveException error when trying to resolve Artifact, but " +
+                            "explanation message can't be displayed because it failed with class java.lang.NullPointerException. " +
+                            "For details please visit https://github.com/gradle/gradle/issues/36284"
+                assertOutputContains(cause)
+            }
+            dependencies["commonTest"].assertMatches(
+                kotlinStdlibDependencies,
+                jetbrainsAnnotationDependencies,
+                anySourceFriendDependency(),
+                binaryCoordinates("androidx.annotation:annotation-jvm:1.9.1"),
+                binaryCoordinates("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.1"),
+                binaryCoordinates("androidx.collection:collection-jvm:1.5.0"),
+                binaryCoordinates("androidx.room:room-common-jvm:2.8.3"),
+                binaryCoordinates("androidx.sqlite:sqlite-jvm:2.6.1"),
+                binaryCoordinates("androidx.room:room-runtime-jvm:2.8.3"),
+                IdeaKotlinDependencyMatcher("Unresolved androidx.room:room-sqlite-wrapper:2.8.3") { dependency ->
+                    dependency is IdeaKotlinUnresolvedBinaryDependency
+                            && dependency.coordinates.toString() == "androidx.room:room-sqlite-wrapper:2.8.3"
+                },
+            )
+        }
+    }
+
+    @GradleAndroidTest
+    @DisplayName("KT-82090 jvm+android commonMain dependency with Project Isolation")
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_813)
+    fun `KT-82090 jvm+android commonMain dependency with Project Isolation`(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        val producer = project(
+            "empty",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+            buildJdk = jdkVersion.location,
+        ) {
+            plugins {
+                kotlin("multiplatform")
+                id("com.android.library")
+            }
+
+            buildScriptInjection {
+                applyDefaultAndroidLibraryConfiguration()
+
+                project.applyMultiplatform {
+                    jvm()
+                    @Suppress("DEPRECATION")
+                    androidTarget()
+
+                    sourceSets.commonMain.get().compileSource("interface Producer")
+                }
+            }
+        }
+
+        val consumer = project(
+            "empty",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+            buildJdk = jdkVersion.location,
+        ) {
+            include(producer, "producer")
+
+            plugins {
+                kotlin("multiplatform")
+                id("com.android.library")
+            }
+
+            buildScriptInjection {
+                applyDefaultAndroidLibraryConfiguration()
+
+                project.applyMultiplatform {
+                    jvm()
+                    @Suppress("DEPRECATION")
+                    androidTarget()
+
+                    sourceSets.getByName("commonMain").dependencies {
+                        api(project(":producer"))
+                    }
+
+                    sourceSets.commonMain.get().compileSource("class Consumer : Producer")
+                }
+            }
+        }
+
+        val dependencies = consumer.resolveIdeDependenciesAsModel(
+            sourceSets = setOf("commonMain"),
+            buildOptions = consumer.buildOptions.enableIsolatedProjects()
+        )
+
+        dependencies["commonMain"].assertMatches(
+            kotlinStdlibDependencies,
+            jetbrainsAnnotationDependencies,
+            regularSourceDependency(":producer/commonMain"),
+        )
+    }
+
     private fun Iterable<IdeaKotlinDependency>.cinteropDependencies() =
         this.filterIsInstance<IdeaKotlinBinaryDependency>().filter {
             it.klibExtra?.isInterop == true && !it.isNativeStdlib && !it.isNativeDistribution
@@ -502,5 +1191,13 @@ class MppIdeDependencyResolutionIT : KGPBaseTest() {
         return sources.single().also { sourcesFile ->
             if (!sourcesFile.name.endsWith("-sources.jar")) fail("-sources.jar suffix expected. Found: ${sourcesFile.name}")
         }
+    }
+}
+
+internal fun BuildResult.assertNoCompileTasksGotExecuted() {
+    val compileTaskRegex = Regex(".*[cC]ompile.*")
+    val compileTasks = tasks.filter { task -> task.path.matches(compileTaskRegex) }
+    if (compileTasks.isNotEmpty()) {
+        fail("Expected no compile tasks to be executed. Found $compileTasks")
     }
 }

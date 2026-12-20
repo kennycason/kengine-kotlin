@@ -11,10 +11,4 @@ enum class Architecture(@Deprecated("Compare Architecture entries instead.") val
     ARM64(64),
     ARM32(32),
     MIPS32(32);
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object MIPSEL32
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object WASM32
 }

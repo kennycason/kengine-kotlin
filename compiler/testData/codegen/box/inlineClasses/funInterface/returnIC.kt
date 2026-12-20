@@ -1,7 +1,5 @@
 // WITH_STDLIB
-// IGNORE_BACKEND: JVM
 // WORKS_WHEN_VALUE_CLASS
-// LANGUAGE: +ValueClasses
 
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Result<T>(val isSuccess: Boolean)

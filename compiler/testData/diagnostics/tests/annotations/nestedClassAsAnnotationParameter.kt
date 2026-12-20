@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 import kotlin.reflect.KClass
 
 @Target(
@@ -36,3 +36,7 @@ enum class E(
 
     class Nested
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, enumDeclaration, enumEntry,
+functionDeclaration, interfaceDeclaration, nestedClass, nullableType, primaryConstructor, propertyDeclaration,
+starProjection, typeParameter */

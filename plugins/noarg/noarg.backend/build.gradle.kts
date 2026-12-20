@@ -1,13 +1,17 @@
 description = "Kotlin NoArg Compiler Plugin (Backend)"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
-    compileOnly(project(":compiler:backend"))
-    compileOnly(project(":compiler:ir.backend.common"))
+    api(project(":compiler:ir.backend.common"))
+    implementation(project(":core:descriptors"))
+    implementation(project(":compiler:frontend"))
+    implementation(project(":compiler:frontend.java"))
+    compileOnly(project(":kotlin-noarg-compiler-plugin.common"))
     compileOnly(intellijCore())
     compileOnly(libs.intellij.asm)
     implementation(kotlinStdlib())
@@ -19,6 +23,8 @@ sourceSets {
     "main" { projectDefault() }
     "test" { none() }
 }
+
+optInToK1Deprecation()
 
 runtimeJar()
 sourcesJar()

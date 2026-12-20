@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: 1.kt
 fun test(c: <!UNRESOLVED_REFERENCE!>Continuation<!><Unit>) {}
 
@@ -6,3 +6,5 @@ fun test(c: <!UNRESOLVED_REFERENCE!>Continuation<!><Unit>) {}
 import kotlin.coroutines.*
 
 fun test2(c: Continuation<Unit>) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration */

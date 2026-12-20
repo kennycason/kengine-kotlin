@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // FULL_JDK
 // ISSUE: KT-68362
@@ -43,3 +44,5 @@ public class Derived extends Base<String> {
 
 // FILE: main.kt
 class Impl : Derived()
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

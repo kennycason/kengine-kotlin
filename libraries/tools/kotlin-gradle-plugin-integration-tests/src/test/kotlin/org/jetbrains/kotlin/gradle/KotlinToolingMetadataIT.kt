@@ -9,14 +9,15 @@ import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.tooling.BuildKotlinToolingMetadataTask
+import org.jetbrains.kotlin.gradle.util.resolveRepoArtifactPath
 import org.jetbrains.kotlin.gradle.util.replaceText
 import org.jetbrains.kotlin.konan.target.KonanTarget
+import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.tooling.KotlinToolingMetadata
 import org.jetbrains.kotlin.tooling.parseJsonOrThrow
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import kotlin.io.path.appendText
 import kotlin.io.path.readText
 import kotlin.test.assertEquals
 
@@ -29,6 +30,10 @@ class KotlinToolingMetadataMppIT : KGPBaseTest() {
 
     private val buildKotlinToolingMetadataTaskName
         get() = BuildKotlinToolingMetadataTask.defaultTaskName
+
+    override val defaultBuildOptions: BuildOptions
+        // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+        get() = super.defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
 
     @GradleTest
     @DisplayName("Check published metadata contains right data")
@@ -60,8 +65,12 @@ class KotlinToolingMetadataMppIT : KGPBaseTest() {
                 )
 
                 /* Check metadata file in published repository */
-                val publishedMetadataJson = localRepository.resolve(
-                    "com/example/bar/my-lib-bar/1.0/my-lib-bar-1.0-kotlin-tooling-metadata.json"
+                val publishedMetadataJson = localRepository.resolveRepoArtifactPath(
+                    "com.example.bar",
+                    "my-lib-bar",
+                    "1.0",
+                    classifier = "kotlin-tooling-metadata",
+                    extension = "json",
                 ).readText()
 
                 assertEquals(
@@ -77,13 +86,13 @@ class KotlinToolingMetadataMppIT : KGPBaseTest() {
             }
 
             // Adding macos target
-            buildGradleKts.replaceText("linuxX64()", "linuxX64()\nmacosX64()")
+            buildGradleKts.replaceText("linuxX64()", "linuxX64()\nmacosArm64()")
 
             build("publish") {
                 assertTasksExecuted(":$buildKotlinToolingMetadataTaskName")
                 val metadata = KotlinToolingMetadata.parseJsonOrThrow(defaultKotlinToolingMetadataJsonPath.readText())
                 assertEquals(
-                    listOf(KonanTarget.LINUX_X64.name, KonanTarget.MACOS_X64.name).sorted(),
+                    listOf(KonanTarget.LINUX_X64.name, KonanTarget.MACOS_ARM64.name).sorted(),
                     metadata.projectTargets.mapNotNull { it.extras.native?.konanTarget }.sorted()
                 )
             }
@@ -92,26 +101,8 @@ class KotlinToolingMetadataMppIT : KGPBaseTest() {
     }
 
     @GradleTest
-    @DisplayName("KotlinToolingMetadata should be not published when disabled")
-    fun checkPublishingWithKotlinToolingMetadataArtifactDisabled(
-        gradleVersion: GradleVersion,
-        @TempDir localRepository: Path,
-    ) {
-        project(
-            projectName = "new-mpp-published",
-            gradleVersion = gradleVersion,
-            localRepoDir = localRepository
-        ) {
-            gradleProperties.appendText("\nkotlin.mpp.enableKotlinToolingMetadataArtifact=false")
-            build("publish") {
-                assertFileNotExists(defaultKotlinToolingMetadataJsonPath)
-                assertTasksAreNotInTaskGraph(":$buildKotlinToolingMetadataTaskName")
-            }
-        }
-    }
-
-    @GradleTest
-    @DisplayName("KotlinToolingMetadata tasks are avaialbe in Kotlin JS browser project")
+    @DisplayName("KotlinToolingMetadata tasks are available in Kotlin JS browser project")
+    @TestMetadata("kotlin-js-browser-project")
     fun tasksAreAvailableInKotlinJsBrowser(
         gradleVersion: GradleVersion,
         @TempDir localRepository: Path

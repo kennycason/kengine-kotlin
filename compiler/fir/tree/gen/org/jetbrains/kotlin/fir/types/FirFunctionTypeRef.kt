@@ -18,15 +18,16 @@ import org.jetbrains.kotlin.fir.visitors.FirVisitor
 /**
  * Generated from: [org.jetbrains.kotlin.fir.tree.generator.FirTree.functionTypeRef]
  */
-abstract class FirFunctionTypeRef : FirTypeRefWithNullability() {
-    abstract override val source: KtSourceElement?
+abstract class FirFunctionTypeRef : FirUnresolvedTypeRef() {
     abstract override val annotations: List<FirAnnotation>
+    abstract override val customRenderer: Boolean
+    abstract override val source: KtSourceElement
     abstract override val isMarkedNullable: Boolean
     abstract val receiverTypeRef: FirTypeRef?
     abstract val parameters: List<FirFunctionTypeParameter>
     abstract val returnTypeRef: FirTypeRef
     abstract val isSuspend: Boolean
-    abstract val contextReceiverTypeRefs: List<FirTypeRef>
+    abstract val contextParameterTypeRefs: List<FirTypeRef>
 
     override fun <R, D> accept(visitor: FirVisitor<R, D>, data: D): R =
         visitor.visitFunctionTypeRef(this, data)

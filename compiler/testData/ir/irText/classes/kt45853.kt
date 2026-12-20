@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// IGNORE_BACKEND: JKLIB
 // TARGET_BACKEND: JVM
 // SKIP_KT_DUMP
 // DUMP_EXTERNAL_CLASS: X
@@ -23,6 +23,6 @@ public interface X {
 public abstract class AX extends A implements X {
     @Override
     public AX getA() {
-        return (AX) super.getA();
+        return null;
     }
 }

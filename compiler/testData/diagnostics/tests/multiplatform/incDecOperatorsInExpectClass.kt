@@ -1,8 +1,7 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // Issue: KT-49714
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 expect class Counter {
     operator fun inc(): Counter
     operator fun dec(): Counter
@@ -10,3 +9,5 @@ expect class Counter {
 
 // MODULE: main()()(common)
 actual typealias Counter = Int
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, operator, typeAliasDeclaration */

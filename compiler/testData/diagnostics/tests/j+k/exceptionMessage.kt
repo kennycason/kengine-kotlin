@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// JAVAC_EXPECTED_FILE
 // FILE: VcsException.java
 import org.jetbrains.annotations.NotNull;
 
@@ -19,3 +18,5 @@ fun foo(e: VcsException) {
 }
 
 public operator fun CharSequence.contains(other: CharSequence): Boolean = true
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, javaProperty, javaType, operator, stringLiteral */

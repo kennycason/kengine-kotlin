@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 abstract class Parser {
     open fun parseString(x: String): List<Int> = null!!
@@ -14,3 +14,6 @@ class Some(strings: List<String>) {
     private val listOfString = strings
     private val listOfInt: List<Int> = listOfString.map(parser::parse)
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, callableReference, checkNotNullCall, classDeclaration,
+functionDeclaration, override, primaryConstructor, propertyDeclaration */

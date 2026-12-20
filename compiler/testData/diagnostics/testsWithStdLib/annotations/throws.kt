@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-63794
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: main1.kt
@@ -171,3 +171,6 @@ val x: Throws? = null
 val y = Throws()
 val z = Throws::exceptionClasses
 val w = Throws::class
+
+/* GENERATED_FIR_TAGS: callableReference, classReference, functionDeclaration, nullableType, outProjection,
+propertyDeclaration */

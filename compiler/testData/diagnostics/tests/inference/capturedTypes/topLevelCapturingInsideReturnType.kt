@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class Inv2<T, K>
@@ -10,3 +10,5 @@ fun <T> foo(i: Inv2<T, String>) {}
 fun foo() {
     foo(createInv())
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, functionDeclaration, nullableType, starProjection, typeParameter */

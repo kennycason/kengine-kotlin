@@ -5,97 +5,37 @@
 
 package org.jetbrains.kotlin.swiftexport.standalone
 
-import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
-import org.jetbrains.kotlin.konan.target.Distribution
-import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.name.FqNameUnsafe
-import org.jetbrains.kotlin.sir.*
-import org.jetbrains.kotlin.sir.bridge.SirTypeNamer
-import org.jetbrains.kotlin.sir.bridge.createBridgeGenerator
+import org.jetbrains.kotlin.analysis.api.klib.reader.createKaModulesForStandaloneAnalysis
+import org.jetbrains.kotlin.library.KLIB_PROPERTY_INTEROP
+import org.jetbrains.kotlin.library.loader.KlibLoader
+import org.jetbrains.kotlin.library.metadata.KlibInputModule
+import org.jetbrains.kotlin.sir.SirModule
 import org.jetbrains.kotlin.sir.builder.buildModule
-import org.jetbrains.kotlin.sir.providers.SirModuleProvider
 import org.jetbrains.kotlin.sir.providers.SirTypeProvider
 import org.jetbrains.kotlin.sir.providers.impl.SirEnumGeneratorImpl
-import org.jetbrains.kotlin.sir.providers.impl.SirOneToOneModuleProvider
-import org.jetbrains.kotlin.sir.providers.impl.SirSingleModuleProvider
-import org.jetbrains.kotlin.sir.providers.source.KotlinSource
-import org.jetbrains.kotlin.sir.providers.utils.*
-import org.jetbrains.kotlin.sir.util.SirSwiftModule
-import org.jetbrains.kotlin.sir.util.isValidSwiftIdentifier
-import org.jetbrains.kotlin.sir.util.swiftName
-import org.jetbrains.kotlin.swiftexport.standalone.builders.buildBridgeRequests
-import org.jetbrains.kotlin.swiftexport.standalone.builders.createModuleWithScopeProviderFromBinary
-import org.jetbrains.kotlin.swiftexport.standalone.builders.initializeSirModule
-import org.jetbrains.kotlin.swiftexport.standalone.writer.*
-import org.jetbrains.kotlin.swiftexport.standalone.writer.generateBridgeSources
-import org.jetbrains.kotlin.utils.KotlinNativePaths
-import org.jetbrains.sir.printer.SirAsSwiftSourcesPrinter
+import org.jetbrains.kotlin.sir.providers.utils.SilentUnsupportedDeclarationReporter
+import org.jetbrains.kotlin.sir.providers.utils.SimpleUnsupportedDeclarationReporter
+import org.jetbrains.kotlin.sir.providers.utils.UnsupportedDeclarationReporter
+import org.jetbrains.kotlin.swiftexport.standalone.config.SwiftExportConfig
+import org.jetbrains.kotlin.swiftexport.standalone.config.SwiftModuleConfig
+import org.jetbrains.kotlin.swiftexport.standalone.config.SwiftModuleExportMode
+import org.jetbrains.kotlin.swiftexport.standalone.translation.TranslationResult
+import org.jetbrains.kotlin.swiftexport.standalone.translation.translateCrossReferencingModulesTransitively
+import org.jetbrains.kotlin.swiftexport.standalone.translation.translateModulePublicApi
+import org.jetbrains.kotlin.swiftexport.standalone.utils.patchConfigAndLogIssues
+import org.jetbrains.kotlin.swiftexport.standalone.writer.BridgeSources
+import org.jetbrains.kotlin.swiftexport.standalone.writer.dumpTextAtFile
+import org.jetbrains.kotlin.swiftexport.standalone.writer.dumpTextAtPath
+import org.jetbrains.kotlin.utils.addToStdlib.ifTrue
+import org.jetbrains.sir.printer.SirPrinter
 import java.io.Serializable
 import java.nio.file.Path
 import kotlin.io.path.div
 
-public data class SwiftExportConfig(
-    val settings: Map<String, String> = emptyMap(),
-    val outputPath: Path,
-    val logger: SwiftExportLogger = createDummyLogger(),
-    val distribution: Distribution = Distribution(KotlinNativePaths.homePath.absolutePath),
-    val errorTypeStrategy: ErrorTypeStrategy = ErrorTypeStrategy.Fail,
-    val unsupportedTypeStrategy: ErrorTypeStrategy = ErrorTypeStrategy.SpecialType,
-    val multipleModulesHandlingStrategy: MultipleModulesHandlingStrategy = MultipleModulesHandlingStrategy.OneToOneModuleMapping,
-    val unsupportedDeclarationReporterKind: UnsupportedDeclarationReporterKind = UnsupportedDeclarationReporterKind.Silent,
-    val moduleForPackagesName: String = "ExportedKotlinPackages",
-) {
-    public companion object {
-        /**
-         * How should the generated stubs refer to C bridging module?
-         * ```swift
-         * import $BRIDGE_MODULE_NAME
-         * ...
-         * ```
-         */
-        public const val BRIDGE_MODULE_NAME: String = "BRIDGE_MODULE_NAME"
-
-        public const val DEFAULT_BRIDGE_MODULE_NAME: String = "KotlinBridges"
-
-        public const val STABLE_DECLARATIONS_ORDER: String = "STABLE_DECLARATIONS_ORDER"
-
-        public const val RENDER_DOC_COMMENTS: String = "RENDER_DOC_COMMENTS"
-
-        public const val ROOT_PACKAGE: String = "packageRoot"
-    }
-
-    internal val stableDeclarationsOrder: Boolean = settings.containsKey(STABLE_DECLARATIONS_ORDER)
-    internal val renderDocComments: Boolean = settings[RENDER_DOC_COMMENTS] != "false"
-    internal val unsupportedDeclarationReporter: UnsupportedDeclarationReporter = unsupportedDeclarationReporterKind.toReporter()
-
-    internal val bridgeGenerator = createBridgeGenerator(StandaloneSirTypeNamer)
-    internal val bridgeModuleNamePrefix: String = settings.getOrElse(BRIDGE_MODULE_NAME) {
-        logger.report(
-            SwiftExportLogger.Severity.Warning,
-            "Bridging header is not set. Using $DEFAULT_BRIDGE_MODULE_NAME instead"
-        )
-        DEFAULT_BRIDGE_MODULE_NAME
-    }
-    internal val targetPackageFqName = settings[ROOT_PACKAGE]?.let { packageName ->
-        packageName.takeIf { FqNameUnsafe.isValid(it) }?.let { FqName(it) }
-            ?.takeIf { it.pathSegments().all { it.toString().isValidSwiftIdentifier() } }
-            ?: null.also {
-                logger.report(
-                    SwiftExportLogger.Severity.Warning,
-                    "'$packageName' is not a valid name for ${ROOT_PACKAGE} and will be ignored"
-                )
-            }
-    }
-}
-
-public enum class MultipleModulesHandlingStrategy {
-    OneToOneModuleMapping, IntoSingleModule;
-}
-
 public enum class UnsupportedDeclarationReporterKind {
     Silent, Inline;
 
-    internal fun toReporter(): UnsupportedDeclarationReporter = when (this) {
+    public fun toReporter(): UnsupportedDeclarationReporter = when (this) {
         Silent -> SilentUnsupportedDeclarationReporter
         Inline -> SimpleUnsupportedDeclarationReporter()
     }
@@ -111,26 +51,27 @@ public enum class ErrorTypeStrategy {
     }
 }
 
-public data class InputModule(
-    public val name: String,
-    public val path: Path,
-    public val config: SwiftExportConfig,
-)
+public typealias InputModule = KlibInputModule<SwiftModuleConfig>
 
 public sealed class SwiftExportModule(
     public val name: String,
-    public val dependencies: List<Reference>
+    public val dependencies: List<Reference>,
 ) : Serializable {
 
     public class Reference(
-        public val name: String
+        public val name: String,
     )
 
-    // used by packages module only
     public class SwiftOnly(
         public val swiftApi: Path,
+        public val kind: Kind,
         name: String,
     ) : SwiftExportModule(name, emptyList()) {
+        public enum class Kind {
+            KotlinPackages,
+            KotlinRuntimeSupport,
+        }
+
         override fun equals(other: Any?): Boolean =
             other is SwiftOnly && swiftApi == other.swiftApi && name == other.name
 
@@ -179,143 +120,184 @@ public fun createDummyLogger(): SwiftExportLogger = object : SwiftExportLogger {
 }
 
 /**
- * A root function for running Swift Export from build tool
+ * Translates a collection of fully exported Kotlin modules to their Swift equivalent,
+ * handles dependencies among modules, writes Swift output files, and generates additional
+ * runtime support modules for Swift integration.
+ *
+ * @param fullyExportedModules The set of modules that are fully defined for export to Swift.
+ * @param transitivelyExportedModules The set of modules that are indirectly required for the translation process.
+ * @param config The configuration object specifying the behavior, paths, and options for Swift export.
+ * @return A [Result] containing a set of translated Swift export modules upon success, or an exception in case of a failure.
  */
 public fun runSwiftExport(
-    input: Set<InputModule>,
+    modules: Set<InputModule>,
+    config: SwiftExportConfig,
 ): Result<Set<SwiftExportModule>> = runCatching {
-    val translatedModules = input
-        .map { rootModule ->
-            /**
-             * This value represents dependencies of current module.
-             * The actual dependency graph is unknown at this point - there is only an array of modules to translate. This particular value
-             * will be used to initialize Analysis API session. It is an error to pass module as a dependency to itself - therefor there is
-             * a need to remove the current translation module from the list of dependencies.
-             */
-            val dependencies = input - rootModule
-            translateModule(rootModule, dependencies)
-        }
-
-    val packagesModule = writeSwiftModule(
-        sirModule = translatedModules.createModuleForPackages(),
-        outputPath = input.first().config.let { // we don't have "general" config, so we have to calculate this from nearest module KT-70205
-            it.outputPath.parent / it.moduleForPackagesName / "${it.moduleForPackagesName}.swift"
-        }
+    val config = patchConfigAndLogIssues(modules, config)
+    val allModules = translateModules(modules, config)
+    val packagesModule = writeKotlinPackagesModule(
+        sirModule = allModules.createModuleForPackages(config),
+        outputPath = config.outputPath.parent / config.moduleForPackagesName / "${config.moduleForPackagesName}.swift"
+    )
+    val runtimeSupportModule = writeRuntimeSupportModule(
+        config = config,
+        outputPath = config.outputPath.parent / config.runtimeSupportModuleName / "${config.runtimeSupportModuleName}.swift",
+    )
+    val coroutineSupportModule = writeCoroutineSupportModule(
+        config = config,
+        outputPath = config.outputPath.parent / config.coroutineSupportModuleName / "${config.coroutineSupportModuleName}.swift",
     )
 
-    return@runCatching setOf(packagesModule) + translatedModules.map(TranslationResult::writeModule)
+    val predefinedModules = setOfNotNull(packagesModule, runtimeSupportModule, coroutineSupportModule)
+
+    return@runCatching predefinedModules + allModules.map { it.writeModule(config) }
 }
 
-private fun translateModule(module: InputModule, dependencies: Set<InputModule>): TranslationResult {
-    val moduleProvider: SirModuleProvider = when (module.config.multipleModulesHandlingStrategy) {
-        MultipleModulesHandlingStrategy.OneToOneModuleMapping -> SirOneToOneModuleProvider()
-        MultipleModulesHandlingStrategy.IntoSingleModule -> SirSingleModuleProvider(swiftModuleName = module.name)
-    }
-    val buildResult = createModuleWithScopeProviderFromBinary(module, dependencies)
-        .initializeSirModule(module.config, moduleProvider)
+private fun translateModules(
+    inputModules: Set<InputModule>,
+    config: SwiftExportConfig,
+): List<TranslationResult> {
+    val [cinteropReexportLibs, ordinaryInputs] = inputModules
+        .partition { it.isCinteropLibrary() }
+        .let { it.first.toSet() to it.second.toSet() }
 
-    // KT-68253: bridge generation could be better
-    val bridgeRequests = buildBridgeRequests(module.config.bridgeGenerator, buildResult.module)
-    if (bridgeRequests.isNotEmpty()) {
-        buildResult.module.updateImport(
-            SirImport(
-                moduleName = module.bridgesModuleName,
-                mode = org.jetbrains.kotlin.sir.SirImport.Mode.ImplementationOnly
-            )
-        )
-    }
-
-    val bridges = generateBridgeSources(module.config.bridgeGenerator, bridgeRequests, true)
-
-    return TranslationResult(
-        packages = buildResult.packages,
-        sirModule = buildResult.module,
-        bridgeSources = bridges,
-        config = module.config,
-        bridgesModuleName = module.bridgesModuleName,
+    val allModules = ordinaryInputs + config.stdlibInputModule
+    val kaModules = createKaModulesForStandaloneAnalysis(
+        inputs = allModules,
+        targetPlatform = config.targetPlatform,
+        platformLibraries = config.platformLibsInputModule,
+        cinteropReexportLibraries = cinteropReexportLibs,
     )
+    kaModules.use { kaModules ->
+        val explicitModulesTranslationResults = allModules
+            .filter { it.config.exportMode == SwiftModuleExportMode.Full }
+            .map { translateModulePublicApi(it, kaModules, config) }
+        val transitiveExportRoots = allModules
+            .filterNot { it.config.exportMode == SwiftModuleExportMode.Full }
+            .mapNotNull { kaModules.inputsToModules[it] }
+            .associateWith { inputModule ->
+                explicitModulesTranslationResults
+                    .flatMap { it.externalTypeDeclarationReferences[inputModule] ?: emptyList() }
+            }
+        val transitiveModulesTranslationResults = translateCrossReferencingModulesTransitively(transitiveExportRoots, kaModules, config)
+        return explicitModulesTranslationResults + transitiveModulesTranslationResults
+    }
 }
 
-internal val InputModule.bridgesModuleName: String
-    get() = "${config.bridgeModuleNamePrefix}_${name}"
+/**
+ * A cinterop klib (`interop=true` in its manifest) whose types come from pre-existing ObjC modules. Such a
+ * module is re-exported rather than translated: Swift Export imports the ObjC modules the klib declares
+ * (manifest `modules`) and references its types bare. Detected from the manifest, so callers need not flag it.
+ */
+private fun InputModule.isCinteropLibrary(): Boolean =
+    KlibLoader { libraryPaths(path.toString()) }.load().librariesStdlibFirst.singleOrNull()
+        ?.manifestProperties?.getProperty(KLIB_PROPERTY_INTEROP) == "true"
 
-private class TranslationResult(
-    val sirModule: SirModule,
-    val packages: Set<FqName>,
-    val bridgeSources: BridgeSources,
-    val config: SwiftExportConfig,
-    val bridgesModuleName: String,
-)
-
-private fun Collection<TranslationResult>.createModuleForPackages(): SirModule = buildModule {
-    name = first().config.moduleForPackagesName
+private fun Collection<TranslationResult>.createModuleForPackages(config: SwiftExportConfig): SirModule = buildModule {
+    name = config.moduleForPackagesName
 }.apply {
     val enumGenerator = SirEnumGeneratorImpl(this)
     flatMap { it.packages }
         .forEach { with(enumGenerator) { it.sirPackageEnum() } }
 }
 
-private fun writeSwiftModule(
+private fun writeKotlinPackagesModule(
     sirModule: SirModule,
     outputPath: Path,
 ): SwiftExportModule.SwiftOnly {
-    val swiftSources = sequenceOf(
-        SirAsSwiftSourcesPrinter.print(
-            sirModule,
-            stableDeclarationsOrder = true,
-            renderDocComments = false,
-        )
-    )
+    val swiftSources = SirPrinter(
+        stableDeclarationsOrder = true,
+    ).print(
+        sirModule
+    ).swiftSource
 
     dumpTextAtFile(swiftSources, outputPath.toFile())
 
     return SwiftExportModule.SwiftOnly(
         name = sirModule.name,
         swiftApi = outputPath,
+        kind = SwiftExportModule.SwiftOnly.Kind.KotlinPackages,
     )
 }
 
-private fun TranslationResult.writeModule(): SwiftExportModule {
-    val swiftSources = sequenceOf(
-        SirAsSwiftSourcesPrinter.print(
-            sirModule,
-            config.stableDeclarationsOrder,
-            config.renderDocComments,
-        )
-    ) + config.unsupportedDeclarationReporter.messages.map { "// $it" }
+private fun writeRuntimeSupportModule(
+    config: SwiftExportConfig,
+    outputPath: Path,
+): SwiftExportModule.BridgesToKotlin = writeSupportModule(
+    name = config.runtimeSupportModuleName,
+    config = config,
+    outputPath = outputPath
+)
 
+private fun writeCoroutineSupportModule(
+    config: SwiftExportConfig,
+    outputPath: Path,
+): SwiftExportModule.BridgesToKotlin? = config.enableCoroutinesSupport.ifTrue {
+    writeSupportModule(
+        name = config.coroutineSupportModuleName,
+        config = config,
+        outputPath = outputPath,
+        dependencies = listOf(SwiftExportModule.Reference(config.runtimeSupportModuleName))
+    )
+}
+
+private fun writeSupportModule(
+    name: String,
+    config: SwiftExportConfig,
+    outputPath: Path,
+    dependencies: List<SwiftExportModule.Reference> = emptyList(),
+): SwiftExportModule.BridgesToKotlin {
+    require(name.isNotBlank() && name.first().isLetter() && name.all { it.isLetterOrDigit() }) { "Invalid module name $name" }
+
+    val runtimeSupportContent = config.javaClass.getResource("/swift/$name.swift")?.readText()
+        ?: error("Can not find runtime support swift source")
+
+    val kotlinBridgeContent = config.javaClass.getResource("/swift/$name.kt")?.readText()
+        ?: error("Can not find runtime support kotlin source")
+
+    val cHeaderBridgeContent = config.javaClass.getResource("/swift/$name.h")?.readText()
+        ?: error("Can not find runtime support c header")
+
+    val modulePath = outputPath.parent / name
     val outputFiles = SwiftExportFiles(
-        swiftApi = (config.outputPath / sirModule.name / "${sirModule.name}.swift"),
-        kotlinBridges = (config.outputPath / sirModule.name / "${sirModule.name}.kt"),
-        cHeaderBridges = (config.outputPath / sirModule.name / "${sirModule.name}.h")
+        swiftApi = (modulePath / "$name.swift"),
+        kotlinBridges = (modulePath / "$name.kt"),
+        cHeaderBridges = (modulePath / "$name.h")
     )
 
+    // arrayOf() used as workaround to target method from older kotlin-stlib due to https://github.com/gradle/gradle/issues/34442
     dumpTextAtPath(
-        swiftSources,
-        bridgeSources,
+        sequenceOf(*arrayOf(runtimeSupportContent)),
+        BridgeSources(
+            sequenceOf(*arrayOf(kotlinBridgeContent)),
+            sequenceOf(*arrayOf(cHeaderBridgeContent)),
+        ),
         outputFiles
     )
 
     return SwiftExportModule.BridgesToKotlin(
-        name = sirModule.name,
-        dependencies = sirModule.imports
-            .filter { it.moduleName !in setOf(KotlinRuntimeModule.name, bridgesModuleName) }
-            .map { SwiftExportModule.Reference(it.moduleName) },
-        bridgeName = bridgesModuleName,
+        name = name,
+        dependencies = dependencies,
+        bridgeName = "${name}Bridge",
         files = outputFiles
     )
 }
 
-private object StandaloneSirTypeNamer : SirTypeNamer {
-    override fun swiftFqName(type: SirType): String = type.swiftName
-    override fun kotlinFqName(type: SirType): String {
-        require(type is SirNominalType)
+private fun TranslationResult.writeModule(config: SwiftExportConfig): SwiftExportModule {
+    // arrayOf() used as workaround to target method from older kotlin-stlib due to https://github.com/gradle/gradle/issues/34442
+    val swiftSources = sequenceOf(*arrayOf(swiftModuleSources)) + moduleConfig.unsupportedDeclarationReporter.messages.map { "// $it" }
+    val modulePath = config.outputPath / swiftModuleName
+    val outputFiles = SwiftExportFiles(
+        swiftApi = (modulePath / "$swiftModuleName.swift"),
+        kotlinBridges = (modulePath / "$swiftModuleName.kt"),
+        cHeaderBridges = (modulePath / "$swiftModuleName.h")
+    )
+    dumpTextAtPath(swiftSources, bridgeSources, outputFiles)
 
-        return when(val declaration = type.typeDeclaration) {
-            KotlinRuntimeModule.kotlinBase -> "kotlin.Any"
-            SirSwiftModule.string -> "kotlin.String"
-            SirSwiftModule.optional -> kotlinFqName(type.typeArguments.first()) + "?"
-            else -> ((declaration.origin as KotlinSource).symbol as KaClassLikeSymbol).classId!!.asFqNameString()
-        }
-    }
+    return SwiftExportModule.BridgesToKotlin(
+        name = swiftModuleName,
+        dependencies = referencedSwiftModules,
+        bridgeName = bridgesModuleName,
+        files = outputFiles
+    )
 }

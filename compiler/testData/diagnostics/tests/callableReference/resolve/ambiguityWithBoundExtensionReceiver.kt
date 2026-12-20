@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // CHECK_TYPE
 
@@ -13,3 +12,6 @@ class A {
         bar(::foo) checkType { _<String>() }
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, integerLiteral, lambdaLiteral, nullableType, stringLiteral, typeParameter, typeWithExtension */

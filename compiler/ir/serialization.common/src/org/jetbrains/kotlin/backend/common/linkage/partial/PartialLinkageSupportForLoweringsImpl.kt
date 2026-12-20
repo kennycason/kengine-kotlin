@@ -5,8 +5,9 @@
 
 package org.jetbrains.kotlin.backend.common.linkage.partial
 
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
+import org.jetbrains.kotlin.config.PartialLinkageConfig
 import org.jetbrains.kotlin.ir.IrBuiltIns
+import org.jetbrains.kotlin.ir.IrDiagnosticReporter
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
@@ -15,20 +16,17 @@ import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
-import org.jetbrains.kotlin.ir.linkage.partial.*
-import org.jetbrains.kotlin.ir.linkage.partial.PartialLinkageUtils.File as PLFile
+import org.jetbrains.kotlin.backend.common.linkage.partial.PartialLinkageSources.File as PLFile
 
 fun createPartialLinkageSupportForLowerings(
     partialLinkageConfig: PartialLinkageConfig,
-    builtIns: IrBuiltIns,
-    messageCollector: MessageCollector
-): PartialLinkageSupportForLowerings = if (partialLinkageConfig.isEnabled)
-    PartialLinkageSupportForLoweringsImpl(builtIns, PartialLinkageLogger(messageCollector, partialLinkageConfig.logLevel))
-else
-    PartialLinkageSupportForLowerings.DISABLED
+    diagnosticReporter: IrDiagnosticReporter,
+    issueSink: PartialLinkageIssueSink? = null,
+): PartialLinkageSupportForLowerings = PartialLinkageSupportForLoweringsImpl(
+    PartialLinkageLogger(diagnosticReporter, partialLinkageConfig.logLevel, issueSink)
+)
 
 internal class PartialLinkageSupportForLoweringsImpl(
-    private val builtIns: IrBuiltIns,
     private val logger: PartialLinkageLogger
 ) : PartialLinkageSupportForLowerings {
     override val isEnabled get() = true
@@ -51,37 +49,40 @@ internal class PartialLinkageSupportForLoweringsImpl(
     var throwExpressionsGenerated = 0
         private set
 
+    context(irBuiltIns: IrBuiltIns)
     override fun throwLinkageError(
         partialLinkageCase: PartialLinkageCase,
         element: IrElement,
         file: PLFile,
-        doNotLog: Boolean
+        significance: PartialLinkageIssueSignificance,
     ): IrCall {
-        val errorMessage = if (doNotLog)
-            renderLinkageError(partialLinkageCase) // Just render a message.
-        else
-            renderAndLogLinkageError(partialLinkageCase, element, file) // Render + log with the appropriate severity.
+        val errorMessage = renderAndLogLinkageError(partialLinkageCase, element, file, significance)
 
         throwExpressionsGenerated++ // Track each generated `throw` expression.
 
         return IrCallImpl(
             startOffset = element.startOffset,
             endOffset = element.endOffset,
-            type = builtIns.nothingType,
-            symbol = builtIns.linkageErrorSymbol,
+            type = irBuiltIns.nothingType,
+            symbol = irBuiltIns.linkageErrorSymbol,
             typeArgumentsCount = 0,
             origin = IrStatementOrigin.PARTIAL_LINKAGE_RUNTIME_ERROR
         ).apply {
-            putValueArgument(0, IrConstImpl.string(startOffset, endOffset, builtIns.stringType, errorMessage))
+            arguments[0] = IrConstImpl.string(startOffset, endOffset, irBuiltIns.stringType, errorMessage)
         }
     }
 
-    fun renderAndLogLinkageError(partialLinkageCase: PartialLinkageCase, element: IrElement, file: PLFile): String {
+    override fun renderAndLogLinkageError(
+        partialLinkageCase: PartialLinkageCase,
+        element: IrElement,
+        file: PLFile,
+        significance: PartialLinkageIssueSignificance,
+    ): String {
         val errorMessage = renderLinkageError(partialLinkageCase)
         val locationInSourceCode = file.computeLocationForOffset(element.startOffsetOfFirstDenotableIrElement())
 
         linkageIssuesLogged++ // Track each logged linkage issue.
-        logger.log(errorMessage, locationInSourceCode)
+        logger.log(errorMessage, locationInSourceCode, significance)
 
         return errorMessage
     }

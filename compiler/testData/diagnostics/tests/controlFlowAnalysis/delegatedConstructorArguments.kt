@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // DUMP_CFG
 // ISSUE: KT-53898
@@ -23,3 +23,6 @@ class Test {
         this.values = list
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, init, integerLiteral, lambdaLiteral,
+propertyDeclaration, secondaryConstructor, thisExpression */

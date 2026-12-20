@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
+// ISSUE: KT-88935
 // FILE: a/x.java
 package a;
 
@@ -19,3 +20,5 @@ package test
 import a.b
 
 fun test() = b<String>().getT()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

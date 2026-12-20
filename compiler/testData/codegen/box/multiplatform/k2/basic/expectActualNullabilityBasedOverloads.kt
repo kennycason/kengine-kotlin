@@ -1,5 +1,6 @@
-// IGNORE_BACKEND: JVM, JVM_IR
 // LANGUAGE: +MultiPlatformProjects
+// IGNORE_BACKEND: JVM
+// IGNORE_HMPP: JVM
 
 // MODULE: common
 // FILE: common.kt

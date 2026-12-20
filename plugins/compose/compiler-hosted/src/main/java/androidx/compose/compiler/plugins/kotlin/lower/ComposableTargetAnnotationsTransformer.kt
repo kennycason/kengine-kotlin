@@ -19,51 +19,31 @@
 package androidx.compose.compiler.plugins.kotlin.lower
 
 import androidx.compose.compiler.plugins.kotlin.*
-import androidx.compose.compiler.plugins.kotlin.analysis.ComposeWritableSlices
 import androidx.compose.compiler.plugins.kotlin.analysis.StabilityInferencer
 import androidx.compose.compiler.plugins.kotlin.inference.*
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
-import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.fir.backend.FirMetadataSource
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
-import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
-import org.jetbrains.kotlin.ir.interpreter.getLastOverridden
+import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
+import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeBuilder
 import org.jetbrains.kotlin.ir.types.impl.buildSimpleType
 import org.jetbrains.kotlin.ir.types.impl.toBuilder
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
-import kotlin.collections.Iterable
-import kotlin.collections.List
-import kotlin.collections.all
-import kotlin.collections.any
-import kotlin.collections.emptyList
-import kotlin.collections.filter
-import kotlin.collections.filterIndexed
-import kotlin.collections.filterNotNull
-import kotlin.collections.firstNotNullOfOrNull
-import kotlin.collections.firstOrNull
-import kotlin.collections.forEach
-import kotlin.collections.isNotEmpty
-import kotlin.collections.lastOrNull
-import kotlin.collections.listOf
-import kotlin.collections.map
-import kotlin.collections.mapNotNull
-import kotlin.collections.mutableMapOf
-import kotlin.collections.plus
-import kotlin.collections.set
-import kotlin.collections.take
-import kotlin.collections.toList
-import kotlin.collections.toMutableList
-import kotlin.collections.zip
+import org.jetbrains.kotlin.utils.addToStdlib.forEachZipped
 
 /**
  * This transformer walks the IR tree to infer the applier annotations such as ComposableTarget,
@@ -71,13 +51,24 @@ import kotlin.collections.zip
  */
 class ComposableTargetAnnotationsTransformer(
     context: IrPluginContext,
+    irModule: IrModuleFragment,
     metrics: ModuleMetrics,
     stabilityInferencer: StabilityInferencer,
+    targetRuntimeVersion: ComposeRuntimeVersion?,
     featureFlags: FeatureFlags,
-) : AbstractComposeLowering(context, metrics, stabilityInferencer, featureFlags) {
+) : AbstractComposeLowering(context, irModule, metrics, stabilityInferencer, featureFlags) {
     private val ComposableTargetClass = getTopLevelClassOrNull(ComposeClassIds.ComposableTarget)
     private val ComposableOpenTargetClass = getTopLevelClassOrNull(ComposeClassIds.ComposableOpenTarget)
     private val ComposableInferredTargetClass = getTopLevelClassOrNull(ComposeClassIds.ComposableInferredTarget)
+    private val ComposableInferredTargetConstraintsClass =
+        if (targetRuntimeVersion.supportsFeature(ComposeRuntimeFeature.ComposableInferredTargetConstraints) {
+                // If [targetRuntimeVersion] is null, use the result of `getTopLevelClassOrNull`.
+                true
+            }) {
+            getTopLevelClassOrNull(ComposeClassIds.ComposableInferredTargetConstraints)
+        } else {
+            null
+        }
 
     /**
      * A map of element to the owning function of the element.
@@ -155,15 +146,15 @@ class ComposableTargetAnnotationsTransformer(
             }
         },
         errorReporter = object : ErrorReporter<InferenceNode> {
-            override fun reportCallError(node: InferenceNode, expected: String, received: String) {
+            override fun reportCallError(node: InferenceNode, expected: Set<String>, received: Set<String>) {
                 // Ignored, should be reported by the front-end
             }
 
             override fun reportParameterError(
                 node: InferenceNode,
                 index: Int,
-                expected: String,
-                received: String,
+                expected: Set<String>,
+                received: Set<String>,
             ) {
                 // Ignored, should be reported by the front-end
             }
@@ -176,14 +167,14 @@ class ComposableTargetAnnotationsTransformer(
         }
     )
 
-    override fun lower(module: IrModuleFragment) {
+    override fun lower(irModule: IrModuleFragment) {
         // Only transform if the attributes being inferred are in the runtime
         if (
             ComposableTargetClass != null &&
             ComposableInferredTargetClass != null &&
             ComposableOpenTargetClass != null
         ) {
-            module.transformChildrenVoid(this)
+            irModule.transformChildrenVoid(this)
         }
     }
 
@@ -211,8 +202,7 @@ class ComposableTargetAnnotationsTransformer(
                 parameterOwners[parameter.symbol] = declaration to currentParameter++
             }
         }
-        declaration.valueParameters.forEach { recordParameter(it) }
-        declaration.extensionReceiverParameter?.let { recordParameter(it) }
+        declaration.targetParameters.forEach { recordParameter(it) }
 
         val result = super.visitFunction(declaration)
         currentOwner = oldOwner
@@ -241,7 +231,7 @@ class ComposableTargetAnnotationsTransformer(
         if (declaration.type.isOrHasComposableLambda) {
             // Find the inference variable for the delegate which should have been created
             // when visiting the delegate node. If not, then ignore this declaration
-            val variable = variableDeclarations[declaration.delegate.symbol] ?: return result
+            val variable = variableDeclarations[declaration.delegate?.symbol ?: return result] ?: return result
 
             // Allow the variable to be found from the getter as this is what is used to access
             // the variable, not the delegate directly.
@@ -271,7 +261,7 @@ class ComposableTargetAnnotationsTransformer(
 
         val target = (
                 if (
-                    expression.isInvoke() ||
+                    expression.isLambdaInvoke() ||
                     expression.dispatchReceiver?.type?.isSamComposable == true
                 ) {
                     expression.dispatchReceiver?.let {
@@ -281,7 +271,7 @@ class ComposableTargetAnnotationsTransformer(
                 ) ?: InferenceCallTargetNode(this, expression)
         if (target.isOverlyWide()) return result
 
-        val arguments = expression.valueArguments.filterIndexed { index, argument ->
+        val arguments = expression.targetArguments.filterIndexed { index, argument ->
             argument?.let {
                 it.isComposableLambda || it.isComposableParameter || (
                         if (
@@ -301,26 +291,12 @@ class ComposableTargetAnnotationsTransformer(
                         ) {
                             // If the parameter is a default value, grab the type from the function
                             // being called.
-                            expression.symbol.owner.valueParameters.let { parameters ->
+                            expression.symbol.owner.targetParameters.let { parameters ->
                                 if (index < parameters.size) parameters[index].type else null
                             }
                         } else it.type)?.isOrHasComposableLambda == true
             } == true
         }.filterNotNull().toMutableList()
-
-        fun recordArgument(argument: IrExpression?) {
-            if (
-                argument != null && (
-                        argument.isComposableLambda ||
-                                argument.isComposableParameter ||
-                                argument.type.isOrHasComposableLambda
-                        )
-            ) {
-                arguments.add(argument)
-            }
-        }
-
-        recordArgument(expression.extensionReceiver)
 
         infer.visitCall(
             call = inferenceNodeOf(expression, transformer),
@@ -348,6 +324,13 @@ class ComposableTargetAnnotationsTransformer(
      */
     private fun resolveExpressionOrNull(expression: IrElement?): InferenceNode? =
         when (expression) {
+            is IrTypeOperatorCall -> {
+                when (expression.operator) {
+                    IrTypeOperator.CAST,
+                    IrTypeOperator.IMPLICIT_CAST -> resolveExpressionOrNull(expression.argument)
+                    else -> null
+                }
+            }
             is IrGetValue ->
                 // Get the inference node for referencing a local variable or parameter if this
                 // expression does.
@@ -359,24 +342,41 @@ class ComposableTargetAnnotationsTransformer(
             else -> null
         }
 
-    val List<IrConstructorCall>.target: Item
-        get() =
-            firstOrNull { it.isComposableTarget }?.let { constructor ->
-                constructor.firstParameterOrNull<String>()?.let { Token(it) }
-            } ?: firstOrNull { it.isComposableOpenTarget }?.let { constructor ->
-                constructor.firstParameterOrNull<Int>()?.let { Open(it) }
-            } ?: firstOrNull { it.isComposableTargetMarked }?.let { constructor ->
-                val fqName = constructor.symbol.owner.parentAsClass.fqNameWhenAvailable
-                fqName?.let {
-                    Token(it.asString())
-                }
-            } ?: Open(-1, isUnspecified = true)
+    val List<IrAnnotation>.target: Item
+        get() {
+            val targetsFromAnnotations =
+                mapNotNull {
+                    if (it.isComposableTarget) {
+                        it.getConstArgument<String>("applier")
+                    } else if (it.isComposableTargetMarked) {
+                        val fqName = it.classSymbol.owner.fqNameWhenAvailable
+                        fqName?.asString()
+                    } else {
+                        null
+                    }
+                }.toSet()
+
+            val explicitOpen = firstOrNull { it.isComposableOpenTarget }?.getConstArgument<Int>("index")
+
+            return when {
+                targetsFromAnnotations.size == 1 -> Token(targetsFromAnnotations.first())
+                targetsFromAnnotations.size > 1 -> Open(
+                    explicitOpen ?: -1,
+                    constraints = Constraints.restrictedTo(targetsFromAnnotations)
+                )
+                explicitOpen != null -> Open(explicitOpen)
+                else -> Open(-1, isUnspecified = true)
+            }
+        }
 
     val IrFunction.scheme: Scheme?
         get() =
             annotations.firstOrNull { it.isComposableInferredTarget }?.let { constructor ->
-                constructor.firstParameterOrNull<String>()?.let {
-                    deserializeScheme(it)
+                constructor.getConstArgument<String>("scheme")?.let {
+                    val constraints = annotations.firstOrNull { it.isComposableInferredTargetConstraints }
+                    val positional = constraints?.getConstArgument<String>("positional")
+                    val indexed = constraints?.getConstArgument<String>("indexed")
+                    deserializeScheme(it, positional, indexed)
                 }
             }
 
@@ -414,8 +414,9 @@ class ComposableTargetAnnotationsTransformer(
     private val IrElement?.isComposableLambda: Boolean
         get() = when (this) {
             is IrFunctionExpression -> function.isComposable
-            is IrCall -> isComposableSingletonGetter() || hasTransformedLambda()
-            is IrGetField -> symbol.owner.initializer?.findTransformedLambda() != null
+            is IrCall -> isComposableSingletonGetter() || hasTransformedLambda
+            // `ComposerLambdaMemoization` casts `composableLambda*` calls back to the composable function type of the lambda they replace
+            is IrTypeOperatorCall if operator == IrTypeOperator.IMPLICIT_CAST -> argument.isComposableLambda
             else -> false
         }
 
@@ -425,21 +426,27 @@ class ComposableTargetAnnotationsTransformer(
             else -> false
         }
 
-    internal fun IrCall.hasTransformedLambda() =
-        context.irTrace[ComposeWritableSlices.HAS_TRANSFORMED_LAMBDA, this] == true
+    private fun IrElement.findTransformedLambda(): IrFunctionExpression? {
+        var result: IrFunctionExpression? = null
+        acceptVoid(object : IrVisitorVoid() {
+            override fun visitElement(element: IrElement) {
+                if (result == null) {
+                    element.acceptChildrenVoid(this)
+                }
+            }
 
-    private fun IrElement.findTransformedLambda(): IrFunctionExpression? =
-        when (this) {
-            is IrCall -> valueArguments.firstNotNullOfOrNull { it?.findTransformedLambda() }
-            is IrGetField -> symbol.owner.initializer?.findTransformedLambda()
-            is IrBody -> statements.firstNotNullOfOrNull { it.findTransformedLambda() }
-            is IrReturn -> value.findTransformedLambda()
-            is IrFunctionExpression -> if (isTransformedLambda()) this else null
-            else -> null
-        }
-
-    private fun IrFunctionExpression.isTransformedLambda() =
-        context.irTrace[ComposeWritableSlices.IS_TRANSFORMED_LAMBDA, this] == true
+            override fun visitFunctionExpression(expression: IrFunctionExpression) {
+                if (result == null) {
+                    if (expression.isTransformedLambda) {
+                        result = expression
+                    } else {
+                        super.visitFunctionExpression(expression)
+                    }
+                }
+            }
+        })
+        return result
+    }
 
     internal fun IrElement.transformedLambda(): IrFunctionExpression =
         findTransformedLambda() ?: error("Could not find the lambda for ${dump()}")
@@ -450,35 +457,61 @@ class ComposableTargetAnnotationsTransformer(
         symbol.owner.body?.findTransformedLambda()
             ?: error("Could not find the singleton lambda for ${dump()}")
 
-    private fun Item.toAnnotation(): IrConstructorCall? =
-        if (ComposableTargetClass != null && ComposableOpenTargetClass != null) {
-            when (this) {
-                is Token -> annotation(ComposableTargetClass).also {
-                    it.putValueArgument(0, irConst(value))
+    private fun Item.toAnnotations(): List<IrAnnotation> {
+        if (ComposableTargetClass == null || ComposableOpenTargetClass == null) return emptyList()
+        return when (this) {
+            is Token -> listOf(
+                annotation(ComposableTargetClass).also {
+                    it.arguments[0] = irConst(value)
                 }
-                is Open ->
-                    if (index < 0) null else annotation(
-                        ComposableOpenTargetClass
-                    ).also {
-                        it.putValueArgument(0, irConst(index))
+            )
+            is Open -> {
+                val annotations = mutableListOf<IrAnnotation>()
+
+                if (index >= 0) {
+                    annotations.add(
+                        annotation(ComposableOpenTargetClass).also {
+                            it.arguments[0] = irConst(index)
+                        }
+                    )
+                }
+                if (!constraints.allowsAllTokens) {
+                    constraints.allowedTokens.forEach { token ->
+                        annotations.add(
+                            annotation(ComposableTargetClass).also {
+                                it.arguments[0] = irConst(token)
+                            }
+                        )
                     }
+                }
+
+                annotations
             }
-        } else null
+        }
+    }
 
-    private fun Item.toAnnotations(): List<IrConstructorCall> =
-        toAnnotation()?.let { listOf(it) } ?: emptyList()
-
-    private fun Scheme.toAnnotations(): List<IrConstructorCall> =
+    private fun Scheme.toAnnotations(): List<IrAnnotation> =
         if (ComposableInferredTargetClass != null) {
-            listOf(
+            val serialized = serialize()
+            listOfNotNull(
                 annotation(ComposableInferredTargetClass).also {
-                    it.putValueArgument(0, irConst(serialize()))
+                    it.arguments[0] = irConst(serialized.scheme)
+                },
+                if ((serialized.positional.isNotEmpty() || serialized.indexed.isNotEmpty()) &&
+                    ComposableInferredTargetConstraintsClass != null
+                ) {
+                    annotation(ComposableInferredTargetConstraintsClass).also {
+                        it.arguments[0] = irConst(serialized.positional)
+                        it.arguments[1] = irConst(serialized.indexed)
+                    }
+                } else {
+                    null
                 }
             )
         } else emptyList()
 
     private fun annotation(classSymbol: IrClassSymbol) =
-        IrConstructorCallImpl(
+        IrAnnotationImpl(
             UNDEFINED_OFFSET,
             UNDEFINED_OFFSET,
             classSymbol.defaultType,
@@ -488,18 +521,35 @@ class ComposableTargetAnnotationsTransformer(
             origin = null
         )
 
-    private fun filteredAnnotations(annotations: List<IrConstructorCall>) = annotations
-        .filter {
-            !it.isComposableTarget &&
-                    !it.isComposableOpenTarget &&
-                    !it.isComposableInferredTarget
+    private fun filteredAnnotations(annotations: List<IrAnnotation>): List<IrAnnotation> =
+        annotations.filterNot(::isComposableTargetAnnotation)
+
+    private fun isComposableTargetAnnotation(it: IrAnnotation): Boolean =
+        it.isComposableTarget ||
+                it.isComposableOpenTarget ||
+                it.isComposableInferredTarget ||
+                it.isComposableInferredTargetConstraints
+
+    fun addAnnotationToType(type: IrSimpleTypeBuilder, target: Item) {
+        type.annotations = filteredAnnotations(type.annotations) + target.toAnnotations()
+    }
+
+    fun addAnnotationToDeclaration(declaration: IrDeclaration, target: Item) {
+        addMetadataVisibleAnnotations(declaration, target.toAnnotations())
+    }
+
+    fun addAnnotationToDeclaration(declaration: IrDeclaration, scheme: Scheme) {
+        addMetadataVisibleAnnotations(declaration, scheme.toAnnotations())
+    }
+
+    private fun addMetadataVisibleAnnotations(declaration: IrDeclaration, annotations: List<IrAnnotation>) {
+        declaration.annotations = filteredAnnotations(declaration.annotations) + annotations
+        if (declaration is IrMetadataSourceOwner && declaration.metadata is FirMetadataSource) {
+            val metadataVisible = context.metadataDeclarationRegistrar.getMetadataVisibleAnnotationsForElement(declaration)
+            metadataVisible.removeIf(::isComposableTargetAnnotation)
+            metadataVisible += annotations
         }
-
-    fun updatedAnnotations(annotations: List<IrConstructorCall>, target: Item) =
-        filteredAnnotations(annotations) + target.toAnnotations()
-
-    fun updatedAnnotations(annotations: List<IrConstructorCall>, scheme: Scheme) =
-        filteredAnnotations(annotations) + scheme.toAnnotations()
+    }
 
     fun inferenceFunctionOf(function: IrFunction) =
         InferenceFunctionDeclaration(this, function)
@@ -516,8 +566,8 @@ class ComposableTargetAnnotationsTransformer(
      */
     private val IrFunction.isComposable
         get() =
-            valueParameters.any { it.name == ComposeNames.COMPOSER_PARAMETER } ||
-                    annotations.hasAnnotation(ComposeFqNames.Composable)
+            annotations.hasAnnotation(ComposeFqNames.Composable) ||
+                    parameters.any { it.kind == IrParameterKind.Regular && it.name == ComposeNames.ComposerParameter }
 
     private val IrType.isSamComposable
         get() =
@@ -542,10 +592,10 @@ class ComposableTargetAnnotationsTransformer(
     private val IrType.isComposable get() = isComposableLambda || isSamComposable
 
     private fun IrFunction.hasComposableParameter() =
-        valueParameters.any { it.type.isComposable }
+        targetParameters.any { it.type.isComposable }
 
     private fun IrCall.hasComposableArguments() =
-        valueArguments.any { argument ->
+        targetArguments.any { argument ->
             argument?.type?.let { type ->
                 (type.isOrHasComposableLambda || type.isSamComposable)
             } == true
@@ -590,18 +640,6 @@ sealed class InferenceFunction(
      * unconstrained or insufficiently constrained type parameters.
      */
     open fun isOverlyWide(): Boolean = false
-
-    /**
-     * Helper routine to produce an updated annotations list.
-     */
-    fun updatedAnnotations(annotations: List<IrConstructorCall>, target: Item) =
-        transformer.updatedAnnotations(annotations, target)
-
-    /**
-     * Helper routine to produce an updated annotations list.
-     */
-    fun updatedAnnotations(annotations: List<IrConstructorCall>, scheme: Scheme) =
-        transformer.updatedAnnotations(annotations, scheme)
 }
 
 /**
@@ -630,10 +668,10 @@ class InferenceFunctionDeclaration(
 
     override fun updateScheme(scheme: Scheme) {
         if (scheme.shouldSerialize) {
-            function.annotations = updatedAnnotations(function.annotations, scheme)
+            transformer.addAnnotationToDeclaration(function, scheme)
         } else {
-            function.annotations = updatedAnnotations(function.annotations, scheme.target)
-            parameters().zip(scheme.parameters) { parameter, parameterScheme ->
+            transformer.addAnnotationToDeclaration(function, scheme.target)
+            parameters().forEachZipped(scheme.parameters) { parameter, parameterScheme ->
                 parameter.updateScheme(parameterScheme)
             }
         }
@@ -645,7 +683,7 @@ class InferenceFunctionDeclaration(
 
     private fun IrFunction.toScheme(defaultTarget: Item): Scheme = with(transformer) {
         val target = function.annotations.target.let { target ->
-            if (target.isUnspecified && function.body == null) {
+            if (target.isUnspecified && function.fileOrNull == null) {
                 defaultTarget
             } else if (target.isUnspecified) {
                 // Default to the target specified at the file scope, if one.
@@ -675,20 +713,18 @@ class InferenceFunctionDeclaration(
             getLastOverridden().toScheme(defaultTarget)
         } else null
 
+    private fun IrSimpleFunction.getLastOverridden(): IrFunction {
+        return generateSequence(listOf(this)) { it.firstOrNull()?.overriddenSymbols?.map { it.owner } }.flatten().last()
+    }
+
     override fun hashCode(): Int = function.hashCode() * 31
     override fun equals(other: Any?) =
         other is InferenceFunctionDeclaration && other.function == function
 
     private fun parameters(): List<InferenceFunction> =
         with(transformer) {
-            function.valueParameters.filter { it.type.isOrHasComposableLambda }.map { parameter ->
+            function.targetParameters.filter { it.type.isOrHasComposableLambda }.map { parameter ->
                 InferenceFunctionParameter(transformer, parameter)
-            }.let { parameters ->
-                function.extensionReceiverParameter?.let {
-                    if (it.type.isOrHasComposableLambda) {
-                        parameters + listOf(InferenceFunctionParameter(transformer, it))
-                    } else parameters
-                } ?: parameters
             }
         }
 
@@ -719,18 +755,12 @@ class InferenceFunctionCallType(
             val target = call.symbol.owner.annotations.target.let { target ->
                 if (target.isUnspecified) defaultTarget else target
             }
-            val parameters = call.valueArguments.filterNotNull().filter {
+            val parameters = call.targetArguments.filterNotNull().filter {
                 it.type.isOrHasComposableLambda
             }.map {
                 it.type.toScheme(defaultTarget)
             }.toMutableList()
 
-            fun recordParameter(expression: IrExpression?) {
-                if (expression != null && expression.type.isOrHasComposableLambda) {
-                    parameters.add(expression.type.toScheme(defaultTarget))
-                }
-            }
-            recordParameter(call.extensionReceiver)
             val result = if (call.type.isOrHasComposableLambda)
                 call.type.toScheme(defaultTarget)
             else null
@@ -793,7 +823,7 @@ class InferenceFunctionParameter(
         val type = parameter.type
         if (type is IrSimpleType) {
             val newType = type.toBuilder().apply {
-                annotations = updatedAnnotations(annotations, scheme.target)
+                transformer.addAnnotationToType(this, scheme.target)
             }.buildSimpleType()
             parameter.type = newType
         }
@@ -877,7 +907,7 @@ class InferenceCallTargetNode(
                     element.isComposableSingletonGetter() ->
                         // If this was a lambda transformed into a singleton, find the singleton function
                         element.singletonFunctionExpression().function
-                    element.hasTransformedLambda() ->
+                    element.hasTransformedLambda ->
                         // If this is a normal lambda, find the lambda's IrFunction
                         element.transformedLambda().function
                     else -> element.symbol.owner
@@ -956,7 +986,7 @@ class InferenceCallExpression(
     override val element: IrCall,
 ) : InferenceNode() {
     private val isSingletonLambda = with(transformer) { element.isComposableSingletonGetter() }
-    private val isTransformedLambda = with(transformer) { element.hasTransformedLambda() }
+    private val isTransformedLambda = with(transformer) { element.hasTransformedLambda }
     override val kind: NodeKind
         get() =
             if (isSingletonLambda || isTransformedLambda) NodeKind.Lambda else NodeKind.Expression
@@ -1028,48 +1058,39 @@ class InferenceResolvedParameter(
     override fun hashCode(): Int = element.hashCode() * 31 + 103
 }
 
-private inline fun <reified T> IrConstructorCall.firstParameterOrNull() =
-    if (valueArgumentsCount >= 1) {
-        (getValueArgument(0) as? IrConst)?.value as? T
-    } else null
+private val IrAnnotation.isComposableTarget
+    get() = classId == ComposeClassIds.ComposableTarget
 
-private val IrConstructorCall.isComposableTarget
-    get() =
-        annotationClass?.isClassWithFqName(
-            ComposeFqNames.ComposableTarget.toUnsafe()
-        ) == true
+private val IrAnnotation.isComposableTargetMarked: Boolean
+    get() = annotationClass?.owner?.annotations?.hasAnnotation(ComposeFqNames.ComposableTargetMarker) == true
 
-private val IrConstructorCall.isComposableTargetMarked: Boolean
-    get() =
-        annotationClass?.owner?.annotations?.hasAnnotation(
-            ComposeFqNames.ComposableTargetMarker
-        ) == true
+private val IrAnnotation.isComposableInferredTarget
+    get() = classId == ComposeClassIds.ComposableInferredTarget
 
-private val IrConstructorCall.isComposableInferredTarget
-    get() =
-        annotationClass?.isClassWithFqName(
-            ComposeFqNames.ComposableInferredTarget.toUnsafe()
-        ) == true
+private val IrAnnotation.isComposableInferredTargetConstraints
+    get() = classId == ComposeClassIds.ComposableInferredTargetConstraints
 
-private val IrConstructorCall.isComposableOpenTarget
-    get() =
-        annotationClass?.isClassWithFqName(
-            ComposeFqNames.ComposableOpenTarget.toUnsafe()
-        ) == true
+private val IrAnnotation.isComposableOpenTarget
+    get() = classId == ComposeClassIds.ComposableOpenTarget
 
 private fun IrType.samOwnerOrNull() =
     classOrNull?.let { cls ->
-        if (cls.owner.kind == ClassKind.INTERFACE) {
+        if (cls.owner.isInterface && cls.owner.isFun) {
             cls.functions.singleOrNull {
                 it.owner.modality == Modality.ABSTRACT
             }?.owner
         } else null
     }
 
-private val IrCall.valueArguments
-    get() = Array(valueArgumentsCount) {
-        getValueArgument(it)
-    }.toList()
+private val IrCall.targetArguments
+    get() = arguments.filterIndexed { index, p ->
+        symbol.owner.parameters[index].kind != IrParameterKind.DispatchReceiver
+    }
+
+private val IrFunction.targetParameters
+    get() = parameters.filterIndexed { index, p ->
+        symbol.owner.parameters[index].kind != IrParameterKind.DispatchReceiver
+    }
 
 private fun <T> Iterable<T>.takeUpTo(n: Int): List<T> =
     if (n <= 0) emptyList() else take(n)
@@ -1079,11 +1100,9 @@ private fun <T> Iterable<T>.takeUpTo(n: Int): List<T> =
  * it is called.
  */
 private fun IrFunction.hasOverlyWideParameters(): Boolean =
-    valueParameters.any {
+    parameters.any {
         it.type.isAny() || it.type.isNullableAny()
     }
 
 private fun IrFunction.hasOpenTypeParameters(): Boolean =
-    valueParameters.any { it.type.isTypeParameter() } ||
-            dispatchReceiverParameter?.type?.isTypeParameter() == true ||
-            extensionReceiverParameter?.type?.isTypeParameter() == true
+    parameters.any { it.type.isTypeParameter() }

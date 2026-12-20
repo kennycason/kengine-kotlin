@@ -5,17 +5,17 @@
 
 package org.jetbrains.kotlin.ir.generator
 
-import org.jetbrains.kotlin.generators.tree.ImplementationKind
 import org.jetbrains.kotlin.generators.tree.StandardTypes
 import org.jetbrains.kotlin.generators.tree.Visibility
 import org.jetbrains.kotlin.generators.tree.imports.ArbitraryImportable
-import org.jetbrains.kotlin.generators.tree.isSubclassOf
 import org.jetbrains.kotlin.generators.tree.printer.FunctionParameter
 import org.jetbrains.kotlin.generators.tree.printer.VariableKind
 import org.jetbrains.kotlin.generators.tree.printer.printFunctionWithBlockBody
 import org.jetbrains.kotlin.generators.tree.printer.printPropertyDeclaration
+import org.jetbrains.kotlin.ir.generator.IrSymbolTree.constructorSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.propertySymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.simpleFunctionSymbol
+import org.jetbrains.kotlin.ir.generator.IrTree.propertyWithLateBinding
 import org.jetbrains.kotlin.ir.generator.config.AbstractIrTreeImplementationConfigurator
 import org.jetbrains.kotlin.ir.generator.model.Element
 import org.jetbrains.kotlin.ir.generator.model.ListField
@@ -24,9 +24,8 @@ import org.jetbrains.kotlin.utils.withIndent
 
 object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
     override fun configure(model: Model): Unit = with(IrTree) {
-        allImplOf(attributeContainer) {
+        allImplOf(rootElement) {
             default("attributeOwnerId", "this")
-            defaultNull("originalBeforeInline")
         }
 
         allImplOf(metadataSourceOwner) {
@@ -58,8 +57,7 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
         }
 
         allImplOf(function) {
-            defaultNull("dispatchReceiverParameter", "extensionReceiverParameter", "body")
-            default("contextReceiverParametersCount", "0")
+            defaultNull("body")
             isLateinit("returnType")
         }
 
@@ -71,6 +69,12 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
 
         impl(functionWithLateBinding) {
             configureDeclarationWithLateBindinig(simpleFunctionSymbol)
+        }
+
+        impl(constructor)
+
+        impl(constructorWithLateBinding) {
+            configureDeclarationWithLateBindinig(constructorSymbol)
         }
 
         impl(field) {
@@ -88,8 +92,8 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
         }
 
         impl(localDelegatedProperty) {
-            isLateinit("delegate", "getter")
-            defaultNull("setter")
+            isLateinit( "getter")
+            defaultNull("setter", "delegate")
         }
 
         impl(typeParameter) {
@@ -102,6 +106,7 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
 
         impl(variable) {
             implementation.isConstructorPublic = false
+            implementation.hasConstructorIndicator = true
             defaultNull("initializer")
             default("factory") {
                 value = "error(\"Create IrVariableImpl directly\")"
@@ -110,9 +115,17 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
         }
 
         impl(`class`) {
-            defaultNull("thisReceiver", "valueClassRepresentation")
+            additionalImports(ArbitraryImportable("org.jetbrains.kotlin.ir.declarations", "IrParameterKind"))
+            defaultNull("valueClassRepresentation")
             defaultEmptyList("superTypes", "sealedSubclasses")
             defaultFalse("isExternal", "isCompanion", "isInner", "isData", "isValue", "isExpect", "isFun", "hasEnumEntries")
+            default("thisReceiver") {
+                value = "null"
+                customSetter = """
+                    field = value
+                    value?.kind = IrParameterKind.DispatchReceiver
+                """.trimIndent()
+            }
         }
 
         impl(enumEntry) {
@@ -130,65 +143,34 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
             default("origin", "SCRIPT_ORIGIN")
         }
 
-        impl(moduleFragment) {
+        impl(replSnippet) {
             implementation.putImplementationOptInInConstructor = false
-            default("startOffset", undefinedOffset(), withGetter = true)
-            default("endOffset", undefinedOffset(), withGetter = true)
-            default("name", "descriptor.name", withGetter = true)
-        }.apply {
-            // TODO: should be generated again after KT-68314 is fixed
-            doPrint = false
+            defaultNull("stateObject", "targetClass")
+            isLateinit("receiverParameters")
+            default("origin", "REPL_SNIPPET_ORIGIN")
+            default("declarationsFromOtherSnippets", "ArrayList()")
+            default("variablesFromOtherSnippets", "ArrayList()")
         }
 
-        impl(errorDeclaration) {
-            implementation.bindOwnedSymbol = false
-            default("symbol") {
-                value = "error(\"Should never be called\")"
-                withGetter = true
-            }
-            isMutable("descriptor")
-            isLateinit("descriptor")
+        impl(moduleFragment) {
+            implementation.putImplementationOptInInConstructor = false
+            defaultWithErrorOnSet("startOffset", undefinedOffset())
+            defaultWithErrorOnSet("endOffset", undefinedOffset())
+            default("name", "descriptor.name", withGetter = true)
         }
 
         impl(externalPackageFragment) {
             implementation.putImplementationOptInInConstructor = false
-            implementation.constructorParameterOrderOverride = listOf("symbol", "packageFqName")
-            additionalImports(
-                ArbitraryImportable(Packages.descriptors, "ModuleDescriptor"),
-            )
-            default("startOffset", undefinedOffset(), withGetter = true)
-            default("endOffset", undefinedOffset(), withGetter = true)
-            implementation.generationCallback = {
-                println()
-                printlnMultiLine(
-                    """
-                    companion object {
-                        @Deprecated(
-                            message = "Use org.jetbrains.kotlin.ir.declarations.createEmptyExternalPackageFragment instead",
-                            replaceWith = ReplaceWith("createEmptyExternalPackageFragment", "org.jetbrains.kotlin.ir.declarations.createEmptyExternalPackageFragment")
-                        )
-                        fun createEmptyExternalPackageFragment(module: ModuleDescriptor, fqName: FqName): IrExternalPackageFragment =
-                            org.jetbrains.kotlin.ir.declarations.createEmptyExternalPackageFragment(module, fqName)
-                    }
-                    """
-                )
-            }
+            implementation.constructorParameterOrderOverride = listOf("symbol", "packageFqName", "module")
+            defaultWithErrorOnSet("startOffset", undefinedOffset())
+            defaultWithErrorOnSet("endOffset", undefinedOffset())
         }
 
         impl(file) {
             implementation.putImplementationOptInInConstructor = false
-            implementation.constructorParameterOrderOverride = listOf("fileEntry", "symbol", "packageFqName")
-            default("startOffset", "0", withGetter = true)
-            default("endOffset", "fileEntry.maxOffset", withGetter = true)
-            isMutable("module")
-            isLateinit("module")
-            implementation.generationCallback = {
-                println()
-                println("internal val isInsideModule: Boolean")
-                withIndent {
-                    println("get() = ::module.isInitialized")
-                }
-            }
+            implementation.constructorParameterOrderOverride = listOf("fileEntry", "symbol", "packageFqName", "module")
+            defaultWithErrorOnSet("startOffset", "0")
+            defaultWithErrorOnSet("endOffset", "maxOf(fileEntry.maxOffset, 0)")
         }
 
         allImplOf(loop) {
@@ -315,16 +297,16 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
                 printlnMultiLine("""
                     companion object {
                         fun string(startOffset: Int, endOffset: Int, type: IrType, value: String): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.String, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.String, value)
                 
                         fun int(startOffset: Int, endOffset: Int, type: IrType, value: Int): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Int, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Int, value)
                 
                         fun constNull(startOffset: Int, endOffset: Int, type: IrType): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Null, null)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Null, null)
                 
                         fun boolean(startOffset: Int, endOffset: Int, type: IrType, value: Boolean): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Boolean, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Boolean, value)
                 
                         fun constTrue(startOffset: Int, endOffset: Int, type: IrType): IrConstImpl =
                             boolean(startOffset, endOffset, type, true)
@@ -333,29 +315,29 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
                             boolean(startOffset, endOffset, type, false)
                 
                         fun long(startOffset: Int, endOffset: Int, type: IrType, value: Long): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Long, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Long, value)
                 
                         fun float(startOffset: Int, endOffset: Int, type: IrType, value: Float): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Float, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Float, value)
                 
                         fun double(startOffset: Int, endOffset: Int, type: IrType, value: Double): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Double, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Double, value)
                 
                         fun char(startOffset: Int, endOffset: Int, type: IrType, value: Char): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Char, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Char, value)
                 
                         fun byte(startOffset: Int, endOffset: Int, type: IrType, value: Byte): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Byte, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Byte, value)
                 
                         fun short(startOffset: Int, endOffset: Int, type: IrType, value: Short): IrConstImpl =
-                            IrConstImpl(startOffset, endOffset, type, IrConstKind.Short, value)
+                            IrConstImpl(null, startOffset, endOffset, type, IrConstKind.Short, value)
                     }
                 """.trimIndent())
             }
         }
 
         allImplOf(memberAccessExpression) {
-            defaultNull("dispatchReceiver", "extensionReceiver")
+            default("typeArguments", "ArrayList(0)")
         }
 
         impl(call) {
@@ -388,11 +370,28 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
             }
         }
 
+        impl(annotation) {
+            default("classSymbol", "symbol.owner.parentAsClass.symbol", withGetter = true)
+            default("argumentMapping", "IrAnnotationArgsView(arguments, symbol)")
+
+            implementation.additionalImports.add(ArbitraryImportable("org.jetbrains.kotlin.ir.util", "parentAsClass"))
+            implementation.additionalImports.add(ArbitraryImportable("org.jetbrains.kotlin.ir.util", "IrAnnotationArgsView"))
+
+            implementation.generationCallback = {
+                println()
+                println("companion object")
+            }
+        }
+
         impl(functionReference) {
             implementation.generationCallback = {
                 println()
                 println("companion object")
             }
+        }
+
+        allImplOf(richCallableReference) {
+            default("boundValues", "ArrayList(0)")
         }
     }
 
@@ -432,6 +431,13 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
                 println("assert(_symbol == null) { \"\$this already has symbol _symbol\" }")
                 println("_symbol = symbol")
                 println("symbol.bind(this)")
+
+                if (implementation.element == propertyWithLateBinding) {
+                    println("backingField?.correspondingPropertySymbol = symbol")
+                    println("getter?.correspondingPropertySymbol = symbol")
+                    println("setter?.correspondingPropertySymbol = symbol")
+                }
+
                 println("return this")
             }
         }
@@ -449,6 +455,7 @@ object ImplementationConfigurator : AbstractIrTreeImplementationConfigurator() {
             for (implementation in element.implementations) {
                 if (element.category == Element.Category.Expression) {
                     implementation.isConstructorPublic = false
+                    implementation.hasConstructorIndicator = true
                 }
             }
         }

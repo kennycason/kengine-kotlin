@@ -1,4 +1,5 @@
-import org.jetbrains.kotlin.ideaExt.idea
+import JdkMajorVersion.JDK_1_8
+import JdkMajorVersion.JDK_21_0
 
 /*
  * Copyright 2000-2018 JetBrains s.r.o. and Kotlin Programming Language contributors.
@@ -6,51 +7,56 @@ import org.jetbrains.kotlin.ideaExt.idea
  */
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
+    id("require-explicit-types")
 }
 
 dependencies {
-    compileOnly(intellijCore())
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
 
-    testImplementation(libs.junit4)
-    testCompileOnly(kotlinTest("junit"))
-    testApi(projectTests(":compiler:tests-common"))
-    testApi(project(":compiler:fir:checkers"))
-    testApi(project(":compiler:fir:checkers:checkers.jvm"))
-    testApi(project(":compiler:fir:checkers:checkers.js"))
-    testApi(project(":compiler:fir:checkers:checkers.native"))
-    testApi(project(":compiler:fir:checkers:checkers.wasm"))
-    testApi(project(":compiler:fir:entrypoint"))
-    testApi(project(":compiler:frontend"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(project(":compiler:fir:checkers"))
+    testFixturesApi(project(":compiler:fir:checkers:checkers.jvm"))
+    testFixturesApi(project(":compiler:fir:checkers:checkers.js"))
+    testFixturesApi(project(":compiler:fir:checkers:checkers.native"))
+    testFixturesApi(project(":compiler:fir:checkers:checkers.wasm"))
+    testFixturesApi(project(":compiler:fir:entrypoint"))
 
-    testImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testRuntimeOnly(project(":core:descriptors.runtime"))
+    testFixturesApi(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
 
-    testCompileOnly(intellijCore())
-    testRuntimeOnly(intellijCore())
+    testFixturesCompileOnly(intellijCore())
+
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-val generationRoot = projectDir.resolve("tests-gen")
+optInToK1Deprecation()
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        this.java.srcDir(generationRoot.name)
-    }
+    "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
-if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-    apply(plugin = "idea")
-    idea {
-        this.module.generatedSourceDirs.add(generationRoot)
-    }
+projectTests {
+    testTask(maxHeapSize = testMaxHeapSizeLarge, defineJDKEnvVariables = listOf(JDK_1_8, JDK_21_0))
+
+    testGenerator("org.jetbrains.kotlin.fir.TestGeneratorForLegacyFirTestsKt", generateTestsInBuildDirectory = true)
+
+    withJvmStdlibAndReflect()
+    withMockJdkRuntime()
+    withMockJdkAnnotationsJar()
+    withMockJDKModifiedRuntime()
+    withAnnotations()
+    withThirdPartyAnnotations()
+    withThirdPartyJsr305()
+
+    testData(project(":compiler").isolated, "testData/loadJava/compiledJava")
+    testData(project.isolated, "testData")
 }
 
-projectTest(parallel = true, maxHeapSizeMb = 3072) {
-    dependsOn(":dist")
-    workingDir = rootDir
-}
-
-testsJar()

@@ -37,17 +37,21 @@ internal fun IrExpectActualMatchingContext.areIrExpressionConstValuesEqual(
             }
         }
 
-        a is IrConstructorCall && b is IrConstructorCall -> {
-            equalBy(a, b) { it.valueArgumentsCount } &&
+        a is IrAnnotation && b is IrAnnotation -> {
+            equalBy(a, b) { it.argumentMapping.size } &&
                     areCompatibleExpectActualTypes(a.type, b.type) &&
-                    (0..<a.valueArgumentsCount).all { i ->
+                    a.argumentMapping.all { [nameA, argA] ->
+                        if (!b.argumentMapping.contains(nameA)) return@all false
+                        val argB = b.argumentMapping[nameA]
                         areIrExpressionConstValuesEqual(
-                            a.getValueArgument(i),
-                            b.getValueArgument(i),
+                            argA,
+                            argB,
                             collectionArgumentsCompatibilityCheckStrategy
                         )
                     }
         }
+
+        a is IrErrorExpression && b is IrErrorExpression -> true
 
         else -> error("Not handled expression types $a $b")
     }

@@ -1,3 +1,7 @@
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 @Target(AnnotationTarget.PROPERTY, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY_SETTER)
@@ -40,3 +44,6 @@ actual val <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>setOnPropertyWithoutTargetNotM
 actual var <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>onSetter<!>: String
     get() = ""
     set(_) {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, annotationUseSiteTargetPropertyGetter, expect, getter,
+propertyDeclaration, setter, stringLiteral */

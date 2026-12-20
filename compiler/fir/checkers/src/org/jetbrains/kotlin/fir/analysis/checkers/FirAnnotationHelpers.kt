@@ -16,13 +16,15 @@ import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.checkers.context.findClosest
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.impl.FirPrimaryConstructor
+import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
-import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.resolve.toSymbol
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.*
@@ -45,7 +47,7 @@ fun FirAnnotation.getAllowedAnnotationTargets(session: FirSession): Set<KotlinTa
 internal fun FirAnnotation.getAnnotationClassForOptInMarker(session: FirSession): FirRegularClassSymbol? {
     val lookupTag = annotationTypeRef.coneType.classLikeLookupTagIfAny ?: return null
     val annotationClassSymbol = lookupTag.toRegularClassSymbol(session) ?: return null
-    if (annotationClassSymbol.getAnnotationByClassId(OptInNames.REQUIRES_OPT_IN_CLASS_ID, session) == null) {
+    if (!annotationClassSymbol.hasAnnotationWithClassId(OptInNames.REQUIRES_OPT_IN_CLASS_ID, session)) {
         return null
     }
     return annotationClassSymbol
@@ -77,7 +79,7 @@ fun FirDeclaration.getTargetAnnotation(session: FirSession): FirAnnotation? {
 }
 
 fun FirClassLikeSymbol<*>.getTargetAnnotation(session: FirSession): FirAnnotation? {
-    return getAnnotationByClassId(StandardClassIds.Annotations.Target, session)
+    return getAnnotationWithResolvedArgumentsByClassId(StandardClassIds.Annotations.Target, session)
 }
 
 fun FirExpression.extractClassesFromArgument(session: FirSession): List<FirRegularClassSymbol> {
@@ -86,11 +88,17 @@ fun FirExpression.extractClassesFromArgument(session: FirSession): List<FirRegul
     }
 }
 
+fun FirExpression.extractClassesAndSourcesFromArgument(session: FirSession): List<Pair<FirRegularClassSymbol, KtSourceElement?>> {
+    return unwrapAndFlattenArgument(flattenArrays = true).mapNotNull {
+        it.extractClassFromArgument(session)?.to(it.source)
+    }
+}
+
 fun FirExpression.extractClassFromArgument(session: FirSession): FirRegularClassSymbol? {
     if (this !is FirGetClassCall) return null
     return when (val argument = argument) {
         is FirResolvedQualifier ->
-            argument.symbol?.fullyExpandedClass(session)
+            argument.qualifierSymbol?.fullyExpandedClass(session)
         is FirClassReferenceExpression -> {
             val classTypeRef = argument.classTypeRef
             val coneType = classTypeRef.coneType.unwrapToSimpleTypeUsingLowerBound()
@@ -100,48 +108,40 @@ fun FirExpression.extractClassFromArgument(session: FirSession): FirRegularClass
     }
 }
 
-fun checkRepeatedAnnotation(
-    useSiteTarget: AnnotationUseSiteTarget?,
-    existingTargetsForAnnotation: MutableList<AnnotationUseSiteTarget?>,
-    annotation: FirAnnotation,
-    context: CheckerContext,
-    reporter: DiagnosticReporter,
-    annotationSource: KtSourceElement?,
-) {
-    val duplicated = useSiteTarget in existingTargetsForAnnotation
-            || existingTargetsForAnnotation.any { (it == null) != (useSiteTarget == null) }
-    if (duplicated && !annotation.isRepeatable(context.session)) {
-        reporter.reportOn(annotationSource, FirErrors.REPEATED_ANNOTATION, context)
+context(context: CheckerContext, reporter: DiagnosticReporter)
+fun checkRepeatedAnnotation(annotation: FirAnnotation, annotationSource: KtSourceElement?) {
+    if (!annotation.isRepeatable(context.session)) {
+        reporter.reportOn(annotationSource, FirErrors.REPEATED_ANNOTATION)
     }
 }
 
 fun FirAnnotation.isRepeatable(session: FirSession): Boolean {
-    val annotationClassId = this.toAnnotationClassId(session) ?: return false
-    if (annotationClassId.isLocal) return false
-    val annotationClass = session.symbolProvider.getClassLikeSymbolByClassId(annotationClassId) ?: return false
+    val annotationClass = this.toAnnotationClassLikeSymbol(session) ?: return false
+    if (annotationClass.isLocal) return false
 
     return session.annotationPlatformSupport.symbolContainsRepeatableAnnotation(annotationClass, session)
 }
 
+context(context: CheckerContext)
 fun FirAnnotationContainer.getDefaultUseSiteTarget(
-    annotation: FirAnnotation,
-    context: CheckerContext
+    annotation: FirAnnotation
 ): AnnotationUseSiteTarget? {
-    return getImplicitUseSiteTargetList(context).firstOrNull {
+    return getImplicitUseSiteTargetList().firstOrNull {
         KotlinTarget.USE_SITE_MAPPING[it] in annotation.getAllowedAnnotationTargets(context.session)
     }
 }
 
-fun FirAnnotationContainer.getImplicitUseSiteTargetList(context: CheckerContext): List<AnnotationUseSiteTarget> {
+context(context: CheckerContext)
+fun FirAnnotationContainer.getImplicitUseSiteTargetList(): List<AnnotationUseSiteTarget> {
     return when (this) {
         is FirValueParameter -> {
-            return if (context.findClosest<FirDeclaration>() is FirPrimaryConstructor)
+            if (context.findClosest<FirBasedSymbol<*>>().let { it is FirConstructorSymbol && it.isPrimary })
                 UseSiteTargetsList.T_CONSTRUCTOR_PARAMETER
             else
                 emptyList()
         }
         is FirProperty ->
-            if (!isLocal) UseSiteTargetsList.T_PROPERTY else emptyList()
+            if (this.symbol is FirLocalPropertySymbol) emptyList() else UseSiteTargetsList.T_PROPERTY
         is FirPropertyAccessor ->
             if (isGetter) listOf(AnnotationUseSiteTarget.PROPERTY_GETTER) else listOf(AnnotationUseSiteTarget.PROPERTY_SETTER)
         else ->
@@ -149,26 +149,37 @@ fun FirAnnotationContainer.getImplicitUseSiteTargetList(context: CheckerContext)
     }
 }
 
+context(context: CheckerContext, reporter: DiagnosticReporter)
 fun checkRepeatedAnnotation(
-    annotationContainer: FirAnnotationContainer?,
     annotations: List<FirAnnotation>,
-    context: CheckerContext,
-    reporter: DiagnosticReporter,
     annotationSources: Map<FirAnnotation, KtSourceElement?>,
     defaultSource: KtSourceElement?,
 ) {
     if (annotations.size <= 1) return
-
-    val annotationsMap = hashMapOf<ConeKotlinType, MutableList<AnnotationUseSiteTarget?>>()
+    val annotationsSet = hashSetOf<ConeKotlinType>()
 
     for (annotation in annotations) {
-        val useSiteTarget = annotation.useSiteTarget ?: annotationContainer?.getDefaultUseSiteTarget(annotation, context)
-        val expandedType = annotation.annotationTypeRef.coneType.fullyExpandedType(context.session)
-        val existingTargetsForAnnotation = annotationsMap.getOrPut(expandedType) { arrayListOf() }
-
+        val expandedType = annotation.annotationTypeRef.coneType.fullyExpandedType()
         val source = annotationSources[annotation] ?: defaultSource
-        checkRepeatedAnnotation(useSiteTarget, existingTargetsForAnnotation, annotation, context, reporter, source)
-        existingTargetsForAnnotation.add(useSiteTarget)
+        if (expandedType in annotationsSet) {
+            checkRepeatedAnnotation(annotation, source)
+        }
+        annotationsSet.add(expandedType)
     }
 }
 
+/**
+ * If [this] is an argument expression provided for a vararg parameter, returns its elements.
+ *
+ * Only allowed to be called on evaluated arguments from [FirAnnotation.argumentMapping]s.
+ */
+fun FirExpression.unwrapVarargValue(): List<FirExpression> {
+    return when (this) {
+        is FirVarargArgumentsExpression -> arguments
+
+        // This branch is necessary because of how serialization / deserialization works:
+        // When deserializing an argument for vararg, it is deserialized as `FirCollectionLiteral`, not `FirVarargArgumentsExpression`.
+        is FirCollectionLiteral -> arguments
+        else -> listOf()
+    }
+}

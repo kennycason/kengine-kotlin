@@ -5,7 +5,6 @@
 
 package org.jetbrains.kotlin.analysis.low.level.api.fir.caches.cleanable
 
-import com.intellij.openapi.application.ApplicationManager
 import org.jetbrains.kotlin.analysis.low.level.api.fir.LLFirInternals
 import java.lang.ref.ReferenceQueue
 import java.util.concurrent.ConcurrentHashMap
@@ -15,19 +14,44 @@ import java.util.concurrent.ConcurrentHashMap
  * and garbage collection. **The cache should only be used in read/write actions, as specified by the individual functions.**
  *
  * Each value of the cache has a [ValueReferenceCleaner] associated with it. The cache ensures that this cleaner is invoked when the value
- * is removed from or replaced in the cache, or when the value has been garbage-collected. Already collected values from the cache's
+ * is removed from or replaced in the cache or when the value has been garbage-collected. Already collected values from the cache's
  * reference queue are guaranteed to be processed on mutating operations (such as `put`, `remove`, and so on). The [ValueReferenceCleaner]
  * will be strongly referenced from the cache until collected values have been processed.
+ *
+ * To ensure exception resilience, as exceptions can happen during value cleanup with [ValueReferenceCleaner], the cache has the following
+ * contract: Removing one or more entries from the cache must succeed even when value cleanup throws an exception.
  *
  * `null` keys or values are not allowed.
  */
 @LLFirInternals
-abstract class CleanableValueReferenceCache<K : Any, V : Any> {
-    private val backingMap = ConcurrentHashMap<K, ReferenceWithCleanup<K, V>>()
+abstract class CleanableValueReferenceCache<K : Any, V : Any>(
+    protected val backingMap: ConcurrentHashMap<K, ReferenceWithCleanup<K, V>>,
+    protected val referenceQueue: ReferenceQueue<V>,
+) {
+    /**
+     * Creates a copy of the cache with copies of [backingMap] and [referenceQueue]
+     */
+    fun createCopy(): CleanableValueReferenceCache<K, V> {
+        val mapCopy = ConcurrentHashMap<K, ReferenceWithCleanup<K, V>>(backingMap.size)
+        val queueCopy = ReferenceQueue<V>()
 
-    protected val referenceQueue = ReferenceQueue<V>()
+        for ([key, reference] in backingMap) {
+            val value = reference.get() ?: continue
+            mapCopy[key] = createReference(key, value, queueCopy)
+        }
+        return createCopy(mapCopy, queueCopy)
+    }
 
-    internal abstract fun createReference(key: K, value: V): ReferenceWithCleanup<K, V>
+    protected abstract fun createCopy(
+        mapCopy: ConcurrentHashMap<K, ReferenceWithCleanup<K, V>>,
+        queueCopy: ReferenceQueue<V>,
+    ): CleanableValueReferenceCache<K, V>
+
+    internal fun createReference(key: K, value: V): ReferenceWithCleanup<K, V> {
+        return createReference(key, value, referenceQueue)
+    }
+
+    internal abstract fun createReference(key: K, value: V ,queue: ReferenceQueue<V>): ReferenceWithCleanup<K, V>
 
     private fun processQueue() {
         while (true) {
@@ -39,9 +63,10 @@ abstract class CleanableValueReferenceCache<K : Any, V : Any> {
 
             val wasRemoved = backingMap.remove(ref.key, ref)
 
-            // If `ref` already wasn't part of the map, it will have been cleaned up by a deterministic removal operation.
+            // If `ref` already wasn't part of the map,
+            // it will have been cleaned up by a deterministic removal operation
             if (wasRemoved) {
-                ref.performCleanup()
+                ref.performCleanup("CleanableValueReferenceCache.processQueue")
             }
         }
     }
@@ -109,12 +134,12 @@ abstract class CleanableValueReferenceCache<K : Any, V : Any> {
 
                 else -> {
                     removedRef = currentRef
-                    createReference(key, newValue!!)
+                    createReference(key, newValue!!,)
                 }
             }
         }
 
-        removedRef?.performCleanup()
+        removedRef?.performCleanup("CleanableValueReferenceCache.compute")
         processQueue()
 
         require(newRef?.get() === newValue) {
@@ -151,14 +176,29 @@ abstract class CleanableValueReferenceCache<K : Any, V : Any> {
             }
 
             removedRef = currentRef
-            createReference(key, value)
+            createReference(key, value,)
         }
 
-        removedRef?.performCleanup()
+        removedRef?.performCleanup("CleanableValueReferenceCache.put")
         processQueue()
 
         return oldValue
     }
+
+    /**
+     * Returns the value associated with [key] if it exists, or computes a new value with [computeValue] **outside the cache's lock** and
+     * adds it to the cache.
+     *
+     * [computeValue] might be called even if the key is already in the cache, but the cache guarantees that a single, consistent value is
+     * observed as a result.
+     *
+     * **Must be called in a read action.**
+     */
+    fun getOrPut(key: K, computeValue: (K) -> V): V =
+        get(key) ?: run {
+            val newValue = computeValue(key) // Do not inline!
+            computeIfAbsent(key) { newValue }
+        }
 
     /**
      * Removes the value associated with [key] from the cache, performs cleanup on it, and returns it if it exists. **Must be called in a
@@ -166,7 +206,7 @@ abstract class CleanableValueReferenceCache<K : Any, V : Any> {
      */
     fun remove(key: K): V? {
         val ref = backingMap.remove(key)
-        ref?.performCleanup()
+        ref?.performCleanup("CleanableValueReferenceCache.remove")
 
         processQueue()
         return ref?.get()
@@ -182,10 +222,21 @@ abstract class CleanableValueReferenceCache<K : Any, V : Any> {
      * cleanup on exactly the cleared values. Because this cache implementation is used by components which operate in read and write
      * actions, requiring a write action is more economical than synchronizing on some cache-wide lock.
      */
-    fun clear() {
+    fun clear(diagnosticInformation: String? = null) {
+        val fullDiagnosticInformation =
+            diagnosticInformation?.let { "CleanableValueReferenceCache.clear ($it)" } ?: "CleanableValueReferenceCache.clear"
+
         // The backing map will not be modified by other threads during `clean` because it is executed in a write action.
-        backingMap.values.forEach { it.performCleanup() }
-        backingMap.clear()
+        try {
+            backingMap.values.forEach { it.performCleanup(fullDiagnosticInformation) }
+        } finally {
+            // In case an unexpected exception happens during cleanup, we need to make sure that all values are still removed from the
+            // cache. Otherwise, the cache might be left in an inconsistent state where some cleaned-up values remain.
+            //
+            // This is the only place in the implementation where we perform the cleanup *first* and then remove the entries from the
+            // backing map.
+            backingMap.clear()
+        }
 
         processQueue()
     }
@@ -225,9 +276,19 @@ abstract class CleanableValueReferenceCache<K : Any, V : Any> {
             return backingMap.keys.toSet()
         }
 
+    /**
+     * Returns a snapshot of all values in the cache. Changes to the cache do not reflect in the resulting collection. **Must be called in a
+     * read action.**
+     */
+    val values: Collection<V>
+        get() {
+            processQueue()
+            return backingMap.values.mapNotNull { it.get() }
+        }
+
     override fun toString(): String = "${this::class.simpleName} size:$size"
 
-    private fun ReferenceWithCleanup<K, V>.performCleanup() {
-        cleaner.cleanUp(get())
+    private fun ReferenceWithCleanup<K, V>.performCleanup(diagnosticInformation: String?) {
+        cleaner.cleanUp(get(), diagnosticInformation)
     }
 }

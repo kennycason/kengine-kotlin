@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51827
 abstract class A {
     abstract protected val a: Any?
@@ -7,10 +8,10 @@ abstract class A {
             fun f(other: A) {
                 other.a
                 if (other is Nested) {
-                    <!DEBUG_INFO_SMARTCAST!>other<!>.a.length
+                    other.a.length
                 }
                 if (other is C) {
-                    <!DEBUG_INFO_SMARTCAST!>other<!>.<!INVISIBLE_MEMBER!>a<!>
+                    other.a
                 }
             }
         }
@@ -18,3 +19,6 @@ abstract class A {
 
     class C(override val a: String): Nested(a)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, isExpression, nestedClass, nullableType,
+override, primaryConstructor, propertyDeclaration, smartcast */

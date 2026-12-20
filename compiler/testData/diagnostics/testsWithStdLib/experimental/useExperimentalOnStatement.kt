@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 
 @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
@@ -17,3 +17,6 @@ fun use(): String {
     @OptIn(ExperimentalAPI::class)
     return function()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classReference, forLoop, functionDeclaration, integerLiteral,
+localProperty, propertyDeclaration, rangeExpression, stringLiteral */

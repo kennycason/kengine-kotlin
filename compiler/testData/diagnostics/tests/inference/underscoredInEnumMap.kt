@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-72178
 // FULL_JDK
 // WITH_STDLIB
@@ -9,3 +9,6 @@ enum class Key
 class Value
 
 val map = EnumMap<_, Value>(Key::class.java)
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, enumDeclaration, flexibleType, javaFunction,
+propertyDeclaration */

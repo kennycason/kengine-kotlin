@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 class Out<out T : CharSequence?>(val t: T)
 
@@ -13,3 +12,6 @@ fun foo() {
 }
 
 fun bar(w: Out<String?>) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, localProperty, nullableType, out, primaryConstructor,
+propertyDeclaration, typeConstraint, typeParameter */

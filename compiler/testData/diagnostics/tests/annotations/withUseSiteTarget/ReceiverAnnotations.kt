@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 annotation class Ann
 
 <!WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET, WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET!>@receiver:Ann<!>
@@ -24,3 +24,7 @@ fun @receiver:Ann String.length2() = length
 
 val @receiver:Ann String.extensionProperty: String
     get() = "A"
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetReceiver, classDeclaration,
+funWithExtensionReceiver, functionDeclaration, getter, integerLiteral, localProperty, propertyDeclaration,
+propertyWithExtensionReceiver, secondaryConstructor, stringLiteral */

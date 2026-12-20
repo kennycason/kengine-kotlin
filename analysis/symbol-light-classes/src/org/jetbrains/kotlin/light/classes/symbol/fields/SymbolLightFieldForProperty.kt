@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,25 +11,32 @@ import org.jetbrains.kotlin.analysis.api.KaConstantInitializerValue
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationValue
 import org.jetbrains.kotlin.analysis.api.base.KaConstantValue
+import org.jetbrains.kotlin.analysis.api.components.asPsiType
+import org.jetbrains.kotlin.analysis.api.evaluation.evaluateAsAnnotationValue
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.javaInterop.isPrimitiveBacked
+import org.jetbrains.kotlin.analysis.api.scopes.declaredMemberScope
+import org.jetbrains.kotlin.analysis.api.scopes.staticDeclaredMemberScope
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
 import org.jetbrains.kotlin.analysis.api.types.KaTypeMappingMode
-import org.jetbrains.kotlin.analysis.api.types.KaTypeNullability
+import org.jetbrains.kotlin.analysis.api.types.classId
 import org.jetbrains.kotlin.asJava.builder.LightMemberOrigin
 import org.jetbrains.kotlin.asJava.classes.lazyPub
-import org.jetbrains.kotlin.light.classes.symbol.*
 import org.jetbrains.kotlin.light.classes.symbol.annotations.*
 import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassBase
 import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassForNamedClassLike
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.GranularModifiersBox
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightMemberModifierList
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.with
+import org.jetbrains.kotlin.light.classes.symbol.utils.*
 import org.jetbrains.kotlin.load.java.JvmAbi
 import org.jetbrains.kotlin.load.java.structure.impl.NotEvaluatedConstAware
 import org.jetbrains.kotlin.name.JvmStandardClassIds.TRANSIENT_ANNOTATION_CLASS_ID
 import org.jetbrains.kotlin.name.JvmStandardClassIds.VOLATILE_ANNOTATION_CLASS_ID
+import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
-import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 
 internal class SymbolLightFieldForProperty private constructor(
@@ -39,33 +46,32 @@ internal class SymbolLightFieldForProperty private constructor(
     lightMemberOrigin: LightMemberOrigin?,
     private val isStatic: Boolean,
     override val kotlinOrigin: KtCallableDeclaration?,
-    private val backingFieldSymbolPointer: KaSymbolPointer<KaBackingFieldSymbol>?,
-) : SymbolLightField(containingClass, lightMemberOrigin), NotEvaluatedConstAware {
+    override val symbolPointer: KaSymbolPointer<KaBackingFieldSymbol>,
+) : SymbolLightField<KaBackingFieldSymbol>(containingClass, lightMemberOrigin), NotEvaluatedConstAware {
     internal constructor(
-        ktAnalysisSession: KaSession,
         propertySymbol: KaPropertySymbol,
+        backingFieldSymbol: KaBackingFieldSymbol,
         fieldName: String,
         containingClass: SymbolLightClassBase,
         lightMemberOrigin: LightMemberOrigin?,
         isStatic: Boolean,
     ) : this(
-        propertySymbolPointer = with(ktAnalysisSession) { propertySymbol.createPointer() },
+        propertySymbolPointer = propertySymbol.createPointer(),
         fieldName = fieldName,
         containingClass = containingClass,
         lightMemberOrigin = lightMemberOrigin,
         isStatic = isStatic,
         kotlinOrigin = propertySymbol.sourcePsiSafe<KtCallableDeclaration>(),
-        backingFieldSymbolPointer = with(ktAnalysisSession) { propertySymbol.backingFieldSymbol?.createPointer() },
+        symbolPointer = backingFieldSymbol.createPointer(),
     )
 
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
     private inline fun <T> withPropertySymbol(crossinline action: context(KaSession) (KaPropertySymbol) -> T): T {
-        return propertySymbolPointer.withSymbol(ktModule, action)
+        return propertySymbolPointer.withSymbol(useSiteModule, action)
     }
 
     private val _returnedType: PsiType by lazyPub {
         withPropertySymbol { propertySymbol ->
-            val isDelegated = (propertySymbol as? KaKotlinPropertySymbol)?.isDelegatedProperty == true
+            val isDelegated = (propertySymbol as? KaKotlinPropertySymbol)?.isDelegated == true
             val ktType = if (isDelegated)
                 (kotlinOrigin as? KtProperty)?.delegateExpression?.expressionType
             else
@@ -79,7 +85,7 @@ internal class SymbolLightFieldForProperty private constructor(
                 this@SymbolLightFieldForProperty,
                 allowErrorTypes = true,
                 typeMappingMode,
-                suppressWildcards = propertySymbol.suppressWildcardMode(),
+                suppressWildcards = suppressWildcardMode(propertySymbol),
                 allowNonJvmPlatforms = true,
             )
         } ?: nonExistentType()
@@ -108,31 +114,44 @@ internal class SymbolLightFieldForProperty private constructor(
                 return@withPropertySymbol propertyName.asString()
             }
 
-            val baseFieldName = propertyName.asString() + if (symbol.isDelegatedProperty) {
+            val baseFieldName = propertyName.asString() + if (symbol.isDelegated) {
                 JvmAbi.DELEGATED_PROPERTY_NAME_SUFFIX
             } else {
                 ""
             }
 
-            val containingClass = this.containingClass as? SymbolLightClassForNamedClassLike ?: return@withPropertySymbol baseFieldName
-            containingClass.withClassSymbol { classSymbol ->
-                val hasClash = if (isStatic) {
-                    // Class fields are preferred to the companion ones only in the case of JvmField
-                    classSymbol.declaredMemberScope
-                        .callables(propertyName)
-                        .filterIsInstance<KaPropertySymbol>()
-                        .any(KaPropertySymbol::isJvmField)
-                } else {
-                    // Companion object fields are preferred to the class ones
-                    classSymbol.companionObject
-                        ?.declaredMemberScope
-                        ?.callables(propertyName)
-                        ?.filterIsInstance<KaPropertySymbol>()
-                        .orEmpty()
-                        .any()
-                }
+            val containingClass = this@SymbolLightFieldForProperty.containingClass as? SymbolLightClassForNamedClassLike
+                ?: return@withPropertySymbol baseFieldName
 
-                if (hasClash) "$baseFieldName$1" else baseFieldName
+            if (hasClash(propertyName, containingClass)) "$baseFieldName$1" else baseFieldName
+        }
+    }
+
+    /**
+     * Checks if the property name clashes with a higher-priority member in the containing class.
+     */
+    private fun hasClash(propertyName: Name, containingClass: SymbolLightClassForNamedClassLike): Boolean {
+        return containingClass.withClassSymbol { classSymbol ->
+            if (isStatic) {
+                // Class fields are preferred to the companion ones only in the case of JvmField
+                classSymbol.declaredMemberScope
+                    .callables(propertyName)
+                    .filterIsInstance<KaPropertySymbol>()
+                    .any(KaPropertySymbol::isJvmField) ||
+                        // Enum entries are always preferred to the companion fields
+                        (containingClass.isEnum &&
+                                classSymbol.staticDeclaredMemberScope
+                                    .callables(propertyName)
+                                    .filterIsInstance<KaEnumEntrySymbol>()
+                                    .any())
+            } else {
+                // Companion object fields are preferred to the class ones
+                classSymbol.companionObject
+                    ?.declaredMemberScope
+                    ?.callables(propertyName)
+                    ?.filterIsInstance<KaPropertySymbol>()
+                    .orEmpty()
+                    .any()
             }
         }
     }
@@ -156,7 +175,7 @@ internal class SymbolLightFieldForProperty private constructor(
         }
         in GranularModifiersBox.MODALITY_MODIFIERS -> {
             val modality = withPropertySymbol { propertySymbol ->
-                if (propertySymbol.isVal || propertySymbol.isDelegatedProperty) {
+                if (propertySymbol.isVal || propertySymbol.isDelegated) {
                     PsiModifier.FINAL
                 } else {
                     propertySymbol.computeSimpleModality()?.takeIf { it != PsiModifier.FINAL }
@@ -185,7 +204,7 @@ internal class SymbolLightFieldForProperty private constructor(
         else -> null
     }
 
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightMemberModifierList(
             containingDeclaration = this,
             modifiersBox = GranularModifiersBox(
@@ -193,23 +212,21 @@ internal class SymbolLightFieldForProperty private constructor(
                 computer = ::computeModifiers,
             ),
             annotationsBox = GranularAnnotationsBox(
-                annotationsProvider = (backingFieldSymbolPointer)?.let { pointer ->
-                    SymbolAnnotationsProvider(ktModule = ktModule, annotatedSymbolPointer = pointer)
-                } ?: EmptyAnnotationsProvider,
+                annotationsProvider = SymbolAnnotationsProvider(useSiteModule = useSiteModule, annotatedSymbolPointer = (symbolPointer)),
                 additionalAnnotationsProvider = NullabilityAnnotationsProvider {
                     withPropertySymbol { propertySymbol ->
                         when {
-                            propertySymbol.isDelegatedProperty -> KaTypeNullability.NON_NULLABLE
-                            !(propertySymbol is KaKotlinPropertySymbol && propertySymbol.isLateInit) -> getTypeNullability(propertySymbol.returnType)
-                            else -> KaTypeNullability.UNKNOWN
+                            propertySymbol.isDelegated -> NullabilityAnnotation.NON_NULLABLE
+                            !(propertySymbol is KaKotlinPropertySymbol && propertySymbol.isLateInit) -> getRequiredNullabilityAnnotation(
+                                propertySymbol.returnType
+                            )
+                            else -> NullabilityAnnotation.NOT_REQUIRED
                         }
                     }
                 }
             ),
         )
     }
-
-    override fun getModifierList(): PsiModifierList = _modifierList
 
     private val _initializerValue: KaConstantValue? by lazyPub {
         withPropertySymbol { propertySymbol ->
@@ -221,11 +238,7 @@ internal class SymbolLightFieldForProperty private constructor(
     private val _initializer by lazyPub {
         _initializerValue?.createPsiExpression(this) ?: withPropertySymbol { propertySymbol ->
             if (propertySymbol !is KaKotlinPropertySymbol) return@withPropertySymbol null
-            val initializerExpression = when (kotlinOrigin) {
-                is KtProperty -> kotlinOrigin.initializer
-                is KtParameter -> kotlinOrigin.defaultValue
-                else -> null
-            }
+            val initializerExpression = (kotlinOrigin as? KtProperty)?.initializer
             initializerExpression?.evaluateAsAnnotationValue()?.let(::toPsiExpression)
         }
     }
@@ -258,7 +271,8 @@ internal class SymbolLightFieldForProperty private constructor(
                         // NB: not as?, since _initializerValue already checks that
                         (propertySymbol as KaKotlinPropertySymbol).isConst &&
                         // javac rejects all non-primitive and non String constants
-                        (propertySymbol.returnType.isPrimitiveBacked || propertySymbol.returnType.isStringType)
+                        (propertySymbol.returnType.isPrimitiveBacked ||
+                                propertySymbol.returnType.classId == KaStandardTypeClassIds.STRING)
             }
         }
     }
@@ -271,7 +285,7 @@ internal class SymbolLightFieldForProperty private constructor(
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is SymbolLightFieldForProperty || other.ktModule != ktModule || other.fieldName != fieldName) return false
+        if (other !is SymbolLightFieldForProperty || other.useSiteModule != useSiteModule || other.fieldName != fieldName) return false
         if (kotlinOrigin != null || other.kotlinOrigin != null) {
             return kotlinOrigin == other.kotlinOrigin
         }
@@ -282,5 +296,5 @@ internal class SymbolLightFieldForProperty private constructor(
 
     override fun hashCode(): Int = kotlinOrigin?.hashCode() ?: fieldName.hashCode()
 
-    override fun isValid(): Boolean = super.isValid() && kotlinOrigin?.isValid ?: propertySymbolPointer.isValid(ktModule)
+    override fun isValid(): Boolean = super.isValid() && kotlinOrigin?.isValid ?: propertySymbolPointer.isValid(useSiteModule)
 }

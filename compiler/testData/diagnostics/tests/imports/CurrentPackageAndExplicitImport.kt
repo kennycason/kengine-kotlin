@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a.kt
 package a
 
@@ -15,3 +15,5 @@ package b
 import a.Y as X
 
 class Y : X() // class from explicit import should take priority
+
+/* GENERATED_FIR_TAGS: classDeclaration */

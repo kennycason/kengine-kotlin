@@ -54,6 +54,9 @@ object CompilerConeAttributes {
         override val key: KClass<out EnhancedNullability> = EnhancedNullability::class
         override val keepInInferredDeclarationType: Boolean get() = true
 
+        override val implementsEquality: Boolean
+            get() = true
+
         override fun toString(): String = "@EnhancedNullability"
     }
 
@@ -84,7 +87,7 @@ object CompilerConeAttributes {
         override fun toString(): String = "Raw type"
     }
 
-    class ContextFunctionTypeParams(val contextReceiverNumber: Int) : ConeAttribute<ContextFunctionTypeParams>() {
+    class ContextFunctionTypeParams(val contextParameterNumber: Int) : ConeAttribute<ContextFunctionTypeParams>() {
         override fun union(other: ContextFunctionTypeParams?): ContextFunctionTypeParams? = other
         override fun intersect(other: ContextFunctionTypeParams?): ContextFunctionTypeParams = this
         override fun add(other: ContextFunctionTypeParams?): ContextFunctionTypeParams = this
@@ -94,7 +97,9 @@ object CompilerConeAttributes {
         override val key: KClass<out ContextFunctionTypeParams> = ContextFunctionTypeParams::class
         override val keepInInferredDeclarationType: Boolean get() = true
 
-        override fun toString(): String = "@${StandardNames.FqNames.contextFunctionTypeParams.shortName().asString()}"
+        override fun toString(): String {
+            return "@${StandardNames.FqNames.contextFunctionTypeParams.shortName().asString()}($contextParameterNumber)"
+        }
 
         companion object {
             val ANNOTATION_CLASS_ID: ClassId = ClassId.topLevel(StandardNames.FqNames.contextFunctionTypeParams)
@@ -121,7 +126,8 @@ object CompilerConeAttributes {
         NoInfer.ANNOTATION_CLASS_ID to NoInfer.key,
         EnhancedNullability.ANNOTATION_CLASS_ID to EnhancedNullability.key,
         ExtensionFunctionType.ANNOTATION_CLASS_ID to ExtensionFunctionType.key,
-        UnsafeVariance.ANNOTATION_CLASS_ID to UnsafeVariance.key
+        UnsafeVariance.ANNOTATION_CLASS_ID to UnsafeVariance.key,
+        ContextFunctionTypeParams.ANNOTATION_CLASS_ID to ContextFunctionTypeParams::class,
     )
 
     val classIdByCompilerAttributeKey: Map<ConeAttributeKey, ClassId> = compilerAttributeByClassId.entries.associateBy(
@@ -150,10 +156,10 @@ val ConeKotlinType.isExtensionFunctionType: Boolean
 val ConeKotlinType.hasNoInfer: Boolean
     get() = attributes.noInfer != null
 
-val ConeKotlinType.hasContextReceivers: Boolean
-    get() = attributes.contextReceiversNumberForFunctionType > 0
+val ConeKotlinType.hasContextParameters: Boolean
+    get() = attributes.contextParameterNumberForFunctionType > 0
 
-val ConeKotlinType.contextReceiversNumberForFunctionType: Int
-    get() = attributes.contextReceiversNumberForFunctionType
+val ConeKotlinType.contextParameterNumberForFunctionType: Int
+    get() = attributes.contextParameterNumberForFunctionType
 
-val ConeAttributes.contextReceiversNumberForFunctionType: Int get() = contextFunctionTypeParams?.contextReceiverNumber ?: 0
+val ConeAttributes.contextParameterNumberForFunctionType: Int get() = contextFunctionTypeParams?.contextParameterNumber ?: 0

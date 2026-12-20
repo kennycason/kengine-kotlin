@@ -10,12 +10,13 @@
 
 package org.jetbrains.kotlin.ir.declarations.impl
 
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrFileEntry
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.MetadataSource
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrFileSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.name.FqName
@@ -24,24 +25,28 @@ class IrFileImpl(
     override var fileEntry: IrFileEntry,
     override val symbol: IrFileSymbol,
     override var packageFqName: FqName,
+    override var module: IrModuleFragment,
 ) : IrFile() {
-    override val startOffset: Int
+    override var startOffset: Int
         get() = 0
+        set(value) {
+            error("Mutation of startOffset is not supported for this class.")
+        }
 
-    override val endOffset: Int
-        get() = fileEntry.maxOffset
+    override var endOffset: Int
+        get() = maxOf(fileEntry.maxOffset, 0)
+        set(value) {
+            error("Mutation of endOffset is not supported for this class.")
+        }
+
+    override var attributeOwnerId: IrElement = this
 
     @UnsafeDuringIrConstructionAPI
     override val declarations: MutableList<IrDeclaration> = ArrayList()
 
-    override var annotations: List<IrConstructorCall> = emptyList()
+    override var annotations: List<IrAnnotation> = emptyList()
 
     override var metadata: MetadataSource? = null
-
-    override lateinit var module: IrModuleFragment
-
-    internal val isInsideModule: Boolean
-        get() = ::module.isInitialized
 
     init {
         symbol.bind(this)

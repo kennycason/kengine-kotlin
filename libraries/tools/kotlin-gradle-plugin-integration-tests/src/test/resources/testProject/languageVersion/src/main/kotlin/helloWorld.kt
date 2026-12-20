@@ -1,1 +1,4 @@
-value class Holder<T>(val value: T)
+fun main() {
+    // FF: UnnamedLocalVariables
+    val _ = minOf(1, 2)
+}

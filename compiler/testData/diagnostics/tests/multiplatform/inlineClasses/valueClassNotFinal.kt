@@ -1,9 +1,13 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +MultiPlatformProjects
+// LANGUAGE: -StrictEquals
+//  ^^^ KT-88389
 // WITH_STDLIB
 
 // MODULE: common
 // FILE: common.kt
-expect final value class <!NO_ACTUAL_FOR_EXPECT!>A<!>(val s: String)
+expect final value class A(val s: String)
 
 // MODULE: jvm()()(common)
 // FILE: jvm.kt
@@ -11,3 +15,5 @@ expect final value class <!NO_ACTUAL_FOR_EXPECT!>A<!>(val s: String)
 actual <!VALUE_CLASS_NOT_FINAL!>open<!> value class A(val s: String)
 
 class B : A("")
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, primaryConstructor, propertyDeclaration, stringLiteral, value */

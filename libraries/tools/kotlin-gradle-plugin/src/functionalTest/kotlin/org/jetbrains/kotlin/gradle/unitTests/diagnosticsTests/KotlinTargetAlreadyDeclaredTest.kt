@@ -2,8 +2,6 @@
  * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests.diagnosticsTests
 
 import com.android.build.gradle.LibraryPlugin
@@ -22,6 +20,7 @@ class KotlinTargetAlreadyDeclaredTest {
             kotlin {
                 jvm()
                 js()
+                @Suppress("DEPRECATION")
                 androidTarget()
                 linuxX64()
                 linuxArm64()
@@ -95,7 +94,9 @@ class KotlinTargetAlreadyDeclaredTest {
             plugins.apply(LibraryPlugin::class.java)
             androidLibrary { compileSdk = 33 }
             kotlin {
+                @Suppress("DEPRECATION")
                 androidTarget()
+                @Suppress("DEPRECATION")
                 androidTarget("android2")
             }
         }

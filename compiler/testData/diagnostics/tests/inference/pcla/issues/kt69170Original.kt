@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69170
 fun <LAYER : Any> layerConfig(
     config: LayerConfigurer<LAYER>.() -> Unit,
@@ -34,3 +34,7 @@ fun foo() {
         )
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, data, funInterface, funWithExtensionReceiver,
+functionDeclaration, functionalType, inline, interfaceDeclaration, lambdaLiteral, nullableType, primaryConstructor,
+propertyDeclaration, reified, samConversion, typeConstraint, typeParameter, typeWithExtension */

@@ -5,21 +5,21 @@
 
 package org.jetbrains.kotlin.gradle.unitTests.diagnosticsTests
 
+import com.android.builder.errors.EvalIssueException
 import org.gradle.api.Project
 import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradleSubplugin
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.util.*
 import kotlin.test.Test
 
 class ComposePluginSuggestApplyCheckerTest {
-
     @Test
     fun shouldSuggestToApplyComposePluginInAndroidProject() {
         val project = buildProjectWithKotlinAndroidPlugin()
 
-        project.evaluate()
-
-        project.checkDiagnostics("ComposePluginSuggestApplyChecker")
+        val exception = assertFailsWithChainedCause<EvalIssueException> { project.evaluate() }
+        assertContains("Starting in Kotlin 2.0, the Compose Compiler Gradle plugin is required", exception.message)
     }
 
     @Test
@@ -32,7 +32,9 @@ class ComposePluginSuggestApplyCheckerTest {
 
         project.evaluate()
 
-        project.assertNoDiagnostics()
+        project.assertNoDiagnostics(
+            filterDiagnosticIds = defaultFilteredDiagnostics + KotlinToolingDiagnostics.DeprecatedKotlinAndroidPlugin
+        )
     }
 
     @Test
@@ -85,6 +87,7 @@ class ComposePluginSuggestApplyCheckerTest {
 
         applyMultiplatformPlugin()
 
+        @Suppress("DEPRECATION")
         multiplatformExtension.androidTarget()
     }
 }

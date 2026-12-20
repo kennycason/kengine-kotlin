@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun test1(ns: String?, vararg nullableStrs: String?) {
     nullableStrs.contains("x")
     nullableStrs.contains(ns)
@@ -25,3 +25,5 @@ fun test3(ns: String?, nullableStrs: Array<out String?>, nonNullableStrs: Array<
     ns in nullableStrs
     ns in nonNullableStrs
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, nullableType, outProjection, stringLiteral, vararg */

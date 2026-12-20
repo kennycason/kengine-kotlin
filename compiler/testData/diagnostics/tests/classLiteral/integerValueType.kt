@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-13110 Strange type mismatch error on class literal with integer receiver expression
 
 import kotlin.reflect.KClass
@@ -10,3 +10,5 @@ fun test() {
     f((40 + 2)::class)
     42::toInt
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classReference, functionDeclaration, integerLiteral, outProjection */

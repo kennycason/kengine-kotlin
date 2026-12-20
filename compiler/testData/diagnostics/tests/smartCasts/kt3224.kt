@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // Works already in M11
 
 fun test(c : Class<*>) {
@@ -7,3 +7,6 @@ fun test(c : Class<*>) {
     c.getAnnotations();
     sc.getAnnotations();
 }
+
+/* GENERATED_FIR_TAGS: asExpression, flexibleType, functionDeclaration, localProperty, propertyDeclaration, smartcast,
+starProjection */

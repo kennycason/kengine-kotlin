@@ -1,4 +1,4 @@
-// LANGUAGE: +VariableDeclarationInWhenSubject
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE -UNUSED_PARAMETER -UNUSED_VALUE
 
 fun foo() {}
@@ -25,7 +25,7 @@ fun test2() {
 fun test3() {
     when (val x = 1) {
         1 ->
-            when (val <!NAME_SHADOWING!>x<!> = 2) {
+            when (val x = 2) {
                 2 -> foo()
             }
     }
@@ -39,3 +39,6 @@ fun test4() {
             }
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, integerLiteral, localProperty, nullableType,
+propertyDeclaration, typeParameter, whenExpression, whenWithSubject */

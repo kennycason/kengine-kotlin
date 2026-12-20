@@ -1,8 +1,10 @@
-import org.jetbrains.kotlin.ideaExt.idea
+import org.jetbrains.kotlin.testFederation.testFederation
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("generated-sources")
 }
 
 description = "Swift Intermediate Representation"
@@ -10,53 +12,29 @@ description = "Swift Intermediate Representation"
 dependencies {
     compileOnly(kotlinStdlib())
 
-    if (kotlinBuildProperties.isInIdeaSync) {
+    if (kotlinBuildProperties.isInIdeaSync.get()) {
         compileOnly(project("tree-generator")) // Provided, so that IDEA can recognize references to this module in KDoc.
     }
 }
 
-val generatorClasspath by configurations.creating
-
-dependencies {
-    generatorClasspath(project("tree-generator"))
-}
-
-val generationRoot = projectDir.resolve("gen")
-
-val generateTree by tasks.registering(NoDebugJavaExec::class) {
-
-    val generatorRoot = "$projectDir/tree-generator/src/"
-
-    val generatorConfigurationFiles = fileTree(generatorRoot) {
-        include("**/*.kt")
-    }
-
-    inputs.files(generatorConfigurationFiles)
-    outputs.dirs(generationRoot)
-
-    args(generationRoot)
-    workingDir = rootDir
-    classpath = generatorClasspath
-    mainClass.set("org.jetbrains.kotlin.sir.tree.generator.MainKt")
-    systemProperties["line.separator"] = "\n"
-}
-
 sourceSets {
-    "main" {
-        projectDefault()
-        java.srcDir(generateTree)
-    }
+    "main" { projectDefault() }
 }
 
-if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-    apply(plugin = "idea")
-    idea {
-        this.module.generatedSourceDirs.add(generationRoot)
-    }
-}
+generatedSourcesTask(
+    taskName = "generateTree",
+    generatorProject = ":native:swift:sir:tree-generator",
+    generatorMainClass = "org.jetbrains.kotlin.sir.tree.generator.MainKt",
+)
 
 publish()
 
 runtimeJar()
 sourcesJar()
 javadocJar()
+
+tasks.test.configure {
+    testFederation {
+        smokeTests { includeAll() }
+    }
+}

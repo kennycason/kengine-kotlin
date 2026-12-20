@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// TARGET_BACKEND: JVM_IR
+// RUN_PIPELINE_TILL: CODEGEN
+// TARGET_BACKEND: JVM
 
 // FILE: priv/members/check/MyJClass.java
 package priv.members.check;
@@ -17,3 +17,6 @@ fun test(): String {
     val o = priv.members.check.MyJClass.O
     return o + k.k()
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, flexibleType, functionDeclaration, javaFunction, javaProperty,
+javaType, localProperty, propertyDeclaration */

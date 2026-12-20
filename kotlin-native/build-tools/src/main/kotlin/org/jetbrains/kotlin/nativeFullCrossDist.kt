@@ -83,33 +83,23 @@ private fun Project.setupTaskToUnpackDistToCurrentDist(
 
     // this incantation makes it so that we will have something like build/unpackedDonorDarwinDist/<contents of dist>
     // rather than build/unpackedDonorDarwinDist/kotlin-native-macos-aarch65-2.0.255-SNAPSHOT/<contents of dist>
-    eachFile { relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray<String?>()) }
+    eachFile { relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray<String>()) }
     includeEmptyDirs = false
 }
 
-// Assume that all Macs have the same enabled targets, and that Darwin dist is exactly a superset of any other dist
+// Assume that Darwin dist is exactly a superset of any other dist
 // TODO(KT-67686) Expose proper API here
 fun getDarwinOnlyTargets(): Set<KonanTarget> {
     val enabledByHost = HostManager().enabledByHost
-    val enabledOnMacosX64 = enabledByHost[KonanTarget.MACOS_X64]!!.toSet()
     val enabledOnMacosArm64 = enabledByHost[KonanTarget.MACOS_ARM64]!!.toSet()
-
-    // Assert the assumption: all macs have the same enabled targets
-    require(enabledOnMacosArm64 == enabledOnMacosX64) {
-        val symmetricalDifference = (enabledOnMacosArm64 union enabledOnMacosX64) - (enabledOnMacosArm64 intersect enabledOnMacosX64)
-        "Attention! Enabled targets for macosArm64 and macosX64 are different!\n" +
-                "Diff = $symmetricalDifference\n" +
-                "Please, revise the code for building Full K/N Cross-Dist"
-    }
-
     val enabledOnThisHost = enabledByHost[HostManager.host]!!.toSet()
-    return enabledOnMacosX64 subtract enabledOnThisHost
+    return enabledOnMacosArm64 subtract enabledOnThisHost
 }
 
 private val Project.pathToDarwinDistProperty: String?
-    get() = kotlinBuildProperties.getOrNull(PATH_TO_DARWIN_DIST_PROPERTY) as? String
+    get() = kotlinBuildProperties.stringProperty(PATH_TO_DARWIN_DIST_PROPERTY).orNull
 private val Project.pathToHostDistProperty: String?
-    get() = kotlinBuildProperties.getOrNull(PATH_TO_HOST_DIST_PROPERTY) as? String
+    get() = kotlinBuildProperties.stringProperty(PATH_TO_HOST_DIST_PROPERTY).orNull
 
 private val Project.darwinDistFile: File
     get() = rootProject.rootDir.resolve(File(pathToDarwinDistProperty!!))

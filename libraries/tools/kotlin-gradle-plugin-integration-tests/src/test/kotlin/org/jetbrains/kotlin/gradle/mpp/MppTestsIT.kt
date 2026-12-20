@@ -5,10 +5,13 @@
 
 package org.jetbrains.kotlin.gradle.mpp
 
+import org.gradle.api.provider.Property
 import org.gradle.util.GradleVersion
-import org.jetbrains.kotlin.gradle.plugin.mpp.KmpIsolatedProjectsSupport
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.util.replaceText
 import org.junit.jupiter.api.DisplayName
+import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
 
 @MppGradlePluginTests
 @DisplayName("Tests for multiplatform testing")
@@ -21,7 +24,7 @@ class MppTestsIT : KGPBaseTest() {
             gradleVersion,
             buildOptions = defaultBuildOptions.copy(
                 freeArgs = listOf("--continue"), // to ensure that all the tests are run
-            )
+            ).disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
         ) {
             val nativeTarget = MPPNativeTargets.current
 
@@ -57,7 +60,8 @@ class MppTestsIT : KGPBaseTest() {
     fun testKtij25757AllTaskOutputFilesBeforeExecution(gradleVersion: GradleVersion) {
         project(
             "new-mpp-lib-with-tests",
-            gradleVersion
+            gradleVersion,
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
         ) {
             buildGradle.modify {
                 it + "\n" +
@@ -93,11 +97,16 @@ class MppTestsIT : KGPBaseTest() {
     fun testKt68638KotlinNativeLinkApiFilesResolutionError(gradleVersion: GradleVersion) {
         project("kt-68638-native-link-self-dependency", gradleVersion) {
             val buildOptions = defaultBuildOptions.copy(
-                configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED,
-                freeArgs = listOf("--dry-run")
+                freeArgs = listOf("--dry-run"),
+                isolatedProjects = if (gradleVersion == GradleVersion.version(TestVersions.Gradle.G_8_14)) {
+                    // FIXME: KT-88748
+                    BuildOptions.IsolatedProjectsMode.DISABLED
+                } else {
+                    BuildOptions.IsolatedProjectsMode.ENABLED
+                },
             )
             // no build failure is expected
-            build(":p1:linkDebugTestLinuxX64", buildOptions = buildOptions) {}
+            build(":p1:linkDebugTestLinuxX64", buildOptions = buildOptions)
         }
     }
 
@@ -111,6 +120,51 @@ class MppTestsIT : KGPBaseTest() {
                 projectPath.resolve("shared/build/kotlinProjectStructureMetadata/kotlin-project-structure-metadata.json"),
                 """"my-custom-group:my-custom-id""""
             )
+        }
+    }
+
+    @DisplayName("KT-49155: works with test-retry-gradle-plugin")
+    @GradleTest
+    fun worksWithTestRetryPlugin(gradleVersion: GradleVersion) {
+        project("base-kotlin-multiplatform-library", gradleVersion) {
+            buildGradleKts.replaceText("plugins {", """
+                plugins {
+                    id("org.gradle.test-retry") version "1.6.0"
+            """.trimIndent())
+
+            buildScriptInjection {
+                kotlinMultiplatform.jvm().testRuns.configureEach {
+                    it.executionTask.configure {
+                        it.useJUnitPlatform()
+                        val retryExtension = it.extensions.getByName("retry")
+
+                        @Suppress("UNCHECKED_CAST")
+                        val maxRetriesProperty = retryExtension.javaClass.getMethod("getMaxRetries").invoke(retryExtension) as Property<Int>
+                        maxRetriesProperty.set(1)
+                    }
+                }
+                kotlinMultiplatform.sourceSets.getByName("commonTest").dependencies {
+                    implementation(kotlin("test"))
+                }
+            }
+
+            val jvmTest = kotlinSourcesDir("jvmTest")
+            jvmTest.createDirectories()
+            jvmTest.resolve("MyTest.kt").writeText("""
+                import kotlin.test.*
+
+                internal class MyTest {
+                    @Test
+                    fun myMethod() {
+                        assertTrue(false)
+                    }
+                }
+            """.trimIndent())
+
+            buildAndFail(":jvmTest") {
+                assertTasksFailed(":jvmTest")
+                assertOutputContainsExactlyTimes("MyTest[jvm] > myMethod()[jvm] FAILED", 2)
+            }
         }
     }
 }

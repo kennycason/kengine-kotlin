@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 // FILE: B.java
@@ -18,8 +19,8 @@ fun g(i: Int) {}
 fun g(x: B<Int>) {
     val y = x.content
     if (y == null) {
-        f(<!DEBUG_INFO_CONSTANT!>y<!>)
-        <!NONE_APPLICABLE!>g<!>(<!DEBUG_INFO_CONSTANT!>y<!>)
+        f(y)
+        <!NONE_APPLICABLE!>g<!>(y)
     }
 
     if (y is Nothing?) {
@@ -27,3 +28,6 @@ fun g(x: B<Int>) {
         <!NONE_APPLICABLE!>g<!>(y)
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, flexibleType, functionDeclaration, ifExpression, interfaceDeclaration,
+isExpression, javaType, localProperty, nullableType, propertyDeclaration, smartcast, typeParameter */

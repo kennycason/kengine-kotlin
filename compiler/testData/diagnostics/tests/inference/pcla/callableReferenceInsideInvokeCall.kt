@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun <X> mySuspendable(block: (MyContinuation<X>) -> Unit): X = TODO()
 
 interface MyContinuation<in Y> {
@@ -13,3 +13,6 @@ fun cancelOrProceed(handler: (cancel: () -> Unit, proceed: () -> Unit) -> Unit) 
         handler(x::cancel) { x.resume("") }
     }.length
 }
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, functionalType, in,
+interfaceDeclaration, lambdaLiteral, nullableType, stringLiteral, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-13451
 
 // FILE: J.java
@@ -24,3 +24,6 @@ fun test (j: J, k: K) {
         K::f -> ""
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, equalityExpression, functionDeclaration, javaType,
+stringLiteral, whenExpression, whenWithSubject */

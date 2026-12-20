@@ -8,6 +8,7 @@
 
 package kotlinx.cinterop
 
+import kotlin.internal.UsedFromCompilerGeneratedCode
 import kotlin.native.*
 import kotlin.native.internal.*
 import kotlin.native.internal.InternalForKotlinNative
@@ -25,6 +26,7 @@ public typealias ObjCObjectMeta = ObjCClass
 public interface ObjCProtocol : ObjCObject
 
 @ExportTypeInfo("theForeignObjCObjectTypeInfo")
+@UsedFromCompilerGeneratedCode
 internal open class ForeignObjCObject : kotlin.native.internal.ObjCObjectWrapper
 
 @BetaInteropApi
@@ -48,8 +50,10 @@ public fun optional(): Nothing = throw RuntimeException("Do not call me!!!")
 public external fun <T : ObjCObjectBase> T.initBy(constructorCall: T): T
 
 @BetaInteropApi
+@PublishedApi
 @kotlin.native.internal.ExportForCompiler
-private fun ObjCObjectBase.superInitCheck(superInitCallResult: ObjCObject?) {
+@UsedFromCompilerGeneratedCode
+internal fun ObjCObjectBase.superInitCheck(superInitCallResult: ObjCObject?) {
     if (superInitCallResult == null)
         throw RuntimeException("Super initialization failed")
 
@@ -84,19 +88,20 @@ public inline fun <reified T : Any> unwrapKotlinObjectHolder(holder: Any?): T {
 
 @PublishedApi
 @GCUnsafeCall("Kotlin_Interop_unwrapKotlinObjectHolder")
+@UsedFromCompilerGeneratedCode
 external internal fun unwrapKotlinObjectHolderImpl(ptr: NativePtr): Any
 
 @ExperimentalForeignApi
 public class ObjCObjectVar<T>(rawPtr: NativePtr) : CVariable(rawPtr) {
-    @Deprecated("Use sizeOf<T>() or alignOf<T>() instead.")
-    @Suppress("DEPRECATION")
+    @Deprecated("Use sizeOf<T>() or alignOf<T>() instead.", level = DeprecationLevel.ERROR)
+    @Suppress("DEPRECATION_ERROR")
     public companion object : CVariable.Type(pointerSize.toLong(), pointerSize)
 }
 
 @ExperimentalForeignApi
 public class ObjCNotImplementedVar<T : Any?>(rawPtr: NativePtr) : CVariable(rawPtr) {
-    @Deprecated("Use sizeOf<T>() or alignOf<T>() instead.")
-    @Suppress("DEPRECATION")
+    @Deprecated("Use sizeOf<T>() or alignOf<T>() instead.", level = DeprecationLevel.ERROR)
+    @Suppress("DEPRECATION_ERROR")
     public companion object : CVariable.Type(pointerSize.toLong(), pointerSize)
 }
 
@@ -112,6 +117,7 @@ public typealias ObjCBlockVar<T> = ObjCNotImplementedVar<T>
 
 @TypedIntrinsic(IntrinsicType.OBJC_CREATE_SUPER_STRUCT)
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal external fun createObjCSuperStruct(receiver: NativePtr, superClass: NativePtr): NativePtr
 
 @Target(AnnotationTarget.CLASS)
@@ -123,6 +129,11 @@ public annotation class ExternalObjCClass(val protocolGetter: String = "", val b
 @Retention(AnnotationRetention.BINARY)
 @InternalForKotlinNative
 public annotation class ObjCMethod(val selector: String, val encoding: String, val isStret: Boolean = false)
+
+@Target(AnnotationTarget.FUNCTION, AnnotationTarget.CONSTRUCTOR)
+@Retention(AnnotationRetention.BINARY)
+@InternalForKotlinNative
+public annotation class ObjCUnavailable
 
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
@@ -147,14 +158,17 @@ public annotation class InteropStubs()
 @PublishedApi
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.SOURCE)
+@UsedFromCompilerGeneratedCode
 internal annotation class ObjCMethodImp(val selector: String, val encoding: String)
 
 @PublishedApi
 @TypedIntrinsic(IntrinsicType.OBJC_GET_SELECTOR)
 internal external fun objCGetSelector(selector: String): COpaquePointer
 
+@PublishedApi
 @kotlin.native.internal.ExportForCompiler
-private fun allocObjCObject(clazz: NativePtr): NativePtr {
+@UsedFromCompilerGeneratedCode
+internal fun allocObjCObject(clazz: NativePtr): NativePtr {
     val rawResult = objc_allocWithZone(clazz)
     if (rawResult == nativeNullPtr) {
         throw OutOfMemoryError("Unable to allocate Objective-C object")
@@ -165,16 +179,20 @@ private fun allocObjCObject(clazz: NativePtr): NativePtr {
     return rawResult
 }
 
+@PublishedApi
 @TypedIntrinsic(IntrinsicType.OBJC_GET_OBJC_CLASS)
 @kotlin.native.internal.ExportForCompiler
-private external fun <T : ObjCObject> getObjCClass(): NativePtr
+@UsedFromCompilerGeneratedCode
+internal external fun <T : ObjCObject> getObjCClass(): NativePtr
 
 @PublishedApi
 @TypedIntrinsic(IntrinsicType.OBJC_GET_MESSENGER)
+@UsedFromCompilerGeneratedCode
 internal external fun getMessenger(superClass: NativePtr): COpaquePointer?
 
 @PublishedApi
 @TypedIntrinsic(IntrinsicType.OBJC_GET_MESSENGER_STRET)
+@UsedFromCompilerGeneratedCode
 internal external fun getMessengerStret(superClass: NativePtr): COpaquePointer?
 
 
@@ -194,21 +212,14 @@ private external fun ObjCWeakReferenceImpl.init(objcPtr: NativePtr)
 
 // Konan runtme:
 
-@Deprecated("Use plain Kotlin cast of String to NSString", level = DeprecationLevel.ERROR)
-@GCUnsafeCall("Kotlin_Interop_CreateNSStringFromKString")
-public external fun CreateNSStringFromKString(str: String?): NativePtr
-
-@Deprecated("Use plain Kotlin cast of NSString to String", level = DeprecationLevel.ERROR)
-@GCUnsafeCall("Kotlin_Interop_CreateKStringFromNSString")
-public external fun CreateKStringFromNSString(ptr: NativePtr): String?
-
 @PublishedApi
 @GCUnsafeCall("Kotlin_Interop_CreateObjCObjectHolder")
+@UsedFromCompilerGeneratedCode
 internal external fun createObjCObjectHolder(ptr: NativePtr): Any?
 
 // Objective-C runtime:
 
-@GCUnsafeCall("objc_retainAutoreleaseReturnValue")
+@GCUnsafeCall("Kotlin_objc_retainAutoreleaseReturnValue_inNative")
 @ExperimentalForeignApi
 public external fun objc_retainAutoreleaseReturnValue(ptr: NativePtr): NativePtr
 
@@ -224,10 +235,15 @@ public external fun objc_autoreleasePoolPop(ptr: NativePtr)
 @FilterExceptions
 private external fun objc_allocWithZone(clazz: NativePtr): NativePtr
 
-@GCUnsafeCall("Kotlin_objc_retain")
+@GCUnsafeCall("Kotlin_objc_retain_inNative")
 @ExperimentalForeignApi
 public external fun objc_retain(ptr: NativePtr): NativePtr
 
-@GCUnsafeCall("Kotlin_objc_release")
+@GCUnsafeCall("Kotlin_objc_release_inNative")
 @ExperimentalForeignApi
 public external fun objc_release(ptr: NativePtr)
+
+@PublishedApi
+@GCUnsafeCall("Kotlin_Block_copy")
+@UsedFromCompilerGeneratedCode
+internal external fun Block_copy(ptr: NativePtr): NativePtr

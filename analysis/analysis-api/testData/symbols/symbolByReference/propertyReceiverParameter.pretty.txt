@@ -1,20 +1,26 @@
 KaReceiverParameterSymbol:
+  anchorPsi: KtTypeReference
   annotations: [
     ReceiverAnnotation()
       psi: KtAnnotationEntry
   ]
   callableId: null
-  compilerVisibility: Public
+  contextParameters: []
   contextReceivers: []
   isActual: false
+  isCompanion: false
+  isDelegated: false
   isExpect: false
   isExtension: false
+  isExternal: false
   isVal: true
   location: LOCAL
   modality: FINAL
   name: <receiver>
   origin: SOURCE
   owningCallableSymbol: KaKotlinPropertySymbol(/prop)
+  psi: KtTypeReference
+  realPsi: KtTypeReference
   receiverParameter: null
   returnType: KaUsualClassType:
     annotations: [
@@ -23,4 +29,5 @@ KaReceiverParameterSymbol:
     ]
     typeArguments: []
     type: @R|ReceiverTypeAnnotation|()  kotlin/Long
+  typeParameters: []
   visibility: PUBLIC

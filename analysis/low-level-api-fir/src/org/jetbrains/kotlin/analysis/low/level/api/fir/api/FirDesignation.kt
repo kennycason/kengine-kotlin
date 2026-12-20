@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,36 +8,32 @@ package org.jetbrains.kotlin.analysis.low.level.api.fir.api
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaDanglingFileModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaDanglingFileResolutionMode
 import org.jetbrains.kotlin.analysis.low.level.api.fir.projectStructure.llFirModuleData
-import org.jetbrains.kotlin.analysis.low.level.api.fir.providers.nullableJavaSymbolProvider
+import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirDanglingFileSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirLibraryOrLibrarySourceResolvableModuleSession
-import org.jetbrains.kotlin.analysis.low.level.api.fir.util.FirElementFinder
-import org.jetbrains.kotlin.analysis.low.level.api.fir.util.containingClassIdOrNull
-import org.jetbrains.kotlin.analysis.low.level.api.fir.util.getContainingFile
-import org.jetbrains.kotlin.analysis.low.level.api.fir.util.isLocalForLazyResolutionPurposes
-import org.jetbrains.kotlin.analysis.low.level.api.fir.util.unwrapCopy
-import org.jetbrains.kotlin.analysis.utils.errors.requireIsInstance
-import org.jetbrains.kotlin.analysis.utils.errors.unexpectedElementError
+import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSession
+import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.llFirSession
+import org.jetbrains.kotlin.analysis.low.level.api.fir.symbolProviders.getClassLikeSymbolByClassIdWithoutDependencies
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.*
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticProperty
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticPropertyAccessor
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
-import org.jetbrains.kotlin.fir.resolve.providers.firProvider
+import org.jetbrains.kotlin.fir.declarations.utils.replExpressionReference
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
+import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProvider
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
-import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirReplSnippetSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirScriptSymbol
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
-import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.ClassIdBasedLocality
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtScript
-import org.jetbrains.kotlin.utils.exceptions.ExceptionAttachmentBuilder
-import org.jetbrains.kotlin.utils.exceptions.checkWithAttachment
-import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
-import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
+import org.jetbrains.kotlin.utils.SmartList
+import org.jetbrains.kotlin.utils.exceptions.*
 
 /**
  * This class describes where locates [target] element and its essential [path].
@@ -46,13 +42,13 @@ import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
  *
  * @see org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLFirResolveTarget
  */
-class FirDesignation(
+internal class FirDesignation(
     /**
      * The path to [target] element.
      *
      * ### Contracts:
      * * Can contain [FirFile] only in the first position
-     * * Can contain [FirScript] only in the first or second position
+     * * Can contain [FirScript]/[FirReplSnippet] only in the first or second position
      *
      * @see file
      * @see fileOrNull
@@ -65,7 +61,7 @@ class FirDesignation(
     constructor(target: FirElementWithResolveState) : this(emptyList(), target)
 
     init {
-        for ((index, declaration) in path.withIndex()) {
+        for ([index, declaration] in path.withIndex()) {
             when (declaration) {
                 is FirFile -> requireWithAttachment(
                     index == 0,
@@ -74,9 +70,9 @@ class FirDesignation(
                     withFirDesignationEntry("designation", this@FirDesignation)
                 }
 
-                is FirScript -> requireWithAttachment(
+                is FirScript, is FirReplSnippet -> requireWithAttachment(
                     index == 0 || index == 1 && path.first() is FirFile,
-                    { "${FirScript::class.simpleName} can be only in the first or second position of the path, but actual is '$index'" },
+                    { "${declaration::class.simpleName} can be only in the first or second position of the path, but actual is '$index'" },
                 ) {
                     withFirDesignationEntry("designation", this@FirDesignation)
                 }
@@ -103,14 +99,22 @@ class FirDesignation(
 
     val scriptOrNull: FirScript? get() = path.getOrNull(0) as? FirScript ?: path.getOrNull(1) as? FirScript ?: target as? FirScript
 
+    val replSnippet: FirReplSnippet
+        get() = replSnippetOrNull ?: errorWithAttachment("Repl snippet is not found") {
+            withFirDesignationEntry("designation", this@FirDesignation)
+        }
+
+    val replSnippetOrNull: FirReplSnippet?
+        get() = path.getOrNull(0) as? FirReplSnippet ?: path.getOrNull(1) as? FirReplSnippet ?: target as? FirReplSnippet
+
     override fun toString(): String = path.plus(target).joinToString(separator = " -> ") {
         it::class.simpleName ?: it.toString()
     }
 }
 
-fun ExceptionAttachmentBuilder.withFirDesignationEntry(name: String, designation: FirDesignation) {
+internal fun ExceptionAttachmentBuilder.withFirDesignationEntry(name: String, designation: FirDesignation) {
     withEntryGroup(name) {
-        for ((index, declaration) in designation.path.withIndex()) {
+        for ([index, declaration] in designation.path.withIndex()) {
             withFirEntry("path$index", declaration)
         }
 
@@ -118,34 +122,40 @@ fun ExceptionAttachmentBuilder.withFirDesignationEntry(name: String, designation
     }
 }
 
-fun FirDesignation.toSequence(includeTarget: Boolean): Sequence<FirElementWithResolveState> = sequence {
-    yieldAll(path)
-    if (includeTarget) yield(target)
-}
-
 private fun tryCollectDesignation(providedFile: FirFile?, target: FirElementWithResolveState): FirDesignation? {
-    when (target) {
-        is FirSyntheticProperty, is FirSyntheticPropertyAccessor -> return null
-        is FirSimpleFunction,
+    if (target !is FirDeclaration) {
+        unexpectedElementError<FirDeclaration>(target)
+    }
+
+    return when (target) {
+        is FirSyntheticProperty,
+        is FirSyntheticPropertyAccessor,
+        is FirAnonymousFunction,
+        is FirErrorFunction,
+        is FirAnonymousObject,
+        is FirPropertyAccessor,
+        is FirBackingField,
+        is FirTypeParameter,
+        is FirValueParameter,
+        is FirReceiverParameter,
+            -> null
+
+        is FirNamedFunction,
         is FirProperty,
         is FirField,
         is FirConstructor,
         is FirEnumEntry,
-        is FirPropertyAccessor,
-        is FirErrorProperty,
-        -> {
-            requireIsInstance<FirCallableDeclaration>(target)
-
+            -> {
             // We shouldn't try to build a designation path for such fake declarations as they
             // do not depend on outer classes during resolution
-            if (target.isCopyCreatedInScope) return FirDesignation(target)
+            if (target.canHaveDeferredReturnTypeCalculation) return FirDesignation(target)
 
             if (target.symbol.isLocalForLazyResolutionPurposes) {
                 return null
             }
 
             val containingClassId = target.containingClassLookupTag()?.classId
-            return collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
+            collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
         }
 
         is FirClassLikeDeclaration -> {
@@ -154,27 +164,23 @@ private fun tryCollectDesignation(providedFile: FirFile?, target: FirElementWith
             }
 
             val containingClassId = target.symbol.classId.outerClassId
-            return collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
+            collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
         }
 
         is FirDanglingModifierList -> {
             val containingClassId = target.containingClass()?.classId
-            return collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
+            collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
         }
 
         is FirAnonymousInitializer -> {
             val containingClassId = target.containingClassIdOrNull()
-            return collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
+            collectDesignationPathWithContainingClass(providedFile, target, containingClassId)
         }
 
-        is FirFile -> return FirDesignation(target)
-        is FirScript, is FirCodeFragment -> {
-            requireIsInstance<FirDeclaration>(target)
-
-            return collectDesignationPathWithContainingClass(providedFile, target, containingClassId = null)
+        is FirFile -> FirDesignation(target)
+        is FirScript, is FirCodeFragment, is FirReplSnippet -> {
+            collectDesignationPathWithContainingClass(providedFile, target, containingClassId = null)
         }
-
-        else -> return null
     }
 }
 
@@ -183,6 +189,7 @@ private fun collectDesignationPathWithContainingClass(
     target: FirDeclaration,
     containingClassId: ClassId?,
 ): FirDesignation? {
+    @OptIn(ClassIdBasedLocality::class)
     if (containingClassId?.isLocal == true) {
         return null
     }
@@ -200,32 +207,54 @@ private fun collectDesignationPathWithContainingClass(
         }
     }
 
-    val fallbackClassPath = collectDesignationPathWithContainingClassFallback(target, containingClassId)
-    val fallbackFile = providedFile ?: fallbackClassPath?.lastOrNull()?.getContainingFile() ?: file
-    val fallbackScript = fallbackFile?.declarations?.singleOrNull() as? FirScript
-    val fallbackPath = listOfNotNull(fallbackFile, fallbackScript) + fallbackClassPath.orEmpty()
+    val fallbackClassPath = containingClassId?.let { collectDesignationPathWithContainingClassFallback(target, it) }.orEmpty()
+    val fallbackFile = providedFile ?: fallbackClassPath.lastOrNull()?.getContainingFile() ?: file
+    val fallbackScriptOrReplSnippet = fallbackFile?.scriptOrReplSnippet
+    val fallbackPath = listOfNotNull(fallbackFile, fallbackScriptOrReplSnippet) + fallbackClassPath
     val patchedPath = patchDesignationPathIfNeeded(target, fallbackPath)
     return FirDesignation(patchedPath, target)
 }
 
+/**
+ * Whether the search via [FirSymbolProvider] is required to find a declaration in the context of [this] session.
+ *
+ * Not all sessions have required providers in the session itself (not its dependencies).
+ * In such cases, the search might not be able to find even the containing declaration
+ */
+private val LLFirSession.requiresDependenciesSearch: Boolean
+    get() = when (this) {
+        is LLFirLibraryOrLibrarySourceResolvableModuleSession -> true
+        is LLFirDanglingFileSession -> {
+            val module = ktModule as KaDanglingFileModule
+            // Dangling files in the ignore self mode have the empty declaration provider,
+            // so they cannot find any declarations inside themselves. Search in the context is required
+            module.resolutionMode == KaDanglingFileResolutionMode.IGNORE_SELF
+        }
+
+        else -> false
+    }
+
 private fun collectDesignationPathWithContainingClassFallback(
     target: FirDeclaration,
-    containingClassId: ClassId?,
-): List<FirDeclaration>? {
-    val useSiteSession = getTargetSession(target)
+    containingClassId: ClassId,
+): List<FirDeclaration> {
+    val useSiteSession by lazy(LazyThreadSafetyMode.NONE) { getTargetSession(target) }
 
     fun resolveChunk(classId: ClassId): FirRegularClass {
-        val declaration = if (useSiteSession is LLFirLibraryOrLibrarySourceResolvableModuleSession) {
-            useSiteSession.symbolProvider.getClassLikeSymbolByClassId(classId)?.fir
+        val symbolProvider = useSiteSession.symbolProvider
+        val declaration = if (useSiteSession.requiresDependenciesSearch) {
+            symbolProvider.getClassLikeSymbolByClassId(classId)?.fir
         } else {
-            useSiteSession.firProvider.getFirClassifierByFqName(classId)
-                ?: useSiteSession.nullableJavaSymbolProvider?.getClassLikeSymbolByClassId(classId)?.fir
-                ?: findKotlinStdlibClass(classId, target)
+            symbolProvider.getClassLikeSymbolByClassIdWithoutDependencies(classId)?.fir ?: findKotlinStdlibClass(classId, target)
         }
 
         checkWithAttachment(
             declaration is FirRegularClass,
-            message = { "'FirRegularClass' expected as a containing declaration, got '${declaration?.javaClass?.name}'" },
+            message = {
+                "'${FirRegularClass::class.simpleName}' expected as a containing declaration, " +
+                        "got '${declaration?.javaClass?.simpleName}'. " +
+                        "Module: ${useSiteSession.ktModule::class.simpleName}"
+            },
             buildAttachment = {
                 withEntry("chunk", "$classId in $containingClassId")
                 withFirEntry("target", target)
@@ -238,69 +267,53 @@ private fun collectDesignationPathWithContainingClassFallback(
         return declaration
     }
 
-    val chunks = generateSequence(containingClassId) { it.outerClassId }.toList()
-
-    if (chunks.any { it.shortClassName.isSpecial }) {
-        val fallbackResult = collectDesignationPathWithTreeTraversal(target)
-        if (fallbackResult != null) {
-            return fallbackResult
+    val containingClassIds = generateSequence(containingClassId) { it.outerClassId }
+    val [_, containingClasses] = containingClassIds.fold(target to SmartList<FirRegularClass>()) { [declaration, result], classId ->
+        // Psi-based calculator is called explicitly to avoid `LLFirProvider#getContainingClassSymbol`
+        // since we have a fallback logic with strict checking (no dependencies in the search scope)
+        val psiBasedContainingClass = LLContainingClassCalculator.getContainingClassSymbol(declaration.symbol)?.fir
+        checkWithAttachment(
+            psiBasedContainingClass == null || psiBasedContainingClass is FirRegularClass,
+            message = {
+                "${LLContainingClassCalculator::class.simpleName} is supposed to return '${FirRegularClass::class.simpleName}' " +
+                        "as a containing declaration since the class is not local (classId exists), got '${psiBasedContainingClass?.javaClass?.simpleName}'. " +
+                        "Module: ${useSiteSession.ktModule::class.simpleName}"
+            },
+        ) {
+            withEntry("classId", classId.toString())
+            withEntry("containingClassId", containingClassId.toString())
+            withFirEntry("declaration", declaration)
         }
-    }
 
-    val result = chunks
-        .dropWhile { it.shortClassName.isSpecial }
-        .map { resolveChunk(it) }
-        .asReversed()
-
-    return result
-}
-
-/*
-    This implementation is certainly inefficient, however there seem to be no better way to implement designation collection for
-    anonymous outer classes unless FIR tree gets a way to get an element parent.
- */
-private fun collectDesignationPathWithTreeTraversal(target: FirDeclaration): List<FirRegularClass>? {
-    val containingFile = target.getContainingFile() ?: return null
-
-    val path = mutableListOf<FirRegularClass>()
-    var result: List<FirRegularClass>? = null
-
-    val visitor = object : FirVisitorVoid() {
-        override fun visitElement(element: FirElement) {
-            if (result != null) {
-                return
-            } else if (element === target) {
-                result = path
-            } else {
-                try {
-                    if (element is FirRegularClass) {
-                        path += element
-                    }
-
-                    element.acceptChildren(this)
-                } finally {
-                    if (element is FirRegularClass) {
-                        path.removeLast()
-                    }
-                }
+        if (psiBasedContainingClass == null && classId.shortClassName.isSpecial) {
+            errorWithAttachment(
+                "Special classes are supposed to be covered via ${LLContainingClassCalculator::class.simpleName}. " +
+                        "Module: ${useSiteSession.ktModule::class.simpleName}"
+            ) {
+                withEntry("classId", classId.toString())
+                withEntry("containingClassId", containingClassId.toString())
+                withFirEntry("declaration", declaration)
             }
         }
+
+        val containingClass = psiBasedContainingClass ?: resolveChunk(classId)
+        result += containingClass
+        containingClass to result
     }
 
-    containingFile.accept(visitor)
-    return result
+    return containingClasses.asReversed()
 }
 
-private fun getTargetSession(target: FirDeclaration): FirSession {
+private fun getTargetSession(target: FirDeclaration): LLFirSession {
     if (target is FirCallableDeclaration) {
-        val containingSymbol = target.containingClassLookupTag()?.toSymbol(target.moduleData.session)
+        val containingSymbol = target.getContainingClassSymbol()
         if (containingSymbol != null) {
             // Synthetic declarations might have a call site session
-            return containingSymbol.moduleData.session
+            return containingSymbol.llFirSession
         }
     }
 
-    return target.moduleData.session
+    return target.llFirSession
 }
 
 private fun findKotlinStdlibClass(classId: ClassId, target: FirDeclaration): FirRegularClass? {
@@ -325,7 +338,7 @@ private fun findKotlinStdlibClass(classId: ClassId, target: FirDeclaration): Fir
  * @see tryCollectDesignation
  * @see tryCollectDesignationWithOptionalFile
  */
-fun FirElementWithResolveState.collectDesignationWithOptionalFile(providedFile: FirFile? = null): FirDesignation =
+internal fun FirElementWithResolveState.collectDesignationWithOptionalFile(providedFile: FirFile? = null): FirDesignation =
     tryCollectDesignationWithOptionalFile(providedFile) ?: errorWithAttachment("No designation of local declaration") {
         providedFile?.let { withFirEntry("firFile", it) }
     }
@@ -337,7 +350,7 @@ fun FirElementWithResolveState.collectDesignationWithOptionalFile(providedFile: 
  * @see tryCollectDesignation
  * @see tryCollectDesignationWithOptionalFile
  */
-fun FirElementWithResolveState.collectDesignation(providedFile: FirFile? = null): FirDesignation =
+internal fun FirElementWithResolveState.collectDesignation(providedFile: FirFile? = null): FirDesignation =
     tryCollectDesignation(providedFile) ?: errorWithAttachment("No designation of local declaration") {
         withFirEntry("FirDeclaration", this@collectDesignation)
     }
@@ -355,7 +368,7 @@ fun FirElementWithResolveState.collectDesignation(providedFile: FirFile? = null)
  * @see collectDesignation
  * @see tryCollectDesignation
  */
-fun FirElementWithResolveState.tryCollectDesignationWithOptionalFile(providedFile: FirFile? = null): FirDesignation? =
+internal fun FirElementWithResolveState.tryCollectDesignationWithOptionalFile(providedFile: FirFile? = null): FirDesignation? =
     tryCollectDesignation(providedFile = providedFile, target = this)
 
 /**
@@ -365,13 +378,9 @@ fun FirElementWithResolveState.tryCollectDesignationWithOptionalFile(providedFil
  * @see tryCollectDesignationWithOptionalFile
  * @see collectDesignationWithOptionalFile
  */
-fun FirElementWithResolveState.tryCollectDesignation(providedFile: FirFile? = null): FirDesignation? = when (this) {
-    is FirSyntheticProperty, is FirSyntheticPropertyAccessor -> unexpectedElementError<FirElementWithResolveState>(this)
-    is FirDeclaration -> {
-        val designation = tryCollectDesignation(providedFile = providedFile, target = this)
-        designation?.takeIf { it.fileOrNull != null }
-    }
-    else -> unexpectedElementError<FirElementWithResolveState>(this)
+internal fun FirElementWithResolveState.tryCollectDesignation(providedFile: FirFile? = null): FirDesignation? {
+    val designation = tryCollectDesignation(providedFile = providedFile, target = this)
+    return designation?.takeIf { it.fileOrNull != null }
 }
 
 internal fun patchDesignationPathIfNeeded(target: FirElementWithResolveState, targetPath: List<FirDeclaration>): List<FirDeclaration> {
@@ -381,29 +390,49 @@ internal fun patchDesignationPathIfNeeded(target: FirElementWithResolveState, ta
 private fun patchDesignationPathForCopy(target: FirElementWithResolveState, targetPath: List<FirDeclaration>): List<FirDeclaration>? {
     val targetModule = target.llFirModuleData.ktModule
 
-    if (targetModule is KaDanglingFileModule && targetModule.resolutionMode == KaDanglingFileResolutionMode.IGNORE_SELF) {
-        val targetPsiFile = targetModule.file
-
-        val contextModule = targetModule.contextModule
-        val contextResolveSession = contextModule.getFirResolveSession(contextModule.project)
-
-        return buildList {
-            for (targetPathDeclaration in targetPath) {
-                val targetPathPsi = targetPathDeclaration.psi ?: return null
-                if (targetPathPsi !is KtClassOrObject && targetPathPsi !is KtScript && targetPathPsi !is KtFile) return null
-
-                val originalPathPsi = targetPathPsi.unwrapCopy(targetPsiFile) ?: return null
-                val originalPathDeclaration = when (originalPathPsi) {
-                    is KtClassOrObject -> originalPathPsi.resolveToFirSymbolOfTypeSafe<FirRegularClassSymbol>(contextResolveSession)?.fir
-                    is KtScript -> originalPathPsi.resolveToFirSymbolOfTypeSafe<FirScriptSymbol>(contextResolveSession)?.fir
-                    is KtFile -> originalPathPsi.getOrBuildFirFile(contextResolveSession)
-                    else -> null
-                } ?: return null
-
-                add(originalPathDeclaration)
-            }
-        }
+    if (targetModule !is KaDanglingFileModule || targetModule.resolutionMode != KaDanglingFileResolutionMode.IGNORE_SELF) {
+        return null
     }
 
-    return targetPath
+    val targetPsiFile = targetModule.files.singleOrNull() ?: return null
+
+    val contextModule = targetModule.contextModule
+    val contextResolutionFacade = contextModule.getResolutionFacade(contextModule.project)
+    val targetIsPartOfReplSnippet = target is FirReplSnippet ||
+            target is FirRegularClass && target.origin == FirDeclarationOrigin.Synthetic.ReplContainerClass ||
+            target is FirNamedFunction && target.origin == FirDeclarationOrigin.Synthetic.ReplEvalFunction ||
+            target is FirProperty && target.replExpressionReference != null
+
+    return buildList {
+        for (targetPathDeclaration in targetPath) {
+            val targetPathPsi = targetPathDeclaration.psi ?: return null
+            if (targetPathPsi !is KtClassOrObject && targetPathPsi !is KtScript && targetPathPsi !is KtFile) {
+                return null
+            }
+
+            val originalPathPsi = targetPathPsi.unwrapCopy(targetPsiFile) ?: return null
+            val originalPathDeclaration = when (originalPathPsi) {
+                is KtClassOrObject -> originalPathPsi.resolveToFirSymbolOfTypeSafe<FirRegularClassSymbol>(contextResolutionFacade)
+
+                // Repl snippet consists of a few unsplittable parts, so it cannot be patched partially in such cases
+                is KtScript if targetIsPartOfReplSnippet -> targetPathDeclaration.symbol
+                is KtScript -> when (targetPathDeclaration) {
+                    is FirScript -> originalPathPsi.resolveToFirSymbolOfTypeSafe<FirScriptSymbol>(contextResolutionFacade)
+                    else -> {
+                        val replSnippet = originalPathPsi.resolveToFirSymbolOfTypeSafe<FirReplSnippetSymbol>(contextResolutionFacade)
+                        if (targetPathDeclaration is FirReplSnippet) {
+                            replSnippet
+                        } else {
+                            replSnippet?.snippetClassSymbol
+                        }
+                    }
+                }
+
+                is KtFile -> originalPathPsi.getOrBuildFirFile(contextResolutionFacade).symbol
+                else -> null
+            } ?: return null
+
+            add(originalPathDeclaration.fir)
+        }
+    }
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 
 import java.util.*
@@ -11,3 +11,6 @@ class Test(nullable: String?) {
         foo(nullableOptional)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, nullableType, primaryConstructor,
+propertyDeclaration */

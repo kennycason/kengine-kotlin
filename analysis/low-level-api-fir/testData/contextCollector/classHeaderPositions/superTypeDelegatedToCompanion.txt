@@ -19,8 +19,10 @@ Tower Data Context:
         Scope: FirNestedClassifierScopeImpl
             Classifiers:
                 FirRegularClassSymbol public final companion object Companion : R|test/MyInterface|
+        Static scope owner symbol: FirRegularClassSymbol public final class MyClass : R|test/MyInterface|
     Element 8
         Scope: FirLocalScope
+Expression Stability: STABLE_VALUE
 
 FILE: [ResolvedTo(IMPORTS)] superTypeDelegatedToCompanion.kt
     public abstract [ResolvedTo(STATUS)] interface MyInterface : R|kotlin/Any| {
@@ -33,7 +35,7 @@ FILE: [ResolvedTo(IMPORTS)] superTypeDelegatedToCompanion.kt
         private final [ResolvedTo(BODY_RESOLVE)] field $$delegate_0: R|test/MyInterface| = Q|test/MyClass.Companion|
 
         public final companion [ResolvedTo(STATUS)] object Companion : R|test/MyInterface| {
-            private [ResolvedTo(STATUS)] constructor(): R|test/MyClass.Companion| {
+            private [ResolvedTo(RAW_FIR)] constructor(): R|test/MyClass.Companion| {
                 LAZY_super<<implicit>>
             }
 

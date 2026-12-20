@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-66612
 // FILE: Base.kt
 open class Base {
@@ -23,10 +24,10 @@ public class Derived extends Base {
 
 // FILE: main.kt
 fun test(x: Derived) {
-    Derived::getA
+    Derived::<!UNRESOLVED_REFERENCE!>getA<!>
     Derived::<!UNRESOLVED_REFERENCE!>a<!>
-    x::getA
-    x.getA("")
+    x::<!UNRESOLVED_REFERENCE!>getA<!>
+    x.<!UNRESOLVED_REFERENCE!>getA<!>("")
     with(x) {
         "".a
     }
@@ -38,3 +39,6 @@ fun test(x: Derived) {
     x.<!UNRESOLVED_REFERENCE!>getB<!>()
     x.b
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, integerLiteral, javaCallableReference,
+javaProperty, javaType, lambdaLiteral, propertyDeclaration, propertyWithExtensionReceiver, stringLiteral */

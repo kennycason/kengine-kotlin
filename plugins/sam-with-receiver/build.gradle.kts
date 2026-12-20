@@ -1,48 +1,35 @@
 description = "Kotlin SamWithReceiver Compiler Plugin"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
     embedded(project(":kotlin-sam-with-receiver-compiler-plugin.common")) { isTransitive = false }
-    embedded(project(":kotlin-sam-with-receiver-compiler-plugin.k1")) { isTransitive = false }
     embedded(project(":kotlin-sam-with-receiver-compiler-plugin.k2")) { isTransitive = false }
     embedded(project(":kotlin-sam-with-receiver-compiler-plugin.cli")) { isTransitive = false }
 
-    testApi(project(":compiler:backend"))
-    testApi(project(":compiler:cli"))
-    testApi(project(":kotlin-sam-with-receiver-compiler-plugin.cli"))
-    testImplementation(project(":kotlin-scripting-jvm-host-unshaded"))
+    testFixturesApi(project(":kotlin-sam-with-receiver-compiler-plugin.cli"))
 
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testRuntimeOnly(libs.junit.vintage.engine)
 
-    testApi(projectTests(":compiler:tests-common-new"))
-    testApi(projectTests(":compiler:test-infrastructure"))
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesImplementation(testFixtures(project(":generators:test-generator")))
 
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(libs.junit4)
-
-    testRuntimeOnly(project(":core:descriptors.runtime"))
-    testRuntimeOnly(project(":compiler:fir:fir-serialization"))
     testRuntimeOnly(toolsJar())
-
-    testApi(intellijCore())
 }
 
 optInToExperimentalCompilerApi()
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
-    }
+    "testFixtures" { projectDefault() }
 }
 
 publish()
@@ -50,10 +37,16 @@ publish()
 runtimeJar()
 sourcesJar()
 javadocJar()
-testsJar()
 
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    useJUnitPlatform()
+projectTests {
+    testTask()
+
+    testGenerator("org.jetbrains.kotlin.samWithReceiver.TestGeneratorKt", generateTestsInBuildDirectory = true)
+
+    withJvmStdlibAndReflect()
+    withTestJar()
+    withMockJdkRuntime()
+    withMockJdkAnnotationsJar()
+
+    testData(project(":kotlin-sam-with-receiver-compiler-plugin").isolated, "testData")
 }

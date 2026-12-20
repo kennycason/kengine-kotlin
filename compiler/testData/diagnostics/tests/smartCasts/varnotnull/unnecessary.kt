@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun String?.foo(): String {
     return this ?: ""
 }
@@ -11,3 +11,6 @@ class MyClass {
         return s.foo()
     }    
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, elvisExpression, funWithExtensionReceiver, functionDeclaration,
+nullableType, propertyDeclaration, stringLiteral, thisExpression */

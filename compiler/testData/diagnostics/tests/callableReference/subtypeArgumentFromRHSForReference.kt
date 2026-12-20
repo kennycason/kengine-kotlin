@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.*
@@ -25,3 +25,6 @@ fun test(form: Form) {
     radio(form.get2(ChildHolder::child))
     radio(form.get3(ChildHolder::child))
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, interfaceDeclaration, nullableType,
+primaryConstructor, propertyDeclaration, starProjection, typeConstraint, typeParameter */

@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 import java.util.*;
 

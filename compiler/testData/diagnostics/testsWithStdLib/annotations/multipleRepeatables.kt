@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FULL_JDK
 
 <!REDUNDANT_REPEATABLE_ANNOTATION!>@kotlin.annotation.Repeatable<!>
@@ -25,3 +25,6 @@ typealias BetaRepeatable = kotlin.jvm.JvmRepeatable
 @BetaRepeatable(DContainer::class)
 annotation class D
 annotation class DContainer(val value: Array<D>)
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classReference, primaryConstructor, propertyDeclaration,
+typeAliasDeclaration */

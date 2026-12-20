@@ -21,8 +21,9 @@ import org.jetbrains.kotlin.name.StandardClassIds
  * [IrJavaDirectActualizationDefaultParametersInExpectKmpChecker]
  */
 internal object IrJavaDirectActualizationDefaultParametersInActualKmpChecker : IrExpectActualChecker {
+    @OptIn(IrExpectActualMap.MappingForCheckers::class)
     override fun check(context: IrExpectActualChecker.Context) = with(context) {
-        for ((expectSymbol, actualSymbol) in expectActualMap.expectToActual) {
+        for ([expectSymbol, actualSymbol] in expectActualMap.expectToActual) {
             if (actualSymbol !is IrClassSymbol) continue
             if (expectSymbol !is IrClassSymbol) continue
             if (actualSymbol.owner.parent !is IrPackageFragment) continue // Top level
@@ -47,7 +48,7 @@ private fun checkDefaultParametersInActualRecursive(
             //  (as it's done for Kotlin-to-Kotlin actualization), but since IR doesn't build fake-overrides in expect classes,
             //  it's currently not possible to check what fake-overrides existed in the expect declaration
             is IrFunction -> {
-                for (parameter in member.valueParameters) {
+                for (parameter in member.parameters) {
                     if (!parameter.hasDefaultValue() || actual.isAnnotationClass) continue
                     diagnosticsReporter.reportJavaDirectActualizationDefaultParametersInActualFunction(
                         actualFunction = member,

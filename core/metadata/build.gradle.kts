@@ -1,10 +1,9 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
-    id("gradle-plugin-compiler-dependency-configuration")
+    id("gradle-plugin-compiler-dependency-configuration") // via kotlin-util-klib
 }
-
-project.configureJvmToolchain(JdkMajorVersion.JDK_1_8)
 
 dependencies {
     api(protobufLite())

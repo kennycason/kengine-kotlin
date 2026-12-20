@@ -5,10 +5,7 @@
 
 package org.jetbrains.kotlin.fir.analysis.wasm.checkers
 
-import org.jetbrains.kotlin.fir.analysis.checkers.declaration.DeclarationCheckers
-import org.jetbrains.kotlin.fir.analysis.checkers.declaration.FirBasicDeclarationChecker
-import org.jetbrains.kotlin.fir.analysis.checkers.declaration.FirClassChecker
-import org.jetbrains.kotlin.fir.analysis.checkers.declaration.FirPropertyAccessorChecker
+import org.jetbrains.kotlin.fir.analysis.checkers.declaration.*
 import org.jetbrains.kotlin.fir.analysis.wasm.checkers.declaration.*
 import org.jetbrains.kotlin.fir.analysis.web.common.checkers.declaration.FirJsExportAnnotationChecker
 import org.jetbrains.kotlin.fir.analysis.web.common.checkers.declaration.FirWebCommonExternalPropertyAccessorChecker
@@ -31,6 +28,11 @@ object WasmBaseDeclarationCheckers : DeclarationCheckers() {
         get() = setOf(
             FirWebCommonExternalPropertyAccessorChecker,
         )
+
+    override val propertyCheckers: Set<FirPropertyChecker>
+        get() = setOf(
+            FirWasmEagerInitializationChecker,
+        )
 }
 
 object WasmJsDeclarationCheckers : DeclarationCheckers() {
@@ -42,6 +44,16 @@ object WasmJsDeclarationCheckers : DeclarationCheckers() {
             FirWasmJsModuleChecker,
             FirWasmExternalFileChecker,
             FirWasmJsAssociatedObjectChecker,
+        )
+
+    override val namedFunctionCheckers: Set<FirNamedFunctionChecker>
+        get() = setOf(
+            FirWasmJsNativeInvokeChecker,
+        )
+
+    override val propertyCheckers: Set<FirPropertyChecker>
+        get() = setOf(
+            FirWasmJsVarInJsModuleFileChecker,
         )
 }
 

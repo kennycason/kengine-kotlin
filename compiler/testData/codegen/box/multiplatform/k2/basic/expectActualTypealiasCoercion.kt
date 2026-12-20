@@ -1,11 +1,8 @@
-// TARGET_BACKEND: JVM_IR
-// TARGET_BACKEND: NATIVE
-
 // LANGUAGE: +MultiPlatformProjects +ImplicitSignedToUnsignedIntegerConversion
+// ALLOW_KOTLIN_PACKAGE
 // WITH_STDLIB
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 // FILE: annotation.kt
 
 package kotlin.internal

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +VariableDeclarationInWhenSubject
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 fun foo(): Any = 42
@@ -13,3 +12,6 @@ fun test(x: Any) {
     }
     val z2 = "Anyway, it was $<!UNRESOLVED_REFERENCE!>y<!>"
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, integerLiteral, localProperty, propertyDeclaration,
+stringLiteral, whenExpression, whenWithSubject */

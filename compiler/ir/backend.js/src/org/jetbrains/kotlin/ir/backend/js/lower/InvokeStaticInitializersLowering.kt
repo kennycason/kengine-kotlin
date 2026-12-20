@@ -6,8 +6,10 @@
 package org.jetbrains.kotlin.ir.backend.js.lower
 
 import org.jetbrains.kotlin.backend.common.BodyLoweringPass
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
 import org.jetbrains.kotlin.ir.backend.js.JsStatementOrigins
+import org.jetbrains.kotlin.ir.backend.js.objectGetInstanceFunction
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.expressions.IrBody
@@ -15,6 +17,10 @@ import org.jetbrains.kotlin.ir.expressions.IrStatementContainer
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.util.*
 
+/**
+ * Invokes companion object's initializers from companion object in object constructor.
+ */
+@PhasePrerequisites(ObjectDeclarationLowering::class)
 class InvokeStaticInitializersLowering(val context: JsCommonBackendContext) : BodyLoweringPass {
     override fun lower(irBody: IrBody, container: IrDeclaration) {
         if (container !is IrConstructor) return
@@ -27,7 +33,7 @@ class InvokeStaticInitializersLowering(val context: JsCommonBackendContext) : Bo
 
         val companionObject = irClass.companionObject() ?: return
 
-        val instance = context.mapping.objectToGetInstanceFunction[companionObject] ?: return
+        val instance = companionObject.objectGetInstanceFunction ?: return
 
         val getInstanceCall = IrCallImpl(
             irClass.startOffset,

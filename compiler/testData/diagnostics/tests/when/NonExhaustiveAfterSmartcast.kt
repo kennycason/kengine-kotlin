@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-54920
 
 sealed interface I {
@@ -32,6 +33,9 @@ fun testDoubleWhen(x: IAbstract): Int {
 
 fun testDoubleWhen(x: ISealed): Int {
     val a = when (x) { is ISealed.C -> 1 }
-    val b = when (<!DEBUG_INFO_SMARTCAST!>x<!>) { <!USELESS_IS_CHECK!>is ISealed.C<!> -> 2 }
+    val b = when (x) { <!USELESS_IS_CHECK!>is ISealed.C<!> -> 2 }
     return a + b
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration,
+isExpression, localProperty, nestedClass, propertyDeclaration, sealed, smartcast, whenExpression, whenWithSubject */

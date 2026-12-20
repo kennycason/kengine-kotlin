@@ -1,40 +1,50 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
 }
 
-val embeddableTestRuntime by configurations.creating {
+val embeddableTestRuntime = configurations.create("embeddableTestRuntime") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
         attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
     }
 }
 
-val testJsr223Runtime by configurations.creating {
+val testJsr223Runtime = configurations.create("testJsr223Runtime") {
     extendsFrom(configurations["testRuntimeClasspath"])
 }
 
-val testCompilationClasspath by configurations.creating
+val testCompilationClasspath = configurations.create("testCompilationClasspath")
 
 dependencies {
-    testImplementation(libs.junit4)
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testImplementation(libs.junit.platform.launcher)
+    testImplementation(intellijCore())
     testCompileOnly(project(":kotlin-scripting-jvm-host-unshaded"))
     testCompileOnly(project(":compiler:cli"))
+    testCompileOnly(project(":compiler:cli-jvm"))
     testCompileOnly(project(":core:util.runtime"))
 
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
-    testApi(projectTests(":kotlin-scripting-compiler")) { isTransitive = false }
+    testImplementation(testFixtures(project(":compiler:test-infrastructure-utils")))
+    testImplementation(testFixtures(project(":plugins:scripting:scripting-tests")))
 
     testRuntimeOnly(project(":kotlin-scripting-jsr223-unshaded"))
     testRuntimeOnly(project(":kotlin-compiler"))
 
-    embeddableTestRuntime(libs.junit4)
+    embeddableTestRuntime(libs.junit.platform.launcher)
+    embeddableTestRuntime(libs.junit.jupiter.engine)
+    embeddableTestRuntime(libs.junit.jupiter.api)
     embeddableTestRuntime(project(":kotlin-scripting-jsr223"))
     embeddableTestRuntime(project(":kotlin-scripting-compiler-embeddable"))
     embeddableTestRuntime(testSourceSet.output)
 
     testCompilationClasspath(kotlinStdlib())
+    testImplementation(kotlinTest("junit5"))
 }
 
 sourceSets {
@@ -46,27 +56,32 @@ tasks.withType<KotlinJvmCompile>().configureEach {
     compilerOptions.freeCompilerArgs.add("-Xallow-kotlin-package")
 }
 
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    val testRuntimeProvider = project.provider { testJsr223Runtime.asPath }
-    val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
-    doFirst {
-        systemProperty("testJsr223RuntimeClasspath", testRuntimeProvider.get())
-        systemProperty("testCompilationClasspath", testCompilationClasspathProvider.get())
-        systemProperty("kotlin.script.base.compiler.arguments", "-language-version 1.9")
+projectTests {
+    testTask(defineJDKEnvVariables = listOf(JdkMajorVersion.JDK_17_0)) {
+        dependsOn(":dist")
+        workingDir = rootDir
+        val testRuntimeProvider = project.provider { testJsr223Runtime.asPath }
+        val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
+        configureProperties(testRuntimeProvider, testCompilationClasspathProvider)
+    }
+
+    testTask("embeddableTest", skipInLocalBuild = false) {
+        workingDir = rootDir
+        classpath = embeddableTestRuntime
+        val testRuntimeProvider = project.provider { embeddableTestRuntime.asPath }
+        val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
+        configureProperties(testRuntimeProvider, testCompilationClasspathProvider)
     }
 }
 
-projectTest(taskName = "embeddableTest", parallel = true) {
-    workingDir = rootDir
-    dependsOn(embeddableTestRuntime)
-    classpath = embeddableTestRuntime
-    val testRuntimeProvider = project.provider { embeddableTestRuntime.asPath }
-    val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
+fun Test.configureProperties(testRuntimeProvider: Provider<String>, testCompilationClasspathProvider: Provider<String>) {
     doFirst {
-        systemProperty("testJsr223RuntimeClasspath", testRuntimeProvider.get())
-        systemProperty("testCompilationClasspath", testCompilationClasspathProvider.get())
+        val jsr223RuntimeClasspathFile = temporaryDir.resolve("testJsr223RuntimeClasspath.txt")
+            .apply { writeText(testRuntimeProvider.get()) }
+        systemProperty("testJsr223RuntimeClasspath", jsr223RuntimeClasspathFile)
+        val compilationClasspathFile = temporaryDir.resolve("testCompilationClasspath.txt")
+            .apply { writeText(testCompilationClasspathProvider.get()) }
+        systemProperty("testCompilationClasspath", compilationClasspathFile)
         systemProperty("kotlin.script.base.compiler.arguments", "-language-version 1.9")
     }
 }

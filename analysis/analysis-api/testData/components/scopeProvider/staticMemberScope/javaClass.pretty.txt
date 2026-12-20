@@ -1,11 +1,11 @@
+var foo: kotlin.Int
+
 open fun bar(): kotlin.String!
 
-open var superFoo: kotlin.Int
+var superFoo: kotlin.Int
 
 open fun superBar(): kotlin.String!
 
-open var foo: kotlin.Int
+open class NestedClass
 
 open inner class InnerClass
-
-open class NestedClass

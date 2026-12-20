@@ -34,37 +34,17 @@ import org.jetbrains.kotlin.ir.symbols.IrTypeAliasSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
+import org.jetbrains.kotlin.name.JvmStandardClassIds
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.utils.Printer
 import java.util.*
-import kotlin.collections.HashSet
-import kotlin.collections.List
-import kotlin.collections.all
-import kotlin.collections.any
-import kotlin.collections.contains
-import kotlin.collections.filter
-import kotlin.collections.firstOrNull
-import kotlin.collections.forEach
-import kotlin.collections.forEachIndexed
-import kotlin.collections.hashSetOf
-import kotlin.collections.isNotEmpty
-import kotlin.collections.joinToString
-import kotlin.collections.last
-import kotlin.collections.lastOrNull
-import kotlin.collections.map
-import kotlin.collections.mapNotNull
-import kotlin.collections.mutableListOf
-import kotlin.collections.mutableMapOf
-import kotlin.collections.mutableSetOf
-import kotlin.collections.set
-import kotlin.collections.zip
 
 fun IrElement.dumpSrc(useFir: Boolean = false): String {
     val sb = StringBuilder()
-    accept(IrSourcePrinterVisitor(sb, "%tab%", useFir), null)
+    accept(IrSourcePrinterVisitor(sb, "%tab%"), null)
     return sb
         .toString()
         // replace tabs at beginning of line with white space
@@ -88,8 +68,7 @@ class Scope(
 class IrSourcePrinterVisitor(
     out: Appendable,
     indentUnit: String = "  ",
-    private val useFir: Boolean = false,
-) : IrElementVisitorVoid {
+) : IrVisitorVoid() {
     private val printer = Printer(out, indentUnit)
     private var currentScope: Scope = Scope()
 
@@ -107,7 +86,7 @@ class IrSourcePrinterVisitor(
         val previousScope = currentScope
         currentScope = Scope(
             this,
-            HashSet(valueParameters)
+            HashSet(parameters)
         )
 
         block(this)
@@ -168,6 +147,11 @@ class IrSourcePrinterVisitor(
         if (declaration.origin == IrDeclarationOrigin.FAKE_OVERRIDE) return
         declaration.scoped {
             declaration.printAnnotations(onePerLine = true)
+            if (declaration.parameters.any { it.kind == IrParameterKind.Context }) {
+                print("context(")
+                declaration.parameters.filter { it.kind == IrParameterKind.Context }.printJoin(", ")
+                println(")")
+            }
             if (declaration.overriddenSymbols.isNotEmpty()) {
                 print("override ")
             } else {
@@ -192,13 +176,13 @@ class IrSourcePrinterVisitor(
                 declaration.typeParameters.printJoin(", ")
                 print("> ")
             }
-            declaration.extensionReceiverParameter?.let {
+            declaration.firstParameterOfKind(IrParameterKind.ExtensionReceiver)?.let {
                 print(it.type.renderSrc())
                 print(".")
             }
             print(declaration.name)
             print("(")
-            declaration.valueParameters.printJoin(", ")
+            declaration.parameters.filter { it.kind == IrParameterKind.Regular }.printJoin(", ")
             print(")")
             if (!declaration.returnType.isUnit()) {
                 print(": ")
@@ -210,6 +194,14 @@ class IrSourcePrinterVisitor(
             declaration.printBody()
         }
     }
+
+    private val IrBody.statements: List<IrStatement>
+        get() = when (this) {
+            is IrBlockBody -> statements
+            is IrExpressionBody -> listOf(expression)
+            is IrSyntheticBody -> emptyList()
+        }
+
 
     fun IrFunction.printBody() {
         val body = body ?: return
@@ -225,7 +217,7 @@ class IrSourcePrinterVisitor(
     override fun visitConstructor(declaration: IrConstructor) {
         declaration.printAnnotations(onePerLine = true)
         print("constructor")
-        val parameters = declaration.valueParameters
+        val parameters = declaration.parameters
         if (parameters.isNotEmpty()) {
             print("(")
             parameters.printJoin(", ")
@@ -235,6 +227,20 @@ class IrSourcePrinterVisitor(
     }
 
     private var isInNotCall = false
+
+    private fun IrFunctionAccessExpression.printReceiver() {
+        arguments[symbol.owner.parameters.first { it.isReceiver }.indexInParameters]?.print()
+    }
+
+    private fun IrFunctionAccessExpression.printFirstParameter() {
+        arguments[symbol.owner.firstParameterOfKind(IrParameterKind.Regular)!!.indexInParameters]?.print()
+    }
+
+    private fun IrFunctionAccessExpression.argumentForKind(
+        kind: IrParameterKind,
+    ): IrExpression? {
+        return symbol.owner.firstParameterOfKind(kind)?.indexInParameters?.let { arguments[it] }
+    }
 
     override fun visitCall(expression: IrCall) {
         val function = expression.symbol.owner
@@ -256,7 +262,7 @@ class IrSourcePrinterVisitor(
                             "equals",
                             "EQEQ",
                             "EQEQEQ",
-                            -> {
+                                -> {
                                 val prevIsInNotCall = isInNotCall
                                 isInNotCall = true
                                 arg.print()
@@ -298,8 +304,9 @@ class IrSourcePrinterVisitor(
                 "invoke", "get", "set" -> ""
                 "iterator", "hasNext", "next", "getValue", "setValue",
                 "noWhenBranchMatchedException",
-                -> name
+                    -> name
                 "CHECK_NOT_NULL" -> "!!"
+                "THROW_ISE" -> "throw IllegalStateException()"
                 else -> {
                     if (name.startsWith("component")) name
                     else error("Unhandled operator $name")
@@ -310,12 +317,13 @@ class IrSourcePrinterVisitor(
                 "equals",
                 "EQEQ",
                 "EQEQEQ",
-                -> when {
-                    expression.dispatchReceiver?.type?.isInt() == true -> true
-                    expression.extensionReceiver?.type?.isInt() == true -> true
-                    expression.valueArgumentsCount > 0 &&
-                            expression.getValueArgument(0)?.type?.isInt() == true -> true
-                    else -> false
+                    -> {
+                    expression.argumentForKind(IrParameterKind.DispatchReceiver)?.type?.isInt() == true ||
+                            expression.argumentForKind(IrParameterKind.ExtensionReceiver)?.type?.isInt() == true ||
+                            function.namedParameters.let {
+                                it.isNotEmpty() &&
+                                        expression.arguments[it.first().indexInParameters]?.type?.isInt() == true
+                            }
                 }
                 else -> false
             }
@@ -325,72 +333,77 @@ class IrSourcePrinterVisitor(
                 // unary prefx
                 "unaryPlus", "unaryMinus", "not" -> {
                     print(opSymbol)
-                    (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                    expression.printReceiver()
                 }
                 // unary postfix
                 "inc", "dec" -> {
-                    (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                    expression.printReceiver()
                     print(opSymbol)
                 }
                 "CHECK_NOT_NULL" -> {
-                    expression.getValueArgument(0)?.print()
+                    expression.arguments[0]?.print()
                     print(opSymbol)
                 }
                 "getValue", "setValue" -> {
-                    (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                    expression.printReceiver()
                     print(".")
                     print(opSymbol)
                     expression.printArgumentList()
                 }
                 "invoke" -> {
-                    (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                    expression.printReceiver()
                     expression.printArgumentList()
                 }
                 // get indexer
                 "get" -> {
-                    expression.dispatchReceiver?.print()
+                    expression.printReceiver()
                     print("[")
-                    for (i in 0 until expression.valueArgumentsCount) {
-                        val arg = expression.getValueArgument(i)
-                        arg?.print()
+                    for (i in 0 until expression.arguments.size) {
+                        if (function.parameters[i].kind == IrParameterKind.Regular) {
+                            val arg = expression.arguments[i]
+                            arg?.print()
+                        }
+
                     }
                     print("]")
                 }
                 // set indexer
                 "set" -> {
-                    (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                    expression.printReceiver()
                     print("[")
-                    expression.getValueArgument(0)?.print()
+                    expression.arguments[function.parameters.first { it.kind == IrParameterKind.Regular }.indexInParameters]?.print()
                     print("] = ")
-                    expression.getValueArgument(1)?.print()
+                    expression.arguments[function.parameters.last { it.kind == IrParameterKind.Regular }.indexInParameters]?.print()
                 }
                 // builtin static operators
                 "greater", "less", "lessOrEqual", "greaterOrEqual", "EQEQ", "EQEQEQ",
                 "ieee754equals",
-                -> {
-                    expression.getValueArgument(0)?.print()
+                    -> {
+                    expression.arguments[0]?.print()
                     print(" $opSymbol ")
-                    expression.getValueArgument(1)?.print()
+                    expression.arguments[1]?.print()
                 }
-                "iterator", "hasNext", "next",
-                "noWhenBranchMatchedException",
-                -> {
-                    (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                "iterator", "hasNext", "next" -> {
+                    expression.printReceiver()
                     print(".")
+                    print(opSymbol)
+                    print("()")
+                }
+                "THROW_ISE", "noWhenBranchMatchedException" -> {
                     print(opSymbol)
                     print("()")
                 }
                 else -> {
                     if (name.startsWith("component")) {
-                        (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                        expression.printReceiver()
                         print(".")
                         print(opSymbol)
                         print("()")
                     } else {
                         // else binary
-                        (expression.dispatchReceiver ?: expression.extensionReceiver)?.print()
+                        expression.printReceiver()
                         print(" $opSymbol ")
-                        expression.getValueArgument(0)?.print()
+                        expression.printFirstParameter()
                     }
                 }
             }
@@ -403,10 +416,9 @@ class IrSourcePrinterVisitor(
             if (name == "xor" || name == "and" || name == "or") {
                 printIntsAsBinary = true
             }
-            expression.dispatchReceiver?.print()
-                ?: expression.extensionReceiver?.print()
+            expression.printReceiver()
             print(" $name ")
-            expression.getValueArgument(0)?.print()
+            expression.printFirstParameter()
             printIntsAsBinary = prev
             return
         }
@@ -416,11 +428,14 @@ class IrSourcePrinterVisitor(
         val prop = function.correspondingPropertySymbol?.owner
 
         if (prop != null && !function.hasComposableAnnotation()) {
+            if (prop.backingField?.hasAnnotation(JvmStandardClassIds.Annotations.JvmField) == true) {
+                print("${prop.parent.kotlinFqName}.")
+            }
             val propName = prop.name.asString()
             print(propName)
             if (function == prop.setter) {
                 print(" = ")
-                expression.getValueArgument(0)?.print()
+                expression.printFirstParameter()
             }
         } else {
             print(name)
@@ -436,27 +451,64 @@ class IrSourcePrinterVisitor(
         }
     }
 
-    private fun IrMemberAccessExpression<*>.printExplicitReceiver(
+    private fun IrExpression.printExplicitReceiver(
         suffix: String? = null,
         superQualifierSymbol: IrClassSymbol? = null,
     ) {
-        val dispatchReceiver = dispatchReceiver
-        val extensionReceiver = extensionReceiver
-        val dispatchIsSpecial = dispatchReceiver.let {
+        val dispatchReceiverArg: IrExpression?
+        val extensionReceiverArg: IrExpression?
+
+        when (this) {
+            is IrFunctionAccessExpression, is IrFunctionReference -> {
+                val owner = (this as IrMemberAccessExpression<*>).symbol.owner as IrFunction
+                val dispatchReceiver = owner.firstParameterOfKind(IrParameterKind.DispatchReceiver)
+                val extensionReceiver = owner.firstParameterOfKind(IrParameterKind.ExtensionReceiver)
+                dispatchReceiverArg = dispatchReceiver?.let { arguments[it.indexInParameters] }
+                extensionReceiverArg = extensionReceiver?.let { arguments[it.indexInParameters] }
+            }
+            is IrPropertyReference -> {
+                dispatchReceiverArg = arguments.firstOrNull()
+                extensionReceiverArg = null
+            }
+            is IrRichFunctionReference -> {
+                val targetFunction = reflectionTargetSymbol ?: return
+                val boundMapping = targetFunction.owner.parameters.zip(boundValues)
+                dispatchReceiverArg = boundMapping.firstOrNull {
+                    it.first.kind == IrParameterKind.DispatchReceiver
+                }?.second
+                extensionReceiverArg = boundMapping.firstOrNull {
+                    it.first.kind == IrParameterKind.ExtensionReceiver
+                }?.second
+            }
+            is IrRichPropertyReference -> {
+                val boundMapping = getterFunction.parameters.zip(boundValues)
+                dispatchReceiverArg = boundMapping.firstOrNull {
+                    it.first.kind == IrParameterKind.DispatchReceiver
+                }?.second
+                extensionReceiverArg = boundMapping.firstOrNull {
+                    it.first.kind == IrParameterKind.ExtensionReceiver
+                }?.second
+            }
+            else -> {
+                error("Unknown expression type: ${dump()}")
+            }
+        }
+
+        val dispatchIsSpecial = dispatchReceiverArg.let {
             it is IrGetValue && it.symbol.owner.name.isSpecial
         }
-        val extensionIsSpecial = extensionReceiver.let {
+        val extensionIsSpecial = extensionReceiverArg.let {
             it is IrGetValue && it.symbol.owner.name.isSpecial
         }
 
         if (superQualifierSymbol != null) {
             print("super<${superQualifierSymbol.owner.name}>")
             suffix?.let(::print)
-        } else if (dispatchReceiver != null && !dispatchIsSpecial) {
-            dispatchReceiver.print()
+        } else if (dispatchReceiverArg != null && !dispatchIsSpecial) {
+            dispatchReceiverArg.print()
             suffix?.let(::print)
-        } else if (extensionReceiver != null && !extensionIsSpecial) {
-            extensionReceiver.print()
+        } else if (extensionReceiverArg != null && !extensionIsSpecial) {
+            extensionReceiverArg.print()
             suffix?.let(::print)
         }
     }
@@ -469,10 +521,12 @@ class IrSourcePrinterVisitor(
         val paramNames = mutableListOf<String>()
         var trailingLambda: IrExpression? = null
         var useParameterNames = forceParameterNames
-        for (i in 0 until valueArgumentsCount) {
-            val arg = getValueArgument(i)
+        for (i in this.arguments.indices) {
+            val p = symbol.owner.parameters[i]
+            val arg = this.arguments[i]
+            if (p.isReceiver) continue
+
             if (arg != null) {
-                val param = symbol.owner.valueParameters[i]
                 val isLambda = arg is IrFunctionExpression ||
                         (arg is IrBlock &&
                                 (arg.origin == IrStatementOrigin.LAMBDA))
@@ -481,12 +535,12 @@ class IrSourcePrinterVisitor(
                         returnTargetToCall[it] = this
                     }
                 }
-                val isTrailingLambda = i == symbol.owner.valueParameters.size - 1 && isLambda
+                val isTrailingLambda = i == symbol.owner.parameters.lastIndex && isLambda
                 if (isTrailingLambda) {
                     trailingLambda = arg
                 } else {
                     arguments.add(arg)
-                    paramNames.add(param.normalizedName)
+                    paramNames.add(p.normalizedName)
                 }
             } else {
                 useParameterNames = true
@@ -499,25 +553,23 @@ class IrSourcePrinterVisitor(
                 // if we are using parameter names, we go on multiple lines
                 println()
                 indented {
-                    arguments.zip(paramNames).forEachIndexed { i, (arg, name) ->
-                        if (useParameterNames) {
-                            print(name)
-                            print(" = ")
-                        }
+                    arguments.zip(paramNames).forEachIndexed { i, [arg, name] ->
+                        print(name)
+                        print(" = ")
                         arg.print()
                         if (i < arguments.size - 1) println(", ")
                     }
                 }
                 println()
             } else {
-                arguments.zip(paramNames).forEachIndexed { i, (arg, name) ->
+                arguments.zip(paramNames).forEachIndexed { i, [arg, name] ->
                     if (useParameterNames) {
                         print(name)
                         print(" = ")
                     }
                     when {
-                        name.startsWith(ComposeNames.DEFAULT_PARAMETER.identifier) ||
-                                name.startsWith(ComposeNames.CHANGED_PARAMETER.identifier) -> {
+                        name.startsWith(ComposeNames.DefaultParameter.identifier) ||
+                                name.startsWith(ComposeNames.ChangedParameter.identifier) -> {
                             withIntsAsBinaryLiterals {
                                 arg.print()
                             }
@@ -556,7 +608,7 @@ class IrSourcePrinterVisitor(
     fun IrFunction.printAsLambda() {
         scoped {
             print("{")
-            val parameters = valueParameters
+            val parameters = namedParameters
             if (parameters.isNotEmpty()) {
                 print(" ")
                 parameters.printJoin(", ")
@@ -579,9 +631,13 @@ class IrSourcePrinterVisitor(
             }
             IrTypeOperator.NOT_INSTANCEOF -> {
                 expression.argument.print()
+                print(" !is ")
+                print(expression.type.renderSrc())
             }
             IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.IMPLICIT_CAST -> {
                 expression.argument.print()
+                print(" as ")
+                print(expression.type.renderSrc())
             }
             IrTypeOperator.SAM_CONVERSION -> {
                 print(expression.type.renderSrc())
@@ -590,9 +646,12 @@ class IrSourcePrinterVisitor(
             }
             IrTypeOperator.IMPLICIT_NOTNULL -> {
                 expression.argument.print()
+                print("!!")
             }
             IrTypeOperator.INSTANCEOF -> {
                 expression.argument.print()
+                print(" is ")
+                print(expression.typeOperand.renderSrc())
             }
             else -> error("Unknown type operator: ${expression.operator}")
         }
@@ -613,36 +672,33 @@ class IrSourcePrinterVisitor(
         println(")")
     }
 
+    override fun visitAnnotation(expression: IrAnnotation) {
+        val name = expression.classSymbol.owner.name
+        print("@")
+        print(name)
+
+        val printArgumentList = expression.arguments.any { it != null }
+        if (printArgumentList) {
+            expression.printArgumentList(
+                forceParameterNames = true,
+                forceSingleLine = true
+            )
+        }
+    }
+
     override fun visitConstructorCall(expression: IrConstructorCall) {
         val constructedClass = expression.symbol.owner.constructedClass
         val name = constructedClass.name
-        val isAnnotation = constructedClass.isAnnotationClass
-        if (isAnnotation) {
-            print("@")
-        }
         expression.dispatchReceiver?.let {
             it.print()
             print(".")
         }
         print(name)
 
-        val printArgumentList = if (!isAnnotation) true else {
-            var hasArguments = false
-            for (i in 0 until expression.valueArgumentsCount) {
-                val arg = expression.getValueArgument(i)
-                if (arg != null) {
-                    hasArguments = true
-                    break
-                }
-            }
-            hasArguments
-        }
-        if (printArgumentList) {
-            expression.printArgumentList(
-                forceParameterNames = isAnnotation,
-                forceSingleLine = isAnnotation
-            )
-        }
+        expression.printArgumentList(
+            forceParameterNames = false,
+            forceSingleLine = false
+        )
     }
 
     override fun visitStringConcatenation(expression: IrStringConcatenation) {
@@ -782,8 +838,7 @@ class IrSourcePrinterVisitor(
         mutableMapOf<IrReturnTargetSymbol, IrFunctionAccessExpression>()
 
     private val IrFunction.isLambda: Boolean
-        get() = name.asString() == SpecialNames.ANONYMOUS_STRING ||
-                origin == IrDeclarationOrigin.ADAPTER_FOR_CALLABLE_REFERENCE
+        get() = name.asString() == SpecialNames.ANONYMOUS_STRING
 
     private val IrFunction.isDelegatedPropertySetter: Boolean
         get() = isSetter && origin == IrDeclarationOrigin.DELEGATED_PROPERTY_ACCESSOR
@@ -806,7 +861,7 @@ class IrSourcePrinterVisitor(
         // or a delegated property setter. The latter have a superfluous "return" in K1.
         val returnTarget = expression.returnTargetSymbol.owner
         if (returnTarget !is IrFunction ||
-            (!returnTarget.isLambda && (useFir || !returnTarget.isDelegatedPropertySetter)) ||
+            !returnTarget.isLambda ||
             !expression.isLastStatementIn(returnTarget)
         ) {
             val suffix = returnTargetToCall[returnTarget.symbol]?.let {
@@ -943,19 +998,39 @@ class IrSourcePrinterVisitor(
         val receiver = expression.receiver
         val owner = expression.symbol.owner
         val parent = owner.parent
-        if (receiver != null) {
-            expression.receiver?.print()
-        } else if (owner.isStatic && parent is IrClass) {
-            print(parent.name)
+        val propertyCorrespondingToScope = (currentScope.owner as? IrSimpleFunction)?.correspondingPropertySymbol
+
+        if (propertyCorrespondingToScope != null &&
+            propertyCorrespondingToScope == owner.correspondingPropertySymbol
+        ) {
+            // `currentScope.owner` is a getter or setter that acts on the backing field accessed by
+            // `expression`.
+            print("field")
+        } else {
+            if (receiver != null) {
+                expression.receiver?.print()
+            } else if (owner.isStatic && parent is IrClass) {
+                print(parent.name)
+            }
+            print(".")
+            print(owner.name)
         }
-        print(".")
-        print(owner.name)
     }
 
     override fun visitSetField(expression: IrSetField) {
-        expression.receiver?.print()
-        print(".")
-        print(expression.symbol.owner.name)
+        val owner = expression.symbol.owner
+        val propertyCorrespondingToScope = (currentScope.owner as? IrSimpleFunction)?.correspondingPropertySymbol
+
+        if (propertyCorrespondingToScope != null &&
+            propertyCorrespondingToScope == owner.correspondingPropertySymbol
+        ) {
+            // `currentScope.owner` is a setter for the backing field that `expression` modifies.
+            print("field")
+        } else {
+            expression.receiver?.print()
+            print(".")
+            print(owner.name)
+        }
         print(" = ")
         expression.value.printWithExplicitBlock()
     }
@@ -1001,29 +1076,10 @@ class IrSourcePrinterVisitor(
         }
         indented {
             declaration.getter?.scoped {
-                if (it.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR) {
-                    println()
-                    it.printAnnotations()
-                    println()
-                    println("get() {")
-                    indented {
-                        it.body?.accept(this, null)
-                    }
-                    println()
-                    println("}")
-                }
+                it.printPropertyAccessor()
             }
             declaration.setter?.scoped {
-                if (it.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR) {
-                    println()
-                    it.printAnnotations()
-                    println("set(value) {")
-                    indented {
-                        it.body?.accept(this, null)
-                    }
-                    println()
-                    println("}")
-                }
+                it.printPropertyAccessor()
             }
         }
     }
@@ -1126,16 +1182,17 @@ class IrSourcePrinterVisitor(
         }
         val ctorProperties = mutableSetOf<IrProperty>()
         if (primaryConstructor != null) {
-            if (primaryConstructor.valueParameters.isNotEmpty()) {
+            val namedParameters = primaryConstructor.namedParameters
+            if (namedParameters.isNotEmpty()) {
                 print("(")
-                primaryConstructor.valueParameters.forEachIndexed { index, param ->
+                namedParameters.forEachIndexed { index, param ->
                     val property = declaration.correspondingProperty(param)
                     if (property != null) {
                         ctorProperties.add(property)
                         print(if (property.isVar) "var " else "val ")
                     }
                     param.print()
-                    if (index < primaryConstructor.valueParameters.size - 1) print(", ")
+                    if (index < namedParameters.size - 1) print(", ")
                 }
                 print(")")
             }
@@ -1231,7 +1288,7 @@ class IrSourcePrinterVisitor(
     }
 
     override fun visitCatch(aCatch: IrCatch) {
-        print("<<CATCH>>")
+        aCatch.result.print()
     }
 
     override fun visitContainerExpression(expression: IrContainerExpression) {
@@ -1260,10 +1317,8 @@ class IrSourcePrinterVisitor(
     override fun visitFunctionReference(expression: IrFunctionReference) {
         val function = expression.symbol.owner
 
-        expression.printExplicitReceiver("::")
-        if (expression.dispatchReceiver == null && expression.extensionReceiver == null) {
-            print("::")
-        }
+        expression.printExplicitReceiver()
+        print("::")
 
         val prop = (function as? IrSimpleFunction)?.correspondingPropertySymbol?.owner
 
@@ -1280,6 +1335,35 @@ class IrSourcePrinterVisitor(
         }
     }
 
+    override fun visitRichFunctionReference(expression: IrRichFunctionReference) {
+        val function = expression.reflectionTargetSymbol?.owner ?: expression.invokeFunction
+
+        expression.printExplicitReceiver()
+        print("::")
+
+        val prop = (function as? IrSimpleFunction)?.correspondingPropertySymbol?.owner
+
+        if (prop != null) {
+            val propName = prop.name.asString()
+            print(propName)
+            if (function == prop.setter) {
+                print("::set")
+            } else if (function == prop.getter) {
+                print("::get")
+            }
+        } else {
+            print(function.name.asString())
+        }
+        print("<")
+        print(expression.overriddenFunctionSymbol.owner.parentClassOrNull?.fqNameWhenAvailable.toString())
+        print(">")
+        println(" {")
+        indented {
+            expression.invokeFunction.print()
+        }
+        println("}")
+    }
+
     override fun visitInstanceInitializerCall(expression: IrInstanceInitializerCall) {
         val constructedClass = expression.classSymbol.owner
         val name = constructedClass.name
@@ -1293,7 +1377,7 @@ class IrSourcePrinterVisitor(
         print(declaration.name)
         print(" by ")
         bracedBlock {
-            declaration.delegate.acceptVoid(this)
+            declaration.delegate?.acceptVoid(this)
             declaration.getter.scoped { it.printPropertyAccessor() }
             declaration.setter?.scoped { it.printPropertyAccessor(isSetter = true) }
         }
@@ -1306,7 +1390,7 @@ class IrSourcePrinterVisitor(
             println()
             print(if (isSetter) "set" else "get")
             print("(")
-            valueParameters.printJoin(", ")
+            namedParameters.printJoin(", ")
             print(") ")
             bracedBlock {
                 body?.acceptVoid(this@IrSourcePrinterVisitor)
@@ -1332,6 +1416,20 @@ class IrSourcePrinterVisitor(
         print(property.name)
     }
 
+    override fun visitRichPropertyReference(expression: IrRichPropertyReference) {
+        val propertyName = (expression.reflectionTargetSymbol?.owner as? IrDeclarationWithName)?.name
+            ?: expression.getterFunction.name
+        expression.printExplicitReceiver()
+        print("::")
+        print(propertyName)
+        println(" {")
+        indented {
+            expression.getterFunction.print()
+            expression.setterFunction?.print()
+        }
+        println("}")
+    }
+
     override fun visitSpreadElement(spread: IrSpreadElement) {
         print("<<SPREAD>>")
     }
@@ -1348,7 +1446,9 @@ class IrSourcePrinterVisitor(
         println()
         if (aTry.catches.isNotEmpty()) {
             aTry.catches.forEach {
-                println("} catch() {")
+                print("} catch (")
+                print("${it.catchParameter.normalizedName}: ${printType(it.catchParameter.type)}")
+                println(") {")
                 indented {
                     it.print()
                 }
@@ -1399,32 +1499,11 @@ class IrSourcePrinterVisitor(
                 if (isMarkedNullable()) {
                     append('?')
                 }
-                abbreviation?.let {
-                    append(it.renderTypeAbbreviation())
-                }
             }
         }
 
     private inline fun buildTrimEnd(fn: StringBuilder.() -> Unit): String =
         buildString(fn).trimEnd()
-
-    private fun IrTypeAbbreviation.renderTypeAbbreviation(): String =
-        buildString {
-            append("{ ")
-            append(renderTypeAnnotations(annotations))
-            append(typeAlias.renderTypeAliasFqn())
-            if (arguments.isNotEmpty()) {
-                append(
-                    arguments.joinToString(prefix = "<", postfix = ">", separator = ", ") {
-                        it.renderTypeArgument()
-                    }
-                )
-            }
-            if (hasQuestionMark) {
-                append('?')
-            }
-            append(" }")
-        }
 
     private fun IrTypeArgument.renderTypeArgument(): String =
         when (this) {
@@ -1437,7 +1516,7 @@ class IrSourcePrinterVisitor(
             }
         }
 
-    private fun renderTypeAnnotations(annotations: List<IrConstructorCall>) =
+    private fun renderTypeAnnotations(annotations: List<IrAnnotation>) =
         if (annotations.isEmpty())
             ""
         else
@@ -1445,23 +1524,23 @@ class IrSourcePrinterVisitor(
                 "@[${renderAsAnnotation(it)}]"
             }
 
-    private fun renderAsAnnotation(irAnnotation: IrConstructorCall): String =
+    private fun renderAsAnnotation(irAnnotation: IrAnnotation): String =
         StringBuilder().also { it.renderAsAnnotation(irAnnotation) }.toString()
 
-    private fun StringBuilder.renderAsAnnotation(irAnnotation: IrConstructorCall) {
+    private fun StringBuilder.renderAsAnnotation(irAnnotation: IrAnnotation) {
         val annotationClassName = try {
-            irAnnotation.symbol.owner.parentAsClass.name.asString()
+            irAnnotation.classId.shortClassName.asString()
         } catch (e: Exception) {
             "<unbound>"
         }
         append(annotationClassName)
 
-        if (irAnnotation.valueArgumentsCount == 0) return
+        if (irAnnotation.argumentMapping.isEmpty()) return
 
         val valueParameterNames = irAnnotation.getValueParameterNamesForDebug()
         var first = true
         append("(")
-        for (i in 0 until irAnnotation.valueArgumentsCount) {
+        for (i in 0 until irAnnotation.arguments.size) {
             if (first) {
                 first = false
             } else {
@@ -1469,17 +1548,10 @@ class IrSourcePrinterVisitor(
             }
             append(valueParameterNames[i])
             append(" = ")
-            renderAsAnnotationArgument(irAnnotation.getValueArgument(i))
+            renderAsAnnotationArgument(irAnnotation.arguments[i])
         }
         append(")")
     }
-
-    @OptIn(ObsoleteDescriptorBasedAPI::class)
-    private fun IrTypeAliasSymbol.renderTypeAliasFqn(): String =
-        if (isBound)
-            StringBuilder().also { owner.renderDeclarationFqn(it) }.toString()
-        else
-            "<unbound $this: ${this.descriptor}>"
 
     private fun IrDeclaration.renderDeclarationFqn(sb: StringBuilder) {
         renderDeclarationParentFqn(sb)
@@ -1505,13 +1577,13 @@ class IrSourcePrinterVisitor(
     }
 
     private fun IrMemberAccessExpression<*>.getValueParameterNamesForDebug(): List<String> {
-        val expectedCount = valueArgumentsCount
+        val expectedCount = arguments.size
         return if (symbol.isBound) {
             val owner = symbol.owner
             if (owner is IrFunction) {
                 (0 until expectedCount).map {
-                    if (it < owner.valueParameters.size)
-                        owner.valueParameters[it].normalizedName
+                    if (it < owner.parameters.size)
+                        owner.parameters[it].normalizedName
                     else
                         "${it + 1}"
                 }
@@ -1528,7 +1600,7 @@ class IrSourcePrinterVisitor(
     private fun StringBuilder.renderAsAnnotationArgument(irElement: IrElement?) {
         when (irElement) {
             null -> append("<null>")
-            is IrConstructorCall -> renderAsAnnotation(irElement)
+            is IrAnnotation -> renderAsAnnotation(irElement)
             is IrConst -> {
                 append('\'')
                 append(irElement.value.toString())
@@ -1551,8 +1623,6 @@ class IrSourcePrinterVisitor(
             origin == IrDeclarationOrigin.FOR_LOOP_ITERATOR -> "<iterator>"
             // $anonymous$parameter$x vs $unused$var$x
             origin == IrDeclarationOrigin.UNDERSCORE_PARAMETER -> "<unused var>"
-            !useFir && name.asString().endsWith("_elvis_lhs") -> "<elvis>"
-            !useFir && name.asString() == "\$this\$null" -> "<this>"
             else -> name.asString()
         }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -13,10 +13,10 @@ import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.constant.AnnotationValue
+import org.jetbrains.kotlin.constant.ConstantValue
 import org.jetbrains.kotlin.constant.EnumValue
 import org.jetbrains.kotlin.constant.IntValue
 import org.jetbrains.kotlin.descriptors.*
-import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.comparators.FirCallableDeclarationComparator
@@ -27,7 +27,8 @@ import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertySetter
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.deserialization.projection
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
-import org.jetbrains.kotlin.fir.expressions.FirAnnotationArgumentMapping
+import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirExpressionEvaluator
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationArgumentMapping
 import org.jetbrains.kotlin.fir.expressions.builder.buildLiteralExpression
@@ -36,11 +37,8 @@ import org.jetbrains.kotlin.fir.expressions.impl.FirEmptyAnnotationArgumentMappi
 import org.jetbrains.kotlin.fir.extensions.FirExtensionApiInternals
 import org.jetbrains.kotlin.fir.extensions.extensionService
 import org.jetbrains.kotlin.fir.extensions.typeAttributeExtensions
-import org.jetbrains.kotlin.fir.resolve.ScopeSession
-import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
-import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
-import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.scopes.*
 import org.jetbrains.kotlin.fir.scopes.impl.FirScriptDeclarationsScope
 import org.jetbrains.kotlin.fir.scopes.impl.nestedClassifierScope
@@ -49,10 +47,10 @@ import org.jetbrains.kotlin.fir.serialization.constant.toConstantValue
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitNullableAnyTypeRef
 import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.metadata.ProtoBuf.MemberKind
+import org.jetbrains.kotlin.metadata.deserialization.BinaryVersion
 import org.jetbrains.kotlin.metadata.deserialization.Flags
 import org.jetbrains.kotlin.metadata.deserialization.VersionRequirement
 import org.jetbrains.kotlin.metadata.deserialization.isKotlin1Dot4OrLater
@@ -60,6 +58,7 @@ import org.jetbrains.kotlin.metadata.serialization.Interner
 import org.jetbrains.kotlin.metadata.serialization.MutableTypeTable
 import org.jetbrains.kotlin.metadata.serialization.MutableVersionRequirementTable
 import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.protobuf.ByteString
 import org.jetbrains.kotlin.protobuf.GeneratedMessageLite
 import org.jetbrains.kotlin.resolve.RequireKotlinConstants
 import org.jetbrains.kotlin.serialization.deserialization.ProtoEnumFlags
@@ -68,12 +67,11 @@ import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.types.TypeApproximatorConfiguration
 import org.jetbrains.kotlin.utils.addIfNotNull
 import org.jetbrains.kotlin.utils.addToStdlib.applyIf
-import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.kotlin.utils.mapToIndex
 
 class FirElementSerializer private constructor(
-    private val session: FirSession,
-    private val scopeSession: ScopeSession,
+    override val session: FirSession,
+    override val scopeSession: ScopeSession,
     private val currentDeclaration: FirDeclaration?,
     private val typeParameters: Interner<FirTypeParameter>,
     private val extension: FirSerializerExtension,
@@ -83,23 +81,23 @@ class FirElementSerializer private constructor(
     private val typeApproximator: AbstractTypeApproximator,
     private val languageVersionSettings: LanguageVersionSettings,
     private val produceHeaderKlib: Boolean,
-) {
+) : SessionAndScopeSessionHolder {
     private val contractSerializer = FirContractSerializer()
     private val providedDeclarationsService = session.providedDeclarationsForMetadataService
     private val stdLibCompilation = languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation)
 
-    private var metDefinitelyNotNullType: Boolean = false
-
     fun packagePartProto(file: FirFile, actualizedExpectDeclarations: Set<FirDeclaration>?): ProtoBuf.Package.Builder {
         val builder = ProtoBuf.Package.newBuilder()
 
-        extension.processFile(file) {
-            for (declaration in file.declarations) {
-                builder.addDeclarationProto(declaration, actualizedExpectDeclarations) {}
-            }
+        for (declaration in file.declarations) {
+            builder.addDeclarationProto(declaration, actualizedExpectDeclarations) {}
         }
 
-        return finalizePackagePartProto(file.packageFqName, builder, actualizedExpectDeclarations)
+        for (declaration in providedDeclarationsService.getProvidedTopLevelDeclarations(file)) {
+            builder.addDeclarationProto(declaration, actualizedExpectDeclarations) {}
+        }
+
+        return finalizePackagePartProto(file.packageFqName, builder)
     }
 
     @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
@@ -115,14 +113,11 @@ class FirElementSerializer private constructor(
         declarations: List<FirDeclaration>,
         actualizedExpectDeclarations: Set<FirDeclaration>?
     ): ProtoBuf.Package.Builder {
-        require(extension.constValueProvider == null) {
-            "constValueProvider cannot work without file. Please use the `packagePartProto` overload which accepts FirFile"
-        }
         val builder = ProtoBuf.Package.newBuilder()
         for (declaration in declarations) {
             builder.addDeclarationProto(declaration, actualizedExpectDeclarations) {}
         }
-        return finalizePackagePartProto(packageFqName, builder, actualizedExpectDeclarations)
+        return finalizePackagePartProto(packageFqName, builder)
     }
 
     private fun ProtoBuf.Package.Builder.addDeclarationProto(
@@ -135,7 +130,7 @@ class FirElementSerializer private constructor(
             if (!declaration.isNotPrivateOrShouldBeSerialized(produceHeaderKlib)) return
             when (declaration) {
                 is FirProperty -> propertyProto(declaration)?.let { this.addProperty(it) }
-                is FirSimpleFunction -> functionProto(declaration)?.let { this.addFunction(it) }
+                is FirNamedFunction -> functionProto(declaration)?.let { this.addFunction(it) }
                 is FirTypeAlias -> typeAliasProto(declaration)?.let { this.addTypeAlias(it) }
                 else -> onUnsupportedDeclaration(declaration)
             }
@@ -147,16 +142,8 @@ class FirElementSerializer private constructor(
     private fun finalizePackagePartProto(
         packageFqName: FqName,
         builder: ProtoBuf.Package.Builder,
-        actualizedExpectDeclarations: Set<FirDeclaration>?,
     ): ProtoBuf.Package.Builder {
-        extension.serializePackage(packageFqName, builder)
-        // Next block will process declarations from plugins.
-        // Such declarations don't belong to any file, so there is no need to call `extension.processFile`.
-        for (declaration in providedDeclarationsService.getProvidedTopLevelDeclarations(packageFqName, scopeSession)) {
-            builder.addDeclarationProto(declaration, actualizedExpectDeclarations) {
-                error("Unsupported top-level declaration type: ${it.render()}")
-            }
-        }
+        extension.serializePackage(packageFqName, builder, versionRequirementTable, this)
 
         typeTable.serialize()?.let { builder.typeTable = it }
         versionRequirementTable?.serialize()?.let { builder.versionRequirementTable = it }
@@ -180,7 +167,7 @@ class FirElementSerializer private constructor(
             regularClass?.isData == true,
             regularClass?.isExternal == true,
             regularClass?.isExpect == true,
-            regularClass?.isInline == true,
+            regularClass?.isInlineOrValue == true,
             regularClass?.isFun == true,
             hasEnumEntries,
         )
@@ -222,7 +209,7 @@ class FirElementSerializer private constructor(
             }
 
             val providedConstructors = providedDeclarationsService
-                .getProvidedConstructors(classSymbol, scopeSession)
+                .getProvidedConstructors(classSymbol)
                 .sortedWith(FirCallableDeclarationComparator)
             for (constructor in providedConstructors) {
                 builder.addConstructor(constructorProto(constructor))
@@ -230,7 +217,7 @@ class FirElementSerializer private constructor(
         }
 
         val providedCallables = providedDeclarationsService
-            .getProvidedCallables(classSymbol, scopeSession)
+            .getProvidedCallables(classSymbol)
             .sortedWith(FirCallableDeclarationComparator)
 
         /*
@@ -242,11 +229,16 @@ class FirElementSerializer private constructor(
         val callableMembers = (klass.memberDeclarations() + providedCallables)
 
         for (declaration in callableMembers) {
-            if (declaration !is FirEnumEntry && declaration.isStatic) continue // ??? Miss values() & valueOf()
+            if (declaration.isGeneratedStaticEnumMember(klass)) continue // ??? Miss values() & valueOf()
             if (!declaration.isNotPrivateOrShouldBeSerialized(produceHeaderKlib)) continue
+            // We have such declarations when compiling stdlib, but we don't need them as serialized bultins metadata
+            if (declaration.origin == FirDeclarationOrigin.Enhancement
+                || declaration.origin == FirDeclarationOrigin.Synthetic.FakeHiddenInPreparationForNewJdk) {
+                continue
+            }
             when (declaration) {
                 is FirProperty -> propertyProto(declaration)?.let { builder.addProperty(it) }
-                is FirSimpleFunction -> functionProto(declaration)?.let { builder.addFunction(it) }
+                is FirNamedFunction -> functionProto(declaration)?.let { builder.addFunction(it) }
                 is FirEnumEntry -> enumEntryProto(declaration).let { builder.addEnumEntry(it) }
                 else -> {}
             }
@@ -269,6 +261,7 @@ class FirElementSerializer private constructor(
         }
 
         val companionObject = regularClass?.companionObjectSymbol?.fir
+            ?: providedDeclarationsService.getProvidedCompanionObject(classSymbol)
         if (companionObject != null) {
             builder.companionObjectName = getSimpleNameIndex(companionObject.name)
         }
@@ -278,8 +271,10 @@ class FirElementSerializer private constructor(
                 builder.inlineClassUnderlyingPropertyName = getSimpleNameIndex(representation.underlyingPropertyName)
 
                 val property = callableMembers.single {
-                    it is FirProperty && it.receiverParameter == null && it.name == representation.underlyingPropertyName
+                    it is FirProperty && it.fromPrimaryConstructor == true
                 }
+
+                assert((property as FirProperty).name == representation.underlyingPropertyName)
 
                 if (!property.visibility.isPublicAPI) {
                     if (useTypeTable()) {
@@ -289,25 +284,16 @@ class FirElementSerializer private constructor(
                     }
                 }
             }
-            is MultiFieldValueClassRepresentation -> {
-                val namesToTypes = representation.underlyingPropertyNamesToTypes
-                builder.addAllMultiFieldValueClassUnderlyingName(namesToTypes.map { (name, _) -> getSimpleNameIndex(name) })
-                if (useTypeTable()) {
-                    builder.addAllMultiFieldValueClassUnderlyingTypeId(namesToTypes.map { (_, kotlinType) -> typeId(kotlinType) })
-                } else {
-                    builder.addAllMultiFieldValueClassUnderlyingType(namesToTypes.map { (_, kotlinType) -> typeProto(kotlinType).build() })
-                }
-            }
-            null -> {}
+            is FullValueClassRepresentation, null -> {}
         }
 
         if (klass is FirRegularClass) {
-            for (contextReceiver in klass.contextReceivers) {
-                val typeRef = contextReceiver.typeRef
+            for (contextParameter in klass.contextParameters) {
+                val typeRef = contextParameter.returnTypeRef
                 if (useTypeTable()) {
                     builder.addContextReceiverTypeId(typeId(typeRef))
                 } else {
-                    builder.addContextReceiverType(typeProto(contextReceiver.typeRef))
+                    builder.addContextReceiverType(typeProto(contextParameter.returnTypeRef))
                 }
             }
         }
@@ -317,12 +303,6 @@ class FirElementSerializer private constructor(
         builder.addAllVersionRequirement(versionRequirementTable.serializeVersionRequirements(klass))
 
         extension.serializeClass(klass, builder, versionRequirementTable, this)
-
-        if (metDefinitelyNotNullType) {
-            builder.addVersionRequirement(
-                writeLanguageVersionRequirement(LanguageFeature.DefinitelyNonNullableTypes, versionRequirementTable)
-            )
-        }
 
         typeTable.serialize()?.let { builder.typeTable = it }
         versionRequirementTable.serialize()?.let { builder.versionRequirementTable = it }
@@ -341,7 +321,7 @@ class FirElementSerializer private constructor(
                 plugin.registerProtoExtensions(klass.symbol, stringTable, protoRegistrar)
             }
         }
-
+        builder.serializeCompilerPluginMetadata(klass, ProtoBuf.Class.Builder::addCompilerPluginData)
         return builder
     }
 
@@ -392,7 +372,7 @@ class FirElementSerializer private constructor(
                         propertyProto(declaration)?.let { builder.addProperty(it) }
                     }
                 }
-                is FirSimpleFunction -> functionProto(declaration)?.let { builder.addFunction(it) }
+                is FirNamedFunction -> functionProto(declaration)?.let { builder.addFunction(it) }
                 else -> {}
             }
         }
@@ -414,15 +394,17 @@ class FirElementSerializer private constructor(
 
         extension.serializeScript(script, builder, versionRequirementTable, this)
 
-        if (metDefinitelyNotNullType) {
-            builder.addVersionRequirement(
-                writeLanguageVersionRequirement(LanguageFeature.DefinitelyNonNullableTypes, versionRequirementTable)
-            )
-        }
-
         typeTable.serialize()?.let { builder.typeTable = it }
         versionRequirementTable.serialize()?.let { builder.versionRequirementTable = it }
 
+        return builder
+    }
+
+    @OptIn(UnexpandedTypeCheck::class)
+    fun snippetProto(snippet: FirReplSnippet): ProtoBuf.Class.Builder = whileAnalysing(session, snippet) {
+        if (versionRequirementTable == null) error("Version requirements must be serialized for snippets: ${snippet.render()}")
+        val builder = classProto(snippet.snippetClass)
+        extension.serializeSnippet(snippet, builder, versionRequirementTable, this)
         return builder
     }
 
@@ -430,16 +412,21 @@ class FirElementSerializer private constructor(
      * Order of nested classifiers:
      *   - declared classifiers in declaration order
      *   - generated classifiers in sorted order
+     *   - provided classifiers in sorted order
+     *   - provided companion object if present
      */
     fun computeNestedClassifiersForClass(classSymbol: FirClassSymbol<*>): List<FirClassifierSymbol<*>> {
-        val scope = session.nestedClassifierScope(classSymbol.fir) ?: return emptyList()
+        val scope = session.nestedClassifierScope(classSymbol.fir)
         return buildList {
             val indexByDeclaration = classSymbol.fir.declarations.filterIsInstance<FirClassLikeDeclaration>().mapToIndex()
-            val (declared, nonDeclared) = scope.getClassifierNames()
-                .mapNotNull { scope.getSingleClassifier(it)?.fir as FirClassLikeDeclaration? }
+            val [declared, nonDeclared] = scope?.getClassifierNames().orEmpty()
+                .mapNotNull { scope?.getSingleClassifier(it)?.fir as FirClassLikeDeclaration? }
                 .partition { it in indexByDeclaration }
             declared.sortedBy { indexByDeclaration.getValue(it) }.mapTo(this) { it.symbol }
             nonDeclared.sortedWith(FirMemberDeclarationComparator).mapTo(this) { it.symbol }
+            val providedService = session.providedDeclarationsForMetadataService
+            providedService.getProvidedNestedClasses(classSymbol).sortedWith(FirMemberDeclarationComparator).mapTo(this) { it.symbol }
+            providedService.getProvidedCompanionObject(classSymbol)?.let { add(it.symbol) }
         }
     }
 
@@ -460,13 +447,13 @@ class FirElementSerializer private constructor(
         processScope: (FirTypeScope, ((S) -> Unit)) -> Unit
     ): List<T> {
         val foundInScope = buildList {
-            val memberScope = unsubstitutedScope(session, scopeSession, withForcedTypeCalculator = false, memberRequiredPhase = null)
+            val memberScope = unsubstitutedScope(withForcedTypeCalculator = false, memberRequiredPhase = null)
             processScope(memberScope) {
                 val declaration = it.fir as T
                 val dispatchReceiverLookupTag = declaration.dispatchReceiverClassLookupTagOrNull()
                 // Special case for data/value class equals/hashCode/toString, see KT-57510
                 val isFakeOverrideOfAnyFunctionInDataOrValueClass = this@collectDeclarations is FirRegularClass &&
-                        (this@collectDeclarations.isData || this@collectDeclarations.isInline) &&
+                        (this@collectDeclarations.isData || this@collectDeclarations.isInlineOrValue && this@collectDeclarations.isFinal) &&
                         dispatchReceiverLookupTag?.classId == StandardClassIds.Any && !declaration.isFinal
                 // Related: https://youtrack.jetbrains.com/issue/KT-20427#focus=Comments-27-8652759.0-0
                 if (isFakeOverrideOfAnyFunctionInDataOrValueClass && !this@collectDeclarations.isExpect ||
@@ -484,7 +471,7 @@ class FirElementSerializer private constructor(
             }
         }
         val indexByDeclaration = declarations.filterIsInstance<T>().mapToIndex()
-        val (declared, nonDeclared) = foundInScope
+        val [declared, nonDeclared] = foundInScope
             .sortedBy { indexByDeclaration[it] ?: Int.MAX_VALUE }
             .partition { it in indexByDeclaration }
         return declared + nonDeclared.sortedWith(FirCallableDeclarationComparator)
@@ -519,7 +506,15 @@ class FirElementSerializer private constructor(
                 // since we generate the default accessor on fir2ir anyway (Fir2IrDeclarationStorage.createIrProperty), we have to
                 // serialize it accordingly at least for delegates to fix issues like #KT-57373
                 // TODO: rewrite accordingly after fixing #KT-58233
-                FirDefaultPropertyGetter(source = null, moduleData, origin, returnTypeRef, visibility, symbol)
+                FirDefaultPropertyGetter(
+                    source = null,
+                    moduleData = moduleData,
+                    origin = origin,
+                    propertyTypeRef = returnTypeRef,
+                    visibility = visibility,
+                    propertySymbol = symbol,
+                    modality = modality,
+                )
             } else null
         }
         if (getter != null) {
@@ -528,6 +523,9 @@ class FirElementSerializer private constructor(
             if (accessorFlags != defaultAccessorFlags) {
                 builder.getterFlags = accessorFlags
             }
+            contractSerializer.buildAccessorContractProtoIfAny(getter, local)?.let {
+                builder.setGetterContract(it)
+            }
         }
 
         val setter = property.setter ?: with(property) {
@@ -535,7 +533,15 @@ class FirElementSerializer private constructor(
                 // since we generate the default accessor on fir2ir anyway (Fir2IrDeclarationStorage.createIrProperty), we have to
                 // serialize it accordingly at least for delegates to fix issues like #KT-57373
                 // TODO: rewrite accordingly after fixing #KT-58233
-                FirDefaultPropertySetter(source = null, moduleData, origin, returnTypeRef, visibility, symbol)
+                FirDefaultPropertySetter(
+                    source = null,
+                    moduleData = moduleData,
+                    origin = origin,
+                    propertyTypeRef = returnTypeRef,
+                    visibility = visibility,
+                    propertySymbol = symbol,
+                    modality = modality,
+                )
             } else null
         }
         if (setter != null) {
@@ -545,18 +551,20 @@ class FirElementSerializer private constructor(
                 builder.setterFlags = accessorFlags
             }
 
-            val nonSourceAnnotations = setter.nonSourceAnnotations(session)
             if (Flags.IS_NOT_DEFAULT.get(accessorFlags)) {
                 val setterLocal = local.createChildSerializer(setter)
-                for ((index, valueParameterDescriptor) in setter.valueParameters.withIndex()) {
-                    val annotations = nonSourceAnnotations.filter { it.useSiteTarget == AnnotationUseSiteTarget.SETTER_PARAMETER }
-                    builder.setSetterValueParameter(setterLocal.valueParameterProto(valueParameterDescriptor, index, setter, annotations))
+                for ([index, valueParameterDescriptor] in setter.valueParameters.withIndex()) {
+                    builder.setSetterValueParameter(setterLocal.valueParameterProto(valueParameterDescriptor, index, setter))
                 }
+            }
+
+            contractSerializer.buildAccessorContractProtoIfAny(setter, local)?.let {
+                builder.setSetterContract(it)
             }
         }
 
         val hasConstant = property.isConst || (!property.isVar
-                && property.returnTypeRef.coneType.fullyExpandedType(session).canBeUsedForConstVal()
+                && property.returnTypeRef.coneType.fullyExpandedType().canBeUsedForConstVal()
                 && property.symbol.resolvedInitializer.hasConstantValue(session))
         val flags = Flags.getPropertyFlags(
             hasAnnotations,
@@ -564,7 +572,11 @@ class FirElementSerializer private constructor(
             ProtoEnumFlags.modality(modality),
             property.memberKind(),
             property.isVar, hasGetter, hasSetter, hasConstant, property.isConst, property.isLateInit,
-            property.isExternal, property.delegateFieldSymbol != null, property.isExpect
+            property.isExternal,
+            property.delegateFieldSymbol != null,
+            property.isExpect,
+            property.isCompanionBlockMember,
+            ProtoEnumFlags.returnValueStatus(property.status.returnValueStatus),
         )
         if (flags != builder.flags) {
             builder.flags = flags
@@ -573,7 +585,7 @@ class FirElementSerializer private constructor(
         builder.name = getSimpleNameIndex(property.name)
 
         if (useTypeTable()) {
-            builder.returnTypeId = local.typeId(property.returnTypeRef)
+            builder.returnTypeId = local.typeId(property.returnTypeRef, toSuper = true)
         } else {
             builder.setReturnType(local.typeProto(property.returnTypeRef, toSuper = true))
         }
@@ -582,34 +594,45 @@ class FirElementSerializer private constructor(
             builder.addTypeParameter(local.typeParameterProto(typeParameter))
         }
 
-        for (contextReceiver in property.contextReceivers) {
-            val typeRef = contextReceiver.typeRef
+        for (contextParameter in property.contextParameters) {
+            val typeRef = contextParameter.returnTypeRef
             if (useTypeTable()) {
                 builder.addContextReceiverTypeId(local.typeId(typeRef))
             } else {
-                builder.addContextReceiverType(local.typeProto(contextReceiver.typeRef))
+                builder.addContextReceiverType(local.typeProto(contextParameter.returnTypeRef))
             }
+            builder.addContextParameter(
+                local.valueParameterProto(
+                    contextParameter,
+                    declaresDefaultValue = false
+                )
+            )
         }
 
         val receiverParameter = property.receiverParameter
         if (receiverParameter != null) {
             val receiverTypeRef = receiverParameter.typeRef
-            if (useTypeTable()) {
-                builder.receiverTypeId = local.typeId(receiverTypeRef)
+            if (property.isCompanionExtension) {
+                if (useTypeTable()) {
+                    builder.companionExtensionReceiverTypeId = local.typeId(receiverTypeRef)
+                } else {
+                    builder.setCompanionExtensionReceiverType(local.typeProto(receiverTypeRef))
+                }
             } else {
-                builder.setReceiverType(local.typeProto(receiverTypeRef))
+                if (useTypeTable()) {
+                    builder.receiverTypeId = local.typeId(receiverTypeRef)
+                } else {
+                    builder.setReceiverType(local.typeProto(receiverTypeRef))
+                }
             }
         }
 
         versionRequirementTable?.run {
             builder.addAllVersionRequirement(serializeVersionRequirements(property))
-
-            if (local.metDefinitelyNotNullType) {
-                builder.addVersionRequirement(writeVersionRequirement(LanguageFeature.DefinitelyNonNullableTypes))
-            }
         }
 
         extension.serializeProperty(property, builder, versionRequirementTable, local)
+        builder.serializeCompilerPluginMetadata(property, ProtoBuf.Property.Builder::addCompilerPluginData)
 
         return builder
     }
@@ -623,23 +646,25 @@ class FirElementSerializer private constructor(
 
     fun functionProto(function: FirFunction): ProtoBuf.Function.Builder? = whileAnalysing(session, function) {
         val builder = ProtoBuf.Function.newBuilder()
-        val simpleFunction = function as? FirSimpleFunction
+        val namedFunction = function as? FirNamedFunction
 
         val local = createChildSerializer(function)
 
         val flags = Flags.getFunctionFlags(
             function.nonSourceAnnotations(session).isNotEmpty() || extension.hasAdditionalAnnotations(function),
-            ProtoEnumFlags.visibility(simpleFunction?.let { normalizeVisibility(it) } ?: Visibilities.Local),
-            ProtoEnumFlags.modality(simpleFunction?.modality ?: Modality.FINAL),
+            ProtoEnumFlags.visibility(namedFunction?.let { normalizeVisibility(it) } ?: Visibilities.Local),
+            ProtoEnumFlags.modality(namedFunction?.modality ?: Modality.FINAL),
             function.memberKind(),
-            simpleFunction?.isOperator == true,
-            simpleFunction?.isInfix == true,
-            simpleFunction?.isInline == true,
-            simpleFunction?.isTailRec == true,
-            simpleFunction?.isExternal == true,
+            namedFunction?.isOperator == true,
+            namedFunction?.isInfix == true,
+            namedFunction?.isInline == true,
+            namedFunction?.isTailRec == true,
+            namedFunction?.isExternal == true,
             function.isSuspend,
-            simpleFunction?.isExpect == true,
+            namedFunction?.isExpect == true,
             shouldSetStableParameterNames(function),
+            function.isCompanionBlockMember,
+            ProtoEnumFlags.returnValueStatus(namedFunction?.status?.returnValueStatus),
         )
 
         if (flags != builder.flags) {
@@ -647,7 +672,7 @@ class FirElementSerializer private constructor(
         }
 
         val name = when (function) {
-            is FirSimpleFunction -> {
+            is FirNamedFunction -> {
                 function.name
             }
             is FirAnonymousFunction -> {
@@ -658,41 +683,53 @@ class FirElementSerializer private constructor(
         builder.name = getSimpleNameIndex(name)
 
         if (useTypeTable()) {
-            builder.returnTypeId = local.typeId(function.returnTypeRef)
+            builder.returnTypeId = local.typeId(function.returnTypeRef, toSuper = true)
         } else {
             builder.setReturnType(local.typeProto(function.returnTypeRef, toSuper = true))
         }
 
         for (typeParameter in function.typeParameters) {
-            @Suppress("USELESS_IS_CHECK") // K2 warning suppression, TODO: KT-62472
-            if (typeParameter !is FirTypeParameter) continue
             builder.addTypeParameter(local.typeParameterProto(typeParameter))
         }
 
-        for (contextReceiver in function.contextReceivers) {
-            val typeRef = contextReceiver.typeRef
+        for (contextParameter in function.contextParameters) {
+            val typeRef = contextParameter.returnTypeRef
             if (useTypeTable()) {
                 builder.addContextReceiverTypeId(local.typeId(typeRef))
             } else {
-                builder.addContextReceiverType(local.typeProto(contextReceiver.typeRef))
+                builder.addContextReceiverType(local.typeProto(contextParameter.returnTypeRef))
             }
+            builder.addContextParameter(
+                local.valueParameterProto(
+                    contextParameter,
+                    declaresDefaultValue = false
+                )
+            )
         }
 
         val receiverParameter = function.receiverParameter
         if (receiverParameter != null) {
             val receiverTypeRef = receiverParameter.typeRef
-            if (useTypeTable()) {
-                builder.receiverTypeId = local.typeId(receiverTypeRef)
+            if (function.isCompanionExtension) {
+                if (useTypeTable()) {
+                    builder.companionExtensionReceiverTypeId = local.typeId(receiverTypeRef)
+                } else {
+                    builder.setCompanionExtensionReceiverType(local.typeProto(receiverTypeRef))
+                }
             } else {
-                builder.setReceiverType(local.typeProto(receiverTypeRef))
+                if (useTypeTable()) {
+                    builder.receiverTypeId = local.typeId(receiverTypeRef)
+                } else {
+                    builder.setReceiverType(local.typeProto(receiverTypeRef))
+                }
             }
         }
 
-        for ((index, valueParameter) in function.valueParameters.withIndex()) {
+        for ([index, valueParameter] in function.valueParameters.withIndex()) {
             builder.addValueParameter(local.valueParameterProto(valueParameter, index, function))
         }
 
-        contractSerializer.serializeContractOfFunctionIfAny(function, builder, this)
+        contractSerializer.serializeContractOfFunctionIfAny(function, builder, local)
 
         extension.serializeFunction(function, builder, versionRequirementTable, local)
 
@@ -702,11 +739,9 @@ class FirElementSerializer private constructor(
 
         versionRequirementTable?.run {
             builder.addAllVersionRequirement(serializeVersionRequirements(function))
-
-            if (local.metDefinitelyNotNullType) {
-                builder.addVersionRequirement(writeVersionRequirement(LanguageFeature.DefinitelyNonNullableTypes))
-            }
         }
+
+        builder.serializeCompilerPluginMetadata(function, ProtoBuf.Function.Builder::addCompilerPluginData)
 
         return builder
     }
@@ -745,17 +780,18 @@ class FirElementSerializer private constructor(
         builder.name = getSimpleNameIndex(typeAlias.name)
 
         for (typeParameter in typeAlias.typeParameters) {
+            if (typeParameter !is FirTypeParameter) continue
             builder.addTypeParameter(local.typeParameterProto(typeParameter))
         }
 
         val underlyingType = typeAlias.expandedConeType!!
         if (useTypeTable()) {
-            builder.underlyingTypeId = local.typeId(underlyingType)
+            builder.underlyingTypeId = local.typeId(underlyingType, abbreviationOnly = true)
         } else {
             builder.setUnderlyingType(local.typeProto(underlyingType, abbreviationOnly = true))
         }
 
-        val expandedType = underlyingType.fullyExpandedType(session)
+        val expandedType = underlyingType.fullyExpandedType()
         if (useTypeTable()) {
             builder.expandedTypeId = local.typeId(expandedType)
         } else {
@@ -764,14 +800,14 @@ class FirElementSerializer private constructor(
 
         versionRequirementTable?.run {
             builder.addAllVersionRequirement(serializeVersionRequirements(typeAlias))
-            if (local.metDefinitelyNotNullType) {
-                builder.addVersionRequirement(
-                    writeLanguageVersionRequirement(LanguageFeature.DefinitelyNonNullableTypes, versionRequirementTable)
-                )
+
+            if (typeAlias.classId.isNestedClass) {
+                builder.addVersionRequirement(writeLanguageVersionRequirement(LanguageFeature.NestedTypeAliases, versionRequirementTable))
             }
         }
 
         extension.serializeTypeAlias(typeAlias, builder)
+        builder.serializeCompilerPluginMetadata(typeAlias, ProtoBuf.TypeAlias.Builder::addCompilerPluginData)
 
         return builder
     }
@@ -792,26 +828,23 @@ class FirElementSerializer private constructor(
             constructor.nonSourceAnnotations(session).isNotEmpty() || extension.hasAdditionalAnnotations(constructor),
             ProtoEnumFlags.visibility(normalizeVisibility(constructor)),
             !constructor.isPrimary,
-            shouldSetStableParameterNames(constructor)
+            shouldSetStableParameterNames(constructor),
+            ProtoEnumFlags.returnValueStatus(constructor.status.returnValueStatus)
         )
         if (flags != builder.flags) {
             builder.flags = flags
         }
 
-        for ((index, valueParameter) in constructor.valueParameters.withIndex()) {
+        for ([index, valueParameter] in constructor.valueParameters.withIndex()) {
             builder.addValueParameter(local.valueParameterProto(valueParameter, index, constructor))
         }
 
         versionRequirementTable?.run {
             builder.addAllVersionRequirement(serializeVersionRequirements(constructor))
-
-            if (local.metDefinitelyNotNullType) {
-                builder.addVersionRequirement(writeVersionRequirement(LanguageFeature.DefinitelyNonNullableTypes))
-            }
         }
 
         extension.serializeConstructor(constructor, builder, local)
-
+        builder.serializeCompilerPluginMetadata(constructor, ProtoBuf.Constructor.Builder::addCompilerPluginData)
         return builder
     }
 
@@ -819,10 +852,7 @@ class FirElementSerializer private constructor(
         parameter: FirValueParameter,
         index: Int,
         function: FirFunction,
-        additionalAnnotations: List<FirAnnotation> = emptyList(),
     ): ProtoBuf.ValueParameter.Builder = whileAnalysing(session, parameter) {
-        val builder = ProtoBuf.ValueParameter.newBuilder()
-
         val declaresDefaultValue = if (
             stdLibCompilation &&
             function is FirConstructor &&
@@ -833,9 +863,17 @@ class FirElementSerializer private constructor(
             function.itOrExpectHasDefaultParameterValue(index)
         }
 
+        return valueParameterProto(parameter, declaresDefaultValue)
+    }
+
+    private fun valueParameterProto(
+        parameter: FirValueParameter,
+        declaresDefaultValue: Boolean,
+    ): ProtoBuf.ValueParameter.Builder {
+        val builder = ProtoBuf.ValueParameter.newBuilder()
+
         val flags = Flags.getValueParameterFlags(
-            additionalAnnotations.isNotEmpty()
-                    || parameter.nonSourceAnnotations(session).isNotEmpty()
+            parameter.nonSourceAnnotations(session).isNotEmpty()
                     || extension.hasAdditionalAnnotations(parameter),
             declaresDefaultValue,
             parameter.isCrossinline,
@@ -856,7 +894,7 @@ class FirElementSerializer private constructor(
         if (parameter.isVararg) {
             val delegatedTypeAttrs = (parameter.returnTypeRef as? FirResolvedTypeRef)?.delegatedTypeRef?.coneTypeOrNull?.attributes
             val varargElementType = parameter.returnTypeRef.coneType.varargElementType().applyIf(delegatedTypeAttrs != null) {
-                withAttributes(delegatedTypeAttrs!!)
+                withAttributes(delegatedTypeAttrs)
             }
 
             if (useTypeTable()) {
@@ -866,10 +904,31 @@ class FirElementSerializer private constructor(
             }
         }
 
+        if (shouldWriteAnnotationParameterDefaultValues(extension.metadataVersion) &&
+            parameter.containingDeclarationSymbol.isAnnotationConstructor(session)
+        ) {
+            val evaluatorResult = FirExpressionEvaluator.evaluateParameterDefaultValue(parameter, session)
+            val defaultValue = (evaluatorResult as? FirEvaluatorResult.Evaluated)?.result as FirExpression?
+            defaultValue?.toConstantValue<ConstantValue<*>>()?.let { value ->
+                builder.setAnnotationParameterDefaultValue(extension.annotationSerializer.valueProto(value))
+            }
+        }
+
+        parameter.equalityBoundType?.let { boundType ->
+            if (useTypeTable()) {
+                builder.equalityBoundTypeId = typeId(boundType)
+            } else {
+                builder.setEqualityBoundType(typeProto(boundType))
+            }
+        }
+
         extension.serializeValueParameter(parameter, builder)
 
         return builder
     }
+
+    private fun shouldWriteAnnotationParameterDefaultValues(version: BinaryVersion): Boolean =
+        version.major > 2 || (version.major == 2 && version.minor >= 2)
 
     private fun typeParameterProto(typeParameter: FirTypeParameter): ProtoBuf.TypeParameter.Builder =
         whileAnalysing(session, typeParameter) {
@@ -903,14 +962,15 @@ class FirElementSerializer private constructor(
             return builder
         }
 
-    fun typeId(typeRef: FirTypeRef): Int {
+    fun typeId(typeRef: FirTypeRef, toSuper: Boolean = false): Int {
         if (typeRef !is FirResolvedTypeRef) {
             return -1 // TODO: serializeErrorType?
         }
-        return typeId(typeRef.coneType)
+        return typeId(typeRef.coneType, toSuper)
     }
 
-    fun typeId(type: ConeKotlinType): Int = typeTable[typeProto(type)]
+    fun typeId(type: ConeKotlinType, toSuper: Boolean = false, abbreviationOnly: Boolean = false): Int =
+        typeTable[typeProto(type, toSuper, abbreviationOnly = abbreviationOnly)]
 
     private fun typeProto(typeRef: FirTypeRef, toSuper: Boolean = false): ProtoBuf.Type.Builder {
         return typeProto(typeRef.coneType, toSuper, correspondingTypeRef = typeRef)
@@ -926,7 +986,7 @@ class FirElementSerializer private constructor(
         // `type` we'll see here will be fully expanded with the declaration
         // site session, but [FirElementSerializer] will be run with a use site one,
         // so it must be expanded twice.
-        val useSiteSessionExpandedType = type.fullyExpandedType(session)
+        val useSiteSessionExpandedType = type.fullyExpandedType()
         val abbreviation = type.abbreviatedTypeOrSelf
         val mainType = if (!abbreviationOnly) useSiteSessionExpandedType else abbreviation
         val mainTypeProto = typeOrTypealiasProto(
@@ -1005,19 +1065,6 @@ class FirElementSerializer private constructor(
                     }
                 }
                 fillFromPossiblyInnerType(builder, type, abbreviationOnly)
-                if (type.hasContextReceivers) {
-                    typeAnnotations.addIfNotNull(
-                        createAnnotationFromAttribute(
-                            correspondingTypeRef?.annotations, CompilerConeAttributes.ContextFunctionTypeParams.ANNOTATION_CLASS_ID,
-                            argumentMapping = buildAnnotationArgumentMapping {
-                                this.mapping[StandardNames.CONTEXT_FUNCTION_TYPE_PARAMETER_COUNT_NAME] =
-                                    buildLiteralExpression(
-                                        source = null, ConstantValueKind.Int, type.contextReceiversNumberForFunctionType, setType = true
-                                    )
-                            }
-                        )
-                    )
-                }
             }
             is ConeTypeParameterType -> {
                 val typeParameter = type.lookupTag.typeParameterSymbol.fir
@@ -1028,8 +1075,7 @@ class FirElementSerializer private constructor(
                 }
 
                 if (isDefinitelyNotNullType) {
-                    metDefinitelyNotNullType = true
-                    builder.flags = Flags.getTypeFlags(false, isDefinitelyNotNullType)
+                    builder.flags = Flags.getTypeFlags(/* isSuspend = */ false, /* isDefinitelyNotNull = */ true)
                 }
             }
             is ConeIntersectionType -> {
@@ -1038,10 +1084,13 @@ class FirElementSerializer private constructor(
                 } else {
                     typeApproximator.approximateToSubType(type, TypeApproximatorConfiguration.PublicDeclaration.SaveAnonymousTypes)
                 }
-                assert(approximatedType != type && approximatedType is ConeKotlinType) {
+                require(approximatedType is ConeKotlinType) {
                     "Approximation failed: ${type.renderForDebugging()}"
                 }
-                return typeProto(approximatedType as ConeKotlinType)
+                assert(approximatedType != type) {
+                    "Approximation failed: ${type.renderForDebugging()}"
+                }
+                return typeProto(approximatedType)
             }
             is ConeIntegerLiteralType -> {
                 throw IllegalStateException("Integer literal types should not persist up to the serializer: ${type.renderForDebugging()}")
@@ -1069,6 +1118,7 @@ class FirElementSerializer private constructor(
         for (attribute in sortedAttributes) {
             when {
                 attribute is CustomAnnotationTypeAttribute -> typeAnnotations.addAll(attribute.annotations.nonSourceAnnotations(session))
+                attribute is ParameterNameTypeAttribute -> typeAnnotations.addAll(attribute.annotations.nonSourceAnnotations(session))
                 attribute.key in CompilerConeAttributes.classIdByCompilerAttributeKey ->
                     typeAnnotations.addIfNotNull(createAnnotationForCompilerDefinedTypeAttribute(attribute))
                 else -> extensionAttributes += attribute
@@ -1087,7 +1137,7 @@ class FirElementSerializer private constructor(
 
     private fun createAnnotationForCompilerDefinedTypeAttribute(attribute: ConeAttribute<*>): FirAnnotation? {
         val lookupTag = CompilerConeAttributes.classIdByCompilerAttributeKey.getValue(attribute.key).toLookupTag()
-        val annotationClassSymbol = lookupTag.toRegularClassSymbol(session)
+        val annotationClassSymbol = lookupTag.toRegularClassSymbol()
         if (annotationClassSymbol?.getRetention(session) == AnnotationRetention.SOURCE) return null
         return buildAnnotation {
             annotationTypeRef = buildResolvedTypeRef {
@@ -1097,24 +1147,15 @@ class FirElementSerializer private constructor(
                     isMarkedNullable = false
                 )
             }
-            argumentMapping = FirEmptyAnnotationArgumentMapping
-        }
-    }
-
-    private fun createAnnotationFromAttribute(
-        existingAnnotations: List<FirAnnotation>?,
-        classId: ClassId,
-        argumentMapping: FirAnnotationArgumentMapping = FirEmptyAnnotationArgumentMapping,
-    ): FirAnnotation? {
-        return runIf(existingAnnotations?.any { it.annotationTypeRef.coneType.classId == classId } != true) {
-            buildAnnotation {
-                annotationTypeRef = buildResolvedTypeRef {
-                    this.coneType = classId.constructClassLikeType(
-                        emptyArray(), isMarkedNullable = false
-                    )
+            argumentMapping =
+                if (attribute is CompilerConeAttributes.ContextFunctionTypeParams) {
+                    buildAnnotationArgumentMapping {
+                        mapping[StandardNames.CONTEXT_FUNCTION_TYPE_PARAMETER_COUNT_NAME] =
+                            buildLiteralExpression(null, ConstantValueKind.Int, attribute.contextParameterNumber, setType = true)
+                    }
+                } else {
+                    FirEmptyAnnotationArgumentMapping
                 }
-                this.argumentMapping = argumentMapping
-            }
         }
     }
 
@@ -1144,8 +1185,8 @@ class FirElementSerializer private constructor(
 
         if (!symbol.isInner) return
         val outerClassId = symbol.classId.outerClassId
-        if (outerClassId == null || outerClassId.isLocal) return
-        val outerSymbol = outerClassId.toLookupTag().toSymbol(session)
+        if (outerClassId == null || symbol.isLocal) return
+        val outerSymbol = outerClassId.toLookupTag().toSymbol()
         if (outerSymbol != null) {
             val outerBuilder = ProtoBuf.Type.newBuilder()
             fillFromPossiblyInnerType(outerBuilder, outerSymbol, typeArguments, argumentIndex)
@@ -1158,7 +1199,7 @@ class FirElementSerializer private constructor(
     }
 
     private fun fillFromPossiblyInnerType(builder: ProtoBuf.Type.Builder, type: ConeClassLikeType, abbreviationOnly: Boolean = false) {
-        val classifierSymbol = type.lookupTag.toSymbol(session)
+        val classifierSymbol = type.lookupTag.toSymbol()
         if (classifierSymbol != null) {
             fillFromPossiblyInnerType(builder, classifierSymbol, type.typeArguments, 0, abbreviationOnly)
         } else {
@@ -1180,7 +1221,7 @@ class FirElementSerializer private constructor(
             }
 
             if (useTypeTable()) {
-                builder.typeId = typeId(typeProjection.type)
+                builder.typeId = typeId(typeProjection.type, abbreviationOnly = abbreviationOnly)
             } else {
                 builder.setType(typeProto(typeProjection.type, abbreviationOnly = abbreviationOnly))
             }
@@ -1190,24 +1231,30 @@ class FirElementSerializer private constructor(
     }
 
     private fun getAccessorFlags(accessor: FirPropertyAccessor, property: FirProperty): Int {
-        // [FirDefaultPropertyAccessor]---a property accessor without body---can still hold other information, such as annotations,
-        // user-contributed visibility, and modifiers, such as `external` or `inline`.
-        val hasAnnotations = accessor.nonSourceAnnotations(session).isNotEmpty() || extension.hasAdditionalAnnotations(accessor)
-        val isDefault = property.isLocal ||
-                (accessor is FirDefaultPropertyAccessor &&
-                        !hasAnnotations &&
-                        accessor.visibility == property.visibility &&
-                        !accessor.isExternal &&
-                        !accessor.isInline)
         return Flags.getAccessorFlags(
-            hasAnnotations,
+            accessor.nonSourceAnnotations(session).isNotEmpty() || extension.hasAdditionalAnnotations(accessor),
             ProtoEnumFlags.visibility(normalizeVisibility(accessor)),
             // non-default accessor modality is always final, so we check property.modality instead
             ProtoEnumFlags.modality(property.modality!!),
-            !isDefault,
+            !isDefaultAccessor(accessor, property),
             accessor.isExternal,
-            accessor.isInline
+            accessor.isInline,
         )
+    }
+
+    private fun isDefaultAccessor(accessor: FirPropertyAccessor, property: FirProperty): Boolean {
+        if (property.symbol is FirLocalPropertySymbol) return true
+
+        // [FirDefaultPropertyAccessor]---a property accessor without body---can still hold other information, such as annotations,
+        // user-contributed visibility, and modifiers, such as `external` or `inline`.
+        val hasSetterParameterAnnotations = accessor.valueParameters.any { setterParameter ->
+            setterParameter.nonSourceAnnotations(session).isNotEmpty() || extension.hasAdditionalAnnotations(setterParameter)
+        }
+        return accessor is FirDefaultPropertyAccessor &&
+                !hasSetterParameterAnnotations &&
+                accessor.visibility == property.visibility &&
+                !accessor.isExternal &&
+                !accessor.isInline
     }
 
     private fun createChildSerializer(declaration: FirDeclaration): FirElementSerializer =
@@ -1223,22 +1270,15 @@ class FirElementSerializer private constructor(
     private fun useTypeTable(): Boolean = extension.shouldUseTypeTable()
 
     private fun MutableVersionRequirementTable.serializeVersionRequirements(container: FirAnnotationContainer): List<Int> =
-        serializeVersionRequirements(container.annotations)
-
-    private fun MutableVersionRequirementTable.serializeVersionRequirements(annotations: List<FirAnnotation>): List<Int> =
-        annotations
+        container.annotations
             .filter {
                 it.toAnnotationClassId(session)?.asSingleFqName() == RequireKotlinConstants.FQ_NAME
             }
             .mapNotNull(::serializeVersionRequirementFromRequireKotlin)
             .map(::get)
 
-    private fun MutableVersionRequirementTable.writeVersionRequirement(languageFeature: LanguageFeature): Int {
-        return writeLanguageVersionRequirement(languageFeature, this)
-    }
-
     private fun serializeVersionRequirementFromRequireKotlin(annotation: FirAnnotation): ProtoBuf.VersionRequirement.Builder? {
-        val convertedAnnotation = annotation.toConstantValue<AnnotationValue>(session, scopeSession, extension.constValueProvider) ?: return null
+        val convertedAnnotation = annotation.toConstantValue<AnnotationValue>() ?: return null
         val argumentMapping = convertedAnnotation.value.argumentsMapping
 
         val versionString = argumentMapping[RequireKotlinConstants.VERSION]?.value as String? ?: return null
@@ -1286,23 +1326,24 @@ class FirElementSerializer private constructor(
     }
 
     private fun normalizeVisibility(declaration: FirMemberDeclaration): Visibility {
-        return declaration.visibility.normalize()
+        // REPL snippet declarations are lowered to public ones, so we should save the metadata accordingly
+        return if (declaration.isReplSnippetDeclaration == true) Visibilities.Public else declaration.visibility.normalize()
     }
 
     private fun normalizeVisibility(declaration: FirPropertyAccessor): Visibility {
-        return declaration.visibility.normalize()
+        // REPL snippet declarations are lowered to public ones, so we should save the metadata accordingly
+        return if (declaration.isReplSnippetDeclaration == true) Visibilities.Public else declaration.visibility.normalize()
     }
 
-    private fun getClassifierId(declaration: FirClassLikeDeclaration): Int =
-        when (val containingScriptSymbol = declaration.containingScriptSymbolAttr) {
-            null -> stringTable.getFqNameIndex(declaration)
-            else -> containingScriptSymbol.getScriptClassId(declaration)
-        }
+    private fun getClassifierId(declaration: FirClassLikeDeclaration): Int {
+        declaration.containingScriptSymbolAttr?.let { return getScriptOrReplClassId(declaration, scriptClassId(it.fir)) }
+        return stringTable.getFqNameIndex(declaration)
+    }
 
-    private fun FirScriptSymbol.getScriptClassId(declaration: FirClassLikeDeclaration): Int {
-        val scriptClassClassId = declaration.symbol.classId.relativeClassName.pathSegments()
-            .fold(scriptClassId(fir)) { acc, n -> acc.createNestedClassId(n) }
-        return stringTable.getQualifiedClassNameIndex(scriptClassClassId)
+    private fun getScriptOrReplClassId(declaration: FirClassLikeDeclaration, containerClassId: ClassId): Int {
+        val relativeClassId = declaration.symbol.classId.relativeClassName.pathSegments()
+            .fold(containerClassId) { acc, n -> acc.createNestedClassId(n) }
+        return stringTable.getQualifiedClassNameIndex(relativeClassId)
     }
 
     private fun getClassifierId(classId: ClassId): Int =
@@ -1362,12 +1403,19 @@ class FirElementSerializer private constructor(
             produceHeaderKlib: Boolean = false,
         ): FirElementSerializer {
             val parentClassId = klass.symbol.classId.outerClassId
-            val parent = if (parentClassId != null && !parentClassId.isLocal) {
-                val parentClass = session.symbolProvider.getClassLikeSymbolByClassId(parentClassId)!!.fir as FirRegularClass
-                parentSerializer ?: create(
-                    session, scopeSession, parentClass, extension, null, typeApproximator,
-                    languageVersionSettings, produceHeaderKlib
-                )
+            val parent = if (parentClassId != null && !klass.isLocal) {
+                // Lazy-evaluate the parent lookup: when a caller already supplies parentSerializer
+                // (which is the common path from ClassCodegen for nested classes, including
+                // plugin-generated nested classes whose outer is also plugin-generated and therefore
+                // NOT registered in session.symbolProvider), there's no need to resolve the outer
+                // class through the symbol provider.
+                parentSerializer ?: run {
+                    val parentClass = session.symbolProvider.getClassLikeSymbolByClassId(parentClassId)!!.fir as FirRegularClass
+                    create(
+                        session, scopeSession, parentClass, extension, parentSerializer = null, typeApproximator,
+                        languageVersionSettings, produceHeaderKlib
+                    )
+                }
             } else {
                 createTopLevel(session, scopeSession, extension, typeApproximator, languageVersionSettings, produceHeaderKlib)
             }
@@ -1418,6 +1466,25 @@ class FirElementSerializer private constructor(
                 produceHeaderKlib,
             )
 
+        @JvmStatic
+        fun createForSnippet(
+            session: FirSession,
+            scopeSession: ScopeSession,
+            snippet: FirReplSnippet,
+            extension: FirSerializerExtension,
+            typeApproximator: AbstractTypeApproximator,
+            languageVersionSettings: LanguageVersionSettings,
+            produceHeaderKlib: Boolean = false,
+        ): FirElementSerializer =
+            FirElementSerializer(
+                session, scopeSession, snippet,
+                Interner(), extension, MutableTypeTable(), MutableVersionRequirementTable(),
+                serializeTypeTableToFunction = false,
+                typeApproximator,
+                languageVersionSettings,
+                produceHeaderKlib,
+            )
+
         private fun writeLanguageVersionRequirement(
             languageFeature: LanguageFeature,
             versionRequirementTable: MutableVersionRequirementTable
@@ -1449,13 +1516,20 @@ class FirElementSerializer private constructor(
             return versionRequirementTable[requirement]
         }
     }
+
+    private inline fun <M : GeneratedMessageLite.ExtendableMessage<M>, B : GeneratedMessageLite.Builder<M, B>> B.serializeCompilerPluginMetadata(
+        declaration: FirDeclaration,
+        addCompilerPluginData: B.(ProtoBuf.CompilerPluginData.Builder) -> Unit
+    ) {
+        extension.additionalMetadataProvider?.findMetadataExtensionsFor(declaration)?.forEach { [pluginId, data] ->
+            val pluginData = ProtoBuf.CompilerPluginData.newBuilder().apply {
+                this.pluginId = stringTable.getStringIndex(pluginId)
+                this.data = ByteString.copyFrom(data)
+            }
+            addCompilerPluginData(pluginData)
+        }
+    }
 }
 
-internal fun scriptClassId(script: FirScript): ClassId {
-    val name = script.name.let {
-        if (it.isSpecial) {
-            NameUtils.getScriptNameForFile(it.asStringStripSpecialMarkers().removePrefix("script-"))
-        } else it
-    }
-    return ClassId(script.symbol.fqName.parentOrNull() ?: FqName.ROOT, name)
-}
+internal fun scriptClassId(script: FirScript): ClassId =
+    ClassId(script.symbol.fqName.parentOrNull() ?: FqName.ROOT, NameUtils.getScriptTargetClassName(script.name))

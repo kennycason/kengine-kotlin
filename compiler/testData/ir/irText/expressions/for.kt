@@ -1,9 +1,7 @@
-// FIR_IDENTICAL
+// LANGUAGE: +NameBasedDestructuring +DeprecateNameMismatchInShortDestructuringWithParentheses +EnableNameBasedDestructuringShortForm
 // WITH_STDLIB
-// IGNORE_BACKEND: JS_IR
-
-// KT-61141: `println (message: kotlin.Any?)` instead of `println (message: kotlin.Int)`
-// IGNORE_BACKEND: NATIVE
+// DUMP_IR_DIFFERENCE: JVM
+//   K/JVM invokes `println (message: kotlin.Int)` instead of `println (message: kotlin.Any?)`
 
 fun testEmpty(ss: List<String>) {
     for (s in ss);
@@ -16,7 +14,7 @@ fun testIterable(ss: List<String>) {
 }
 
 fun testDestructuring(pp: List<Pair<Int, String>>) {
-    for ((i, s) in pp) {
+    for ([i, s] in pp) {
         println(i)
         println(s)
     }

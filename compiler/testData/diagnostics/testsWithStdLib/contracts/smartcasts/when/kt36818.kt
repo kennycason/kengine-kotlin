@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 fun main(x1: Double?, range: ClosedRange<Double>) {
     when (x1) {
         null -> throw Exception()
@@ -5,7 +6,9 @@ fun main(x1: Double?, range: ClosedRange<Double>) {
     }
 
     when {
-        x1 == null -> throw Exception()
-        <!DEBUG_INFO_SMARTCAST!>x1<!> in range -> {}
+        <!SENSELESS_COMPARISON!>x1 == null<!> -> throw Exception()
+        x1 in range -> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, nullableType, smartcast, whenExpression, whenWithSubject */

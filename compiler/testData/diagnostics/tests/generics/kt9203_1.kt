@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 public interface Collector<T, R>
 
 class A<out T> {
@@ -17,3 +17,6 @@ fun main() {
     val xs = stream.collect(toList())
     xs.foo()
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, functionDeclaration, inProjection, interfaceDeclaration,
+localProperty, nullableType, out, propertyDeclaration, typeParameter */

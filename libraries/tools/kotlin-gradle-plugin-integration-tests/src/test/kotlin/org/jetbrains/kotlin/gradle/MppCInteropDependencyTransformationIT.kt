@@ -8,6 +8,7 @@ package org.jetbrains.kotlin.gradle
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.commonizer.CommonizerTarget
+import org.jetbrains.kotlin.gradle.dsl.multiplatformExtensionOrNull
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.testbase.BuildOptions.ConfigurationCacheValue
 import org.jetbrains.kotlin.gradle.util.TaskInstantiationTrackingBuildService
@@ -60,6 +61,23 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         build(":p1:publishAllPublicationsToMavenRepository", repositoryDependencyMode)
     }
 
+    private fun TestProject.setUp() {
+        subprojects("p1", "p2", "p3").buildScriptInjection {
+            project.afterEvaluate { project ->
+                project.multiplatformExtensionOrNull?.let { kotlin ->
+                    val compileAll = project.tasks.register("compileAll")
+                    kotlin.targets.all { target ->
+                        compileAll.configure { task ->
+                            task.dependsOn(project.provider {
+                                target.compilations.map { it.compileKotlinTaskName }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private val cinteropProjectName = "cinterop-MetadataDependencyTransformation"
 
     @DisplayName("Compile project with project mode")
@@ -104,8 +122,9 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         project(
             projectName = cinteropProjectName,
             gradleVersion = gradleVersion,
-            localRepoDir = localRepo
+            localRepoDir = localRepo,
         ) {
+            setUp()
             additionalBuildStep()
 
             build("compileAll", repositoryMode) {
@@ -144,24 +163,28 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
     @DisplayName("Source set dependency in project mode")
     @GradleTest
     fun sourceSetDependencyProjectMode(gradleVersion: GradleVersion) {
-        project(cinteropProjectName, gradleVersion) {
+        project(
+            cinteropProjectName,
+            gradleVersion
+        ) {
+            setUp()
             reportSourceSetCommonizerDependencies(
                 subproject = "p2",
-                options = defaultBuildOptions.copy(freeArgs = listOf(projectDependencyMode))
+                options = buildOptions.copy(freeArgs = listOf(projectDependencyMode))
             ) {
                 it.assertProjectDependencyMode()
-                it.assertTasksExecuted(":p2:transformNativeMainCInteropDependenciesMetadataForIde")
                 it.assertNoCompileTasksExecuted()
+                it.assertTasksExecuted(":p2:transformNativeMainCInteropDependenciesMetadataForIde")
                 assertP2SourceSetDependencies()
             }
 
             reportSourceSetCommonizerDependencies(
                 subproject = "p3",
-                options = defaultBuildOptions.copy(freeArgs = listOf(projectDependencyMode))
+                options = buildOptions.copy(freeArgs = listOf(projectDependencyMode))
             ) {
                 it.assertProjectDependencyMode()
-                it.assertTasksExecuted(":p3:transformNativeMainCInteropDependenciesMetadataForIde")
                 it.assertNoCompileTasksExecuted()
+                it.assertTasksExecuted(":p3:transformNativeMainCInteropDependenciesMetadataForIde")
                 assertP3SourceSetDependencies()
             }
         }
@@ -173,26 +196,31 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         gradleVersion: GradleVersion,
         @TempDir localRepo: Path,
     ) {
-        project(cinteropProjectName, gradleVersion, localRepoDir = localRepo) {
+        project(
+            cinteropProjectName,
+            gradleVersion,
+            localRepoDir = localRepo,
+        ) {
+            setUp()
             publishP1ToBuildRepository()
 
             reportSourceSetCommonizerDependencies(
                 subproject = "p2",
-                options = defaultBuildOptions.copy(freeArgs = listOf(repositoryDependencyMode))
+                options = buildOptions.copy(freeArgs = listOf(repositoryDependencyMode))
             ) {
                 it.assertRepositoryDependencyMode()
-                it.assertTasksExecuted(":p2:transformNativeMainCInteropDependenciesMetadataForIde")
                 it.assertNoCompileTasksExecuted()
+                it.assertTasksExecuted(":p2:transformNativeMainCInteropDependenciesMetadataForIde")
                 assertP2SourceSetDependencies()
             }
 
             reportSourceSetCommonizerDependencies(
                 subproject = "p3",
-                options = defaultBuildOptions.copy(freeArgs = listOf(repositoryDependencyMode))
+                options = buildOptions.copy(freeArgs = listOf(repositoryDependencyMode))
             ) {
                 it.assertRepositoryDependencyMode()
-                it.assertTasksExecuted(":p3:transformNativeMainCInteropDependenciesMetadataForIde")
                 it.assertNoCompileTasksExecuted()
+                it.assertTasksExecuted(":p3:transformNativeMainCInteropDependenciesMetadataForIde")
                 assertP3SourceSetDependencies()
             }
         }
@@ -323,7 +351,12 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         gradleVersion: GradleVersion,
         @TempDir localRepo: Path,
     ) {
-        project(cinteropProjectName, gradleVersion, localRepoDir = localRepo) {
+        project(
+            cinteropProjectName,
+            gradleVersion,
+            localRepoDir = localRepo,
+        ) {
+            setUp()
             publishP1ToBuildRepository()
 
             build(":p3:transformNativeMainCInteropDependenciesMetadata", repositoryDependencyMode) {
@@ -357,7 +390,7 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
 
             // Replace dependency to :p2 with coordinates directly
             p3BuildGradleKts.writeText(
-                p3BuildGradleKtsContent.replace("""project(":p2")""", """"kotlin-multiplatform-projects:p1:1.0.0-SNAPSHOT"""")
+                p3BuildGradleKtsContent.replace("""project(":p2")""", """"kotlin-multiplatform-projects:p1:1.0.0"""")
             )
             build(":p3:transformNativeMainCInteropDependenciesMetadata", repositoryDependencyMode) {
                 /* Same binaries to transform; but project(":p2") is excluded from Task Inputs now */
@@ -372,7 +405,12 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         gradleVersion: GradleVersion,
         @TempDir localRepo: Path,
     ) {
-        project(cinteropProjectName, gradleVersion, localRepoDir = localRepo) {
+        project(
+            cinteropProjectName,
+            gradleVersion,
+            localRepoDir = localRepo,
+        ) {
+            setUp()
             publishP1ToBuildRepository()
             testUpToDateTransformationOnRemovingOrAddingTargets(repositoryDependencyMode)
         }
@@ -380,8 +418,12 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
 
     @DisplayName("UP-TO-DATE transformations on adding/removing targets in project mode")
     @GradleTest
-    fun upToDateTransformationsAddingRemovingTargetRepositoriesMode(gradleVersion: GradleVersion) {
-        project(cinteropProjectName, gradleVersion) {
+    fun upToDateTransformationsAddingRemovingTargetProjectMode(gradleVersion: GradleVersion) {
+        project(
+            cinteropProjectName,
+            gradleVersion
+        ) {
+            setUp()
             testUpToDateTransformationOnRemovingOrAddingTargets(projectDependencyMode)
         }
     }
@@ -404,7 +446,11 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         gradleVersion: GradleVersion,
         @TempDir localRepo: Path,
     ) {
-        project(cinteropProjectNameForKt50952, gradleVersion, localRepoDir = localRepo) {
+        project(
+            cinteropProjectNameForKt50952,
+            gradleVersion,
+            localRepoDir = localRepo,
+        ) {
             publishP1ToBuildRepository()
             testUpToDateOnChangingConsumerTargets(repositoryDependencyMode)
         }
@@ -412,8 +458,11 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
 
     @DisplayName("KT-50952: UP-TO-DATE on changing consumer targets in project mode")
     @GradleTest
-    fun kt50952UpToDateChangingConsumerTargetsRepositoryMode(gradleVersion: GradleVersion) {
-        project(cinteropProjectNameForKt50952, gradleVersion) {
+    fun kt50952UpToDateChangingConsumerTargetsProjectMode(gradleVersion: GradleVersion) {
+        project(
+            cinteropProjectNameForKt50952,
+            gradleVersion
+        ) {
             testUpToDateOnChangingConsumerTargets(projectDependencyMode)
         }
     }
@@ -461,7 +510,10 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
         // configuration cache may hide the problem,
         // especially from Gradle 8.0 as it started to serialize the state even before the first execution
         // so disabling it in this test is mandatory
-        val buildOptions = defaultBuildOptions.copy(configurationCache = ConfigurationCacheValue.DISABLED)
+        val buildOptions = defaultBuildOptions.copy(
+            configurationCache = ConfigurationCacheValue.DISABLED,
+            isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+        )
         project("kt-71328", gradleVersion, buildOptions = buildOptions) {
             val projectsToApply = listOf(this, subProject("lib"))
             for (testProject in projectsToApply) {
@@ -469,14 +521,7 @@ class MppCInteropDependencyTransformationIT : KGPBaseTest() {
                     TaskInstantiationTrackingBuildService.trackInstantiationInProject(project)
                 }
             }
-            if (gradleVersion < GradleVersion.version("8.4")) {
-                build(":transformNativeMainCInteropDependenciesMetadata")
-            } else {
-                // fixme: KT-71764
-                buildAndFail(":transformNativeMainCInteropDependenciesMetadata") {
-                    assertOutputContains("The following tasks were instantiated at execution time: [:lib:allMetadataJar, :lib:commonizeCInterop]")
-                }
-            }
+            build(":transformNativeMainCInteropDependenciesMetadata")
         }
     }
 }

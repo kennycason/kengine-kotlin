@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
@@ -36,3 +35,7 @@ fun foo(coneSymbol: AbstractFirBasedSymbol<*>) {
     if (coneSymbol !is FirPropertySymbol) return
     coneSymbol.phasedFir() checkType { _<FirProperty>() }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+ifExpression, infix, interfaceDeclaration, isExpression, lambdaLiteral, nullableType, smartcast, starProjection,
+typeConstraint, typeParameter, typeWithExtension */

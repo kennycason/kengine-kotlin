@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE
 
 fun foo(x: List<String>) {}
@@ -9,3 +9,6 @@ fun test() {
         foo(materialize())
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, lambdaLiteral, localProperty, nullableType, propertyDeclaration,
+typeParameter */

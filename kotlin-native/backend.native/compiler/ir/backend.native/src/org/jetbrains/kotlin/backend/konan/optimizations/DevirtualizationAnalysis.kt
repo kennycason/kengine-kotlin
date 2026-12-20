@@ -5,8 +5,6 @@
 
 package org.jetbrains.kotlin.backend.konan.optimizations
 
-import org.jetbrains.kotlin.backend.common.copy
-import org.jetbrains.kotlin.backend.common.forEachBit
 import org.jetbrains.kotlin.backend.common.pop
 import org.jetbrains.kotlin.backend.common.push
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
@@ -15,8 +13,10 @@ import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.ir.isBoxOrUnboxCall
 import org.jetbrains.kotlin.backend.konan.lower.loweredConstructorFunction
 import org.jetbrains.kotlin.backend.konan.util.IntArrayList
-import org.jetbrains.kotlin.backend.konan.util.LongArrayList
 import org.jetbrains.kotlin.backend.konan.lower.getObjectClassInstanceFunction
+import org.jetbrains.kotlin.backend.konan.util.CustomBitSet
+import org.jetbrains.kotlin.backend.konan.util.LongArrayList
+import org.jetbrains.kotlin.backend.konan.util.LongHashSet
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.*
@@ -24,17 +24,19 @@ import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.declarations.impl.IrVariableImpl
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
+import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrVariableSymbolImpl
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.defaultType
-import org.jetbrains.kotlin.ir.util.explicitParameters
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementTransformer
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrTransformer
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.name.Name
 import java.util.*
+
+internal var IrCall.devirtualizedCallSite: DevirtualizationAnalysis.DevirtualizedCallSite? by irAttribute(copyByDefault = true)
 
 object DevirtualizationUnfoldFactors {
     /**
@@ -65,8 +67,8 @@ internal object DevirtualizationAnalysis {
 
     private inline fun takeName(block: () -> String) = if (TAKE_NAMES) block() else null
 
-    fun computeRootSet(context: Context, irModule: IrModuleFragment, moduleDFG: ModuleDFG): List<DataFlowIR.FunctionSymbol> {
-        val entryPoint = context.ir.symbols.entryPoint?.owner
+    fun computeRootSet(context: NativeBackendContext, irModule: IrModuleFragment, moduleDFG: ModuleDFG): List<DataFlowIR.FunctionSymbol> {
+        val entryPoint = context.symbols.entryPoint?.owner
         val exported = if (entryPoint != null)
             listOf(moduleDFG.symbolTable.mapFunction(entryPoint))
         else {
@@ -81,9 +83,9 @@ internal object DevirtualizationAnalysis {
                             .filter { moduleDFG.functions.containsKey(it) }
         }
 
-        // TODO: Are globals initializers always called whether they are actually reachable from roots or not?
-        // TODO: With the changed semantics of global initializers this is no longer the case - rework.
-        val globalInitializers = moduleDFG.symbolTable.functionMap.values.filter { it.isStaticFieldInitializer }
+        val globalInitializers = moduleDFG.symbolTable.functionMap.values.filter {
+            it.isStaticFieldInitializer || it.isEagerStaticInitializer
+        }
         val explicitlyExported = moduleDFG.symbolTable.functionMap.values.filter { it.explicitlyExported }
 
         // Conservatively assume each associated object could be called.
@@ -93,7 +95,7 @@ internal object DevirtualizationAnalysis {
         // At this point all function references are lowered except those leaking to the native world.
         // Conservatively assume them belonging of the root set.
         val leakingThroughFunctionReferences = mutableListOf<DataFlowIR.FunctionSymbol>()
-        irModule.acceptChildrenVoid(object : IrElementVisitorVoid {
+        irModule.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 element.acceptChildrenVoid(this)
             }
@@ -107,7 +109,7 @@ internal object DevirtualizationAnalysis {
                 }
             }
 
-            override fun visitFunctionReference(expression: IrFunctionReference) {
+            override fun visitRawFunctionReference(expression: IrRawFunctionReference) {
                 expression.acceptChildrenVoid(this)
 
                 val function = expression.symbol.owner
@@ -119,17 +121,17 @@ internal object DevirtualizationAnalysis {
         return (exported + globalInitializers + explicitlyExported + associatedObjectConstructors + leakingThroughFunctionReferences).distinct()
     }
 
-    fun BitSet.format(allTypes: Array<DataFlowIR.Type>): String {
+    fun CustomBitSet.format(allTypes: Array<DataFlowIR.Type>): String {
         return allTypes.withIndex().filter { this[it.index] }.joinToString { it.value.toString() }
     }
 
     private val VIRTUAL_TYPE_ID = 0 // Id of [DataFlowIR.Type.Virtual].
 
-    internal class DevirtualizationAnalysisImpl(val context: Context,
+    internal class DevirtualizationAnalysisImpl(val context: NativeBackendContext,
                                                 val irModule: IrModuleFragment,
                                                 val moduleDFG: ModuleDFG) {
 
-        private val entryPoint = context.ir.symbols.entryPoint?.owner
+        private val entryPoint = context.symbols.entryPoint?.owner
 
         private val symbolTable = moduleDFG.symbolTable
 
@@ -137,14 +139,9 @@ internal object DevirtualizationAnalysis {
             var directCastEdges: MutableList<CastEdge>? = null
             var reversedCastEdges: MutableList<CastEdge>? = null
 
-            val types = BitSet()
+            val types = CustomBitSet()
 
             var priority = -1
-
-            var multiNodeStart = -1
-            var multiNodeEnd = -1
-
-            val multiNodeSize get() = multiNodeEnd - multiNodeStart
 
             fun addCastEdge(edge: CastEdge) {
                 if (directCastEdges == null) directCastEdges = ArrayList(1)
@@ -155,7 +152,31 @@ internal object DevirtualizationAnalysis {
 
             abstract fun toString(allTypes: Array<DataFlowIR.Type>): String
 
-            class Source(id: Int, typeId: Int, nameBuilder: () -> String) : Node(id) {
+            private var parent = this
+
+            val isRoot get() = parent == this
+
+            fun root(): Node {
+                var r = this
+                while (r.parent !== r) {
+                    r = r.parent
+                }
+
+                var curr = this
+                while (curr.parent !== r) {
+                    val next = curr.parent
+                    curr.parent = r
+                    curr = next
+                }
+
+                return r
+            }
+
+            fun join(other: Node) {
+                root().parent = other.root()
+            }
+
+            class Source(id: Int, val typeId: Int, nameBuilder: () -> String) : Node(id) {
                 val name = takeName(nameBuilder)
 
                 init {
@@ -175,7 +196,7 @@ internal object DevirtualizationAnalysis {
                 }
             }
 
-            class CastEdge(val node: Node, val suitableTypes: BitSet)
+            class CastEdge(val node: Node, val suitableTypes: CustomBitSet)
         }
 
         class Function(val symbol: DataFlowIR.FunctionSymbol, val parameters: Array<Node>, val returns: Node, val throws: Node)
@@ -204,7 +225,7 @@ internal object DevirtualizationAnalysis {
 
         private val constraintGraph = ConstraintGraph()
 
-        private inline fun forEachBitInBoth(first: BitSet, second: BitSet, block: (Int) -> Unit) {
+        private inline fun forEachBitInBoth(first: CustomBitSet, second: CustomBitSet, crossinline block: (Int) -> Unit) {
             if (first.cardinality() < second.cardinality())
                 first.forEachBit {
                     if (second[it])
@@ -223,65 +244,17 @@ internal object DevirtualizationAnalysis {
         private fun IntArray.getEdge(v: Int, id: Int) = this[this[v] + id]
         private fun IntArray.edgeCount(v: Int) = this[v + 1] - this[v]
 
-        interface TypeHierarchy {
-            val allTypes: Array<DataFlowIR.Type>
-
-            fun inheritorsOf(type: DataFlowIR.Type): BitSet
-        }
-
-        object EmptyTypeHierarchy : TypeHierarchy {
-            override val allTypes: Array<DataFlowIR.Type> = emptyArray()
-
-            override fun inheritorsOf(type: DataFlowIR.Type): BitSet {
-                return BitSet()
-            }
-        }
-
-        inner class TypeHierarchyImpl(override val allTypes: Array<DataFlowIR.Type>) : TypeHierarchy {
-            private val typesSubTypes = Array(allTypes.size) { mutableListOf<DataFlowIR.Type>() }
-            private val allInheritors = Array(allTypes.size) { BitSet() }
-
-            init {
-                val visited = BitSet()
-
-                fun processType(type: DataFlowIR.Type) {
-                    if (visited[type.index]) return
-                    visited.set(type.index)
-                    type.superTypes
-                            .forEach { superType ->
-                                val subTypes = typesSubTypes[superType.index]
-                                subTypes += type
-                                processType(superType)
-                            }
-                }
-
-                allTypes.forEach { processType(it) }
-            }
-
-            override fun inheritorsOf(type: DataFlowIR.Type): BitSet {
-                val typeId = type.index
-                val inheritors = allInheritors[typeId]
-                if (!inheritors.isEmpty || type == DataFlowIR.Type.Virtual) return inheritors
-                inheritors.set(typeId)
-                for (subType in typesSubTypes[typeId])
-                    inheritors.or(inheritorsOf(subType))
-                return inheritors
-            }
-        }
-
         private fun DataFlowIR.Type.calleeAt(callSite: DataFlowIR.Node.VirtualCall) = when (callSite) {
             is DataFlowIR.Node.VtableCall ->
                 vtable[callSite.calleeVtableIndex]
 
             is DataFlowIR.Node.ItableCall ->
                 itable[callSite.interfaceId]!![callSite.calleeItableIndex]
-
-            else -> error("Unreachable")
         }
 
         fun logPathToType(reversedEdges: IntArray, node: Node, type: Int) {
             val nodes = constraintGraph.nodes
-            val visited = BitSet()
+            val visited = CustomBitSet()
             val prev = mutableMapOf<Node, Node>()
             var front = mutableListOf<Node>()
             front.add(node)
@@ -333,20 +306,15 @@ internal object DevirtualizationAnalysis {
             }
         }
 
-        private inner class Condensation(val multiNodes: IntArray, val topologicalOrder: IntArray) {
-            inline fun forEachNode(node: Node, block: (Node) -> Unit) {
-                for (i in node.multiNodeStart until node.multiNodeEnd)
-                    block(constraintGraph.nodes[multiNodes[i]])
-            }
-        }
+        private inner class Condensation(val topologicalOrder: IntArray)
 
         private inner class CondensationBuilder(val directEdges: IntArray, val reversedEdges: IntArray) {
-            val startTime = System.currentTimeMillis()
             val nodes = constraintGraph.nodes
             val nodesCount = nodes.size
             val order = IntArray(nodesCount)
             val multiNodes = IntArray(nodesCount)
-            val visited = BitSet(nodesCount)
+            val visited = CustomBitSet(nodesCount)
+            val potentialExternalVirtualCall = CustomBitSet(nodesCount)
 
             private fun calculateTopologicalSort() {
                 require(directEdges.size == reversedEdges.size)
@@ -380,14 +348,12 @@ internal object DevirtualizationAnalysis {
                 require(index == nodesCount)
             }
 
-            private fun calculateMultiNodes() : IntArray {
+            private fun squashStronglyConnectedComponents() {
                 visited.clear()
                 var index = 0
-                val multiNodesInOrder = mutableListOf<Int>()
                 for (i in order.size - 1 downTo 0) {
                     val nodeIndex = order[i]
                     if (visited[nodeIndex]) continue
-                    multiNodesInOrder.add(nodeIndex)
                     val start = index
                     var cur = start
                     multiNodes[index++] = nodeIndex
@@ -401,44 +367,396 @@ internal object DevirtualizationAnalysis {
                         }
                     }
                     val end = index
+                    val startNode = nodes[nodeIndex]
                     for (multiNodeIndex in start until end) {
                         val node = nodes[multiNodes[multiNodeIndex]]
-                        node.multiNodeStart = start
-                        node.multiNodeEnd = end
+                        node.join(startNode)
                     }
                 }
                 require(index == nodesCount)
-                return multiNodesInOrder.toIntArray()
             }
 
+            /**
+             * Re-attach edges to the corresponding "root" nodes and eliminate duplicates.
+             *
+             * Assumptions:
+             *    * safe to create helper arrays of `numberOfNodes` size
+             *    * not safe to allocate extra memory proportional to the number of edges
+             *
+             * Algorithm:
+             *    * use counting sort to group nodes with the same `root().id` together
+             *    * for each such group of nodes:
+             *        * count the number of unique edges
+             *        * build the unique cast edges list, merging the `suitableTypes` in the process
+             *    * iterate over the groups once again and build `reversedEdges`
+             *    * iterate over the `reversedEdges` and build the `directEdges`
+             *
+             * Performance: O(`numberOfNodes`) additional memory, O(`numberOfEdges`) time.
+             */
+            private fun mergeEdges() {
+                val numberOfNodes = constraintGraph.nodes.size
+
+                // Group all the edges with the same root id, root goes first in the group
+                val idOffsets = IntArray(numberOfNodes)
+                val nodeOrder = IntArray(numberOfNodes)
+                nodes.forEach { idOffsets[it.root().id]++ }
+                var index = 0
+                for (i in 0 until numberOfNodes) {
+                    var cnt = idOffsets[i]
+                    if (cnt == 0) continue
+
+                    // Put root first
+                    nodeOrder[index++] = i
+                    --cnt
+
+                    // Allocate space for the rest
+                    idOffsets[i] = index
+                    index += cnt
+                }
+                nodes.forEach {
+                    if (!it.isRoot) {
+                        nodeOrder[idOffsets[it.root().id]++] = it.id
+                    }
+                }
+
+                val directEdgesCount = IntArray(numberOfNodes + 1)
+                val reversedEdgesCount = IntArray(numberOfNodes + 1)
+
+                // Don't need the reversed cast edges.
+                nodes.forEach { it.reversedCastEdges = null }
+
+                // Instead of having an array of boolean and erasing it - just increment the seenColor
+                val seenEdgeTo = IntArray(numberOfNodes)
+                val seenBitSetTo = arrayOfNulls<CustomBitSet?>(numberOfNodes)
+                var seenColor = 0
+
+                // Cast edge processing needs to be postponed so that we know when a regular edge shadows the cast edge
+                fun processCastEdges(fromRootId: Int, startingIdx: Int, untilIdx: Int) {
+                    for (i in startingIdx until untilIdx) {
+                        val fromId = nodeOrder[i]
+                        val from = nodes[fromId]
+                        require(from.root().id == fromRootId)
+
+                        val castEdges = from.directCastEdges ?: continue
+                        from.directCastEdges = null
+
+                        castEdges.forEach { edge ->
+                            val toRootId = edge.node.root().id
+                            if (fromRootId != toRootId) {
+                                // Regular edge make a cast edge obsolete
+                                if (seenEdgeTo[toRootId] != seenColor) {
+                                    val bitSetTo = seenBitSetTo[toRootId]
+                                    if (bitSetTo == null) {
+                                        seenBitSetTo[toRootId] = edge.suitableTypes.copy()
+                                        // Since root always goes first we can safely add new edge in place
+                                        nodes[fromRootId].addCastEdge(Node.CastEdge(nodes[toRootId], edge.suitableTypes))
+                                    } else {
+                                        // Here we rely on bitset aliasing to merge the bitsets
+                                        bitSetTo.or(edge.suitableTypes)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (fromRootId >= 0) {
+                        // Clear the bitsets so that they don't get reused errenously the nex time
+                        // All the new cast edges go from the `fromRootId`, so we can just iterate over that node's cast edges
+                        nodes[fromRootId].directCastEdges?.forEach {
+                            seenBitSetTo[it.node.id] = null
+                        }
+                    }
+                }
+
+                var prevRootId = -1
+                var prevI = 0
+                for (i in 0 until nodeOrder.size) {
+                    val fromId = nodeOrder[i]
+                    val from = nodes[fromId]
+                    val fromRootId = from.root().id
+                    if (fromRootId != prevRootId) {
+                        processCastEdges(prevRootId, prevI, i)
+                        prevI = i
+                        prevRootId = fromRootId
+                        ++seenColor
+                    }
+
+                    directEdges.forEachEdge(fromId) { toId ->
+                        val toRootId = nodes[toId].root().id
+                        if (fromRootId != toRootId) {
+                            if (seenEdgeTo[toRootId] != seenColor) {
+                                seenEdgeTo[toRootId] = seenColor
+                                directEdgesCount[fromRootId]++
+                                reversedEdgesCount[toRootId]++
+                            }
+                        }
+                    }
+                }
+                processCastEdges(prevRootId, prevI, nodeOrder.size)
+
+                // Go through all the edges once again and build the reversed edges first.
+                reversedEdges.fill(0)
+                index = numberOfNodes + 1
+                for (v in 0..numberOfNodes) {
+                    reversedEdges[v] = index
+                    index += reversedEdgesCount[v]
+                    reversedEdgesCount[v] = 0
+                }
+
+                seenEdgeTo.fill(0)
+                seenColor = 0
+                prevRootId = -1
+                for (i in 0 until nodeOrder.size) {
+                    val fromId = nodeOrder[i]
+                    val from = nodes[fromId]
+                    val fromRootId = from.root().id
+                    if (fromRootId != prevRootId) {
+                        prevRootId = fromRootId
+                        ++seenColor
+                    }
+
+                    directEdges.forEachEdge(fromId) { toId ->
+                        val toRootId = nodes[toId].root().id
+                        if (fromRootId != toRootId) {
+                            if (seenEdgeTo[toRootId] != seenColor) {
+                                seenEdgeTo[toRootId] = seenColor
+                                reversedEdges[reversedEdges[toRootId] + (reversedEdgesCount[toRootId]++)] = fromRootId
+                            }
+                        }
+                    }
+                }
+
+                // Go through the reversed edges and build the direct edges
+                directEdges.fill(0)
+                index = numberOfNodes + 1
+                for (v in 0..numberOfNodes) {
+                    directEdges[v] = index
+                    index += directEdgesCount[v]
+                    directEdgesCount[v] = 0
+                }
+
+                for (to in 0 until numberOfNodes) {
+                    reversedEdges.forEachEdge(to) { from ->
+                        directEdges[directEdges[from] + (directEdgesCount[from]++)] = to
+                    }
+                }
+            }
+
+            fun topologicalOrder(): IntArray {
+                val result = IntArrayList()
+                for (i in order.size - 1 downTo 0) {
+                    if (nodes[order[i]].isRoot) {
+                        result.add(order[i])
+                    }
+                }
+                return result.toIntArray()
+            }
+
+            fun squashEquivalentNodes() {
+                // These nodes might receive a final type from external world.
+                constraintGraph.externalVirtualCalls.forEach {
+                    potentialExternalVirtualCall.set(it.returnsNode.root().id)
+                }
+
+                val random = Random(234239874) // Just some number for reproducibility
+                val nodeRandomIds = LongArray(nodes.size) { random.nextLong() }
+
+                val signatureMap = hashMapOf<Long, Node>()
+
+                var seenColor = 0
+                val seenEdgeFrom = IntArray(nodes.size)
+                val castEdges = arrayOfNulls<CustomBitSet>(nodes.size)
+
+                for (i in order.size - 1 downTo 0) {
+                    val nodeIndex = order[i]
+                    val node = nodes[nodeIndex]
+                    if (!node.isRoot) continue
+                    if (node is Node.Source) continue
+                    if (potentialExternalVirtualCall[nodeIndex]) continue
+
+                    if (!node.types.isEmpty) error("Ordinary node types should be empty (${nodeIndex})")
+
+                    if (node.reversedCastEdges == null) {
+                        var singleParent = -1
+                        reversedEdges.forEachEdge(nodeIndex) {
+                            val rootId = nodes[it].root().id
+                            if (rootId == nodeIndex) return@forEachEdge
+
+                            if (singleParent == -1) {
+                                singleParent = rootId
+                            } else if (singleParent != rootId) {
+                                singleParent = -2
+                            }
+                        }
+
+                        if (singleParent >= 0) {
+                            val singleParentNode = nodes[singleParent]
+                            if (singleParentNode !is Node.Source) {
+                                if (!node.types.isEmpty) error("Ordinary node types should be empty (${singleParentNode})")
+                                node.join(singleParentNode)
+                            }
+                            continue
+                        }
+                    }
+
+
+                    ++seenColor
+                    var signature = 0L
+                    var totalEdges = 0
+                    reversedEdges.forEachEdge(nodeIndex) {
+                        val r = nodes[it].root().id
+                        if (seenEdgeFrom[r] != seenColor) {
+                            signature = signature xor nodeRandomIds[r]
+                            seenEdgeFrom[r] = seenColor
+                            ++totalEdges
+                        }
+                    }
+                    node.reversedCastEdges?.forEach {
+                        val r = it.node.root().id
+                        if (seenEdgeFrom[r] != seenColor) {
+                            seenEdgeFrom[r] = seenColor
+                            signature = signature xor mixHash(nodeRandomIds[r], it.suitableTypes.hashCodeLong())
+                            ++totalEdges
+                            castEdges[r] = it.suitableTypes
+                        }
+                    }
+
+
+                    val mergeWith = signatureMap[signature]
+                    if (mergeWith != null) {
+                        var eq = true
+                        reversedEdges.forEachEdge(mergeWith.id) {
+                            val r = nodes[it].root().id
+                            if (seenEdgeFrom[r] == seenColor) {
+                                seenEdgeFrom[r] = 0
+                                --totalEdges
+                            } else if (seenEdgeFrom[r] != 0) {
+                                eq = false
+                            }
+                        }
+                        mergeWith.reversedCastEdges?.forEach {
+                            val r = it.node.root().id
+                            if (seenEdgeFrom[r] == seenColor) {
+                                seenEdgeFrom[r] = 0
+                                --totalEdges
+                                val tp = castEdges[r]
+                                if (tp?.equals(it.suitableTypes) != true) {
+                                    eq = false
+                                }
+                            } else if (seenEdgeFrom[r] != 0){
+                                eq = false
+                            }
+                        }
+
+                        if (eq && totalEdges == 0) node.join(mergeWith)
+                    } else {
+                        signatureMap[signature] = node
+                    }
+                }
+            }
+
+            // Bijective mixer to ensure Hash(A, Mask) ^ Hash(B) doesn't accidentally equal Hash(A) ^ Hash(B, Mask)
+            // Inspired by MurmurHash3 fmix64 by Austin Appleby (https://github.com/aappleby/smhasher/blob/0ff96f7835817a27d0487325b6c16033e2992eb5/src/MurmurHash3.cpp#L81)
+            private fun mixHash(nodeId: Long, maskHash: Long): Long {
+                var k = (nodeId xor maskHash).toULong()
+                k = k xor (k shr 33)
+                k *= 0xff51afd7ed558ccdUL
+                k = k xor (k shr 33)
+                k *= 0xc4ceb9fe1a85ec53UL
+                k = k xor (k shr 33)
+                return k.toLong()
+            }
 
             fun build(): Condensation {
                 calculateTopologicalSort()
-                val multiNodesInOrder = calculateMultiNodes()
-                return Condensation(multiNodes, multiNodesInOrder)
+                squashStronglyConnectedComponents()
+                mergeEdges()
+                squashEquivalentNodes()
+                mergeEdges()
+
+                return Condensation(topologicalOrder())
             }
         }
 
         private fun DataFlowIR.Node.VirtualCall.debugString() =
                 irCallSite?.let { ir2stringWhole(it).trimEnd() } ?: this.toString()
 
-        fun analyze(): AnalysisResult {
+        private fun propagateVirtualType(directEdges: IntArray) {
+            val processedVirtualNodes = CustomBitSet()
+
+            fun markVirtualNodes(node: Node) {
+                processedVirtualNodes.set(node.id)
+                node.types.set(VIRTUAL_TYPE_ID)
+
+                directEdges.forEachEdge(node.id) {
+                    if (!processedVirtualNodes[it]) {
+                        markVirtualNodes(constraintGraph.nodes[it])
+                    }
+                }
+
+                node.directCastEdges?.forEach {
+                    if (it.suitableTypes[VIRTUAL_TYPE_ID] && !processedVirtualNodes[it.node.id]) {
+                        markVirtualNodes(it.node)
+                    }
+                }
+            }
+
+            constraintGraph.nodes.forEach {
+                if (it.types[VIRTUAL_TYPE_ID] && !processedVirtualNodes[it.id]) {
+                    markVirtualNodes(it)
+                }
+            }
+        }
+
+        /*
+         * A node is called "useful" if any of the nodes which we are trying to devirtualize is reachable from it.
+         * In some cases the number of "useful" nodes is on an order of magnitude less than the total number of nodes.
+         */
+        private fun collectUsefulNodes(reversedEdges: IntArray): CustomBitSet {
+            val usefulNodes = CustomBitSet(constraintGraph.nodes.size)
+
+            fun markReachableFrom(nodeId: Int) {
+                if (usefulNodes[nodeId]) return
+                usefulNodes.set(nodeId)
+
+                reversedEdges.forEachEdge(nodeId) {
+                    if (!usefulNodes[it]) {
+                        markReachableFrom(it)
+                    }
+                }
+                constraintGraph.nodes[nodeId].reversedCastEdges?.forEach {
+                    if (!usefulNodes[it.node.id]) {
+                        markReachableFrom(it.node.id)
+                    }
+                }
+            }
+
+            for (function in moduleDFG.functions.values) {
+                if (!constraintGraph.functions.containsKey(function.symbol)) continue
+                function.body.forEachNonScopeNode { node ->
+                    val virtualCall = node as? DataFlowIR.Node.VirtualCall ?: return@forEachNonScopeNode
+                    val receiverNode = constraintGraph.virtualCallSiteReceivers[virtualCall]?.root()
+                            ?: error("virtualCallSiteReceivers were not built for virtual call $virtualCall")
+
+                    if (!receiverNode.types[VIRTUAL_TYPE_ID]) {
+                        markReachableFrom(receiverNode.id)
+                    }
+                }
+            }
+
+            return usefulNodes
+        }
+
+        fun analyze() {
             val functions = moduleDFG.functions
             assert(DataFlowIR.Type.Virtual !in symbolTable.classMap.values) {
                 "DataFlowIR.Type.Virtual cannot be in symbolTable.classMap"
             }
-            val allDeclaredTypes = listOf(DataFlowIR.Type.Virtual) +
-                    symbolTable.classMap.values +
-                    symbolTable.primitiveMap.values
-            val allTypes = Array<DataFlowIR.Type>(allDeclaredTypes.size) { DataFlowIR.Type.Virtual }
-            for (type in allDeclaredTypes)
-                allTypes[type.index] = type
-            val typeHierarchy = TypeHierarchyImpl(allTypes)
+            val typeHierarchy = moduleDFG.symbolTable.typeHierarchy
+            val allTypes = typeHierarchy.allTypes
             val rootSet = computeRootSet(context, irModule, moduleDFG)
 
-            val nodesMap = mutableMapOf<DataFlowIR.Node, Node>()
-
-            val (instantiatingClasses, directEdges, reversedEdges) = buildConstraintGraph(nodesMap, functions, typeHierarchy, rootSet)
+            val (instantiatingClasses, directEdges, reversedEdges) = buildConstraintGraph(functions, rootSet)
 
             context.logMultiple {
                 +"FULL CONSTRAINT GRAPH"
@@ -478,20 +796,56 @@ internal object DevirtualizationAnalysis {
                 +"CONDENSATION"
                 topologicalOrder.forEachIndexed { index, multiNode ->
                     +"    MULTI-NODE #$index"
-                    condensation.forEachNode(multiNode) { +"        #${it.id}: ${it.toString(allTypes)}" }
+                    +"        #${multiNode.id}: ${multiNode.toString(allTypes)}"
                 }
                 +""
             }
 
-            topologicalOrder.forEachIndexed { index, multiNode ->
-                condensation.forEachNode(multiNode) { node -> node.priority = index }
+            propagateVirtualType(directEdges)
+
+            val usefulNodes = collectUsefulNodes(reversedEdges)
+
+            if (entryPoint == null) {
+                // If a virtual function is called on a receiver coming from external world and
+                // the return type of the function is a final class, then we conservatively assume
+                // that instance of this class could have been created by the call.
+                constraintGraph.externalVirtualCalls.forEach { call ->
+                    val returnsNode = call.returnsNode.root()
+                    if (call.receiverNode.root().types[VIRTUAL_TYPE_ID]) { // Called from external world.
+                        returnsNode.types.set(call.returnType.index)
+                    }
+                }
             }
 
+            topologicalOrder.forEachIndexed { index, node ->
+                node.priority = index
+            }
+
+            fun checkOrder(a: Node, b: Node) {
+                require(a.priority < b.priority) {
+                    "Edge (${a.id} -> ${b.id}) contradicts topological order"
+                }
+            }
+
+            for (i in topologicalOrder.indices) {
+                val node = topologicalOrder[i]
+                directEdges.forEachEdge(node.id) { d ->
+                    checkOrder(node, constraintGraph.nodes[d])
+                }
+                reversedEdges.forEachEdge(node.id) { r ->
+                    checkOrder(constraintGraph.nodes[r], node)
+                }
+            }
+
+
             val badEdges = mutableListOf<Pair<Node, Node.CastEdge>>()
-            for (node in constraintGraph.nodes) {
+            for (node in topologicalOrder) {
                 node.directCastEdges
-                        ?.filter { it.node.priority < node.priority } // Contradicts topological order.
-                        ?.forEach { badEdges += node to it }
+                        ?.forEach {
+                            if (it.node.priority < node.priority){ // Contradicts topological order.
+                                badEdges += node to it
+                            }
+                        }
             }
             badEdges.sortBy { it.second.node.priority } // Heuristic.
 
@@ -502,53 +856,42 @@ internal object DevirtualizationAnalysis {
                 ++iterations
                 // Handle all 'right-directed' edges.
                 // TODO: this is pessimistic handling of [DataFlowIR.Type.Virtual], think how to do it better.
-                for (multiNode in topologicalOrder) {
-                    if (multiNode.multiNodeSize == 1 && multiNode is Node.Source)
+                for (node in topologicalOrder) {
+                    if (node is Node.Source)
                         continue // A source has no incoming edges.
-                    val types = BitSet()
-                    condensation.forEachNode(multiNode) { node ->
-                        reversedEdges.forEachEdge(node.id) {
-                            types.or(constraintGraph.nodes[it].types)
-                        }
-                        node.reversedCastEdges
-                                ?.filter { it.node.priority < node.priority } // Doesn't contradict topological order.
-                                ?.forEach {
-                                    val sourceTypes = it.node.types.copy()
-                                    sourceTypes.and(it.suitableTypes)
-                                    types.or(sourceTypes)
-                                }
+
+                    if (!usefulNodes[node.id]) continue
+
+                    reversedEdges.forEachEdge(node.id) {
+                        node.types.or(constraintGraph.nodes[it].types)
                     }
-                    condensation.forEachNode(multiNode) { node -> node.types.or(types) }
+                    node.reversedCastEdges
+                            ?.forEach {
+                                if (it.node.priority < node.priority) { // Doesn't contradict topological order.
+                                    node.types.orWithFilterHasChanged(it.node.types, it.suitableTypes)
+                                }
+                            }
                 }
                 if (iterations >= maxNumberOfIterations) break
 
                 var end = true
-                for ((sourceNode, edge) in badEdges) {
+                for ([sourceNode, edge] in badEdges) {
                     val distNode = edge.node
-                    val missingTypes = sourceNode.types.copy().apply { andNot(distNode.types) }
-                    missingTypes.and(edge.suitableTypes)
-                    if (!missingTypes.isEmpty) {
+                    if (distNode.types.orWithFilterHasChanged(sourceNode.types, edge.suitableTypes)) {
                         end = false
-                        distNode.types.or(missingTypes)
                     }
                 }
             } while (!end)
 
             // Second phase - do BFS.
-            val nodesCount = constraintGraph.nodes.size
-            val marked = BitSet(nodesCount)
+            val nodesCount = topologicalOrder.size
+            val marked = CustomBitSet(nodesCount)
             var front = IntArray(nodesCount)
             var prevFront = IntArray(nodesCount)
             var frontSize = 0
-            val tempBitSet = BitSet()
-            for ((sourceNode, edge) in badEdges) {
+            for ([sourceNode, edge] in badEdges) {
                 val distNode = edge.node
-                tempBitSet.clear()
-                tempBitSet.or(sourceNode.types)
-                tempBitSet.andNot(distNode.types)
-                tempBitSet.and(edge.suitableTypes)
-                distNode.types.or(tempBitSet)
-                if (!marked[distNode.id] && !tempBitSet.isEmpty) {
+                if (distNode.types.orWithFilterHasChanged(sourceNode.types, edge.suitableTypes) && !marked[distNode.id]) {
                     marked.set(distNode.id)
                     front[frontSize++] = distNode.id
                 }
@@ -565,14 +908,12 @@ internal object DevirtualizationAnalysis {
                     val node = constraintGraph.nodes[prevFront[i]]
                     directEdges.forEachEdge(node.id) { distNodeId ->
                         val distNode = constraintGraph.nodes[distNodeId]
+                        if (!usefulNodes[distNode.id]) return@forEachEdge
+
                         if (marked[distNode.id])
                             distNode.types.or(node.types)
                         else {
-                            tempBitSet.clear()
-                            tempBitSet.or(node.types)
-                            tempBitSet.andNot(distNode.types)
-                            distNode.types.or(node.types)
-                            if (!marked[distNode.id] && !tempBitSet.isEmpty) {
+                            if (distNode.types.orHasChanged(node.types) && !marked[distNode.id]) {
                                 marked.set(distNode.id)
                                 front[frontSize++] = distNode.id
                             }
@@ -580,12 +921,8 @@ internal object DevirtualizationAnalysis {
                     }
                     node.directCastEdges?.forEach { edge ->
                         val distNode = edge.node
-                        tempBitSet.clear()
-                        tempBitSet.or(node.types)
-                        tempBitSet.andNot(distNode.types)
-                        tempBitSet.and(edge.suitableTypes)
-                        distNode.types.or(tempBitSet)
-                        if (!marked[distNode.id] && !tempBitSet.isEmpty) {
+                        if (!usefulNodes[distNode.id]) return@forEach
+                        if (distNode.types.orWithFilterHasChanged(node.types, edge.suitableTypes) && !marked[distNode.id]) {
                             marked.set(distNode.id)
                             front[frontSize++] = distNode.id
                         }
@@ -593,31 +930,26 @@ internal object DevirtualizationAnalysis {
                 }
             }
 
-            if (entryPoint == null)
-                propagateFinalTypesFromExternalVirtualCalls(directEdges)
 
             context.logMultiple {
                 topologicalOrder.forEachIndexed { index, multiNode ->
                     +"Types of multi-node #$index"
-                    condensation.forEachNode(multiNode) { node ->
-                        +"    Node #${node.id}"
-                        allTypes.asSequence()
-                                .withIndex()
-                                .filter { node.types[it.index] }.toList()
-                                .forEach { +"        ${it.value}" }
-                    }
+                    +"    Node #${multiNode.id}"
+                    allTypes.asSequence()
+                            .withIndex()
+                            .filter { multiNode.types[it.index] }.toList()
+                            .forEach { +"        ${it.value}" }
                 }
                 +""
             }
 
             val result = mutableMapOf<DataFlowIR.Node.VirtualCall, Pair<DevirtualizedCallSite, DataFlowIR.FunctionSymbol>>()
-            val nothing = symbolTable.classMap[context.ir.symbols.nothing.owner]
+            val nothing = symbolTable.classMap[context.irBuiltIns.nothingClass.owner]
             for (function in functions.values) {
                 if (!constraintGraph.functions.containsKey(function.symbol)) continue
                 function.body.forEachNonScopeNode { node ->
                     val virtualCall = node as? DataFlowIR.Node.VirtualCall ?: return@forEachNonScopeNode
-                    assert(nodesMap[virtualCall] != null) { "Node for virtual call $virtualCall has not been built" }
-                    val receiverNode = constraintGraph.virtualCallSiteReceivers[virtualCall]
+                    val receiverNode = constraintGraph.virtualCallSiteReceivers[virtualCall]?.root()
                             ?: error("virtualCallSiteReceivers were not built for virtual call $virtualCall")
                     if (receiverNode.types[VIRTUAL_TYPE_ID]) {
                         context.logMultiple {
@@ -649,21 +981,22 @@ internal object DevirtualizationAnalysis {
                     }
                     context.log { "" }
 
-                    result[virtualCall] = DevirtualizedCallSite(virtualCall.callee,
+                    val devirtualizedCallSite = DevirtualizedCallSite(virtualCall.callee,
                             possibleReceivers.map { possibleReceiverType ->
                                 val callee = possibleReceiverType.calleeAt(virtualCall)
                                 if (callee is DataFlowIR.FunctionSymbol.Declared && callee.symbolTableIndex < 0)
                                     error("Function ${possibleReceiverType}.$callee cannot be called virtually," +
                                             " but actually is at call site: ${virtualCall.debugString()}")
                                 DevirtualizedCallee(possibleReceiverType, callee)
-                            }) to function.symbol
-
+                            })
+                    result[virtualCall] = devirtualizedCallSite to function.symbol
+                    virtualCall.irCallSite?.devirtualizedCallSite = devirtualizedCallSite
                 }
             }
 
             context.logMultiple {
                 +"Devirtualized from current module:"
-                result.forEach { (virtualCall, devirtualizedCallSite) ->
+                result.forEach { [virtualCall, devirtualizedCallSite] ->
                     if (virtualCall.irCallSite != null) {
                         +"DEVIRTUALIZED"
                         +"FUNCTION: ${devirtualizedCallSite.second}"
@@ -675,7 +1008,7 @@ internal object DevirtualizationAnalysis {
                     }
                 }
                 +"Devirtualized from external modules:"
-                result.forEach { (virtualCall, devirtualizedCallSite) ->
+                result.forEach { [virtualCall, devirtualizedCallSite] ->
                     if (virtualCall.irCallSite == null) {
                         +"DEVIRTUALIZED"
                         +"FUNCTION: ${devirtualizedCallSite.second}"
@@ -687,57 +1020,11 @@ internal object DevirtualizationAnalysis {
                     }
                 }
             }
-
-            return AnalysisResult(result.asSequence().associateBy({ it.key }, { it.value.first }), typeHierarchy)
-        }
-
-        /*
-         * If a virtual function is called on a receiver coming from external world and
-         * the return type of the function is a final class, then we conservatively assume
-         * that instance of this class could have been created by the call.
-         */
-        private fun propagateFinalTypesFromExternalVirtualCalls(directEdges: IntArray) {
-            val nodesCount = constraintGraph.nodes.size
-            constraintGraph.externalVirtualCalls
-                    .groupBy { it.returnType }
-                    .forEach { (type, list) ->
-                        val visited = BitSet(nodesCount)
-                        val stack = mutableListOf<Node>()
-                        list.forEach { call ->
-                            val returnsNode = call.returnsNode
-                            if (call.receiverNode.types[VIRTUAL_TYPE_ID] // Called from external world.
-                                    && !returnsNode.types[type.index] && !visited[returnsNode.id]
-                            ) {
-                                returnsNode.types.set(type.index)
-                                stack.push(returnsNode)
-                                visited.set(returnsNode.id)
-                            }
-                        }
-                        while (stack.isNotEmpty()) {
-                            val node = stack.pop()
-                            directEdges.forEachEdge(node.id) { distNodeId ->
-                                val distNode = constraintGraph.nodes[distNodeId]
-                                if (!distNode.types[type.index] && !visited[distNode.id]) {
-                                    distNode.types.set(type.index)
-                                    visited.set(distNode.id)
-                                    stack.push(distNode)
-                                }
-                            }
-                            node.directCastEdges?.forEach { edge ->
-                                val distNode = edge.node
-                                if (!distNode.types[type.index] && !visited[distNode.id] && edge.suitableTypes[type.index]) {
-                                    distNode.types.set(type.index)
-                                    visited.set(distNode.id)
-                                    stack.push(distNode)
-                                }
-                            }
-                        }
-                    }
         }
 
         // Both [directEdges] and [reversedEdges] are the array representation of a graph:
         // for each node v the edges of that node are stored in edges[edges[v] until edges[v + 1]].
-        private data class ConstraintGraphBuildResult(val instantiatingClasses: BitSet,
+        private data class ConstraintGraphBuildResult(val instantiatingClasses: CustomBitSet,
                                                       val directEdges: IntArray, val reversedEdges: IntArray)
 
         // Here we're dividing the build process onto two phases:
@@ -745,17 +1032,16 @@ internal object DevirtualizationAnalysis {
         // 2. build reversed edges array from the direct edges array.
         // This is to lower memory usage (all of these edges structures are more or less equal by size),
         // and by that we're only holding references to two out of three of them.
-        private fun buildConstraintGraph(nodesMap: MutableMap<DataFlowIR.Node, Node>,
-                                         functions: Map<DataFlowIR.FunctionSymbol, DataFlowIR.Function>,
-                                         typeHierarchy: TypeHierarchyImpl,
-                                         rootSet: List<DataFlowIR.FunctionSymbol>
+        private fun buildConstraintGraph(
+                functions: Map<DataFlowIR.FunctionSymbol, DataFlowIR.Function>,
+                rootSet: List<DataFlowIR.FunctionSymbol>,
         ): ConstraintGraphBuildResult {
-            val precursor = buildConstraintGraphPrecursor(nodesMap, functions, typeHierarchy, rootSet)
+            val precursor = buildConstraintGraphPrecursor(functions, rootSet)
             return ConstraintGraphBuildResult(precursor.instantiatingClasses, precursor.directEdges,
                     buildReversedEdges(precursor.directEdges, precursor.reversedEdgesCount))
         }
 
-        private class ConstraintGraphPrecursor(val instantiatingClasses: BitSet,
+        private class ConstraintGraphPrecursor(val instantiatingClasses: CustomBitSet,
                                                val directEdges: IntArray, val reversedEdgesCount: IntArrayList)
 
         private fun buildReversedEdges(directEdges: IntArray, reversedEdgesCount: IntArrayList): IntArray {
@@ -778,12 +1064,11 @@ internal object DevirtualizationAnalysis {
             return reversedEdges
         }
 
-        private fun buildConstraintGraphPrecursor(nodesMap: MutableMap<DataFlowIR.Node, Node>,
-                                                  functions: Map<DataFlowIR.FunctionSymbol, DataFlowIR.Function>,
-                                                  typeHierarchy: TypeHierarchyImpl,
-                                                  rootSet: List<DataFlowIR.FunctionSymbol>
+        private fun buildConstraintGraphPrecursor(
+                functions: Map<DataFlowIR.FunctionSymbol, DataFlowIR.Function>,
+                rootSet: List<DataFlowIR.FunctionSymbol>
         ): ConstraintGraphPrecursor {
-            val constraintGraphBuilder = ConstraintGraphBuilder(nodesMap, functions, typeHierarchy, rootSet, true)
+            val constraintGraphBuilder = ConstraintGraphBuilder(functions, rootSet, true)
             constraintGraphBuilder.build()
             val bagOfEdges = constraintGraphBuilder.bagOfEdges
             val directEdgesCount = constraintGraphBuilder.directEdgesCount
@@ -802,72 +1087,51 @@ internal object DevirtualizationAnalysis {
                 index += directEdgesCount[v]
                 directEdgesCount[v] = 0
             }
-            for (bucket in bagOfEdges)
-                if (bucket != null)
-                    for (edge in bucket) {
-                        val from = edge.toInt()
-                        val to = (edge shr 32).toInt()
-                        directEdges[directEdges[from] + (directEdgesCount[from]++)] = to
-                    }
+            for (edge in bagOfEdges) {
+                val from = edge.toInt()
+                val to = (edge shr 32).toInt()
+                directEdges[directEdges[from] + (directEdgesCount[from]++)] = to
+            }
             return ConstraintGraphPrecursor(constraintGraphBuilder.instantiatingClasses, directEdges, reversedEdgesCount)
         }
 
         private class ConstraintGraphVirtualCall(val caller: Function, val virtualCall: DataFlowIR.Node.VirtualCall,
                                                  val arguments: List<Node>, val returnsNode: Node)
 
-        private inner class ConstraintGraphBuilder(val functionNodesMap: MutableMap<DataFlowIR.Node, Node>,
-                                                   val functions: Map<DataFlowIR.FunctionSymbol, DataFlowIR.Function>,
-                                                   val typeHierarchy: TypeHierarchyImpl,
-                                                   val rootSet: List<DataFlowIR.FunctionSymbol>,
-                                                   val useTypes: Boolean) {
+        // A virtual dispatch slot: all call sites with the same key (even from different function) resolve to
+        // the same set of possible callees (which depends only on the receiver's static type, the slot in the vtable
+        // and the set of instantiated classes), so they can share one fan-out to those callees.
+        private data class VirtualDispatchKey(val receiverTypeIndex: Int, val interfaceId: Int, val slot: Int) {
+            companion object {
+                fun create(node: DataFlowIR.Node.VirtualCall) = when (node) {
+                    is DataFlowIR.Node.VtableCall ->
+                        VirtualDispatchKey(node.receiverType.index, 0 /* Invalid value */, node.calleeVtableIndex)
 
-            private val allTypes = typeHierarchy.allTypes
+                    is DataFlowIR.Node.ItableCall ->
+                        VirtualDispatchKey(node.receiverType.index, node.interfaceId, node.calleeItableIndex)
+                }
+            }
+        }
+
+        private inner class ConstraintGraphBuilder(
+                val functions: Map<DataFlowIR.FunctionSymbol, DataFlowIR.Function>,
+                val rootSet: List<DataFlowIR.FunctionSymbol>,
+                val useTypes: Boolean,
+        ) {
+            private val functionNodesMap: MutableMap<DataFlowIR.Node, Node> = mutableMapOf()
             private val variables = mutableMapOf<DataFlowIR.Node.Variable, Node>()
+            private val typeHierarchy = moduleDFG.symbolTable.typeHierarchy
+            private val allTypes = typeHierarchy.allTypes
             private val typesVirtualCallSites = Array(allTypes.size) { mutableListOf<ConstraintGraphVirtualCall>() }
-            private val suitableTypes = arrayOfNulls<BitSet?>(allTypes.size)
+            private val suitableTypes = arrayOfNulls<CustomBitSet?>(allTypes.size)
             private val concreteClasses = arrayOfNulls<Node?>(allTypes.size)
-            private val virtualTypeFilter = BitSet().apply { set(VIRTUAL_TYPE_ID) }
-            val instantiatingClasses = BitSet()
+            private val consts = arrayOfNulls<Node?>(allTypes.size)
+            private val virtualTypeFilter = CustomBitSet().apply { set(VIRTUAL_TYPE_ID) }
+            val instantiatingClasses = CustomBitSet()
 
-            private val preliminaryNumberOfNodes =
-                    allTypes.size + // A possible source node for each type.
-                            functions.size * 2 + // <returns> and <throws> nodes for each function.
-                            functions.values.sumOf {
-                                it.body.allScopes.sumOf { it.nodes.size } // A node for each DataFlowIR.Node.
-                            } +
-                            functions.values
-                                    .sumOf { function ->
-                                        function.body.allScopes.sumOf {
-                                            it.nodes.count { node ->
-                                                // A cast if types are different.
-                                                node is DataFlowIR.Node.Call
-                                                        && node.returnType != node.callee.returnParameter.type
-                                            }
-                                        }
-                                    }
-
-            private fun isPrime(x: Int): Boolean {
-                if (x <= 3) return true
-                if (x % 2 == 0) return false
-                var r = 3
-                while (r * r <= x) {
-                    if (x % r == 0) return false
-                    r += 2
-                }
-                return true
-            }
-
-            private fun makePrime(p: Int): Int {
-                var x = p
-                while (true) {
-                    if (isPrime(x)) return x
-                    ++x
-                }
-            }
-
-            // A heuristic: the number of edges in the data flow graph
-            // for any reasonable program is linear in number of nodes.
-            val bagOfEdges = arrayOfNulls<LongArrayList>(makePrime(preliminaryNumberOfNodes * 5))
+            val bagOfEdges = LongArrayList()
+            // Only filter duplicate edges within a function scope. That covers up to 98% of duplicates in practice.
+            private var localBagOfEdges = LongHashSet(10, 0.4f)
             val directEdgesCount = IntArrayList()
             val reversedEdgesCount = IntArrayList()
 
@@ -875,13 +1139,10 @@ internal object DevirtualizationAnalysis {
                 val fromId = from.id
                 val toId = to.id
                 val value = fromId.toLong() or (toId.toLong() shl 32)
-                // This is 64-bit extension of a hashing method from Knuth's "The Art of Computer Programming".
-                // The magic constant is the closest prime to 2^64 * phi, where phi is the golden ratio.
-                val bucketIdx = ((value.toULong() * 11400714819323198393UL) % bagOfEdges.size.toULong()).toInt()
-                val bucket = bagOfEdges[bucketIdx] ?: LongArrayList().also { bagOfEdges[bucketIdx] = it }
-                for (x in bucket)
-                    if (x == value) return
-                bucket.add(value)
+
+                if (!localBagOfEdges.add(value)) return
+
+                bagOfEdges.add(value)
 
                 directEdgesCount.reserve(fromId + 1)
                 directEdgesCount[fromId]++
@@ -908,7 +1169,11 @@ internal object DevirtualizationAnalysis {
 
             private fun concreteClass(type: DataFlowIR.Type) =
                     concreteClasses[type.index]
-                            ?: sourceNode(concreteType(type)) { "Class\$$type" }.also { concreteClasses[type.index] = it}
+                            ?: sourceNode(concreteType(type)) { "Class\$$type" }.also { concreteClasses[type.index] = it }
+
+            private fun const(type: DataFlowIR.Type) =
+                    consts[type.index]
+                            ?: sourceNode(concreteType(type)) { "Const\$$type" }.also { consts[type.index] = it }
 
             private fun fieldNode(field: DataFlowIR.Field) =
                     constraintGraph.fields.getOrPut(field) {
@@ -957,6 +1222,7 @@ internal object DevirtualizationAnalysis {
                     val function = functions[symbol] ?: continue
                     val body = function.body
                     val functionConstraintGraph = constraintGraph.functions[symbol]!!
+                    localBagOfEdges = LongHashSet()
 
                     body.forEachNonScopeNode {
                         val node = dfgNodeToConstraintNode(functionConstraintGraph, it)
@@ -969,7 +1235,8 @@ internal object DevirtualizationAnalysis {
 
                     context.logMultiple {
                         +"CONSTRAINT GRAPH FOR $symbol"
-                        val ids = function.body.allScopes.flatMap { it.nodes }.withIndex().associateBy({ it.value }, { it.index })
+                        val nodes = listOf(body.rootScope) + body.allScopes.flatMap { it.nodes }
+                        val ids = nodes.withIndex().associateBy({ it.value }, { it.index })
                         function.body.forEachNonScopeNode { node ->
                             +"FT NODE #${ids[node]}"
                             +DataFlowIR.Function.nodeToString(node, ids)
@@ -979,6 +1246,10 @@ internal object DevirtualizationAnalysis {
                         +"Returns: #${ids[function.body.returns]}"
                         +""
                     }
+
+                    // DFG nodes are function-local, so their mappings are dead once the function is processed.
+                    functionNodesMap.clear()
+                    variables.clear()
                 }
 
                 suitableTypes.forEach {
@@ -1018,7 +1289,7 @@ internal object DevirtualizationAnalysis {
                 if (instantiatingClasses[type.index]) return
                 instantiatingClasses.set(type.index)
                 context.log { "Adding instantiating class: $type" }
-                checkSupertypes(type, type, BitSet())
+                checkSupertypes(type, type, CustomBitSet())
             }
 
             private fun processVirtualCall(virtualCall: ConstraintGraphVirtualCall,
@@ -1034,9 +1305,37 @@ internal object DevirtualizationAnalysis {
                 )
             }
 
+            private val virtualDispatchHubs = mutableMapOf<VirtualDispatchKey, Function>()
+
+            // Returns the hub for the given call site's virtual slot, building the fan-out
+            // to all possible callees on the first request.
+            private fun virtualDispatchHub(
+                    node: DataFlowIR.Node.VirtualCall
+            ) = virtualDispatchHubs.getOrPut(VirtualDispatchKey.create(node)) {
+                val callee = node.callee
+                Function(
+                        symbol = callee,
+                        parameters = Array(node.arguments.size) { ordinaryNode { "VirtualSlotParam#$it\$$callee" } },
+                        returns = ordinaryNode { "VirtualSlotReturns\$$callee" },
+                        throws = ordinaryNode { "VirtualSlotThrows\$$callee" },
+                ).also { hub ->
+                    val hubArguments = hub.parameters.asList()
+                    // Register the hub before expanding it: if the expansion instantiates a new class
+                    // (an external callee with a final return type), [checkSupertypes] brings this very
+                    // hub up to date through [processVirtualCall].
+                    typesVirtualCallSites[node.receiverType.index].add(
+                            ConstraintGraphVirtualCall(hub, node, hubArguments, hub.returns)
+                    )
+                    forEachBitInBoth(typeHierarchy.inheritorsOf(node.receiverType), instantiatingClasses) {
+                        val actualCallee = allTypes[it].calleeAt(node)
+                        addEdge(doCall(hub, actualCallee, hubArguments, actualCallee.returnParameter.type), hub.returns)
+                    }
+                }
+            }
+
             private fun checkSupertypes(type: DataFlowIR.Type,
                                         inheritor: DataFlowIR.Type,
-                                        seenTypes: BitSet) {
+                                        seenTypes: CustomBitSet) {
                 seenTypes.set(type.index)
 
                 context.logMultiple {
@@ -1170,7 +1469,7 @@ internal object DevirtualizationAnalysis {
                         is DataFlowIR.Node.Const -> {
                             val type = node.type
                             addInstantiatingClass(type)
-                            sourceNode(concreteType(type)) { "Const\$${function.symbol}" }
+                            const(type)
                         }
 
                         DataFlowIR.Node.Null -> constraintGraph.voidNode
@@ -1213,12 +1512,13 @@ internal object DevirtualizationAnalysis {
                             }
 
                             val returnsNode = ordinaryNode { "VirtualCallReturns\$${function.symbol}" }
-                            if (receiverType != DataFlowIR.Type.Virtual)
-                                typesVirtualCallSites[receiverType.index].add(
-                                        ConstraintGraphVirtualCall(function, node, arguments, returnsNode))
-                            forEachBitInBoth(typeHierarchy.inheritorsOf(receiverType), instantiatingClasses) {
-                                val actualCallee = allTypes[it].calleeAt(node)
-                                addEdge(doCall(actualCallee, arguments, actualCallee.returnParameter.type), returnsNode)
+                            if (receiverType != DataFlowIR.Type.Virtual) {
+                                val hub = virtualDispatchHub(node)
+                                arguments.forEachIndexed { index, argument ->
+                                    addEdge(argument, hub.parameters[index])
+                                }
+                                addEdge(hub.returns, returnsNode)
+                                addEdge(hub.throws, function.throws)
                             }
                             if (entryPoint == null) {
                                 // Add cast to [Virtual] edge from receiver to returns, if return type is not final.
@@ -1286,6 +1586,10 @@ internal object DevirtualizationAnalysis {
                             constraintGraph.voidNode
                         }
 
+                        is DataFlowIR.Node.SaveCoroutineState -> {
+                            constraintGraph.voidNode
+                        }
+
                         is DataFlowIR.Node.Variable ->
                             node.values.map { edgeToConstraintNode(it) }.let { values ->
                                 ordinaryNode { "TempVar\$${function.symbol}" }.also { node ->
@@ -1305,11 +1609,9 @@ internal object DevirtualizationAnalysis {
             if (coercion == null)
                 value
             else irCall(coercion).apply {
-                require(coercion.owner.dispatchReceiverParameter == null &&
-                        coercion.owner.extensionReceiverParameter == null &&
-                        coercion.owner.valueParameters.size == 1
+                require(coercion.owner.hasShape(regularParameters = 1)
                 ) { "Coercion function must be static with one value parameter" }
-                putValueArgument(0, value)
+                arguments[0] = value
             }
 
     private fun IrBuilderWithScope.irCoerce(value: IrExpression, coercion: DataFlowIR.FunctionSymbol.Declared?) =
@@ -1332,16 +1634,13 @@ internal object DevirtualizationAnalysis {
 
     class DevirtualizedCallSite(val callee: DataFlowIR.FunctionSymbol, val possibleCallees: List<DevirtualizedCallee>)
 
-    class AnalysisResult(val devirtualizedCallSites: Map<DataFlowIR.Node.VirtualCall, DevirtualizedCallSite>,
-                         val typeHierarchy: DevirtualizationAnalysisImpl.TypeHierarchy)
-
-    fun run(context: Context, irModule: IrModuleFragment, moduleDFG: ModuleDFG) =
+    fun run(context: NativeBackendContext, irModule: IrModuleFragment, moduleDFG: ModuleDFG) =
             DevirtualizationAnalysisImpl(context, irModule, moduleDFG).analyze()
 
-    fun devirtualize(irModule: IrModuleFragment, context: Context,
-                     devirtualizedCallSites: Map<IrCall, DevirtualizedCallSite>,
+    fun devirtualize(irModule: IrModuleFragment, moduleDFG: ModuleDFG, generationState: NativeGenerationState,
                      maxVTableUnfoldFactor: Int, maxITableUnfoldFactor: Int) {
-        val symbols = context.ir.symbols
+        val context = generationState.context
+        val symbols = context.symbols
         val nativePtrEqualityOperatorSymbol = symbols.areEqualByValue[PrimitiveBinaryType.POINTER]!!
         val isSubtype = symbols.isSubtype
         val getObjectTypeInfo = symbols.getObjectTypeInfo
@@ -1370,10 +1669,10 @@ internal object DevirtualizationAnalysis {
         fun <T : IrElement> IrStatementsBuilder<T>.irSplitCoercion(parent: IrDeclarationParent, expression: IrExpression, tempName: String?, actualType: IrType) =
                 if (expression.isBoxOrUnboxCall()) {
                     val coercion = expression as IrCall
-                    val argument = coercion.getValueArgument(0)!!
+                    val argument = coercion.arguments[0]!!
                     val symbol = coercion.symbol
                     if (tempName != null)
-                        PossiblyCoercedValue.OverVariable(irTemporary(parent, argument, tempName, symbol.owner.explicitParameters.single().type), symbol)
+                        PossiblyCoercedValue.OverVariable(irTemporary(parent, argument, tempName, symbol.owner.parameters.single().type), symbol)
                     else PossiblyCoercedValue.OverExpression(argument, symbol)
                 } else {
                     if (tempName != null)
@@ -1385,30 +1684,13 @@ internal object DevirtualizationAnalysis {
                               targetType: DataFlowIR.FunctionParameter): DataFlowIR.FunctionSymbol.Declared? {
             if (actualType.boxFunction == null && targetType.boxFunction == null) return null
             if (actualType.boxFunction != null && targetType.boxFunction != null) {
-                assert (actualType.type == targetType.type)
+                assert(actualType.type == targetType.type)
                 { "Inconsistent types: ${actualType.type} and ${targetType.type}" }
                 return null
             }
             if (actualType.boxFunction == null)
                 return targetType.unboxFunction as DataFlowIR.FunctionSymbol.Declared
             return actualType.boxFunction as DataFlowIR.FunctionSymbol.Declared
-        }
-
-        fun IrCallImpl.putArgument(index: Int, value: IrExpression) {
-            var receiversCount = 0
-            val callee = symbol.owner
-            if (callee.dispatchReceiverParameter != null)
-                ++receiversCount
-            if (callee.extensionReceiverParameter != null)
-                ++receiversCount
-            if (index >= receiversCount)
-                putValueArgument(index - receiversCount, value)
-            else {
-                if (callee.dispatchReceiverParameter != null && index == 0)
-                    dispatchReceiver = value
-                else
-                    extensionReceiver = value
-            }
         }
 
         fun irDevirtualizedCall(callSite: IrCall,
@@ -1423,11 +1705,11 @@ internal object DevirtualizationAnalysis {
                     callSite.origin,
                     actualCallee.parentAsClass.symbol
             )
-            assert(actualCallee.explicitParametersCount == arguments.size) {
-                "Incorrect number of arguments: expected [${actualCallee.explicitParametersCount}] but was [${arguments.size}]\n" +
+            assert(actualCallee.parameters.size == arguments.size) {
+                "Incorrect number of arguments: expected [${actualCallee.parameters.size}] but was [${arguments.size}]\n" +
                         actualCallee.dump()
             }
-            arguments.forEachIndexed { index, argument -> call.putArgument(index, argument) }
+            arguments.forEachIndexed { index, argument -> call.arguments[index] = argument }
             return call.implicitCastIfNeededTo(actualType)
         }
 
@@ -1460,18 +1742,19 @@ internal object DevirtualizationAnalysis {
                     nameHint = "clazz"
             )
             +irCall(kClassImplConstructorImpl).apply {
-                dispatchReceiver = irGet(kClass)
-                putValueArgument(0, getTypeInfo())
+                arguments[0] = irGet(kClass)
+                arguments[1] = getTypeInfo()
             }
             +irCall(throwInvalidReceiverTypeException).apply {
-                putValueArgument(0, irGet(kClass))
+                arguments[0] = irGet(kClass)
             }
         }
 
+        val changedDeclarations = mutableSetOf<IrDeclaration>()
         var callSitesCount = 0
         var devirtualizedCallSitesCount = 0
         var actuallyDevirtualizedCallSitesCount = 0
-        irModule.transformChildren(object : IrElementTransformer<IrDeclarationParent?> {
+        irModule.transformChildren(object : IrTransformer<IrDeclarationParent?>() {
             override fun visitDeclaration(declaration: IrDeclarationBase, data: IrDeclarationParent?) =
                     super.visitDeclaration(declaration, declaration as? IrDeclarationParent ?: data)
 
@@ -1480,7 +1763,7 @@ internal object DevirtualizationAnalysis {
 
                 if (expression.superQualifierSymbol == null && expression.symbol.owner.isOverridable)
                     ++callSitesCount
-                val devirtualizedCallSite = devirtualizedCallSites[expression] ?: return expression
+                val devirtualizedCallSite = expression.devirtualizedCallSite ?: return expression
                 val possibleCallees = devirtualizedCallSite.possibleCallees
                         .groupBy { it.callee }
                         .entries.map { entry -> entry.key to entry.value.map { it.receiverType }.distinct() }
@@ -1496,18 +1779,18 @@ internal object DevirtualizationAnalysis {
                     return expression
                 }
                 ++actuallyDevirtualizedCallSitesCount
+                changedDeclarations.add(caller as IrDeclaration)
 
                 val startOffset = expression.startOffset
                 val endOffset = expression.endOffset
-                val function = expression.symbol.owner
-                val type = function.returnType
-                val irBuilder = context.createIrBuilder((caller as IrDeclaration).symbol, startOffset, endOffset)
+                val type = callee.returnType
+                val irBuilder = context.createIrBuilder(caller.symbol, startOffset, endOffset)
                 irBuilder.run {
                     return when {
                         possibleCallees.isEmpty() -> irBlock(expression) {
                             val throwExpr = irThrowInvalidReceiverTypeException {
                                 irCall(getObjectTypeInfo.owner).apply {
-                                    putValueArgument(0, expression.dispatchReceiver!!)
+                                    arguments[0] = expression.arguments[0]
                                 }
                             }
                             // Insert proper unboxing (unreachable code):
@@ -1582,12 +1865,12 @@ internal object DevirtualizationAnalysis {
                             val receiver = irTemporary(arguments[0].getFullValue(this@irBlock))
                             val typeInfo by lazy {
                                 irTemporary(irCall(getObjectTypeInfo).apply {
-                                    putValueArgument(0, irGet(receiver))
+                                    this.arguments[0] = irGet(receiver)
                                 })
                             }
                             val branches = mutableListOf<IrBranchImpl>()
                             bestOrder!!.mapIndexedTo(branches) { index, target ->
-                                val (actualCallee, receiverTypes) = target
+                                (val actualCallee, val receiverTypes = possibleReceivers) = target
                                 val condition = when {
                                     optimize && index == possibleCallees.size - 1 -> {
                                         // Don't check the last type in optimize mode.
@@ -1603,13 +1886,13 @@ internal object DevirtualizationAnalysis {
                                                 receiverType.irClass.defaultType
                                         )
                                         irCall(nativePtrEqualityOperatorSymbol).apply {
-                                            putValueArgument(0, irGet(typeInfo))
-                                            putValueArgument(1, expectedTypeInfo)
+                                            this.arguments[0] = irGet(typeInfo)
+                                            this.arguments[1] = expectedTypeInfo
                                         }
                                     }
                                     else -> {
                                         irCallWithSubstitutedType(isSubtype, listOf(target.declType.defaultType)).apply {
-                                            putValueArgument(0, irGet(typeInfo))
+                                            this.arguments[0] = irGet(typeInfo)
                                         }
                                     }
                                 }
@@ -1643,6 +1926,13 @@ internal object DevirtualizationAnalysis {
                 }
             }
         }, null)
+
+        for (declaration in changedDeclarations) {
+            val rebuiltFunction = FunctionDFGBuilder(generationState, moduleDFG.symbolTable).build(declaration)
+            val functionSymbol = moduleDFG.symbolTable.mapFunction(declaration)
+            moduleDFG.functions[functionSymbol] = rebuiltFunction
+        }
+
         context.logMultiple {
             +"Devirtualized: ${devirtualizedCallSitesCount * 100.0 / callSitesCount}%"
             +"Actually devirtualized: ${actuallyDevirtualizedCallSitesCount * 100.0 / callSitesCount}%"

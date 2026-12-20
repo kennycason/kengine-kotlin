@@ -1,132 +1,161 @@
+import kotlinx.benchmark.gradle.JmhBytecodeGeneratorTask
 import kotlinx.benchmark.gradle.benchmark
 
 plugins {
-    java
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("org.jetbrains.kotlinx.benchmark") version "0.4.6-1"
-}
-
-val benchmarks_version = "0.4.6-1"
-
-repositories {
-    maven("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies") {
-        content {
-            includeModuleByRegex("org\\.jetbrains\\.kotlinx", "kotlinx-benchmark-runtime.*")
-        }
-    }
+    alias(libs.plugins.kotlinx.benchmark)
+    id("java-test-fixtures")
 }
 
 dependencies {
-    api(kotlinStdlib())
-    api(project(":compiler:frontend"))
-    api(projectTests(":compiler:tests-common"))
-    api(project(":compiler:cli"))
-    api(intellijCore())
-    api(jpsModel())
-    api("org.jetbrains.kotlinx:kotlinx-benchmark-runtime:$benchmarks_version")
+    testImplementation(kotlinStdlib())
+    testImplementation(testFixtures(project(":compiler:tests-common")))
+    testImplementation(project(":compiler:cli"))
+    testImplementation(project(":compiler:incremental-compilation-impl"))
+    testImplementation(libs.intellij.asm)
+    testImplementation(intellijCore())
+    testImplementation(libs.kotlinx.benchmark.runtime)
+
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testFixturesApi(libs.junit.platform.launcher)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+
+    testFixturesApi(testFixtures(project(":compiler:tests-integration")))
 }
 
 sourceSets {
-    "main" { projectDefault() }
+    "main" { none() }
+    "test" { projectDefault() }
 }
+
+optInToK1Deprecation()
+
+val compilationWarmupsParam = providers.gradleProperty("compilationWarmups").orNull
+val compilationIterationsParam = providers.gradleProperty("compilationIterations").orNull
+val compilationIncludeParam = providers.gradleProperty("compilationInclude").orNull
+val compilationSizeParam = providers.gradleProperty("compilationSize").orNull
+
+val compilationBenchmarks = "org.jetbrains.kotlin.benchmarks.jmh.compilation.*"
+val reflectionBenchmarks = "org.jetbrains.kotlin.benchmarks.jmh.jvm.reflection.*"
 
 benchmark {
     configurations {
-        named("main") {
-            warmups = 10
-            iterations = 10
+        // The plugin pre-registers `main`, which would give a `testBenchmark` task that runs every
+        // benchmark in the module under JMH settings that do not suit them.
+        // Drop it and register each suite explicitly, so every benchmark belongs to exactly one
+        // task and neither suite needs to exclude the other.
+        remove(getByName("main"))
+
+        register("classpathSnapshot") {
+            include(".*ClasspathEntrySnapshotBenchmark.*")
             iterationTime = 1
             iterationTimeUnit = "sec"
-            param("size", 1000)
+            warmups = 10
+            iterations = 30
         }
 
-        register("fir") {
-            warmups = 10
-            iterations = 10
-            iterationTime = 1
-            iterationTimeUnit = "sec"
-            param("isIR", true)
-            param("size", 1000)
+        // The compiler frontend benchmarks: `org.jetbrains.kotlin.benchmarks.jmh.compilation.*`.
+        register("compilation") {
+            include(compilationIncludeParam ?: compilationBenchmarks)
 
-            include("CommonCallsBenchmark")
-            include("ControlFlowAnalysisBenchmark")
-            //include("InferenceBaselineCallsBenchmark")
+            iterationTime = 1 // Required param
+            iterationTimeUnit = "sec" // Required param
+
+            warmups = compilationWarmupsParam?.toInt() ?: 5 // `5` is currently default in JMH
+            iterations = compilationIterationsParam?.toInt() ?: 5 // `5` is currently default in JMH
+
+            if (compilationSizeParam != null) {
+                // Use size from annotation arguments if the param isn't specified.
+                // `size` is the name of the benchmarks' own `@Param` property, so it stays as it is.
+                // CAUTION: large size might cause long execution time
+                param("size", compilationSizeParam.toInt())
+            }
         }
 
-        register("ni") {
-            warmups = 10
-            iterations = 10
-            iterationTime = 1
-            iterationTimeUnit = "sec"
-            param("useNI", true)
-            param("isIR", false)
-            param("size", 1000)
-            include("InferenceBaselineCallsBenchmark")
-            include("InferenceExplicitArgumentsCallsBenchmark")
-            include("InferenceForInApplicableCandidate")
-            include("InferenceFromArgumentCallsBenchmark")
-            include("InferenceFromReturnTypeCallsBenchmark")
+        // The reflection benchmarks carry their own JMH settings: they are single-shot and select the
+        // reflection implementation through a `reflectImplementation` param
+        register("reflection") {
+            include(reflectionBenchmarks)
+
+            iterationTime = 1 // Required param
+            iterationTimeUnit = "sec" // Required param
+
+            warmups = 0
+            iterations = 1
+            advanced("jvmForks", 30)
         }
     }
     targets {
-        register("main")
+        register("test")
     }
 }
 
-tasks.withType<Zip>().matching { it.name == "mainBenchmarkJar" }.configureEach {
-    isZip64 = true
-    archiveFileName.set("benchmarks.jar")
+/**
+ * Hands the jar built by [projectPath] to the benchmark JVM as `-D[systemProperty]=<path>`. The jar is a
+ * tracked input of the task, so it gets built beforehand and the task re-runs when it changes.
+ */
+fun JavaExec.addJarPathProperty(systemProperty: String, projectPath: String) {
+    addJarPathProperty(systemProperty, project.dependencies.project(projectPath))
 }
 
-val benchmarkTasks = listOf("mainBenchmark", "mainFirBenchmark", "mainNiBenchmark")
-tasks.withType<JavaExec>().matching { it.name in benchmarkTasks }.configureEach {
-    dependsOn(":createIdeaHomeForTests")
-    systemProperty("idea.home.path", ideaHomePathForTests().get().asFile.canonicalPath)
-    systemProperty("idea.use.native.fs.for.win", false)
+fun JavaExec.addJarPathProperty(systemProperty: String, dependency: Dependency) {
+    val jar = project.configurations
+        .detachedConfiguration(dependency)
+        .apply { isTransitive = false }
+    jvmArgumentProviders.add(project.objects.newInstance(SystemPropertyClasspathProvider::class.java).apply {
+        property.set(systemProperty)
+        classpath.from(jar)
+    })
 }
 
-tasks.register<JavaExec>("runBenchmark") {
-    dependsOn(":createIdeaHomeForTests")
-
-    // jmhArgs example: -PjmhArgs='CommonCalls -p size=500 -p isIR=true -p useNI=true -f 1'
-    val jmhArgs = project.providers.gradleProperty("jvmArgs")
-    val resultFilePath = project.layout.buildDirectory.file("benchmarks/jmh-result.json")
-    val ideaHome = ideaHomePathForTests()
-
-    val benchmarkJarPath = project.layout.buildDirectory.file("benchmarks/main/jars/benchmarks.jar")
-    argumentProviders.add {
-        listOf(
-            "-Didea.home.path=${ideaHome.get().asFile.canonicalPath}",
-            benchmarkJarPath.get().asFile.toString(),
-            "-rf",
-            "json",
-            "-rff",
-            resultFilePath.get().asFile.toString(),
-        ) + jmhArgs.map { it.split("\\s".toRegex()) }.orElse(emptyList()).get()
+// kotlinx-benchmark registers the benchmark exec tasks from its own `afterEvaluate`, so they can only be
+// looked up from a later one. Each task declares just the jars it uses, so running the compilation
+// benchmarks does not build kotlin-reflect, and vice versa.
+afterEvaluate {
+    tasks.named<JavaExec>("testClasspathSnapshotBenchmark") {
+        addJarPathProperty("classpathSnapshot.stdlib", ":kotlin-stdlib")
+        addJarPathProperty("classpathSnapshot.gradleApi", project.dependencies.gradleApi())
     }
-    mainClass.set("-jar")
 
-    doLast {
-        if (project.kotlinBuildProperties.isTeamcityBuild) {
-            val jsonArray = com.google.gson.JsonParser.parseString(resultFilePath.get().asFile.readText()).asJsonArray
-            jsonArray.forEach {
-                val benchmark = it.asJsonObject
-                // remove unnecessary name parts from string like this "org.jetbrains.kotlin.benchmarks.CommonCallsBenchmark.benchmark"
-                val name = benchmark["benchmark"].asString.removeSuffix(".benchmark").let {
-                    val indexOfLastDot = it.indexOfLast { it == '.' }
-                    it.removeRange(0..indexOfLastDot)
-                }
-                val params = benchmark["params"].asJsonObject
-                val isIR = if (params.has("isIR")) params["isIR"].asString else "false"
-                val useNI = if (params.has("useNI")) params["useNI"].asString else "false"
-                val size = params["size"].asString
-                val score = "%.3f".format(benchmark["primaryMetric"].asJsonObject["score"].asString.toFloat())
+    tasks.named<JavaExec>("testCompilationBenchmark") {
+        val ideaHomeForTests = project.configurations
+            .detachedConfiguration(project.dependencies.project(":", configuration = "ideaHomeForTests"))
+        jvmArgumentProviders.add(project.objects.newInstance(SystemPropertyClasspathDirectoryProvider::class.java).apply {
+            property.set("idea.home.path")
+            classpath.from(ideaHomeForTests)
+            directory.value(ideaHomePathForTests())
+        })
 
-                val irPostfix = if (isIR.toBoolean()) " isIR=true" else ""
-                val niPostfix = if (useNI.toBoolean() && !isIR.toBoolean()) " isNI=true" else ""
-
-                println("""##teamcity[buildStatisticValue key='$name size=$size${irPostfix}$niPostfix' value='$score']""")
-            }
-        }
+        systemProperty("idea.use.native.fs.for.win", false)
     }
+
+    // The reflection benchmarks measure kotlin-reflect built from this working tree. They get it the same
+    // way the compiler tests do: as jar paths, which `StandardLibrariesPathProviderForKotlinProject` loads
+    // into a dedicated class loader that also selects the K1 or the new implementation. Nothing of
+    // kotlin-reflect goes on the benchmark's own classpath.
+    tasks.named<JavaExec>("testReflectionBenchmark") {
+        addJarPathProperty(TestCompilePaths.KOTLIN_FULL_STDLIB_PATH, ":kotlin-stdlib")
+        addJarPathProperty(TestCompilePaths.KOTLIN_REFLECT_JAR_PATH, ":kotlin-reflect")
+        // The benchmarks never touch these two, but `getOrCreateClassLoader` resolves all four jars
+        // unconditionally and fails on a missing property. They are built for this module anyway.
+        addJarPathProperty(TestCompilePaths.KOTLIN_SCRIPT_RUNTIME_PATH, ":kotlin-script-runtime")
+        addJarPathProperty(TestCompilePaths.KOTLIN_TEST_JAR_PATH, ":kotlin-test")
+    }
+}
+
+tasks.withType<JmhBytecodeGeneratorTask>().configureEach {
+    outputs.cacheIf("Disabled because of https://github.com/Kotlin/kotlinx-benchmark/issues/364 (remove after version upgrading)") {
+        false
+    }
+}
+
+projectTests {
+    testTask {
+        workingDir = rootDir
+    }
+    // works for tasks.withType(Test::class.java) only and benchmarks are task<JavaExec>(...)
+    withJvmStdlibAndReflect()
 }

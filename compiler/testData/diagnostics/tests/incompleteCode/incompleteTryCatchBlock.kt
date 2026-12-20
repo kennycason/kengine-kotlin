@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun test1() {
     try {
 
@@ -13,3 +13,5 @@ fun test3() {
     try {
     } catch (<!SYNTAX!><!>{}<!SYNTAX!>)<!> {}
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, lambdaLiteral, localProperty, propertyDeclaration, tryExpression */

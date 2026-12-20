@@ -18,7 +18,11 @@ import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.type
 
 object FirNativeForwardDeclarationReifiedChecker : FirQualifiedAccessExpressionChecker(MppCheckerKind.Platform) {
-    override fun check(expression: FirQualifiedAccessExpression, context: CheckerContext, reporter: DiagnosticReporter) {
+    override val platformSpecificCheckerEnabledInMetadataCompilation: Boolean
+        get() = true
+
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirQualifiedAccessExpression) {
         val calleeReference = expression.calleeReference
         val typeArguments = expression.typeArguments
         val typeParameters = calleeReference.toResolvedCallableSymbol()?.typeParameterSymbols ?: return
@@ -31,12 +35,11 @@ object FirNativeForwardDeclarationReifiedChecker : FirQualifiedAccessExpressionC
             val typeArgument = typeArgumentProjection.toConeTypeProjection().type ?: continue
             val typeParameter = typeParameters[index]
 
-            if (typeParameter.isReified && typeArgument.toRegularClassSymbol(context.session)?.forwardDeclarationKindOrNull() != null) {
+            if (typeParameter.isReified && typeArgument.toRegularClassSymbol()?.forwardDeclarationKindOrNull() != null) {
                 reporter.reportOn(
                     source,
                     FirNativeErrors.FORWARD_DECLARATION_AS_REIFIED_TYPE_ARGUMENT,
-                    typeArgument,
-                    context,
+                    typeArgument
                 )
             }
         }

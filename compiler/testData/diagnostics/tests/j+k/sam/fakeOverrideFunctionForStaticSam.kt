@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: BehaviorSubject.java
 public class BehaviorSubject<T> extends Observable<T> {
 }
@@ -19,3 +19,6 @@ fun main() {
     BehaviorSubject.create<String>(null)
     BehaviorSubject.create<Int> { }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, lambdaLiteral, nullableType,
+samConversion */

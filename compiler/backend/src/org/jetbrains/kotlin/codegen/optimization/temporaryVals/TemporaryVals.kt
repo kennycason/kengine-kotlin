@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.codegen.optimization.temporaryVals
 
+import org.jetbrains.kotlin.codegen.inline.resolveCatchStoreInstruction
 import org.jetbrains.kotlin.codegen.optimization.OptimizationMethodVisitor
 import org.jetbrains.kotlin.codegen.optimization.common.isMeaningful
 import org.jetbrains.kotlin.codegen.optimization.common.isStoreOperation
@@ -74,7 +75,10 @@ class TemporaryValsAnalyzer {
             while (handlerFirstInsn != null && !handlerFirstInsn.isMeaningful) {
                 handlerFirstInsn = handlerFirstInsn.next
             }
-            if (handlerFirstInsn != null && handlerFirstInsn.opcode == Opcodes.ASTORE) {
+            if (handlerFirstInsn != null) {
+                handlerFirstInsn = resolveCatchStoreInstruction(handlerFirstInsn)
+            }
+            if (handlerFirstInsn != null) {
                 potentiallyTemporaryStores.remove(handlerFirstInsn)
             }
             // Don't touch stack spilling at TCB start
@@ -109,7 +113,7 @@ class TemporaryValsAnalyzer {
         // Exclude stores observed at LVT liveness range start using information from bytecode analysis.
         for (lv in methodNode.localVariables) {
             val frameAtStart = frames[insnList.indexOf(lv.start)] ?: continue
-            when (val valueAtStart = frameAtStart.getLocal(lv.index)) {
+            when (val valueAtStart = frameAtStart.getLocal(lv.index)!!) {
                 is StoredValue.Store ->
                     valueAtStart.temporaryVal.isDirty = true
                 is StoredValue.DirtyStore ->

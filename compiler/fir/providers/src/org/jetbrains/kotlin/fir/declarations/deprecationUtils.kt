@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,10 +8,13 @@ package org.jetbrains.kotlin.fir.declarations
 import org.jetbrains.kotlin.config.ApiVersion
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget
-import org.jetbrains.kotlin.fir.*
+import org.jetbrains.kotlin.fir.FirAnnotationContainer
+import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.caches.FirCachesFactory
 import org.jetbrains.kotlin.fir.caches.firCachesFactory
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
@@ -19,7 +22,8 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeAliasSymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
-import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.types.ConeKotlinType
+import org.jetbrains.kotlin.fir.types.forEachType
 import org.jetbrains.kotlin.metadata.deserialization.VersionRequirement
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
@@ -38,11 +42,14 @@ class DeprecationAnnotationInfoPerUseSiteStorage(val storage: Map<AnnotationUseS
         }
         @Suppress("UNCHECKED_CAST")
         val specificCallSite = storage.filterKeys { it != null } as Map<AnnotationUseSiteTarget, List<DeprecationInfoProvider>>
-        return DeprecationsProviderImpl(
-            firCachesFactory,
-            storage[null],
-            specificCallSite.takeIf { it.isNotEmpty() }
-        )
+        val allDefault = storage[null]
+        val allByAllAnnotation = storage[AnnotationUseSiteTarget.ALL]
+        val all = when {
+            allDefault == null -> allByAllAnnotation
+            allByAllAnnotation == null -> allDefault
+            else -> allDefault + allByAllAnnotation
+        }
+        return DeprecationsProviderImpl(firCachesFactory, all, specificCallSite.takeIf { it.isNotEmpty() })
     }
 
 }
@@ -59,7 +66,7 @@ class DeprecationAnnotationInfoPerUseSiteStorageBuilder {
     }
 
     fun add(other: DeprecationAnnotationInfoPerUseSiteStorage) {
-        other.storage.forEach { (useSite, info) ->
+        other.storage.forEach { [useSite, info] ->
             add(useSite, info)
         }
     }
@@ -103,15 +110,24 @@ fun FirBasedSymbol<*>.getDeprecation(session: FirSession, callSite: FirElement?)
     return getDeprecationForCallSite(session, *getUseSitesForCallSite(callSite))
 }
 
-fun FirAnnotationContainer.getDeprecationsProvider(session: FirSession): DeprecationsProvider {
-    return extractDeprecationInfoPerUseSite(session).toDeprecationsProvider(session.firCachesFactory)
+fun FirCallableDeclaration.getDeprecationsProvider(session: FirSession): DeprecationsProvider {
+    return extractDeprecationInfoPerUseSite(session, annotations).toDeprecationsProvider(session.firCachesFactory)
+}
+
+fun FirClassLikeDeclaration.getDeprecationsProvider(session: FirSession): DeprecationsProvider {
+    return extractDeprecationInfoPerUseSite(session, annotations).toDeprecationsProvider(session.firCachesFactory)
+}
+
+fun FirPropertyAccessor.getDeprecationsProviderForStubAccessor(session: FirSession): DeprecationsProvider {
+    return extractDeprecationInfoPerUseSite(
+        session, annotations, processPropertyIfAccessor = false
+    ).toDeprecationsProvider(session.firCachesFactory)
 }
 
 fun FirAnnotationContainer.extractDeprecationInfoPerUseSite(
     session: FirSession,
-    customAnnotations: List<FirAnnotation>? = annotations,
-    getterAnnotations: List<FirAnnotation>? = null,
-    setterAnnotations: List<FirAnnotation>? = null,
+    customAnnotations: List<FirAnnotation>,
+    processPropertyIfAccessor: Boolean = true,
 ): DeprecationAnnotationInfoPerUseSiteStorage {
     var fromJava = false
     var versionRequirements: List<VersionRequirement>? = null
@@ -120,16 +136,15 @@ fun FirAnnotationContainer.extractDeprecationInfoPerUseSite(
         versionRequirements = this.versionRequirements
     }
     return buildDeprecationAnnotationInfoPerUseSiteStorage {
-        add((customAnnotations ?: annotations).extractDeprecationAnnotationInfoPerUseSite(fromJava, session, versionRequirements))
+        add(customAnnotations.extractDeprecationAnnotationInfoPerUseSite(fromJava, session, versionRequirements))
         if (this@extractDeprecationInfoPerUseSite is FirProperty) {
+            add(getDeprecationsAnnotationInfoByUseSiteFromAccessors(session, getter, setter))
+        }
+        if (processPropertyIfAccessor && this@extractDeprecationInfoPerUseSite is FirPropertyAccessor) {
             add(
-                getDeprecationsAnnotationInfoByUseSiteFromAccessors(
-                    session = session,
-                    getter = getter,
-                    getterAnnotations = getterAnnotations,
-                    setter = setter,
-                    setterAnnotations = setterAnnotations,
-                )
+                propertySymbol.annotations.filter {
+                    it.useSiteTarget == AnnotationUseSiteTarget.ALL
+                }.extractDeprecationAnnotationInfoPerUseSite(fromJava, session, versionRequirements)
             )
         }
     }
@@ -148,26 +163,20 @@ fun getDeprecationsProviderFromAccessors(
 fun getDeprecationsAnnotationInfoByUseSiteFromAccessors(
     session: FirSession,
     getter: FirFunction?,
-    getterAnnotations: List<FirAnnotation>? = getter?.annotations,
     setter: FirFunction?,
-    setterAnnotations: List<FirAnnotation>? = setter?.annotations,
 ): DeprecationAnnotationInfoPerUseSiteStorage = buildDeprecationAnnotationInfoPerUseSiteStorage {
-    val setterDeprecations = setter?.extractDeprecationInfoPerUseSite(session, customAnnotations = setterAnnotations)
-    setterDeprecations?.storage?.forEach { (useSite, infos) ->
-        if (useSite == null) {
-            add(AnnotationUseSiteTarget.PROPERTY_SETTER, infos)
-        } else {
-            add(useSite, infos)
-        }
+    val setterDeprecations = setter?.extractDeprecationInfoPerUseSite(
+        session, customAnnotations = setter.annotations, processPropertyIfAccessor = false
+    )
+    setterDeprecations?.storage?.forEach { [useSite, infos] ->
+        add(useSite ?: AnnotationUseSiteTarget.PROPERTY_SETTER, infos)
     }
 
-    val getterDeprecations = getter?.extractDeprecationInfoPerUseSite(session, customAnnotations = getterAnnotations)
-    getterDeprecations?.storage?.forEach { (useSite, infos) ->
-        if (useSite == null) {
-            add(AnnotationUseSiteTarget.PROPERTY_GETTER, infos)
-        } else {
-            add(useSite, infos)
-        }
+    val getterDeprecations = getter?.extractDeprecationInfoPerUseSite(
+        session, customAnnotations = getter.annotations, processPropertyIfAccessor = false
+    )
+    getterDeprecations?.storage?.forEach { [useSite, infos] ->
+        add(useSite ?: AnnotationUseSiteTarget.PROPERTY_GETTER, infos)
     }
 }
 
@@ -193,7 +202,7 @@ private fun FirBasedSymbol<*>.getOwnDeprecationForCallSite(
         is FirClassLikeSymbol<*> -> getOwnDeprecation(session.languageVersionSettings)
         else -> null
     }
-    return (deprecations ?: EmptyDeprecationsPerUseSite).forUseSite(*sites)
+    return deprecations?.forUseSite(*sites)
 }
 
 /**
@@ -231,16 +240,7 @@ fun FirBasedSymbol<*>.getDeprecationForCallSite(
 }
 
 private fun FirAnnotation.getDeprecationLevel(): DeprecationLevelValue? {
-    //take last because Annotation might be not resolved yet and arguments passed without explicit names
-    val argument = if (resolved) {
-        argumentMapping.mapping[ParameterNames.deprecatedLevel]
-    } else {
-        val call = this as? FirAnnotationCall ?: return null
-        call.arguments
-            .firstOrNull { it is FirNamedArgumentExpression && it.name == ParameterNames.deprecatedLevel }
-            ?.unwrapArgument()
-            ?: arguments.lastOrNull()
-    } ?: return null
+    val argument = argumentMapping.mapping[ParameterNames.deprecatedLevel] ?: return null
 
     val targetName = argument.extractEnumValueArgumentInfo()?.enumEntryName?.asString() ?: return null
 
@@ -257,7 +257,7 @@ private fun List<FirAnnotation>.extractDeprecationAnnotationInfoPerUseSite(
     // See the commit message for an example.
 
     val annotations = session.annotationPlatformSupport.deprecationAnnotationsWithOverridesPropagation
-        .flatMap { (classId, shouldPropagateToOverrides) ->
+        .flatMap { [classId, shouldPropagateToOverrides] ->
             this.filter {
                 it.unexpandedClassId == classId
             }.map {
@@ -266,7 +266,7 @@ private fun List<FirAnnotation>.extractDeprecationAnnotationInfoPerUseSite(
         }
 
     return buildDeprecationAnnotationInfoPerUseSiteStorage {
-        for ((deprecated, shouldPropagateToOverrides) in annotations) {
+        for ([deprecated, shouldPropagateToOverrides] in annotations) {
             if (deprecated.unexpandedClassId == StandardClassIds.Annotations.SinceKotlin) {
                 val sinceKotlinSingleArgument = deprecated.findArgumentByName(ParameterNames.sinceKotlinVersion)
                 val apiVersion = ((sinceKotlinSingleArgument as? FirLiteralExpression)?.value as? String)
@@ -303,12 +303,9 @@ private fun List<FirAnnotation>.extractDeprecationAnnotationInfoPerUseSite(
     }
 }
 
-fun FirBasedSymbol<*>.isDeprecationLevelHidden(session: FirSession): Boolean =
-    when (this) {
-        is FirCallableSymbol<*> -> getDeprecation(session.languageVersionSettings)?.all?.deprecationLevel == DeprecationLevelValue.HIDDEN
-        is FirClassLikeSymbol<*> -> getOwnDeprecation(session.languageVersionSettings)?.all?.deprecationLevel == DeprecationLevelValue.HIDDEN
-        else -> false
-    }
+fun FirBasedSymbol<*>.isDeprecationLevelHidden(session: FirSession): Boolean {
+    return session.hiddenDeprecationProvider.isDeprecationLevelHidden(this)
+}
 
 private object IsHiddenEverywhereBesideSuperCalls : FirDeclarationDataKey()
 
@@ -479,7 +476,7 @@ class SimpleFirDeprecationInfo(
 ) : FirDeprecationInfo() {
     override fun getMessage(session: FirSession): String? {
         (annotation as? FirAnnotationCall)?.containingDeclarationSymbol?.lazyResolveToPhase(FirResolvePhase.ANNOTATION_ARGUMENTS)
-        return annotation.getStringArgument(ParameterNames.deprecatedMessage, session)
+        return annotation.getStringArgument(ParameterNames.deprecatedMessage)
     }
 
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER
 
 class A {
@@ -35,3 +35,6 @@ fun testB(b: B) {
     val call3 = call(B.Companion::foo)
     <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.Int")!>call3<!>
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, companionObject, functionDeclaration, functionalType,
+integerLiteral, localProperty, nullableType, objectDeclaration, propertyDeclaration, stringLiteral, typeParameter */

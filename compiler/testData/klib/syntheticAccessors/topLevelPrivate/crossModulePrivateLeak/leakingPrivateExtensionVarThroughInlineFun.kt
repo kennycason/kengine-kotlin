@@ -20,6 +20,6 @@ fun box(): String {
     result += customGetVar()
     customSetVar(1)
     result += customGetVar()
-    if (result != 13) return result.toString()
+    if (result != 22) return result.toString()
     return "OK"
 }

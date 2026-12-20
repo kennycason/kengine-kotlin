@@ -1,3 +1,6 @@
+// RUN_PIPELINE_TILL: FRONTEND
+// OPT_IN: kotlin.js.ExperimentalWasmJsInterop
+
 // FILE: a.kt
 @file:JsQualifier(<!WRONG_JS_QUALIFIER!>""<!>)
 
@@ -20,4 +23,4 @@
 typealias JsQ = JsQualifier
 
 // FILE: h.kt
-@file:JsQ(<!WRONG_JS_QUALIFIER!>value = "%^&"<!>)
+@file:JsQ(value = <!WRONG_JS_QUALIFIER!>"%^&"<!>)

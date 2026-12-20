@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun trans(n: Int, f: () -> Boolean) = if (f()) n else null
 
 fun foo() {
@@ -13,3 +13,6 @@ fun foo() {
         <!SMARTCAST_IMPOSSIBLE!>i<!>.hashCode()
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, callableReference, equalityExpression, functionDeclaration, functionalType,
+ifExpression, integerLiteral, localFunction, localProperty, nullableType, propertyDeclaration, smartcast */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: MyFuture.java
 
 public interface MyFuture<V> {
@@ -27,3 +27,7 @@ class ListenerImpl<T, F : MyFuture<T>> : MyListener<F>, Handler {
     override fun invoke(cause: Throwable?) {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+inProjection, javaType, lambdaLiteral, nullableType, operator, outProjection, override, samConversion,
+typeAliasDeclaration, typeConstraint, typeParameter */

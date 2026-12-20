@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Foo<T>
 
 class Bar<T> {
@@ -13,3 +13,6 @@ fun <K : Inv<T>, T> main() where T: <!FINAL_UPPER_BOUND!>String<!> {
     val foo = Foo<K>()
     Bar<Inv<out Nothing>>().takeFoo(foo) // error in 1.3.72, no error in 1.4.31
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inProjection, interfaceDeclaration, intersectionType,
+localProperty, nullableType, outProjection, propertyDeclaration, typeConstraint, typeParameter */

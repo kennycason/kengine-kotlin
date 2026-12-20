@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63076
 
 // FILE: AK.kt
@@ -57,3 +57,5 @@ fun test_3(d: D) {
     d.x3
     d.x4
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaProperty, javaType, override, stringLiteral */

@@ -19,14 +19,20 @@ class SirFunctionBuilder {
     var origin: SirOrigin = SirOrigin.Unknown
     var visibility: SirVisibility = SirVisibility.PUBLIC
     var documentation: String? = null
-    val attributes: MutableList<SirAttribute> = mutableListOf()
+    val attributes: MutableList<SirAttribute> = []
+    val bridges: MutableList<SirBridge> = []
     var body: SirFunctionBody? = null
+    var errorType: SirType = SirType.never
+    var isAsync: Boolean = false
     var isOverride: Boolean = false
     var isInstance: Boolean = true
     var modality: SirModality = SirModality.UNSPECIFIED
     lateinit var name: String
-    val parameters: MutableList<SirParameter> = mutableListOf()
+    var contextParameter: SirParameter? = null
+    var extensionReceiverParameter: SirParameter? = null
+    val parameters: MutableList<SirParameter> = []
     lateinit var returnType: SirType
+    var fixity: SirFixity? = null
 
     fun build(): SirFunction {
         return SirFunctionImpl(
@@ -34,13 +40,19 @@ class SirFunctionBuilder {
             visibility,
             documentation,
             attributes,
+            bridges,
             body,
+            errorType,
+            isAsync,
             isOverride,
             isInstance,
             modality,
             name,
+            contextParameter,
+            extensionReceiverParameter,
             parameters,
             returnType,
+            fixity,
         )
     }
 
@@ -64,12 +76,18 @@ inline fun buildFunctionCopy(original: SirFunction, init: SirFunctionBuilder.() 
     copyBuilder.visibility = original.visibility
     copyBuilder.documentation = original.documentation
     copyBuilder.attributes.addAll(original.attributes)
+    copyBuilder.bridges.addAll(original.bridges)
     copyBuilder.body = original.body
+    copyBuilder.errorType = original.errorType
+    copyBuilder.isAsync = original.isAsync
     copyBuilder.isOverride = original.isOverride
     copyBuilder.isInstance = original.isInstance
     copyBuilder.modality = original.modality
     copyBuilder.name = original.name
+    copyBuilder.contextParameter = original.contextParameter
+    copyBuilder.extensionReceiverParameter = original.extensionReceiverParameter
     copyBuilder.parameters.addAll(original.parameters)
     copyBuilder.returnType = original.returnType
+    copyBuilder.fixity = original.fixity
     return copyBuilder.apply(init).build()
 }

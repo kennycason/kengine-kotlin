@@ -4,7 +4,7 @@
  */
 
 /* Associate compilations are not yet supported by the IDE. KT-34102 */
-@file:Suppress("invisible_reference", "invisible_member", "FunctionName", "DuplicatedCode")
+@file:Suppress("invisible_reference", "invisible_member", "DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.unitTests
 
@@ -13,7 +13,7 @@ import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.sources.findSourceSetsDependingOn
 import org.jetbrains.kotlin.gradle.plugin.sources.internal
-import org.junit.Test
+import kotlin.test.Test
 import kotlin.test.BeforeTest
 import kotlin.test.assertEquals
 

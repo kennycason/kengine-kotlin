@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 // DIAGNOSTICS: -INVISIBLE_REFERENCE -INVISIBLE_MEMBER
 
@@ -21,7 +22,7 @@ fun bad(): String {
     val x: String? = null
 
     x?.myRun { return "" }
-<!NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY_MIGRATION!>}<!>
+<!NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY!>}<!>
 
 fun ok(): String {
     val x: String? = null
@@ -40,3 +41,7 @@ fun ok3(arg: Any?): String {
         return "nonNull"
     } ?: error("null")
 }
+
+/* GENERATED_FIR_TAGS: contractCallsEffect, contracts, elvisExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, inline, lambdaLiteral, localProperty, nullableType, propertyDeclaration, safeCall, stringLiteral,
+typeParameter */

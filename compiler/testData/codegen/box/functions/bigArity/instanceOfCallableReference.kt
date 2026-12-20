@@ -1,5 +1,4 @@
-// LANGUAGE: +FunctionTypesWithBigArity
-// IGNORE_BACKEND: JS_IR, JS
+// IGNORE_BACKEND: JS_IR
 // IGNORE_BACKEND: JS_IR_ES6
 
 class A

@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: common
-// TARGET_PLATFORM: Common
 
 package test
 
@@ -11,7 +10,6 @@ expect sealed interface SealedIface
 expect class SealedImpl1 : SealedIface
 
 // MODULE: intermediate()()(common)
-// TARGET_PLATFORM: Common
 
 package test
 
@@ -20,7 +18,6 @@ expect class Sealed2 : Sealed
 expect class SealedImpl2 : SealedIface
 
 // MODULE: main()()(intermediate)
-// TARGET_PLATFORM: JVM
 
 package test
 
@@ -31,3 +28,6 @@ actual class Sealed2() : Sealed(2)
 actual sealed interface SealedIface
 actual class SealedImpl1() : SealedIface
 actual class SealedImpl2() : SealedIface
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, integerLiteral, interfaceDeclaration, primaryConstructor,
+propertyDeclaration, sealed */

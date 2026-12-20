@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.resolve
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.builtins.isFunctionOrKFunctionTypeWithAnySuspendability
 import org.jetbrains.kotlin.config.LanguageFeature.*
@@ -36,6 +37,7 @@ import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.expressions.ExpressionTypingUtils
 import org.jetbrains.kotlin.types.isError
 
+@K1Deprecation
 class AnnotationChecker(
     private val additionalCheckers: Iterable<AdditionalAnnotationChecker>,
     private val languageVersionSettings: LanguageVersionSettings,
@@ -302,11 +304,15 @@ class AnnotationChecker(
         }
 
         if (useSiteTarget != null) {
-            trace.report(
-                Errors.WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET.on(
-                    entry, actualTargets.defaultTargets.firstOrNull()?.description ?: "unidentified target", useSiteTarget.renderName
+            if (useSiteTarget != AnnotationUseSiteTarget.ALL) {
+                trace.report(
+                    Errors.WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET.on(
+                        entry, actualTargets.defaultTargets.firstOrNull()?.description ?: "unidentified target", useSiteTarget.renderName
+                    )
                 )
-            )
+            } else {
+                // Reported as UNSUPPORTED_FEATURE already
+            }
         } else {
             trace.report(
                 Errors.WRONG_ANNOTATION_TARGET.on(
@@ -378,8 +384,11 @@ class AnnotationChecker(
                 is KtProperty -> {
                     when {
                         annotated.isLocal -> TargetLists.T_LOCAL_VARIABLE
-                        annotated.isMember -> TargetLists.T_MEMBER_PROPERTY(descriptor.hasBackingField(context), annotated.hasDelegate())
-                        else -> TargetLists.T_TOP_LEVEL_PROPERTY(descriptor.hasBackingField(context), annotated.hasDelegate())
+                        annotated.isMember -> TargetLists.T_MEMBER_PROPERTY(
+                            descriptor.hasBackingField(context), annotated.hasDelegate(),
+                            isCompanionMember = false
+                        )
+                        else -> TargetLists.T_TOP_LEVEL_PROPERTY(descriptor.hasBackingField(context), annotated.hasDelegate(), isCompanionExtension = false)
                     }
                 }
                 is KtParameter -> {
@@ -422,6 +431,7 @@ private typealias TargetLists = AnnotationTargetLists
 
 private typealias TargetList = AnnotationTargetList
 
+@K1Deprecation
 interface AdditionalAnnotationChecker {
     fun checkEntries(
         entries: List<KtAnnotationEntry>,

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 // Issue: KT-36254
@@ -18,3 +18,6 @@ class Out<out T> {}
 fun main(o: Out<Nothing?>) {
     takeConvertor(Convertor { o })
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, javaType, lambdaLiteral, nullableType, out,
+typeParameter */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-49200
 // FILE: first/KtNodeTypes.java
 
@@ -31,7 +32,10 @@ import third.SomeEnum.*
 
 fun test(arg: String): Boolean {
     return when (arg) {
-        SOME -> true
+        <!OVERLOAD_RESOLUTION_AMBIGUITY!>SOME<!> -> true
         else -> false
     }
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, equalityExpression, functionDeclaration, whenExpression,
+whenWithSubject */

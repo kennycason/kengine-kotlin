@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-62554
 // FIR_DUMP
 // SCOPE_DUMP: D:foo
@@ -25,3 +25,6 @@ class D : C(), B
 fun main() {
     D().foo(42)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration, javaType,
+stringLiteral */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-31191
 import kotlin.contracts.*
 
@@ -8,7 +9,11 @@ fun Any.isString(): Boolean {
 }
 
 fun test(x: Any?) {
-    if (x != null && <!DEBUG_INFO_SMARTCAST!>x<!>.isString()) {
-        x.<!UNRESOLVED_REFERENCE!>length<!>
+    if (x != null && x.isString()) {
+        x.length
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, classReference, contractConditionalEffect, contracts, equalityExpression,
+funWithExtensionReceiver, functionDeclaration, ifExpression, isExpression, lambdaLiteral, nullableType, smartcast,
+thisExpression */

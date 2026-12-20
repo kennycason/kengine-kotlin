@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-62819
 
 class A<T>
@@ -14,3 +14,6 @@ fun foo(cond: Boolean) {
         false -> first
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, functionDeclaration, intersectionType, localProperty,
+nullableType, outProjection, propertyDeclaration, smartcast, typeParameter, whenExpression, whenWithSubject */

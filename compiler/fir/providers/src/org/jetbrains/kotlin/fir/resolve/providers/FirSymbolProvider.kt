@@ -7,17 +7,10 @@ package org.jetbrains.kotlin.fir.resolve.providers
 
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSessionComponent
-import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
-import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.scopes.FirScope
 import org.jetbrains.kotlin.fir.scopes.getProperties
 import org.jetbrains.kotlin.fir.scopes.impl.declaredMemberScope
-import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
-import org.jetbrains.kotlin.fir.types.ConeLookupTagBasedType
-import org.jetbrains.kotlin.fir.types.ConeSimpleKotlinType
-import org.jetbrains.kotlin.fir.types.FirTypeRef
-import org.jetbrains.kotlin.fir.types.coneTypeSafe
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -25,9 +18,25 @@ import org.jetbrains.kotlin.name.Name
 @RequiresOptIn
 annotation class FirSymbolProviderInternals
 
+/**
+ * A symbol provider provides [class symbols][FirClassLikeSymbol] and [callable symbols][FirCallableSymbol] from a specific source, such as
+ * source files, libraries, or generated symbols.
+ *
+ * [FirSymbolProvider] is an abstract class instead of an interface by design: symbol providers are queried frequently by the compiler and
+ * are often used in hot spots. The `vtable` dispatch for abstract classes is generally faster than `itable` dispatch for interfaces. While
+ * that difference might be optimized away during [JVM dispatch optimizations](https://shipilev.net/blog/2015/black-magic-method-dispatch/),
+ * the abstract class guarantees that we can fall back to the faster `vtable` dispatch at more complicated call sites.
+ */
 abstract class FirSymbolProvider(val session: FirSession) : FirSessionComponent {
     abstract val symbolNamesProvider: FirSymbolNamesProvider
 
+    /**
+     * Returns a [FirClassLikeSymbol] with the given [classId], or `null` if such a symbol cannot be found.
+     *
+     * In case of multiple declarations sharing the same class ID, [getClassLikeSymbolByClassId] consistently returns a symbol for one of
+     * these declarations. However, which declaration is initially chosen is not defined, meaning the symbol provider may choose any one of
+     * the possible declarations at its leisure.
+     */
     abstract fun getClassLikeSymbolByClassId(classId: ClassId): FirClassLikeSymbol<*>?
 
     @OptIn(FirSymbolProviderInternals::class)
@@ -54,7 +63,15 @@ abstract class FirSymbolProvider(val session: FirSession) : FirSessionComponent 
     @FirSymbolProviderInternals
     abstract fun getTopLevelPropertySymbolsTo(destination: MutableList<FirPropertySymbol>, packageFqName: FqName, name: Name)
 
-    abstract fun getPackage(fqName: FqName): FqName? // TODO: Replace to symbol sometime
+    abstract fun hasPackage(fqName: FqName): Boolean
+
+    /**
+     * Clears caches which are needed only for performance and not required for proper resolution.
+     * This method should be used only in tests to reduce the memory footprint of providers after
+     * frontend phase is over.
+     */
+    @FirSymbolProviderInternals
+    open fun clearInsignificantCaches() {}
 }
 
 private fun FirSession.getClassDeclaredMemberScope(classId: ClassId): FirScope? {

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67810
 // DIAGNOSTICS: -NOTHING_TO_INLINE
 // WITH_STDLIB
@@ -13,3 +13,6 @@ internal annotation class A(val value: Value) {
 @A(A.Value.X)
 inline fun foo() {
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, enumDeclaration, enumEntry, functionDeclaration, inline, nestedClass,
+primaryConstructor, propertyDeclaration */

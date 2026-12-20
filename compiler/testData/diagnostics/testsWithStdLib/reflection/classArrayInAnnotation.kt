@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: MyAnn.java
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Inherited;
@@ -20,3 +19,6 @@ public @interface MyAnn {
 fun foo(y: MyAnn?): List<Class<*>>? {
     return y?.value?.map { it.java }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, functionDeclaration, javaProperty, javaType, lambdaLiteral, nullableType,
+outProjection, safeCall, starProjection */

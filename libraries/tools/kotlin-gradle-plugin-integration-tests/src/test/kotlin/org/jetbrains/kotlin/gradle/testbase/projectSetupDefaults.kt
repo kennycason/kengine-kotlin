@@ -25,7 +25,6 @@ internal val DEFAULT_GROOVY_SETTINGS_FILE =
             id "org.jetbrains.kotlin.jvm" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.kapt" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.android" version "${'$'}kotlin_version"
-            id "org.jetbrains.kotlin.js" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.native.cocoapods" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.multiplatform" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.plugin.allopen" version "${'$'}kotlin_version"
@@ -41,25 +40,24 @@ internal val DEFAULT_GROOVY_SETTINGS_FILE =
             id "org.jetbrains.kotlin.gradle-subplugin-example" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.plugin.atomicfu" version "${'$'}kotlin_version"
             id "org.jetbrains.kotlin.plugin.compose" version "${'$'}kotlin_version"
+            id "org.jetbrains.kotlin.plugin.parcelize" version "${'$'}kotlin_version"
+            
             id "org.jetbrains.kotlin.test.gradle-warnings-detector" version "${'$'}test_fixes_version"
             id "org.jetbrains.kotlin.test.kotlin-compiler-args-properties" version "${'$'}test_fixes_version"
-        }
-        
-        resolutionStrategy {
-            eachPlugin {
-                switch (requested.id.id) {
-                    case "com.android.application":
-                    case "com.android.library":
-                    case "com.android.test":
-                    case "com.android.dynamic-feature":
-                    case "com.android.asset-pack":
-                    case "com.android.asset-pack-bundle":
-                    case "com.android.lint":
-                    case "com.android.instantapp":
-                    case "com.android.feature":
-                        useModule("com.android.tools.build:gradle:${'$'}android_tools_version")
-                        break
-                }
+            
+            if (System.properties["android_tools_version"]) {
+                def android_tools_version = System.properties["android_tools_version"]
+                id("com.android.application") version android_tools_version
+                id("com.android.library") version android_tools_version
+                id("com.android.test") version android_tools_version
+                id("com.android.dynamic-feature") version android_tools_version
+                id("com.android.asset-pack") version android_tools_version
+                id("com.android.asset-pack-bundle") version android_tools_version
+                id("com.android.lint") version android_tools_version
+                id("com.android.instantapp") version android_tools_version
+                id("com.android.feature") version android_tools_version
+                id("com.android.kotlin.multiplatform.library") version android_tools_version
+                id("com.android.legacy-kapt") version android_tools_version
             }
         }
     }
@@ -112,9 +110,6 @@ internal fun getGroovyRepositoryBlock(
     |                artifact()
     |            }
     |        }
-    |        maven {
-    |            url "https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/"
-    |        }
     |        ivy {
     |            url = "https://github.com/yarnpkg/yarn/releases/download"
     |            patternLayout {
@@ -163,8 +158,20 @@ internal fun getGroovyRepositoryBlock(
     |                includeModule("google.d8", "v8") 
     |            }
     |        }
+    |        ivy {
+    |            url = uri("https://github.com/bytecodealliance/wasmtime/releases/download")
+    |            patternLayout {
+    |                artifact("v[revision]/[artifact]-v[revision]-[classifier].[ext]")
+    |            }
+    |            metadataSources { 
+    |                artifact() 
+    |            }
+    |            content { 
+    |                includeModule("bytecodealliance.wasmtime", "wasmtime") 
+    |            }
+    |        }
     |        maven {
-    |            url "https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/"
+    |            url = "https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/"
     |        }
     |        ${additionalDependencyRepositories.map { repo -> "maven{ url = \"$repo\" }" }.joinToString("\n")}
     |        ${localRepo?.absolutePathString()?.let { repo -> "maven{ url = \"${repo.replace("\\", "\\\\")}\" }" } ?: ""}
@@ -182,14 +189,12 @@ internal val DEFAULT_KOTLIN_SETTINGS_FILE =
             gradlePluginPortal()
         }
 
-        val kotlin_version: String by settings
-        val android_tools_version: String by settings
-        val test_fixes_version: String by settings
+        val kotlin_version: String = providers.gradleProperty("kotlin_version").get()
+        val test_fixes_version: String = providers.gradleProperty("test_fixes_version").get()
         plugins {
             id("org.jetbrains.kotlin.jvm") version kotlin_version
             id("org.jetbrains.kotlin.kapt") version kotlin_version
             id("org.jetbrains.kotlin.android") version kotlin_version
-            id("org.jetbrains.kotlin.js") version kotlin_version
             id("org.jetbrains.kotlin.native.cocoapods") version kotlin_version
             id("org.jetbrains.kotlin.multiplatform") version kotlin_version
             id("org.jetbrains.kotlin.plugin.allopen") version kotlin_version
@@ -205,25 +210,26 @@ internal val DEFAULT_KOTLIN_SETTINGS_FILE =
             id("org.jetbrains.kotlin.gradle-subplugin-example") version kotlin_version
             id("org.jetbrains.kotlin.plugin.atomicfu") version kotlin_version
             id("org.jetbrains.kotlin.plugin.compose") version kotlin_version
+            id("org.jetbrains.kotlin.plugin.parcelize") version kotlin_version
+
             id("org.jetbrains.kotlin.test.gradle-warnings-detector") version test_fixes_version
             id("org.jetbrains.kotlin.test.kotlin-compiler-args-properties") version test_fixes_version
-        }
-        
-        resolutionStrategy {
-            eachPlugin {
-                when (requested.id.id) {
-                    "com.android.application",
-                    "com.android.library",
-                    "com.android.test",
-                    "com.android.dynamic-feature",
-                    "com.android.asset-pack",
-                    "com.android.asset-pack-bundle",
-                    "com.android.lint",
-                    "com.android.instantapp",
-                    "com.android.feature",
-                    "com.android.kotlin.multiplatform.library"
-                       -> useModule("com.android.tools.build:gradle:${'$'}android_tools_version")
-                }
+
+            id("org.gradle.kotlin.kotlin-dsl") version org.gradle.kotlin.dsl.support.expectedKotlinDslPluginsVersion
+            
+            val android_tools_version = System.getProperty("android_tools_version")
+            if (android_tools_version != null) {
+                id("com.android.application") version android_tools_version
+                id("com.android.library") version android_tools_version
+                id("com.android.test") version android_tools_version
+                id("com.android.dynamic-feature") version android_tools_version
+                id("com.android.asset-pack") version android_tools_version
+                id("com.android.asset-pack-bundle") version android_tools_version
+                id("com.android.lint") version android_tools_version
+                id("com.android.instantapp") version android_tools_version
+                id("com.android.feature") version android_tools_version
+                id("com.android.kotlin.multiplatform.library") version android_tools_version
+                id("com.android.legacy-kapt") version android_tools_version
             }
         }
     }
@@ -312,6 +318,18 @@ internal fun getKotlinRepositoryBlock(
     |            }
     |        }
     |        ivy {
+    |            url = uri("https://github.com/swc-project/swc/releases/download")
+    |            patternLayout {
+    |                artifact("v[revision]/swc-[classifier]")
+    |            }
+    |            metadataSources { 
+    |                artifact() 
+    |            }
+    |            content { 
+    |                includeModule("com.github.swc-project", "swc") 
+    |            }
+    |        }
+    |        ivy {
     |            url = uri("https://storage.googleapis.com/chromium-v8/official/canary")
     |            patternLayout {
     |                artifact("[artifact]-[revision].[ext]")
@@ -321,6 +339,18 @@ internal fun getKotlinRepositoryBlock(
     |            }
     |            content { 
     |                includeModule("google.d8", "v8") 
+    |            }
+    |        }
+    |        ivy {
+    |            url = uri("https://github.com/bytecodealliance/wasmtime/releases/download")
+    |            patternLayout {
+    |                artifact("v[revision]/[artifact]-v[revision]-[classifier].[ext]")
+    |            }
+    |            metadataSources { 
+    |                artifact() 
+    |            }
+    |            content { 
+    |                includeModule("bytecodealliance.wasmtime", "wasmtime") 
     |            }
     |        }
     |        maven {

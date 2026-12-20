@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 external fun foo(a: String): Int = definedExternally
 
 external class Bar(b: Int, c: Char) {

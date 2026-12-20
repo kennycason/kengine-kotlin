@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-63070
 // FILE: a/b.java
 package a;
@@ -20,7 +21,7 @@ package other
 
 class a {}
 
-fun test(a_: a.<!UNRESOLVED_REFERENCE!>b<!>) {
+fun test(a_: a.b) {
     val a_2 = a.<!UNRESOLVED_REFERENCE!>b<!>()
 }
 
@@ -56,3 +57,6 @@ package a
 fun test(_b: b) {
     _b.a_b()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaType, localProperty, nestedClass,
+propertyDeclaration */

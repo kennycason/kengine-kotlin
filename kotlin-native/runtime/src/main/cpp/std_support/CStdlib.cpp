@@ -5,7 +5,7 @@
 
 #include "std_support/CStdlib.hpp"
 
-#if KONAN_SWITCH
+#if KONAN_SWITCH || KONAN_N64
 #include <cstdlib>
 #include <malloc.h>
 #else
@@ -21,7 +21,7 @@ void* std_support::aligned_malloc(std::size_t alignment, std::size_t size) noexc
     // Enforcing alignment requirements of std::aligned_alloc.
     RuntimeAssert(IsValidAlignment(alignment), "Invalid alignment %zu", alignment);
     RuntimeAssert(IsAligned(size, alignment), "Size %zu must be aligned to %zu", size, alignment);
-#if KONAN_SWITCH
+#if KONAN_SWITCH || KONAN_N64
     return ::memalign(alignment, size);
 #else
     return ::_mm_malloc(size, alignment);
@@ -29,7 +29,7 @@ void* std_support::aligned_malloc(std::size_t alignment, std::size_t size) noexc
 }
 
 void std_support::aligned_free(void* ptr) noexcept {
-#if KONAN_SWITCH
+#if KONAN_SWITCH || KONAN_N64
     std::free(ptr);
 #else
     return ::_mm_free(ptr);

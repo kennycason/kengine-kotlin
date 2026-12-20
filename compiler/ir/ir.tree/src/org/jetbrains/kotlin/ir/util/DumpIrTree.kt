@@ -22,20 +22,29 @@ import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
+import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitor
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.SpecialNames
+import org.jetbrains.kotlin.name.SpecialNames.IMPLICIT_SET_PARAMETER
 import org.jetbrains.kotlin.utils.Printer
+import org.jetbrains.kotlin.utils.addToStdlib.applyIf
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
 fun IrElement.dump(options: DumpIrTreeOptions = DumpIrTreeOptions()): String =
     try {
-        StringBuilder().also { sb ->
-            accept(DumpIrTreeVisitor(sb, options), "")
-        }.toString()
+        dumpOrFail(options)
     } catch (e: Exception) {
         "(Full dump is not available: ${e.message})\n" + render(options)
     }
+
+fun IrElement.dumpOrFail(options: DumpIrTreeOptions = DumpIrTreeOptions()): String =
+    StringBuilder().also { sb ->
+        accept(DumpIrTreeVisitor(sb, options), "")
+    }.toString()
 
 fun IrFile.dumpTreesFromLineNumber(lineNumber: Int, options: DumpIrTreeOptions = DumpIrTreeOptions()): String {
     val correctedLineNumber = if (shouldSkipDump()) UNDEFINED_OFFSET else lineNumber
@@ -47,30 +56,88 @@ fun IrFile.dumpTreesFromLineNumber(lineNumber: Int, options: DumpIrTreeOptions =
 /**
  * @property normalizeNames Rename temporary local variables using a stable naming scheme
  * @property stableOrder Print declarations in a sorted order
+ * @property stableOrderOfOverriddenSymbols Print overridden symbols for functions and properties in a sorted order
  * @property verboseErrorTypes Whether to dump the value of [IrErrorType.kotlinType] for [IrErrorType] nodes
  * @property printFacadeClassInFqNames Whether printed fully-qualified names of top-level declarations should include the name of
  *   the file facade class (see [IrDeclarationOrigin.FILE_CLASS]) TODO: use [isHiddenDeclaration] instead.
- * @property printFlagsInDeclarationReferences If `false`, flags like `fake_override`, `inline` etc. are not printed in rendered
- *   declaration references.
+ * @property declarationFlagsFilter The filter that allows filtering declaration flags like `fake_override`, `inline` etc. both
+ *   in declarations and in declaration references. See [FlagsFilter] for more details.
  * @property renderOriginForExternalDeclarations If `true`, we only print a declaration's origin if it is not
- * [IrDeclarationOrigin.DEFINED]. If `false`, we don't print the [IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB] origin as well.
+ * [IrDeclarationOrigin.DEFINED]. If `false`, we don't print [IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB] and
+ * [IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB] origins as well.
  * @property printSignatures Whether to print signatures for nodes that have public signatures
+ * @property printAnnotationsWithSourceRetention If annotations with SOURCE retention should be printed.
+ * @property printDispatchReceiverTypeInFakeOverrides If the dispatch receiver type should be printed.
+ *   Otherwise, it will be substituted with some fixed placeholder value.
+ * @property printParameterNamesInOverriddenSymbols If names of value parameters should be printed in overridden function symbols.
+ * @property printMemberAccessExpressionArgumentNames If real names of type and value arguments of [IrMemberAccessExpression]s
+ *   should be printer. By default, this option is turned on. If it's off, then indices are rendered instead of names.
+ * @property printSealedSubclasses Whether sealed subclasses of a sealed class/interface should be printed.
+ * @property replaceImplicitSetterParameterNameWith If not null, them implicit value parameter name [IMPLICIT_SET_PARAMETER] would be
+ *   replaced by the given value.
  * @property isHiddenDeclaration The filter that can be used to exclude some declarations from printing.
+ * @property filePathRenderer allows to post-process the rendered IrFile name
+ * @property printSourceOffsets If source offsets of elements should be printed.
+ * @property referenceRenderingStrategy Determines the exact way how [IrSymbol] references are rendered in IR expressions and IR declarations.
  */
 data class DumpIrTreeOptions(
     val normalizeNames: Boolean = false,
     val stableOrder: Boolean = false,
+    val stableOrderOfOverriddenSymbols: Boolean = false,
     val verboseErrorTypes: Boolean = true,
     val printFacadeClassInFqNames: Boolean = true,
-    val printFlagsInDeclarationReferences: Boolean = true,
+    val declarationFlagsFilter: FlagsFilter = FlagsFilter.KEEP_ALL_FLAGS,
     val renderOriginForExternalDeclarations: Boolean = true,
     val printSignatures: Boolean = false,
-    val printTypeAbbreviations: Boolean = true,
     val printModuleName: Boolean = true,
     val printFilePath: Boolean = true,
     val printExpectDeclarations: Boolean = true,
+    val printAnnotationsWithSourceRetention: Boolean = true,
+    val printDispatchReceiverTypeInFakeOverrides: Boolean = true,
+    val printParameterNamesInOverriddenSymbols: Boolean = true,
+    val printFakeOverrideSymbolsInPropertiesOfAnonymousClasses: Boolean = true,
+    val printMemberAccessExpressionArgumentNames: Boolean = true,
+    val printSealedSubclasses: Boolean = true,
+    val replaceImplicitSetterParameterNameWith: Name? = null,
     val isHiddenDeclaration: (IrDeclaration) -> Boolean = { false },
-)
+    val filePathRenderer: (IrFileEntry, String) -> String = { _, name -> name },
+    val printSourceOffsets: Boolean = false,
+    val referenceRenderingStrategy: ReferenceRenderingStrategy = ReferenceRenderingStrategy.Default,
+) {
+    /**
+     * A customizable filter to exclude some (or all) flags for declarations or declaration references.
+     */
+    fun interface FlagsFilter {
+        /**
+         * @param declaration The declaration for which flags are going to be rendered.
+         * @param isReference Whether the flags are rendered for a declaration reference (`true`) or
+         *   the declaration itself (`false`).
+         * @param flags The flags to filter before rendering.
+         */
+        fun filterFlags(declaration: IrDeclaration, isReference: Boolean, flags: List<String>): List<String>
+
+        companion object {
+            val KEEP_ALL_FLAGS = FlagsFilter { _, _, flags -> flags }
+            val NO_FLAGS_FOR_REFERENCES = FlagsFilter { _, isReference, flags -> flags.takeUnless { isReference }.orEmpty() }
+        }
+    }
+
+    sealed interface ReferenceRenderingStrategy {
+        /**
+         * Use KT-like text rendered for all references.
+         * See also [RenderIrElementVisitor.BoundSymbolReferenceRenderer].
+         */
+        object Default : ReferenceRenderingStrategy
+
+        /**
+         * Use a custom implementation of reference rendering.
+         * Falls back to [Default] if [renderReference] returns `null`.
+         */
+        fun interface Custom : ReferenceRenderingStrategy {
+            fun renderReference(symbol: IrSymbol): String?
+        }
+    }
+}
 
 private fun IrFile.shouldSkipDump(): Boolean {
     val entry = fileEntry as? NaiveSourceBasedFileEntryImpl ?: return false
@@ -117,10 +184,10 @@ internal fun List<IrDeclaration>.stableOrdered(): List<IrDeclaration> {
 class DumpIrTreeVisitor(
     out: Appendable,
     private val options: DumpIrTreeOptions = DumpIrTreeOptions(),
-) : IrElementVisitor<Unit, String> {
+) : IrVisitor<Unit, String>() {
 
     private val printer = Printer(out, "  ")
-    private val elementRenderer = RenderIrElementVisitor(options)
+    private val elementRenderer = RenderIrElementVisitor(options, isUsedForIrDump = true)
     private fun IrType.render() = elementRenderer.renderType(this)
 
     private fun List<IrDeclaration>.ordered(): List<IrDeclaration> = if (options.stableOrder) stableOrdered() else this
@@ -160,8 +227,10 @@ class DumpIrTreeVisitor(
         if (declaration.isExpect && !options.printExpectDeclarations) return
         declaration.dumpLabeledElementWith(data) {
             dumpAnnotations(declaration)
-            declaration.sealedSubclasses.dumpItems("sealedSubclasses") { it.dump() }
-            declaration.thisReceiver?.accept(this, "\$this")
+            runIf(options.printSealedSubclasses) {
+                declaration.sealedSubclasses.dumpItems("sealedSubclasses") { it.dumpAsReference() }
+            }
+            declaration.thisReceiver?.accept(this, "thisReceiver")
             declaration.typeParameters.dumpElements()
             declaration.declarations.ordered().dumpElements()
         }
@@ -185,44 +254,30 @@ class DumpIrTreeVisitor(
     override fun visitSimpleFunction(declaration: IrSimpleFunction, data: String) {
         if (declaration.isHidden()) return
         if (declaration.isExpect && !options.printExpectDeclarations) return
+
         declaration.dumpLabeledElementWith(data) {
-            dumpAnnotations(declaration)
-            declaration.correspondingPropertySymbol?.dumpInternal("correspondingProperty")
-            declaration.overriddenSymbols.dumpItems("overridden") { it.dump() }
             declaration.typeParameters.dumpElements()
-            declaration.dispatchReceiverParameter?.accept(this, "\$this")
-
-            val contextReceiverParametersCount = declaration.contextReceiverParametersCount
-            if (contextReceiverParametersCount > 0) {
-                printer.println("contextReceiverParametersCount: $contextReceiverParametersCount")
-            }
-
-            declaration.extensionReceiverParameter?.accept(this, "\$receiver")
-            declaration.valueParameters.dumpElements()
+            declaration.parameters.dumpElements()
+            dumpAnnotations(declaration)
+            declaration.correspondingPropertySymbol?.dumpAsDeclaration("correspondingProperty")
+            declaration.companionExtensionClass?.dumpAsReference("companionExtension")
+            declaration.overriddenSymbols.dumpFakeOverrideSymbols()
             declaration.body?.accept(this, "")
         }
     }
 
     private fun dumpAnnotations(element: IrAnnotationContainer) {
-        element.annotations.dumpItems("annotations") { irAnnotation: IrConstructorCall ->
+        element.annotations.filterOutSourceRetentions(options).dumpItems("annotations") { irAnnotation: IrAnnotation ->
             printer.println(elementRenderer.renderAsAnnotation(irAnnotation))
         }
     }
 
-    private fun IrSymbol.dump(label: String? = null) =
-        printer.println(
-            elementRenderer.renderSymbolReference(this).let {
-                if (label != null) "$label: $it" else it
-            }
-        )
-
     override fun visitConstructor(declaration: IrConstructor, data: String) {
         if (declaration.isHidden()) return
         declaration.dumpLabeledElementWith(data) {
-            dumpAnnotations(declaration)
             declaration.typeParameters.dumpElements()
-            declaration.dispatchReceiverParameter?.accept(this, "\$outer")
-            declaration.valueParameters.dumpElements()
+            declaration.parameters.dumpElements()
+            dumpAnnotations(declaration)
             declaration.body?.accept(this, "")
         }
     }
@@ -231,7 +286,10 @@ class DumpIrTreeVisitor(
         if (declaration.isHidden()) return
         declaration.dumpLabeledElementWith(data) {
             dumpAnnotations(declaration)
-            declaration.overriddenSymbols.dumpItems("overridden") { it.dump() }
+            if (options.printFakeOverrideSymbolsInPropertiesOfAnonymousClasses ||
+                !declaration.parent.let { it is IrClass && it.name == SpecialNames.NO_NAME_PROVIDED }
+            ) declaration.overriddenSymbols.dumpFakeOverrideSymbols()
+
             declaration.backingField?.accept(this, "")
             declaration.getter?.accept(this, "")
             declaration.setter?.accept(this, "")
@@ -269,52 +327,24 @@ class DumpIrTreeVisitor(
     override fun visitMemberAccess(expression: IrMemberAccessExpression<*>, data: String) {
         expression.dumpLabeledElementWith(data) {
             dumpTypeArguments(expression)
-            expression.dispatchReceiver?.accept(this, "\$this")
-            expression.extensionReceiver?.accept(this, "\$receiver")
-            val valueParameterNames = expression.getValueParameterNamesForDebug()
-            for (index in 0 until expression.valueArgumentsCount) {
-                expression.getValueArgument(index)?.accept(this, valueParameterNames[index])
+            val valueParameterNames = expression.getValueParameterNamesForDebug(options)
+            for ((index, value) in expression.arguments.withIndex()) {
+                value?.accept(this, "ARG ${valueParameterNames[index]}")
             }
         }
     }
 
-    override fun visitConstructorCall(expression: IrConstructorCall, data: String) {
-        expression.dumpLabeledElementWith(data) {
-            dumpTypeArguments(expression)
-            expression.outerClassReceiver?.accept(this, "\$outer")
-            dumpConstructorValueArguments(expression)
-        }
-    }
-
-    private fun dumpConstructorValueArguments(expression: IrConstructorCall) {
-        val valueParameterNames = expression.getValueParameterNamesForDebug()
-        for (index in 0 until expression.valueArgumentsCount) {
-            expression.getValueArgument(index)?.accept(this, valueParameterNames[index])
-        }
-    }
-
     private fun dumpTypeArguments(expression: IrMemberAccessExpression<*>) {
-        val typeParameterNames = expression.getTypeParameterNames(expression.typeArgumentsCount)
-        for (index in 0 until expression.typeArgumentsCount) {
-            printer.println("<${typeParameterNames[index]}>: ${expression.renderTypeArgument(index)}")
-        }
-    }
-
-    private fun dumpTypeArguments(expression: IrConstructorCall) {
-        val typeParameterNames = expression.getTypeParameterNames(expression.typeArgumentsCount)
-        for (index in 0 until expression.typeArgumentsCount) {
+        val typeParameterNames = expression.getTypeParameterNames(expression.typeArguments.size)
+        for (index in 0 until expression.typeArguments.size) {
             val typeParameterName = typeParameterNames[index]
-            val parameterLabel =
-                if (index < expression.classTypeArgumentsCount)
-                    "class: $typeParameterName"
-                else
-                    typeParameterName
-            printer.println("<$parameterLabel>: ${expression.renderTypeArgument(index)}")
+            val prefix = if (expression is IrConstructorCall && index < expression.classTypeArgumentsCount) "(of class) " else ""
+            printer.println("TYPE_ARG $prefix$typeParameterName: ${expression.renderTypeArgument(index)}")
         }
     }
 
     private fun IrMemberAccessExpression<*>.getTypeParameterNames(expectedCount: Int): List<String> =
-        if (symbol.isBound)
+        if (options.printMemberAccessExpressionArgumentNames && symbol.isBound)
             symbol.owner.getTypeParameterNames(expectedCount)
         else
             getPlaceholderParameterNames(expectedCount)
@@ -342,11 +372,12 @@ class DumpIrTreeVisitor(
     }
 
     private fun IrMemberAccessExpression<*>.renderTypeArgument(index: Int): String =
-        getTypeArgument(index)?.render() ?: "<none>"
+        this.typeArguments[index]?.render() ?: "<none>"
 
     override fun visitInlinedFunctionBlock(inlinedBlock: IrInlinedFunctionBlock, data: String) {
         inlinedBlock.dumpLabeledElementWith(data) {
-            inlinedBlock.inlineFunctionSymbol?.dumpInternal("inlineFunctionSymbol")
+            inlinedBlock.inlinedFunctionSymbol?.dumpAsReference("inlinedFunctionSymbol")
+            inlinedBlock.inlinedFunctionFileEntry.dumpInternal("inlinedFunctionFileEntry")
             inlinedBlock.acceptChildren(this, "")
         }
     }
@@ -354,6 +385,30 @@ class DumpIrTreeVisitor(
     override fun visitGetField(expression: IrGetField, data: String) {
         expression.dumpLabeledElementWith(data) {
             expression.receiver?.accept(this, "receiver")
+        }
+    }
+
+    override fun visitRichFunctionReference(expression: IrRichFunctionReference, data: String) {
+        expression.dumpLabeledElementWith(data) {
+            expression.overriddenFunctionSymbol.dumpAsReference("overriddenFunctionSymbol")
+            val parameterNames = getValueParameterNamesForDebug(expression.invokeFunction, expression.boundValues.size, options)
+            expression.boundValues.forEachIndexed { index, value ->
+                val name = parameterNames[index]
+                value.accept(this, "bound $name")
+            }
+            expression.invokeFunction.accept(this, "invoke")
+        }
+    }
+
+    override fun visitRichPropertyReference(expression: IrRichPropertyReference, data: String) {
+        expression.dumpLabeledElementWith(data) {
+            val parameterNames = getValueParameterNamesForDebug(expression.getterFunction, expression.boundValues.size, options)
+            expression.boundValues.forEachIndexed { index, value ->
+                val name = parameterNames[index]
+                value.accept(this, "bound $name")
+            }
+            expression.getterFunction.accept(this, "getter")
+            expression.setterFunction?.accept(this, "setter")
         }
     }
 
@@ -408,7 +463,7 @@ class DumpIrTreeVisitor(
     override fun visitDynamicOperatorExpression(expression: IrDynamicOperatorExpression, data: String) {
         expression.dumpLabeledElementWith(data) {
             expression.receiver.accept(this, "receiver")
-            for ((i, arg) in expression.arguments.withIndex()) {
+            for ([i, arg] in expression.arguments.withIndex()) {
                 arg.accept(this, i.toString())
             }
         }
@@ -416,7 +471,7 @@ class DumpIrTreeVisitor(
 
     override fun visitConstantArray(expression: IrConstantArray, data: String) {
         expression.dumpLabeledElementWith(data) {
-            for ((i, value) in expression.elements.withIndex()) {
+            for ([i, value] in expression.elements.withIndex()) {
                 value.accept(this, i.toString())
             }
         }
@@ -424,8 +479,8 @@ class DumpIrTreeVisitor(
 
     override fun visitConstantObject(expression: IrConstantObject, data: String) {
         expression.dumpLabeledElementWith(data) {
-            for ((index, argument) in expression.valueArguments.withIndex()) {
-                argument.accept(this, expression.constructor.owner.valueParameters[index].name.toString())
+            for ([index, argument] in expression.valueArguments.withIndex()) {
+                argument.accept(this, expression.constructor.owner.parameters[index].name.toString())
             }
         }
     }
@@ -444,20 +499,35 @@ class DumpIrTreeVisitor(
         }
     }
 
-    private fun IrSymbol.dumpInternal(label: String? = null) {
+    private fun Collection<IrSymbol>.dumpFakeOverrideSymbols() {
+        if (isEmpty()) return
+        elementRenderer.withHiddenParameterNames {
+            indented("overridden") {
+                map(elementRenderer::renderSymbolReference)
+                    .applyIf(options.stableOrderOfOverriddenSymbols) { sorted() }
+                    .forEach { printer.println(it) }
+            }
+        }
+    }
+
+    private fun IrSymbol.dumpAsDeclaration(label: String) {
         if (isBound)
-            owner.dumpInternal(label)
+            printer.println("$label: ", owner.accept(elementRenderer, null))
         else
             printer.println("$label: UNBOUND ${javaClass.simpleName}")
     }
 
-    private fun IrElement.dumpInternal(label: String? = null) {
-        if (label != null) {
-            printer.println("$label: ", accept(elementRenderer, null))
-        } else {
-            printer.println(accept(elementRenderer, null))
-        }
+    private fun IrSymbol.dumpAsReference(label: String? = null) =
+        printer.println(
+            elementRenderer.renderSymbolReference(this).let {
+                if (label != null) "$label: $it" else it
+            }
+        )
 
+    private fun IrFileEntry.dumpInternal(label: String? = null) {
+        val prefix = if (label != null) "$label: " else ""
+        val renderedText = elementRenderer.renderFileEntry(this)
+        printer.println(prefix + renderedText)
     }
 
     private inline fun indented(label: String, body: () -> Unit) {
@@ -480,7 +550,7 @@ class DumpTreeFromSourceLineVisitor(
     private val lineNumber: Int,
     out: Appendable,
     options: DumpIrTreeOptions,
-) : IrElementVisitorVoid {
+) : IrVisitorVoid() {
     private val dumper = DumpIrTreeVisitor(out, options)
 
     override fun visitElement(element: IrElement) {
@@ -493,20 +563,16 @@ class DumpTreeFromSourceLineVisitor(
     }
 }
 
-internal fun IrMemberAccessExpression<*>.getValueParameterNamesForDebug(): List<String> {
-    val expectedCount = valueArgumentsCount
-    if (symbol.isBound) {
-        val owner = symbol.owner
-        if (owner is IrFunction) {
-            return (0 until expectedCount).map {
-                if (it < owner.valueParameters.size)
-                    owner.valueParameters[it].name.asString()
-                else
-                    "${it + 1}"
-            }
-        }
+internal fun IrMemberAccessExpression<*>.getValueParameterNamesForDebug(options: DumpIrTreeOptions): List<String> {
+    val function = if (options.printMemberAccessExpressionArgumentNames && symbol.isBound) symbol.owner as? IrFunction else null
+    return getValueParameterNamesForDebug(function, arguments.size, options)
+}
+
+internal fun getValueParameterNamesForDebug(function: IrFunction?, amount: Int, options: DumpIrTreeOptions): List<String> {
+    return (0..<amount).map { index ->
+        val param = function?.parameters?.getOrNull(index)
+        param?.renderValueParameterName(options, disambiguate = true) ?: "${index + 1}"
     }
-    return getPlaceholderParameterNames(expectedCount)
 }
 
 internal fun getPlaceholderParameterNames(expectedCount: Int) =

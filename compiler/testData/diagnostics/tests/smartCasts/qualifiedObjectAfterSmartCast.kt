@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69191
 
 object None {
@@ -11,3 +11,6 @@ fun <V> typeOf(value: V): Any {
         else -> ""
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, nestedClass, nullableType, objectDeclaration,
+stringLiteral, typeParameter, whenExpression, whenWithSubject */

@@ -1,4 +1,3 @@
-// FIR_IDENTICAL
 // JSPECIFY_STATE: warn
 
 // FILE: NullMarkedType.java
@@ -22,6 +21,5 @@ public class NullMarkedType {
 // FILE: kotlin.kt
 
 fun test() {
-    // jspecify_nullness_mismatch
-    NullMarkedType.TargetType.INSTANCE().consume(<!NULLABILITY_MISMATCH_BASED_ON_JAVA_ANNOTATIONS!>null<!>)
+    NullMarkedType.TargetType.INSTANCE().consume(<!TYPE_MISMATCH_BASED_ON_JAVA_ANNOTATIONS!>null<!>)
 }

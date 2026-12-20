@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 class A {
     fun Int.extInt() = 42
@@ -19,3 +19,6 @@ fun main() {
     A::<!UNRESOLVED_REFERENCE!>extInt<!>
     A::<!UNRESOLVED_REFERENCE!>extA<!>
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+integerLiteral */

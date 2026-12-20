@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 
 fun <S> select(vararg args: S): S = TODO()
@@ -13,5 +14,8 @@ object O2 : Rec<O2>, I3
 
 fun test() {
     val cst = select(O1, O2)
-    <!DEBUG_INFO_EXPRESSION_TYPE("{I1 & Rec<*>}")!>cst<!>
+    <!DEBUG_INFO_EXPRESSION_TYPE("Rec<*> & I1")!>cst<!>
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, intersectionType, localProperty, nullableType,
+objectDeclaration, propertyDeclaration, typeConstraint, typeParameter, vararg */

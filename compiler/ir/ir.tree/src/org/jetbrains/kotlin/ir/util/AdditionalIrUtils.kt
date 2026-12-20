@@ -5,15 +5,31 @@
 
 package org.jetbrains.kotlin.ir.util
 
+import org.jetbrains.kotlin.DeprecatedCompilerApi
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.ir.*
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
+import org.jetbrains.kotlin.ir.expressions.IrBlock
+import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrConst
+import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
+import org.jetbrains.kotlin.ir.expressions.IrLazilyBoundAnnotationImpl
+import org.jetbrains.kotlin.ir.expressions.IrReturn
+import org.jetbrains.kotlin.ir.expressions.IrReturnableBlock
+import org.jetbrains.kotlin.ir.expressions.IrRichPropertyReference
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
+import org.jetbrains.kotlin.ir.expressions.IrVararg
 import org.jetbrains.kotlin.ir.symbols.*
+import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.isArray
 import org.jetbrains.kotlin.name.*
-import org.jetbrains.kotlin.resolve.descriptorUtil.module
+import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.filterIsInstanceAnd
 
 val IrConstructor.constructedClass get() = this.parent as IrClass
@@ -23,7 +39,7 @@ fun IrClassifierSymbol?.isArrayOrPrimitiveArray(builtins: IrBuiltIns): Boolean =
 
 // Constructors can't be marked as inline in metadata, hence this check.
 fun IrFunction.isInlineArrayConstructor(): Boolean =
-    this is IrConstructor && valueParameters.size == 2 && constructedClass.defaultType.let { it.isArray() || it.isPrimitiveArray() }
+    this is IrConstructor && hasShape(regularParameters = 2) && constructedClass.defaultType.let { it.isArray() || it.isPrimitiveArray() }
 
 val IrDeclarationParent.fqNameForIrSerialization: FqName
     get() = when (this) {
@@ -121,11 +137,28 @@ fun <S : IrSymbol> IrOverridableDeclaration<S>.overrides(other: IrOverridableDec
     return false
 }
 
-private val IrConstructorCall.annotationClass
-    get() = this.symbol.owner.constructedClass
+@OptIn(DeprecatedCompilerApi::class)
+fun IrAnnotation.isAnnotationWithEqualFqName(fqName: FqName): Boolean = when {
+    this is IrLazilyBoundAnnotationImpl -> classSymbol.hasEqualFqName(fqName)
+    symbol.isBound -> classSymbol.owner.hasEqualFqName(fqName)
+    else -> symbol.hasEqualFqName(fqName.child(SpecialNames.INIT))
+}
 
-fun IrConstructorCall.isAnnotationWithEqualFqName(fqName: FqName): Boolean =
-    annotationClass.hasEqualFqName(fqName)
+val IrAnnotation.classId: ClassId get() = classSymbol.classIdWhenAvailable!!
+
+fun IrClass.hasEqualClassId(classId: ClassId): Boolean {
+    fun compare(declaration: IrDeclarationWithName, packageFqName: FqName, relativeName: FqName): Boolean {
+        if (declaration.name != relativeName.shortName()) return false
+        val relativeParent = relativeName.parent()
+        return when (val parent = declaration.parent) {
+            is IrPackageFragment -> parent.packageFqName == packageFqName && relativeParent.isRoot
+            is IrClass -> !relativeParent.isRoot && compare(parent, packageFqName, relativeParent)
+            else -> false
+        }
+    }
+
+    return compare(this, classId.packageFqName, classId.relativeClassName)
+}
 
 val IrClass.packageFqName: FqName?
     get() = symbol.signature?.packageFqName() ?: parent.getPackageFragment()?.packageFqName
@@ -144,7 +177,7 @@ fun IrDeclarationWithName.hasTopLevelEqualFqName(packageName: String, declaratio
     }
 
 fun IrSymbol.hasEqualFqName(fqName: FqName): Boolean {
-    return this is IrClassSymbol && with(signature as? IdSignature.CommonSignature ?: return false) {
+    return with(signature as? IdSignature.CommonSignature ?: return false) {
         // optimized version of FqName("$packageFqName.$declarationFqName") == fqName
         val fqNameAsString = fqName.asString()
         fqNameAsString.length == packageFqName.length + 1 + declarationFqName.length &&
@@ -154,20 +187,25 @@ fun IrSymbol.hasEqualFqName(fqName: FqName): Boolean {
     }
 }
 
-private fun IrSymbol.hasTopLevelEqualFqName(packageName: String, declarationName: String): Boolean {
-    return this is IrClassSymbol && with(signature as? IdSignature.CommonSignature ?: return false) {
+fun IrSymbol.hasTopLevelEqualFqName(packageName: String, declarationName: String): Boolean {
+    return with(signature as? IdSignature.CommonSignature ?: return false) {
         // optimized version of FqName("$packageFqName.$declarationFqName") == fqName
         packageFqName == packageName && declarationFqName == declarationName
     }
 }
 
-fun List<IrConstructorCall>.hasAnnotation(classId: ClassId): Boolean = hasAnnotation(classId.asSingleFqName())
+fun List<IrAnnotation>.hasAnnotation(classId: ClassId): Boolean =
+    // Note: check can be simplified to just classId comparison after IrAnnotation node migration is complete KT-74200.
+    hasAnnotation(
+        // Getting classId from an unbound annotation will throw an exception, go along the path where this is worked around.
+        classId.asSingleFqName()
+    )
 
-fun List<IrConstructorCall>.hasAnnotation(fqName: FqName): Boolean =
-    any { it.annotationClass.hasEqualFqName(fqName) }
+fun List<IrAnnotation>.hasAnnotation(fqName: FqName): Boolean =
+    any { it.isAnnotationWithEqualFqName(fqName) }
 
-fun List<IrConstructorCall>.findAnnotation(fqName: FqName): IrConstructorCall? =
-    firstOrNull { it.annotationClass.hasEqualFqName(fqName) }
+fun List<IrAnnotation>.findAnnotation(fqName: FqName): IrAnnotation? =
+    firstOrNull { it.isAnnotationWithEqualFqName(fqName) }
 
 val IrDeclaration.fileEntry: IrFileEntry
     get() = parent.let {
@@ -199,41 +237,50 @@ val IrDeclaration.isPropertyField get() =
 val IrDeclaration.isJvmInlineClassConstructor get() =
     this is IrSimpleFunction && name.asString() == "constructor-impl"
 
-val IrDeclaration.isTopLevelDeclaration get() =
-    parent !is IrDeclaration && !this.isPropertyAccessor && !this.isPropertyField
-
 val IrDeclaration.isAnonymousObject get() = this is IrClass && name == SpecialNames.NO_NAME_PROVIDED
 
 val IrDeclaration.isAnonymousFunction get() = this is IrSimpleFunction && name == SpecialNames.NO_NAME_PROVIDED
 
-val IrDeclaration.isLocal: Boolean
-    get() {
-        var current: IrElement = this
-        while (current !is IrPackageFragment) {
-            require(current is IrDeclaration)
+/**
+ * Used to mark local declarations that have been lifted out of their local scope and changed their visibility to a non-local one.
+ *
+ * Sometimes it is useful to be able to distinguish such declarations even after they were lifted.
+ */
+var IrDeclaration.isOriginallyLocalDeclaration: Boolean by irFlag(copyByDefault = true)
 
-            if (current is IrDeclarationWithVisibility) {
-                if (current.visibility == DescriptorVisibilities.LOCAL) return true
-            }
+private inline fun IrDeclaration.isLocalImpl(isLocal: (IrDeclarationWithVisibility) -> Boolean): Boolean {
+    var current: IrElement = this
+    while (current !is IrPackageFragment) {
+        require(current is IrDeclaration)
 
-            if (current.isAnonymousObject) return true
-            if (current is IrScript || (current is IrClass && current.origin == IrDeclarationOrigin.SCRIPT_CLASS)) return true
-
-            current = current.parent
+        if (current is IrDeclarationWithVisibility) {
+            if (isLocal(current)) return true
         }
 
-        return false
+        if (current.isAnonymousObject) return true
+        if (current is IrScript || (current is IrClass && current.origin == IrDeclarationOrigin.SCRIPT_CLASS)) return true
+
+        current = current.parent
     }
 
-@ObsoleteDescriptorBasedAPI
-val IrDeclaration.module get() = this.descriptor.module
+    return false
+}
+
+val IrDeclaration.isLocal: Boolean
+    get() = isLocalImpl { it.visibility == DescriptorVisibilities.LOCAL }
+
+val IrDeclaration.isOriginallyLocal: Boolean
+    get() = isLocalImpl { it.visibility == DescriptorVisibilities.LOCAL || it.isOriginallyLocalDeclaration }
+
+val IrDeclaration.moduleFragment: IrModuleFragment get() = this.getPackageFragment().module
 
 const val SYNTHETIC_OFFSET = -2
 
 class NaiveSourceBasedFileEntryImpl(
     override val name: String,
     override val lineStartOffsets: IntArray = intArrayOf(),
-    override val maxOffset: Int = UNDEFINED_OFFSET
+    override val maxOffset: Int = UNDEFINED_OFFSET,
+    override val firstRelevantLineIndex: Int = 0,
 ) : AbstractIrFileEntry() {
     val lineStartOffsetsAreEmpty: Boolean
         get() = lineStartOffsets.isEmpty()
@@ -291,8 +338,9 @@ fun IrClassSymbol.getPropertyGetter(name: String): IrSimpleFunctionSymbol? = own
 @UnsafeDuringIrConstructionAPI
 fun IrClassSymbol.getPropertySetter(name: String): IrSimpleFunctionSymbol? = owner.getPropertySetter(name)
 
-fun filterOutAnnotations(fqName: FqName, annotations: List<IrConstructorCall>): List<IrConstructorCall> {
-    return annotations.filterNot { it.annotationClass.hasEqualFqName(fqName) }
+fun filterOutAnnotations(classId: ClassId, annotations: List<IrAnnotation>): List<IrAnnotation> {
+    val fqName = classId.asSingleFqName()
+    return annotations.filterNot { it.isAnnotationWithEqualFqName(fqName) }
 }
 
 fun IrFunction.isBuiltInSuspendCoroutine(): Boolean =
@@ -303,3 +351,104 @@ fun IrFunction.isBuiltInSuspendCoroutineUninterceptedOrReturn(): Boolean =
         "suspendCoroutineUninterceptedOrReturn",
         StandardNames.COROUTINES_INTRINSICS_PACKAGE_FQ_NAME
     )
+
+fun IrElement.isTypeOfIntrinsicCall() = this is IrCall && symbol.isTypeOfIntrinsic()
+
+fun IrFunctionSymbol.isTypeOfIntrinsic(): Boolean {
+    val packageFqName = StandardNames.KOTLIN_REFLECT_FQ_NAME
+
+    return if (isBound) {
+        this is IrSimpleFunctionSymbol && owner.isTopLevelInPackage("typeOf", packageFqName) && owner.hasShape()
+    } else {
+        hasTopLevelEqualFqName(packageFqName.asString(), "typeOf")
+    }
+}
+
+/**
+ * @return null - if [this] class is not an annotation class ([isAnnotationClass])
+ * set of [KotlinTarget] representing the annotation targets of the annotation
+ * ```
+ * @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY, AnnotationTarget.CONSTRUCTOR)
+ * annotation class Foo
+ * ```
+ *
+ * shall return Class, Function, Property & Constructor
+ */
+fun IrClass.getAnnotationTargets(): Set<KotlinTarget>? {
+    if (!this.isAnnotationClass) return null
+
+    val valueArgument = getAnnotation(StandardNames.FqNames.target)
+        ?.argumentMapping[StandardClassIds.Annotations.ParameterNames.targetAllowedTargets] as? IrVararg
+        ?: return KotlinTarget.DEFAULT_TARGET_SET
+    return valueArgument.elements.filterIsInstance<IrGetEnumValue>().mapNotNull {
+        KotlinTarget.valueOrNull(it.symbol.owner.name.asString())
+    }.toSet()
+}
+
+val IrFunctionSymbol.isFunctionalTypeInvoke: Boolean
+    get() = owner.name == OperatorNameConventions.INVOKE && owner.parentClassOrNull?.symbol?.isFunctional() == true
+
+fun IrClass.selectSAMOverriddenFunctionOrNull(): IrSimpleFunction? {
+    return when {
+        // Function classes on jvm have some extra methods, which would be in fact implemented by super type,
+        // e.g., callBy and other reflection related callables. So we need to filter them out.
+        symbol.isFunctional() ->
+            functions.singleOrNull { it.name == OperatorNameConventions.INVOKE }
+        symbol.defaultType.isKProperty() ->
+            functions.singleOrNull { it.name == OperatorNameConventions.GET }
+        else ->
+            functions.singleOrNull { it.modality == Modality.ABSTRACT }
+    }
+}
+
+fun IrClass.selectSAMOverriddenFunction(): IrSimpleFunction = selectSAMOverriddenFunctionOrNull()
+    ?: error("${render()} should have a single abstract method to be a type of function reference")
+
+/**
+ * Creates an `IdSignature` representation for the current `ClassId`.
+ *
+ * Be aware that this is a straightforward transformation. It does not account for special cases, like C-interop classes.
+ */
+fun ClassId.toIdSignature(): IdSignature {
+    return IdSignature.CommonSignature(
+        packageFqName.asString(),
+        relativeClassName.asString(),
+        id = null,
+        mask = 0L,
+        description = null
+    )
+}
+
+fun IdSignature.CommonSignature.isClassSignature(): Boolean = id == null
+
+inline fun <reified T> IrAnnotation.getConstArgument(name: String): T? {
+    val expression = argumentMapping[Name.identifier(name)] as? IrConst
+    return expression?.value as? T
+}
+
+private val reflectionPackageNameFqName = StandardClassIds.Annotations.ReflectionPackageName.asSingleFqName()
+
+/**
+ * The package name that should be reported in the reflective information of the classes declared in this file
+ * instead of the real package name, or `null` if the file is not annotated with `@kotlin.internal.ReflectionPackageName`.
+ *
+ * The test infrastructure uses that annotation to compensate for the package renaming it performs when compiling
+ * several tests into one batch. Backends supporting reflective information are expected to respect it, so that
+ * the renaming does not affect the observable fully qualified names.
+ */
+val IrFile.reflectionPackageName: String?
+    get() = getAnnotation(reflectionPackageNameFqName)?.getConstArgument("name")
+
+val IrBlock.singleExpressionOrNull get() = statements.singleOrNull() as? IrExpression
+
+tailrec fun getSinglePropertyReference(expression: IrExpression?, expectedReturn: IrReturnableBlockSymbol?): IrRichPropertyReference? {
+    return when {
+        expression == null -> null
+        expectedReturn == null && expression is IrRichPropertyReference -> expression
+        expectedReturn == null && expression is IrReturnableBlock -> getSinglePropertyReference(expression.singleExpressionOrNull, expression.symbol)
+        expression is IrReturn && expression.returnTargetSymbol == expectedReturn -> getSinglePropertyReference(expression.value, null)
+        expression is IrBlock -> getSinglePropertyReference(expression.singleExpressionOrNull, expectedReturn)
+        expression is IrTypeOperatorCall && expression.operator == IrTypeOperator.IMPLICIT_CAST -> getSinglePropertyReference(expression.argument, expectedReturn)
+        else -> null
+    }
+}

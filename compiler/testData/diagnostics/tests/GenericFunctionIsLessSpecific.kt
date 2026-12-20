@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 // A generic funciton is always less specific than a non-generic one
@@ -9,3 +9,6 @@ fun test() {
     checkSubtype<Int>(foo(1))
     checkSubtype<Unit>(foo("s"))
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, infix,
+integerLiteral, nullableType, stringLiteral, typeParameter, typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 @DslMarker
 annotation class MyDsl
 
@@ -26,3 +26,6 @@ fun test() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, functionalType, lambdaLiteral,
+propertyDeclaration, typeAliasDeclaration, typeWithExtension */

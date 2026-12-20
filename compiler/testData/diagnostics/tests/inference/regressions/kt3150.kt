@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package aa
 
 class Some<T>
@@ -23,3 +23,6 @@ fun test() {
     SomeTemplate().query { i: Int -> }
     SomeTemplate().query1 { i: Int -> }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral,
+localProperty, nullableType, propertyDeclaration, typeParameter */

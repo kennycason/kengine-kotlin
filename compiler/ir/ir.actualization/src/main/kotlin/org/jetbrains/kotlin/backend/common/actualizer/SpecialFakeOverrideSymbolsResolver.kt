@@ -15,13 +15,9 @@ import org.jetbrains.kotlin.ir.symbols.impl.IrFakeOverrideSymbolBase
 import org.jetbrains.kotlin.ir.symbols.impl.IrFieldFakeOverrideSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrFunctionFakeOverrideSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrPropertyFakeOverrideSymbol
-import org.jetbrains.kotlin.ir.util.SymbolRemapper
-import org.jetbrains.kotlin.ir.util.isGetter
-import org.jetbrains.kotlin.ir.util.isSetter
-import org.jetbrains.kotlin.ir.util.render
-import org.jetbrains.kotlin.ir.util.resolveFakeOverride
+import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
@@ -42,7 +38,7 @@ import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
  * and we can't guarantee that all real symbols are some specific preferred overrides, as they were right after Fir2Ir.
  *
  */
-class SpecialFakeOverrideSymbolsResolver(val expectActualMap: IrExpectActualMap) : SymbolRemapper.Empty() {
+class SpecialFakeOverrideSymbolsResolver() : SymbolRemapper.Empty() {
     /**
      * Map from (class, declaration) -> declarationInsideClass
      *
@@ -83,29 +79,10 @@ class SpecialFakeOverrideSymbolsResolver(val expectActualMap: IrExpectActualMap)
         if (this !is IrFakeOverrideSymbolBase<*, *, *>) {
             return this
         }
-        val actualizedClassSymbol = containingClassSymbol.actualize()
-        val actualizedOriginalSymbol = originalSymbol.actualize()
-        processClass(actualizedClassSymbol.owner)
-        when (val result = cachedFakeOverrides[actualizedClassSymbol to actualizedOriginalSymbol]) {
-            null -> {
-                if (originalSymbol in expectActualMap.propertyAccessorsActualizedByFields) {
-                    // This is an accessor of an expect property actualized by a Java field. Skip for now.
-                    // It will be handled later in SpecialFakeOverrideSymbolsActualizedByFieldsTransformer.
-                    return this
-                }
-                error("No override for $actualizedOriginalSymbol in $actualizedClassSymbol")
-            }
-            !is S -> error("Override for $actualizedOriginalSymbol in $actualizedClassSymbol has incompatible type: $result")
-            else -> return result
-        }
-    }
-
-    private fun IrClassSymbol.actualize(): IrClassSymbol {
-        return (this as IrSymbol).actualize() as IrClassSymbol
-    }
-
-    private fun IrSymbol.actualize(): IrSymbol {
-        return expectActualMap.expectToActual[this] ?: this
+        processClass(containingClassSymbol.owner)
+        val result = cachedFakeOverrides[containingClassSymbol to originalSymbol]
+        if (result == null) error("No override for $originalSymbol in $containingClassSymbol")
+        return result as? S ?: error("Override for $originalSymbol in $containingClassSymbol has incompatible type: $result")
     }
 
     private fun processClass(irClass: IrClass) {
@@ -137,7 +114,7 @@ class SpecialFakeOverrideSymbolsResolver(val expectActualMap: IrExpectActualMap)
     }
 
     fun cacheFakeOverridesOfAllClasses(irModuleFragment: IrModuleFragment) {
-        val visitor = object : IrElementVisitorVoid {
+        val visitor = object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {}
 
             override fun visitFile(declaration: IrFile) {
@@ -156,7 +133,7 @@ class SpecialFakeOverrideSymbolsResolver(val expectActualMap: IrExpectActualMap)
 }
 
 
-class SpecialFakeOverrideSymbolsResolverVisitor(private val resolver: SpecialFakeOverrideSymbolsResolver) : IrElementVisitorVoid {
+class SpecialFakeOverrideSymbolsResolverVisitor(private val resolver: SpecialFakeOverrideSymbolsResolver) : IrVisitorVoid() {
     override fun visitElement(element: IrElement) {
         // E.g. annotation can contain fake override of constant property
         if (element is IrAnnotationContainer) {
@@ -187,6 +164,21 @@ class SpecialFakeOverrideSymbolsResolverVisitor(private val resolver: SpecialFak
         expression.reflectionTarget = expression.reflectionTarget?.let(resolver::getReferencedFunction)
         visitElement(expression)
     }
+
+    override fun visitRichFunctionReference(expression: IrRichFunctionReference) {
+        expression.reflectionTargetSymbol = expression.reflectionTargetSymbol?.let(resolver::getReferencedFunction)
+        expression.overriddenFunctionSymbol = expression.overriddenFunctionSymbol.let(resolver::getReferencedSimpleFunction)
+        visitElement(expression)
+    }
+
+    override fun visitRichPropertyReference(expression: IrRichPropertyReference) {
+        val reflectionTargetSymbol = expression.reflectionTargetSymbol
+        if (reflectionTargetSymbol is IrPropertySymbol) {
+            expression.reflectionTargetSymbol = reflectionTargetSymbol.let(resolver::getReferencedProperty)
+        }
+        visitElement(expression)
+    }
+
 
     override fun visitPropertyReference(expression: IrPropertyReference) {
         val remappedPropertySymbol = expression.symbol.let(resolver::getReferencedProperty)
@@ -234,7 +226,7 @@ class SpecialFakeOverrideSymbolsResolverVisitor(private val resolver: SpecialFak
 }
 
 class SpecialFakeOverrideSymbolsActualizedByFieldsTransformer(
-    private val expectActualMap: IrExpectActualMap
+    private val propertyAccessorsActualizedByFields: Map<IrSimpleFunctionSymbol, IrPropertySymbol>
 ) : IrElementTransformerVoid() {
     override fun visitCall(expression: IrCall): IrExpression {
         expression.transformChildrenVoid()
@@ -243,8 +235,11 @@ class SpecialFakeOverrideSymbolsActualizedByFieldsTransformer(
         val originalAccessorSymbol = fakeOverrideAccessorSymbol.originalSymbol
         val actualizedClassSymbol = fakeOverrideAccessorSymbol.containingClassSymbol
 
-        val actualFieldSymbol = expectActualMap.propertyAccessorsActualizedByFields[originalAccessorSymbol]?.owner?.resolveFakeOverride()?.backingField?.symbol
-            ?: error("No override for $originalAccessorSymbol in $actualizedClassSymbol")
+        if (originalAccessorSymbol !in propertyAccessorsActualizedByFields) return expression
+
+        val actualFieldSymbol =
+            propertyAccessorsActualizedByFields[originalAccessorSymbol]?.owner?.resolveFakeOverride()?.backingField?.symbol
+                ?: error("No override for $originalAccessorSymbol in $actualizedClassSymbol")
 
         return when {
             originalAccessorSymbol.owner.isGetter -> IrGetFieldImpl(
@@ -260,7 +255,7 @@ class SpecialFakeOverrideSymbolsActualizedByFieldsTransformer(
                 expression.startOffset, expression.endOffset,
                 symbol = actualFieldSymbol,
                 receiver = expression.dispatchReceiver,
-                value = expression.getValueArgument(0)!!,
+                value = expression.arguments[originalAccessorSymbol.owner.parameters.indexOfFirst { it.kind == IrParameterKind.Regular }]!!,
                 type = expression.type,
                 origin = expression.origin,
                 superQualifierSymbol = expression.superQualifierSymbol

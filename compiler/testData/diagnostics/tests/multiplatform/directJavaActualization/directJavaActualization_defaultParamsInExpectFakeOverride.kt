@@ -1,11 +1,12 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // WITH_STDLIB
 
 // MODULE: m1-common
 // FILE: common.kt
-expect class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!> : Base {
-}
+<!JAVA_DIRECT_ACTUALIZATION_DEFAULT_PARAMETERS_IN_ACTUAL_FUNCTION{JVM}!>expect class Foo : Base {
+}<!>
 
 open class Base {
     fun foo(a: Int = 1) {}
@@ -15,3 +16,5 @@ open class Base {
 // FILE: Foo.java
 @kotlin.annotations.jvm.KotlinActual public class Foo extends Base {
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, integerLiteral */

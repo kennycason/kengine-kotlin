@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a/Parent.java
 package a;
 
@@ -21,3 +21,5 @@ public class Outer<Foo> {
 package a
 
 fun test() = Outer<String>().Inner().bar()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Log
 
 data class CalculatedVariable(
@@ -24,3 +24,6 @@ object CalculatedVariables {
 }
 
 class TimeIndex
+
+/* GENERATED_FIR_TAGS: anonymousFunction, asExpression, classDeclaration, data, functionalType, lambdaLiteral,
+nullableType, objectDeclaration, primaryConstructor, propertyDeclaration, secondaryConstructor, stringLiteral */

@@ -1,6 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
-// LANGUAGE: +InlineClasses
+// RUN_PIPELINE_TILL: FRONTEND
 // ALLOW_KOTLIN_PACKAGE
 
 package kotlin.jvm
@@ -32,9 +30,12 @@ value class TestRecursionInTypeArguments(val x: List<TestRecursionInTypeArgument
 value class TestRecursionInArray(val x: Array<TestRecursionInArray>)
 
 @JvmInline
-value class TestRecursionInUpperBounds<T : TestRecursionInUpperBounds<T>>(val x: T)
+value class TestRecursionInUpperBounds<T : TestRecursionInUpperBounds<T>>(val x: <!VALUE_CLASS_CANNOT_BE_RECURSIVE_VIA_TYPE_PARAMETERS_ERROR!>T<!>)
 
 @JvmInline
 value class Id<T>(val x: T)
 @JvmInline
 value class TestRecursionThroughId(val x: Id<TestRecursionThroughId>)
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, nullableType, primaryConstructor, propertyDeclaration,
+typeConstraint, typeParameter, value */

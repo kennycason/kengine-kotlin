@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-61133
 
@@ -9,6 +10,9 @@ fun xxx() {
 
     listOf(1L, 2L)
         // We cannot remove 'as A', otherwise we get TYPE_MISMATCH in reduce
-        .map { B(it) <!USELESS_CAST!>as A<!> }
+        .map { B(it) as A }
         .reduce { a, b -> C(a, b) }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, functionDeclaration, interfaceDeclaration, lambdaLiteral,
+localClass, primaryConstructor, propertyDeclaration */

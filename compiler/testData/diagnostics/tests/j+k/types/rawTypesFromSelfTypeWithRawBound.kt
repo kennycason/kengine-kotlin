@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-55953
 
 // FILE: Invariant.java
@@ -25,7 +26,7 @@ fun `acquire raw type by static field`() {
     val nullableAnyInvariant: Invariant<Any?> = raw.getStringInvariant()
     val anyInvariant: Invariant<Any> = raw.getStringInvariant()
     val listOfNullableAny: List<Any?> = raw.getListOfStrings()
-    val listOfAny: List<Any> = <!TYPE_MISMATCH!>raw.getListOfStrings()<!> // K1 & K2: inferred type is (Mutable)List<(raw) Any?>!
+    val listOfAny: List<Any> = raw.<!INITIALIZER_TYPE_MISMATCH!>getListOfStrings<!>() // K1 & K2: inferred type is (Mutable)List<(raw) Any?>!
 }
 
 fun `acquire raw type by instance field`(instance: Generic<*>) {
@@ -33,13 +34,16 @@ fun `acquire raw type by instance field`(instance: Generic<*>) {
     val nullableAnyInvariant: Invariant<Any?> = raw.getStringInvariant()
     val anyInvariant: Invariant<Any> = raw.getStringInvariant()
     val listOfNullableAny: List<Any?> = raw.getListOfStrings()
-    val listOfAny: List<Any> = <!TYPE_MISMATCH!>raw.getListOfStrings()<!> // K1 & K2: inferred type is (Mutable)List<(raw) Any?>!
+    val listOfAny: List<Any> = raw.<!INITIALIZER_TYPE_MISMATCH!>getListOfStrings<!>() // K1 & K2: inferred type is (Mutable)List<(raw) Any?>!
 }
 
 fun `acquire raw type via type parameter's upper bound of another class`(instance: GenericBox<*>) {
     val raw = instance.raw
-    val nullableAnyInvariant: Invariant<Any?> = <!TYPE_MISMATCH!>raw.getStringInvariant()<!> // K1 & K2: error
-    val anyInvariant: Invariant<Any> = <!TYPE_MISMATCH!>raw.getStringInvariant()<!> // K1 & K2: error
+    val nullableAnyInvariant: Invariant<Any?> = raw.<!INITIALIZER_TYPE_MISMATCH!>getStringInvariant<!>() // K1 & K2: error
+    val anyInvariant: Invariant<Any> = raw.<!INITIALIZER_TYPE_MISMATCH!>getStringInvariant<!>() // K1 & K2: error
     val listOfNullableAny: List<Any?> = raw.getListOfStrings()
     val listOfAny: List<Any> = raw.getListOfStrings() // K1 & K2: ok
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaProperty, javaType, localProperty, nullableType,
+propertyDeclaration, starProjection */

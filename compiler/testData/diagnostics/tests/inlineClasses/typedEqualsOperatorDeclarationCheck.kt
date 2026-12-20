@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 // LANGUAGE: +CustomEqualsInValueClasses
@@ -50,3 +50,6 @@ value class IC7<T, R>(val x: T) {
 value class IC8<T, R>(val x: T) {
     operator fun equals(other: IC8<*, *>): Nothing = TODO()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, nullableType, operator, override,
+primaryConstructor, propertyDeclaration, starProjection, typeConstraint, typeParameter, value */

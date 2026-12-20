@@ -5,13 +5,16 @@
 
 package kotlin.jvm.internal;
 
+import kotlin.ExperimentalContextParameters;
 import kotlin.SinceKotlin;
 import kotlin.jvm.KotlinReflectionNotSupportedError;
 import kotlin.reflect.*;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.ObjectStreamException;
 import java.io.Serializable;
 import java.lang.annotation.Annotation;
+import java.lang.reflect.GenericDeclaration;
 import java.util.List;
 import java.util.Map;
 
@@ -22,15 +25,19 @@ import java.util.Map;
  * and stored in the {@link CallableReference#reflected} field.
  */
 @SuppressWarnings({"unchecked", "NullableProblems", "rawtypes"})
-public abstract class CallableReference implements KCallable, Serializable {
+public abstract class CallableReference implements KCallable, Serializable, KotlinGenericDeclaration {
     // This field is not volatile intentionally:
     // 1) It's fine if the value is computed multiple times in different threads;
     // 2) An uninitialized value cannot be observed in this field from other thread because only already initialized or safely initialized
-    //    objects are written to it. The latter is guaranteed because both KFunctionImpl and KPropertyImpl have at least one final field.
+    //    objects are written to it. The latter is guaranteed because all implementations have at least one final field.
     private transient KCallable reflected;
 
     @SinceKotlin(version = "1.1")
     protected final Object receiver;
+
+    @SinceKotlin(version = "2.5")
+    @ExperimentalContextParameters
+    protected Object[] boundContextArguments;
 
     @SinceKotlin(version = "1.4")
     private final Class owner;
@@ -81,6 +88,12 @@ public abstract class CallableReference implements KCallable, Serializable {
         return receiver;
     }
 
+    @SinceKotlin(version = "2.5")
+    @ExperimentalContextParameters
+    public Object[] getBoundContextArguments() {
+        return boundContextArguments;
+    }
+
     @SinceKotlin(version = "1.1")
     public KCallable compute() {
         KCallable result = reflected;
@@ -112,6 +125,14 @@ public abstract class CallableReference implements KCallable, Serializable {
                isTopLevel ? Reflection.getOrCreateKotlinPackage(owner) : Reflection.getOrCreateKotlinClass(owner);
     }
 
+    private boolean isLocalFunction() {
+        return owner != null && owner.getName().equals("kotlin.jvm.internal.Intrinsics$Kotlin");
+    }
+
+    private boolean isLocalProperty() {
+        return signature.startsWith("<v#");
+    }
+
     /**
      * @return Kotlin name of the callable, the one which was declared in the source code (@JvmName doesn't change it)
      */
@@ -130,6 +151,12 @@ public abstract class CallableReference implements KCallable, Serializable {
      */
     public String getSignature() {
         return signature;
+    }
+
+    @Override
+    @Nullable
+    public GenericDeclaration findJavaDeclaration() {
+        return KotlinGenericDeclarationKt.findMethodBySignature(getOwner(), getSignature());
     }
 
     // The following methods are the delegating implementations of reflection functions. They are called when you're using reflection
@@ -194,5 +221,18 @@ public abstract class CallableReference implements KCallable, Serializable {
     @SinceKotlin(version = "1.3")
     public boolean isSuspend() {
         return getReflected().isSuspend();
+    }
+
+    @Override
+    @ExperimentalCompanionExtensions
+    public KClass<?> getCompanionExtensionClass() {
+        return getReflected().getCompanionExtensionClass();
+    }
+
+    @Override
+    @Nullable
+    public KDeclarationContainer getContainer() {
+        if (isLocalFunction() || isLocalProperty()) return null;
+        return getOwner();
     }
 }

@@ -20,11 +20,14 @@ public expect abstract class AbstractMutableMap<K, V> : MutableMap<K, V> {
     /**
      * Associates the specified [value] with the specified [key] in the map.
      *
+     * If the map doesn't contain a mapping for [key], the mapping is added and the function returns `null`.
+     * If the map already contains a mapping for [key], the value for that key is replaced with the specified
+     * [value] and the function returns the previous value.
+     *
      * This method is redeclared as abstract, because it's not implemented in the base class,
      * so it must be always overridden in the concrete mutable collection implementation.
-     *
-     * @return the previous value associated with the key, or `null` if the key was not present in the map.
      */
+    @IgnorableReturnValue
     abstract override fun put(key: K, value: V): V?
 
     abstract override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
@@ -38,5 +41,6 @@ public expect abstract class AbstractMutableMap<K, V> : MutableMap<K, V> {
     override fun get(key: K): V?
     override fun isEmpty(): Boolean
     override fun putAll(from: Map<out K, V>)
+    @IgnorableReturnValue
     override fun remove(key: K): V?
 }

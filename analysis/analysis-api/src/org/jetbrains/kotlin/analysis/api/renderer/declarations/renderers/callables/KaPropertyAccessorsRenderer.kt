@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2022 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,6 +7,7 @@ package org.jetbrains.kotlin.analysis.api.renderer.declarations.renderers.callab
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.KaSpi
 import org.jetbrains.kotlin.analysis.api.renderer.declarations.KaDeclarationRenderer
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertyGetterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySetterSymbol
@@ -14,6 +15,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.utils.printer.PrettyPrinter
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 
+@KaSpi
 @KaExperimentalApi
 public interface KaPropertyAccessorsRenderer {
     public fun renderAccessors(
@@ -59,7 +61,7 @@ public interface KaPropertyAccessorsRenderer {
             printer: PrettyPrinter,
         ): Unit = printer {
             val toRender = listOfNotNull(symbol.getter, symbol.setter)
-                .filter { !it.isDefault || it.annotations.isNotEmpty() }
+                .filter { it.isNotDefault || it.annotations.isNotEmpty() }
                 .ifEmpty { return }
             append("\n")
             withIndent {
@@ -89,7 +91,3 @@ public interface KaPropertyAccessorsRenderer {
     }
 
 }
-
-@KaExperimentalApi
-@Deprecated("Use 'KaPropertyAccessorsRenderer' instead", ReplaceWith("KaPropertyAccessorsRenderer"))
-public typealias KtPropertyAccessorsRenderer = KaPropertyAccessorsRenderer

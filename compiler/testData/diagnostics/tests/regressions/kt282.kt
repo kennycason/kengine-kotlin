@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-282 Nullability in extension functions and in binary calls
 
 class Set {
@@ -17,3 +17,6 @@ fun f(): Unit {
     1 <!UNSAFE_OPERATOR_CALL!>in<!> set
     1 in 2
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+integerLiteral, localProperty, nullableType, operator, propertyDeclaration */

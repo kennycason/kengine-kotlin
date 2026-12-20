@@ -1,4 +1,4 @@
-// LANGUAGE: +RefineTypeCheckingOnAssignmentsToJavaFields
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 
 // FILE: Foo.java
@@ -25,8 +25,8 @@ public class Foo3<T> {
 // --- from Java --- //
 
 fun takeStarFoo(x: Foo<*>) {
-    x.value = <!TYPE_MISMATCH("Nothing!; String")!>"test"<!>
-    x.value <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>+=<!> "test"
+    x.value <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "test"
+    x.value <!NONE_APPLICABLE!>+=<!> "test"
 }
 
 fun main1() {
@@ -43,8 +43,8 @@ public class Bar<T> {
 }
 
 fun takeStarBar(x: Bar<*>) {
-    <!SETTER_PROJECTED_OUT!>x.value<!> = "test"
-    x.value <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>+=<!> "test"
+    x.value <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "test"
+    x.value <!NONE_APPLICABLE!>+=<!> "test"
 }
 
 fun main2() {
@@ -57,8 +57,8 @@ fun main2() {
 // --- from Java (nullable) --- //
 
 fun takeStarFoo2(x: Foo2<*>) {
-    x.value = <!TYPE_MISMATCH("Nothing?; String")!>"test"<!>
-    x.value <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>+=<!> "test"
+    x.value <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "test"
+    x.value <!NONE_APPLICABLE!>+=<!> "test"
 }
 
 fun main3() {
@@ -74,8 +74,8 @@ public class Bar2<T> {
 }
 
 fun takeStarBar2(x: Bar2<*>) {
-    x.value = <!TYPE_MISMATCH_DUE_TO_TYPE_PROJECTIONS("Nothing?; String; Bar2<CapturedType(*)>; public final var value: T? defined in Bar2")!>"test"<!>
-    x.value <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>+=<!> "test"
+    x.value <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "test"
+    x.value <!NONE_APPLICABLE!>+=<!> "test"
 }
 
 fun main4() {
@@ -88,8 +88,8 @@ fun main4() {
 // --- from Java (not-null) --- //
 
 fun takeStarFoo3(x: Foo3<*>) {
-    x.value = <!TYPE_MISMATCH("Nothing; String")!>"test"<!>
-    x.value <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>+=<!> "test"
+    x.value <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "test"
+    x.value <!NONE_APPLICABLE!>+=<!> "test"
 }
 
 fun main5() {
@@ -106,8 +106,8 @@ class Bar3<T> {
 }
 
 fun takeStarBar3(x: Bar3<*>) {
-    x.value = <!TYPE_MISMATCH_DUE_TO_TYPE_PROJECTIONS("Nothing?; String; Bar3<CapturedType(*)>; public final var value: T? defined in Bar3")!>"test"<!>
-    x.value <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>+=<!> "test"
+    x.value <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "test"
+    x.value <!NONE_APPLICABLE!>+=<!> "test"
 }
 
 fun main6() {
@@ -116,3 +116,7 @@ fun main6() {
     takeStarBar3(bar)
     println(bar.value) // CCE: String cannot be cast to Number
 }
+
+/* GENERATED_FIR_TAGS: asExpression, assignment, capturedType, classDeclaration, dnnType, flexibleType,
+functionDeclaration, integerLiteral, javaFunction, javaType, localProperty, nullableType, propertyDeclaration,
+starProjection, stringLiteral, typeParameter */

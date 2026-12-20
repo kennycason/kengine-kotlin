@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -14,3 +14,6 @@ expect open class Foo : Base
 actual open class Foo : Base() {
     fun <T : Comparable<T>> foo(t: T) {}
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, nullableType, typeConstraint,
+typeParameter */

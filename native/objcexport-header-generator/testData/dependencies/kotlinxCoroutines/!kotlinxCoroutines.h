@@ -416,9 +416,10 @@ __attribute__((objc_subclassing_restricted))
  * @note annotations
  *   kotlin.SinceKotlin(version="1.3")
  *   kotlin.ExperimentalStdlibApi
+ *   kotlin.DeprecatedSinceKotlin(warningSince="2.4")
 */
 @interface KotlinAbstractCoroutineContextKey<B, E> : Base <KotlinCoroutineContextKey>
-- (instancetype)initWithBaseKey:(id<KotlinCoroutineContextKey>)baseKey safeCast:(E _Nullable (^)(id<KotlinCoroutineContextElement>))safeCast __attribute__((swift_name("init(baseKey:safeCast:)"))) __attribute__((objc_designated_initializer));
+- (instancetype)initWithBaseKey:(id<KotlinCoroutineContextKey>)baseKey safeCast:(E _Nullable (^)(id<KotlinCoroutineContextElement>))safeCast __attribute__((swift_name("init(baseKey:safeCast:)"))) __attribute__((objc_designated_initializer)) __attribute__((deprecated("Polymorphic coroutine context keys are error-prone, difficult to implement correctly, and can encourage users to depend on implementation details. Prefer retrieving the element by its base key and casting it explicitly when needed or introducing a dedicated extension property.")));
 @end
 
 
@@ -2315,22 +2316,6 @@ __attribute__((swift_name("AtomicfuSynchronizedObject.Status")))
 @property (class, readonly) NSArray<AtomicfuSynchronizedObjectStatus *> *entries __attribute__((swift_name("entries")));
 @end
 
-@interface KotlinIntArray (Extensions)
-- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
-@end
-
-@interface KotlinLongArray (Extensions)
-- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
-@end
-
-@interface KotlinIntRange (Extensions)
-- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
-@end
-
-@interface KotlinLongRange (Extensions)
-- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
-@end
-
 @interface CoroutineDispatcher (Extensions)
 
 /**
@@ -2344,12 +2329,28 @@ __attribute__((swift_name("AtomicfuSynchronizedObject.Status")))
 @property (readonly) CoroutineDispatcher *IO __attribute__((swift_name("IO")));
 @end
 
-@interface SharingStartedCompanion (Extensions)
-- (id<SharingStarted>)WhileSubscribedStopTimeout:(int64_t)stopTimeout replayExpiration:(int64_t)replayExpiration __attribute__((swift_name("WhileSubscribed(stopTimeout:replayExpiration:)")));
-@end
-
 @interface KotlinArray (Extensions)
 - (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
+@end
+
+@interface KotlinIntArray (Extensions)
+- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
+@end
+
+@interface KotlinIntRange (Extensions)
+- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
+@end
+
+@interface KotlinLongArray (Extensions)
+- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
+@end
+
+@interface KotlinLongRange (Extensions)
+- (id<Flow>)asFlow __attribute__((swift_name("asFlow()")));
+@end
+
+@interface SharingStartedCompanion (Extensions)
+- (id<SharingStarted>)WhileSubscribedStopTimeout:(int64_t)stopTimeout replayExpiration:(int64_t)replayExpiration __attribute__((swift_name("WhileSubscribed(stopTimeout:replayExpiration:)")));
 @end
 
 #pragma pop_macro("_Nullable_result")

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // MODULE: m1
 // FILE: J.java
 public class J {
@@ -20,28 +21,27 @@ class K {
 fun J.testJ() {
     <!UNRESOLVED_REFERENCE!>C<!>()
     C2()
-    <!UNRESOLVED_REFERENCE!>I<!> {}
+    I {}
 }
 
 fun testJ2(j: J) {
     j.<!UNRESOLVED_REFERENCE!>C<!>()
     j.C2()
-    j.<!RESOLUTION_TO_CLASSIFIER!>I<!> {}
+    j.<!UNRESOLVED_REFERENCE!>I<!> {}
 }
 
 fun K.testK() {
     <!UNRESOLVED_REFERENCE!>C<!>()
     C2()
-    <!UNRESOLVED_REFERENCE!>I<!> {}
+    I {}
 }
 
 fun testK2(k: K) {
     k.<!UNRESOLVED_REFERENCE!>C<!>()
     k.C2()
-    k.<!RESOLUTION_TO_CLASSIFIER!>I<!> {}
+    k.<!UNRESOLVED_REFERENCE!>I<!> {}
 }
 
-// MODULE: m2(m1)
 // FILE: testResolutionContinues.kt
 fun J.testResolutionContinues() {
     acceptI(I {})
@@ -56,3 +56,6 @@ fun interface I {
 }
 
 fun acceptI(i: I) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, funInterface, funWithExtensionReceiver, functionDeclaration, inner,
+interfaceDeclaration, javaFunction, javaType, lambdaLiteral, nestedClass */

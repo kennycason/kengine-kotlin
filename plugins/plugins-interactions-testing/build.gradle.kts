@@ -1,29 +1,38 @@
-description = "Kotlin SamWithReceiver Compiler Plugin"
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
+val beforePluginClasspath: Configuration = configurations.create("beforePluginClasspath")
+val middlePluginClasspath: Configuration = configurations.create("middlePluginClasspath")
+val afterPluginClasspath: Configuration = configurations.create("afterPluginClasspath")
+
 dependencies {
-    testImplementation(projectTests(":kotlin-allopen-compiler-plugin"))
-    testImplementation(projectTests(":kotlin-assignment-compiler-plugin"))
-    testImplementation(projectTests(":kotlinx-serialization-compiler-plugin"))
-    testImplementation(projectTests(":kotlin-lombok-compiler-plugin"))
-    testImplementation(projectTests(":kotlin-noarg-compiler-plugin"))
-    testImplementation(projectTests(":plugins:parcelize:parcelize-compiler"))
+    testFixturesApi(testFixtures(project(":kotlin-allopen-compiler-plugin")))
+    testFixturesApi(testFixtures(project(":kotlin-assignment-compiler-plugin")))
+    testFixturesApi(testFixtures(project(":kotlinx-serialization-compiler-plugin")))
+    testFixturesApi(testFixtures(project(":kotlin-lombok-compiler-plugin")))
+    testFixturesApi(testFixtures(project(":kotlin-noarg-compiler-plugin")))
+    testFixturesApi(testFixtures(project(":kotlin-power-assert-compiler-plugin")))
+    testFixturesApi(testFixtures(project(":plugins:parcelize:parcelize-compiler")))
+    testFixturesApi(testFixtures(project(":plugins:plugin-sandbox")))
 
-    testImplementation(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(testFixtures(project(":compiler:tests-integration")))
+
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testRuntimeOnly(libs.junit.vintage.engine)
-
-    testRuntimeOnly(project(":core:descriptors.runtime"))
-    testRuntimeOnly(project(":compiler:fir:fir-serialization"))
 
     testRuntimeOnly(commonDependency("org.codehaus.woodstox:stax2-api"))
     testRuntimeOnly(commonDependency("com.fasterxml:aalto-xml"))
     testRuntimeOnly("com.jetbrains.intellij.platform:util-xml-dom:$intellijVersion") { isTransitive = false }
+
+    beforePluginClasspath(project(":plugins:test-plugins:before"))
+    middlePluginClasspath(project(":plugins:test-plugins:middle"))
+    afterPluginClasspath(project(":plugins:test-plugins:after"))
 }
 
 optInToExperimentalCompilerApi()
@@ -34,15 +43,42 @@ sourceSets {
         projectDefault()
         generatedTestDir()
     }
+    "testFixtures" { projectDefault() }
 }
 
 runtimeJar()
 sourcesJar()
-testsJar()
 
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    dependsOn(":dist")
-    useJUnitPlatform()
-    workingDir = rootDir
-    useJUnitPlatform()
+projectTests {
+    testTask(
+        defineJDKEnvVariables = listOf(
+            JdkMajorVersion.JDK_1_8,
+            JdkMajorVersion.JDK_11_0,
+            JdkMajorVersion.JDK_17_0,
+            JdkMajorVersion.JDK_21_0
+        )
+    ) {
+        useJUnitPlatform()
+
+        addClasspathProperty(beforePluginClasspath, "plugin.classpath.before")
+        addClasspathProperty(middlePluginClasspath, "plugin.classpath.middle")
+        addClasspathProperty(afterPluginClasspath, "plugin.classpath.after")
+    }
+
+    testGenerator("org.jetbrains.kotlin.compiler.plugins.TestGeneratorKt")
+
+    testData(isolated, "testData")
+
+    withJvmStdlibAndReflect()
+    withPluginSandboxAnnotations()
+    withTestJar()
+    withMockJdkAnnotationsJar()
+    withMockJdkRuntime()
+    withStdlibCommon()
+    withThirdPartyAnnotations()
+    withThirdPartyJsr305()
+    withThirdPartyJava8Annotations()
+    withStdlibCommon()
+    withJsRuntime()
+    withWasmRuntime()
 }

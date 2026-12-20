@@ -5,13 +5,9 @@
 
 package org.jetbrains.kotlin.ir.generator.print
 
-import org.jetbrains.kotlin.generators.tree.AbstractVisitorVoidPrinter
-import org.jetbrains.kotlin.generators.tree.ClassRef
-import org.jetbrains.kotlin.generators.tree.PositionTypeParameterRef
-import org.jetbrains.kotlin.generators.tree.imports.ImportCollecting
+import org.jetbrains.kotlin.generators.tree.*
 import org.jetbrains.kotlin.generators.tree.printer.ImportCollectingPrinter
-import org.jetbrains.kotlin.ir.generator.elementVisitorType
-import org.jetbrains.kotlin.ir.generator.irVisitorVoidType
+import org.jetbrains.kotlin.ir.generator.irVisitorType
 import org.jetbrains.kotlin.ir.generator.model.Element
 import org.jetbrains.kotlin.ir.generator.model.Field
 
@@ -21,7 +17,10 @@ internal class VisitorVoidPrinter(
 ) : AbstractVisitorVoidPrinter<Element, Field>(importCollectingPrinter) {
 
     override val visitorSuperClass: ClassRef<PositionTypeParameterRef>
-        get() = elementVisitorType
+        get() = irVisitorType
+
+    override val visitorSuperTypes: List<ClassRef<PositionTypeParameterRef>>
+        get() = listOf(visitorSuperClass.withArgs(StandardTypes.unit, visitorDataType))
 
     override val allowTypeParametersInVisitorMethods: Boolean
         get() = false
@@ -31,7 +30,4 @@ internal class VisitorVoidPrinter(
 
     override val overriddenVisitMethodsAreFinal: Boolean
         get() = false
-
-    override val ImportCollecting.classKDoc: String
-        get() = deprecatedVisitorInterface(irVisitorVoidType)
 }

@@ -1,12 +1,14 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
 expect class A private constructor() {
-    <!EXPECTED_PRIVATE_DECLARATION, EXPECTED_PRIVATE_DECLARATION{JVM}!>private<!> fun foo()
-    <!EXPECTED_PRIVATE_DECLARATION, EXPECTED_PRIVATE_DECLARATION{JVM}!>private<!> val bar: String
-    <!EXPECTED_PRIVATE_DECLARATION, EXPECTED_PRIVATE_DECLARATION{JVM}!>private<!> fun Int.memExt(): Any
+    <!EXPECTED_PRIVATE_DECLARATION!>private<!> fun foo()
+    <!EXPECTED_PRIVATE_DECLARATION!>private<!> val bar: String
+    <!EXPECTED_PRIVATE_DECLARATION!>private<!> fun Int.memExt(): Any
 
-    <!EXPECTED_PRIVATE_DECLARATION, EXPECTED_PRIVATE_DECLARATION{JVM}!>private<!> class Nested
+    <!EXPECTED_PRIVATE_DECLARATION!>private<!> class Nested
 
     var baz: Any?
         private set
@@ -25,3 +27,6 @@ actual class A actual private constructor() {
     actual var baz: Any? = null
         private set
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, funWithExtensionReceiver, functionDeclaration, integerLiteral,
+nestedClass, nullableType, primaryConstructor, propertyDeclaration, stringLiteral */

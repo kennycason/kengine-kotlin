@@ -7,19 +7,20 @@ package org.jetbrains.kotlin.gradle.targets.js.testing
 
 import org.gradle.api.file.Directory
 import org.gradle.api.provider.Provider
-import org.gradle.process.ProcessForkOptions
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesClientSettings
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesTestExecutionSpec
 import org.jetbrains.kotlin.gradle.targets.js.RequiredKotlinJsDependency
-import org.jetbrains.kotlin.gradle.targets.js.d8.D8Plugin
 import org.jetbrains.kotlin.gradle.targets.js.internal.parseNodeJsStackTraceAsJvm
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrCompilation
-import org.jetbrains.kotlin.gradle.targets.js.npm.npmProject
 import org.jetbrains.kotlin.gradle.targets.js.writeWasmUnitTestRunner
+import org.jetbrains.kotlin.gradle.targets.wasm.d8.D8Plugin
+import org.jetbrains.kotlin.gradle.utils.processes.ProcessLaunchOptions
 
 @ExperimentalWasmDsl
-internal class KotlinWasmD8(kotlinJsTest: KotlinJsTest) : KotlinJsTestFramework {
+internal class KotlinWasmD8(
+    kotlinJsTest: KotlinJsTest,
+) : KotlinJsTestFramework {
     override val settingsState: String = "KotlinWasmD8"
 
     private val testPath = kotlinJsTest.path
@@ -27,22 +28,21 @@ internal class KotlinWasmD8(kotlinJsTest: KotlinJsTest) : KotlinJsTestFramework 
     @Transient
     override val compilation: KotlinJsIrCompilation = kotlinJsTest.compilation
 
+    private val projectLayout = kotlinJsTest.project.layout
     private val d8 = D8Plugin.applyWithEnvSpec(kotlinJsTest.project)
-    private val d8Executable = d8.produceEnv(compilation.project.providers).map { it.executable }
 
-    override val workingDir: Provider<Directory> = compilation.npmProject.dir
+    override val workingDir: Provider<Directory> = projectLayout.dir(kotlinJsTest.inputFileProperty.asFile.map { it.parentFile })
+
+    override val executable: Provider<String> = d8.executable
 
     override fun createTestExecutionSpec(
         task: KotlinJsTest,
-        forkOptions: ProcessForkOptions,
+        launchOpts: ProcessLaunchOptions,
         nodeJsArgs: MutableList<String>,
-        debug: Boolean
+        debug: Boolean,
     ): TCServiceMessagesTestExecutionSpec {
         val compiledFile = task.inputFileProperty.get().asFile
-        val testRunnerFile = writeWasmUnitTestRunner(workingDir.get().asFile, compiledFile)
-
-        forkOptions.executable = d8Executable.get()
-        forkOptions.workingDir = compiledFile.parentFile
+        val testRunnerFile = writeWasmUnitTestRunner(launchOpts.workingDir.get().asFile, compiledFile)
 
         val clientSettings = TCServiceMessagesClientSettings(
             task.name,
@@ -57,16 +57,17 @@ internal class KotlinWasmD8(kotlinJsTest: KotlinJsTest) : KotlinJsTestFramework 
             exclude = task.excludePatterns
         )
 
-        val args = mutableListOf<String>()
-        with(args) {
+        val args = mutableListOf<String>().apply {
             add(testRunnerFile.absolutePath)
             add("--")
             addAll(cliArgs.toList())
         }
 
+        launchOpts.workingDir.set(compiledFile.parentFile)
+
         return TCServiceMessagesTestExecutionSpec(
-            forkOptions = forkOptions,
-            args = args,
+            processLaunchOptions = launchOpts,
+            processArgs = args,
             checkExitCode = false,
             clientSettings = clientSettings,
             dryRunArgs = args + "--dryRun"
@@ -75,5 +76,6 @@ internal class KotlinWasmD8(kotlinJsTest: KotlinJsTest) : KotlinJsTestFramework 
 
     override val requiredNpmDependencies: Set<RequiredKotlinJsDependency> = emptySet()
 
+    @Deprecated("No longer used. Scheduled for removal in Kotlin 2.7.")
     override fun getPath(): String = "$testPath:kotlinTestFrameworkStub"
 }

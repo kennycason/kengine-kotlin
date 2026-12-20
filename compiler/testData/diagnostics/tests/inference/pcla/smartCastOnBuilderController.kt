@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T2>
 
 fun <T1> generate(
@@ -10,9 +11,12 @@ fun <E3> foobar(
 
 fun foo() {
     generate { cont ->
-        foobar(cont as Controller<String>)
+        foobar(cont <!USELESS_CAST!>as Controller<String><!>)
         baz(cont)
     }
 }
 
 fun baz(cont: Controller<String>) {}
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, functionDeclaration, functionalType, intersectionType,
+lambdaLiteral, nullableType, smartcast, typeParameter */

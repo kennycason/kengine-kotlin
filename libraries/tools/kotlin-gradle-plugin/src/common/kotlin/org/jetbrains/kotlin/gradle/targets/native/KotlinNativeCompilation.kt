@@ -8,9 +8,10 @@ package org.jetbrains.kotlin.gradle.plugin.mpp
 
 import org.gradle.api.Action
 import org.gradle.api.NamedDomainObjectContainer
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
-import org.jetbrains.kotlin.gradle.dsl.*
-import org.jetbrains.kotlin.gradle.internal.properties.nativeProperties
+import org.jetbrains.kotlin.gradle.dsl.KotlinNativeCompilerOptions
 import org.jetbrains.kotlin.gradle.plugin.*
 import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
 import org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.KotlinCompilationImpl
@@ -20,21 +21,11 @@ import org.jetbrains.kotlin.gradle.utils.lowerCamelCaseName
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import javax.inject.Inject
 
-@Suppress("TYPEALIAS_EXPANSION_DEPRECATION", "DEPRECATION")
+@Suppress("TYPEALIAS_EXPANSION_DEPRECATION", "TYPEALIAS_EXPANSION_DEPRECATION_ERROR", "DEPRECATION")
 abstract class AbstractKotlinNativeCompilation internal constructor(
     compilation: KotlinCompilationImpl,
-    val konanTarget: KonanTarget
-) : DeprecatedAbstractKotlinCompilation<KotlinCommonOptions>(compilation) {
-
-    @Suppress("DEPRECATION")
-    @Deprecated("Accessing task instance directly is deprecated", replaceWith = ReplaceWith("compileTaskProvider"))
-    override val compileKotlinTask: KotlinNativeCompile
-        get() = compilation.compileKotlinTask as KotlinNativeCompile
-
-    @Suppress("UNCHECKED_CAST", "DEPRECATION")
-    @Deprecated("Replaced with compileTaskProvider", replaceWith = ReplaceWith("compileTaskProvider"))
-    override val compileKotlinTaskProvider: TaskProvider<out KotlinNativeCompile>
-        get() = compilation.compileKotlinTaskProvider as TaskProvider<out KotlinNativeCompile>
+    val konanTarget: KonanTarget,
+) : DeprecatedAbstractKotlinCompilation<KotlinAnyOptionsDeprecated>(compilation) {
 
     @Suppress("UNCHECKED_CAST")
     override val compileTaskProvider: TaskProvider<KotlinNativeCompile>
@@ -48,8 +39,13 @@ abstract class AbstractKotlinNativeCompilation internal constructor(
     override val compilerOptions: DeprecatedHasCompilerOptions<KotlinNativeCompilerOptions>
         get() = compilation.compilerOptions as DeprecatedHasCompilerOptions<KotlinNativeCompilerOptions>
 
-    internal val useGenericPluginArtifact: Boolean
-        get() = project.nativeProperties.shouldUseEmbeddableCompilerJar.get()
+    /**
+     * File collection of all cinterop klib outputs produced by this compilation.
+     * Populated by [org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.KotlinCreateNativeCInteropTasksSideEffect]
+     * and used by [org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.KotlinNativeCompilationAssociator]
+     * to propagate cinterop klibs to all associated compilations (e.g. test, swiftExportMain).
+     */
+    internal val cinteropOutputs: ConfigurableFileCollection = compilation.project.objects.fileCollection()
 }
 
 open class KotlinNativeCompilation @Inject internal constructor(
@@ -68,7 +64,10 @@ open class KotlinNativeCompilation @Inject internal constructor(
         get() = super.compilerOptions as NativeCompilerOptions
 
     // Interop DSL.
-    val cinterops = compilation.project.container(DefaultCInteropSettings::class.java, DefaultCInteropSettingsFactory(compilation))
+    val cinterops: NamedDomainObjectContainer<DefaultCInteropSettings> = compilation.project.objects.domainObjectContainer(
+        DefaultCInteropSettings::class.java,
+        DefaultCInteropSettingsFactory(compilation)
+    )
 
     fun cinterops(action: Action<NamedDomainObjectContainer<DefaultCInteropSettings>>) = action.execute(cinterops)
 
@@ -78,16 +77,26 @@ open class KotlinNativeCompilation @Inject internal constructor(
 
     val binariesTaskName: String
         get() = lowerCamelCaseName(target.disambiguationClassifier, compilation.compilationName, "binaries")
+
+    /**
+     * Indicates whether cross-compilation is supported for the given binary's target.
+     *
+     * Cross-compilation is supported if the target is enabled by the host manager
+     * or if none of the target's compilations involve C interop dependencies.
+     */
+    val crossCompilationSupported: Provider<Boolean> = project.provider {
+        crossCompilationOnCurrentHostSupported && crossCompilationSharedData.dataForAllDependencies.all { it.crossCompilationSupported }
+    }
 }
 
 @Suppress("DEPRECATION")
 open class KotlinSharedNativeCompilation @Inject internal constructor(
     val konanTargets: List<KonanTarget>,
-    compilation: KotlinCompilationImpl
+    compilation: KotlinCompilationImpl,
 ) : AbstractKotlinNativeCompilation(
     compilation,
     konanTargets.find { it.enabledOnCurrentHostForKlibCompilation(compilation.project.kotlinPropertiesProvider) } ?: konanTargets.first()
 ),
-    KotlinMetadataCompilation<KotlinCommonOptions> {
+    KotlinMetadataCompilation<Any> {
     override val target: KotlinMetadataTarget = compilation.target as KotlinMetadataTarget
 }

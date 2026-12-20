@@ -1,3 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
+// ALLOW_KOTLIN_PACKAGE
 // WITH_STDLIB
 package kotlin.collections.List
+
+/* GENERATED_FIR_TAGS:  */

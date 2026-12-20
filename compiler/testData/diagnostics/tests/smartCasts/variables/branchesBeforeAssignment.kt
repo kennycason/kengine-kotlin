@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun main() {
     var a0 = ""
@@ -438,3 +438,6 @@ fun main() {
     a0 += ""
 
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, equalityExpression, functionDeclaration, localFunction,
+localProperty, propertyDeclaration, stringLiteral, whenExpression */

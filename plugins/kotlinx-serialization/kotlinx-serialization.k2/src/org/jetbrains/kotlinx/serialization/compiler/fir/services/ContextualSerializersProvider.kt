@@ -11,7 +11,6 @@ import org.jetbrains.kotlin.fir.caches.FirCache
 import org.jetbrains.kotlin.fir.caches.createCache
 import org.jetbrains.kotlin.fir.caches.firCachesFactory
 import org.jetbrains.kotlin.fir.caches.getValue
-import org.jetbrains.kotlin.fir.declarations.FirFile
 import org.jetbrains.kotlin.fir.declarations.getAnnotationByClassId
 import org.jetbrains.kotlin.fir.declarations.getTargetType
 import org.jetbrains.kotlin.fir.declarations.hasAnnotation
@@ -22,10 +21,12 @@ import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirFileSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlin.utils.associateByNotNull
 import org.jetbrains.kotlinx.serialization.compiler.fir.*
 import org.jetbrains.kotlinx.serialization.compiler.fir.checkers.classSerializer
 import org.jetbrains.kotlinx.serialization.compiler.fir.checkers.currentFile
@@ -34,43 +35,43 @@ import org.jetbrains.kotlinx.serialization.compiler.resolve.*
 
 
 class ContextualSerializersProvider(session: FirSession) : FirExtensionSessionComponent(session) {
-    private val contextualKClassListCache: FirCache<FirFile, Set<ConeKotlinType>, Nothing?> =
-        session.firCachesFactory.createCache { file ->
+    private val contextualKClassListCache: FirCache<FirFileSymbol, Set<ConeKotlinType>, Nothing?> =
+        session.firCachesFactory.createCache { fileSymbol ->
             buildSet {
-                addAll(getKClassListFromFileAnnotation(file, SerializationAnnotations.contextualClassId))
-                addAll(getKClassListFromFileAnnotation(file, SerializationAnnotations.contextualOnFileClassId))
+                addAll(getKClassListFromFileAnnotation(fileSymbol, SerializationAnnotations.contextualClassId))
+                addAll(getKClassListFromFileAnnotation(fileSymbol, SerializationAnnotations.contextualOnFileClassId))
             }
         }
 
-    fun getContextualKClassListForFile(file: FirFile): Set<ConeKotlinType> {
-        return contextualKClassListCache.getValue(file)
+    fun getContextualKClassListForFile(fileSymbol: FirFileSymbol): Set<ConeKotlinType> {
+        return contextualKClassListCache.getValue(fileSymbol)
     }
 
-    private val additionalSerializersInScopeCache: FirCache<FirFile, Map<Pair<FirClassSymbol<*>, Boolean>, FirClassSymbol<*>>, Nothing?> =
+    private val additionalSerializersInScopeCache: FirCache<FirFileSymbol, Map<Pair<FirClassSymbol<*>, Boolean>, FirClassSymbol<*>>, Nothing?> =
         session.firCachesFactory.createCache { file ->
-            getKClassListFromFileAnnotation(file, SerializationAnnotations.additionalSerializersClassId).associateBy(
+            getKClassListFromFileAnnotation(file, SerializationAnnotations.additionalSerializersClassId).associateByNotNull(
                 keySelector = {
                     val serializerType = it.serializerForType(session)
                     val symbol = serializerType?.toRegularClassSymbol(session)
-                        ?: throw AssertionError("Argument for ${SerializationAnnotations.additionalSerializersFqName} does not implement KSerializer or does not provide serializer for concrete type")
+                        ?: return@associateByNotNull null
                     symbol to serializerType.isMarkedNullable
                 },
-                valueTransform = { it.toRegularClassSymbol(session)!! }
+                valueTransform = { it.toRegularClassSymbol(session) }
             )
         }
 
-    fun getAdditionalSerializersInScopeForFile(file: FirFile): Map<Pair<FirClassSymbol<*>, Boolean>, FirClassSymbol<*>> {
+    fun getAdditionalSerializersInScopeForFile(file: FirFileSymbol): Map<Pair<FirClassSymbol<*>, Boolean>, FirClassSymbol<*>> {
         return additionalSerializersInScopeCache.getValue(file)
     }
 
     private fun FirExpression.unwrapArguments(): List<FirExpression> = when (this) {
-        is FirArrayLiteral -> arguments
+        is FirCollectionLiteral -> arguments
         is FirVarargArgumentsExpression -> arguments
         else -> emptyList()
     }
 
-    private fun getKClassListFromFileAnnotation(file: FirFile, annotationClassId: ClassId): List<ConeKotlinType> {
-        val annotation = file.symbol.resolvedAnnotationsWithArguments.getAnnotationByClassId(
+    private fun getKClassListFromFileAnnotation(file: FirFileSymbol, annotationClassId: ClassId): List<ConeKotlinType> {
+        val annotation = file.resolvedAnnotationsWithArguments.getAnnotationByClassId(
             annotationClassId, session
         ) ?: return emptyList()
         val annotationArgument = annotation.argumentMapping.mapping.values.firstOrNull()
@@ -82,7 +83,7 @@ class ContextualSerializersProvider(session: FirSession) : FirExtensionSessionCo
                 else -> emptyList()
             }
         }
-        return classes.mapNotNull { it.getTargetType()?.fullyExpandedType(session) }
+        return classes.mapNotNull { cls -> cls.getTargetType()?.fullyExpandedType(session)?.takeUnless { it is ConeErrorType } }
     }
 }
 

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-64841
 
 open class A<X : A<X>>(a: Any?) {
@@ -20,3 +20,6 @@ open class A<X : A<X>>(a: Any?) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, nullableType, primaryConstructor, stringLiteral,
+typeConstraint, typeParameter */

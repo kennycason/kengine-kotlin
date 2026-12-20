@@ -1,5 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
+// LANGUAGE: -DiscriminateSuspendInOverloadResolution
 
 fun foo(x: () -> Int) {}
 fun foo(x: suspend () -> Int) {}
@@ -18,3 +19,5 @@ fun test2(f: () -> Int, g: suspend () -> Int) {
     foo(f)
     foo(g)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, integerLiteral, lambdaLiteral, suspend */

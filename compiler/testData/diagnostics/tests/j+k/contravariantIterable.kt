@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 import java.util.*;
 public class A {
@@ -19,3 +19,5 @@ fun test(x: List<String>, y: List<*>, z: MutableList<*>, w: MutableList<in CharS
     A.bar(z.iterator())
     A.bar(w.iterator())
 }
+
+/* GENERATED_FIR_TAGS: capturedType, functionDeclaration, inProjection, javaFunction, nullableType, starProjection */

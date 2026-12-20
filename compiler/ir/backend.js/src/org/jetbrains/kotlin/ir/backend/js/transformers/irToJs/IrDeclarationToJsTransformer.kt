@@ -9,11 +9,11 @@ import org.jetbrains.kotlin.ir.backend.js.lower.JsCodeOutliningLowering
 import org.jetbrains.kotlin.ir.backend.js.utils.JsGenerationContext
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.util.hasAnnotation
+import org.jetbrains.kotlin.ir.util.sourceFileWhenInlined
 import org.jetbrains.kotlin.js.backend.ast.*
-import org.jetbrains.kotlin.js.backend.ast.metadata.constant
 
 @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
-class IrDeclarationToJsTransformer : BaseIrElementToJsNodeTransformer<JsStatement, JsGenerationContext> {
+class IrDeclarationToJsTransformer : BaseIrElementToJsNodeTransformer<JsStatement, JsGenerationContext>() {
 
     override fun visitSimpleFunction(declaration: IrSimpleFunction, context: JsGenerationContext): JsStatement {
         require(!declaration.isExpect)
@@ -26,15 +26,14 @@ class IrDeclarationToJsTransformer : BaseIrElementToJsNodeTransformer<JsStatemen
     }
 
     override fun visitClass(declaration: IrClass, context: JsGenerationContext): JsStatement {
+        // This class is intrinsified in JsIntrinsicTransformers and is never actually used in the generated code.
+        if (declaration.symbol == context.staticContext.backendContext.symbols.genericSharedVariableBox.klass) {
+            return JsEmpty
+        }
         return JsClassGenerator(
             declaration,
-            context.newDeclaration()
+            context.newDeclaration(fileEntry = declaration.sourceFileWhenInlined ?: context.currentFileEntry)
         ).generate()
-    }
-
-    override fun visitErrorDeclaration(declaration: IrErrorDeclaration, data: JsGenerationContext): JsStatement {
-        // To avoid compiler crash with UnimplementedException just in case I added this visitor to catch uncovered cases
-        return JsSingleLineComment("\$error code: declaration")
     }
 
     override fun visitField(declaration: IrField, context: JsGenerationContext): JsStatement {
@@ -52,7 +51,7 @@ class IrDeclarationToJsTransformer : BaseIrElementToJsNodeTransformer<JsStatemen
             initializerBlock.statements += jsAssignment(fieldName.makeRef(), initializer).makeStmt()
         }
 
-        return JsVars(JsVars.JsVar(fieldName))
+        return JsVars(JsVars.Variant.Var, JsVars.JsVar(fieldName))
     }
 
     override fun visitVariable(declaration: IrVariable, context: JsGenerationContext): JsStatement {

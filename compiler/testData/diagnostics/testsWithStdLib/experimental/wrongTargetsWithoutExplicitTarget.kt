@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.RequiresOptIn
 
 @RequiresOptIn
@@ -24,3 +24,6 @@ fun foo() {
     <!OPT_IN_MARKER_ON_WRONG_TARGET!>@OtherOptInMarker<!>
     val value = 2
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, equalityExpression, functionDeclaration, getter,
+integerLiteral, localProperty, multiplicativeExpression, primaryConstructor, propertyDeclaration */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 // MODULE: m1-common
@@ -12,7 +13,7 @@ interface MutableListEx<E> : MutableList<E> {
     fun removeToSize(size: Int) {}
 }
 
-expect class FastArrayList<E> : MutableListEx<E>, <!UNRESOLVED_REFERENCE!>RandomAccess<!> {
+expect class FastArrayList<E> : MutableListEx<E>, RandomAccess {
     constructor()
     constructor(initialCapacity: Int)
     constructor(elements: Collection<E>)
@@ -74,3 +75,7 @@ public actual open class FastArrayList<E> internal constructor(
     actual override fun indexOf(element: E): Int = -1
     actual override fun lastIndexOf(element: E): Int = -1
 }
+
+/* GENERATED_FIR_TAGS: actual, additiveExpression, asExpression, classDeclaration, expect, functionDeclaration, getter,
+integerLiteral, interfaceDeclaration, nullableType, operator, override, primaryConstructor, propertyDeclaration,
+secondaryConstructor, stringLiteral, typeParameter */

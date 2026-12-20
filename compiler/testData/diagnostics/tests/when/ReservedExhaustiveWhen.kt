@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -11,22 +12,22 @@
 
 infix fun Any.sealed(a: Any?) {}
 
-val x = 1 <!UNSUPPORTED_SEALED_WHEN!>sealed<!> when (1) {
+val x = 1 sealed when (1) {
     1 -> 1
     else -> 2
 }
 
-val x1 = 1 <!UNSUPPORTED_SEALED_WHEN!>sealed<!> /**/ when (1) {
+val x1 = 1 sealed /**/ when (1) {
     1 -> 1
     else -> 2
 }
 
 fun foo() {
-    <!UNRESOLVED_REFERENCE, UNSUPPORTED_SEALED_WHEN!>sealed<!><!SYNTAX!><!> when {
+    <!UNRESOLVED_REFERENCE!>sealed<!><!SYNTAX!><!> when {
         else -> {}
     }
 
-    1 <!UNSUPPORTED_SEALED_WHEN!>sealed<!> when {
+    1 sealed when {
         else -> {}
     }
 
@@ -35,12 +36,15 @@ fun foo() {
     })
 
     1
-    <!UNRESOLVED_REFERENCE, UNSUPPORTED_SEALED_WHEN!>sealed<!><!SYNTAX!><!> when {
+    <!UNRESOLVED_REFERENCE!>sealed<!><!SYNTAX!><!> when {
         else -> {}
     }
 
-    1 <!UNSUPPORTED_SEALED_WHEN!>sealed<!>
+    1 sealed
     when {
         else -> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, funWithExtensionReceiver, functionDeclaration, infix, integerLiteral,
+nullableType, propertyDeclaration, whenExpression, whenWithSubject */

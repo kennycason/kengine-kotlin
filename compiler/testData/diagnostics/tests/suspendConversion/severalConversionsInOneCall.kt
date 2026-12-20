@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendConversion
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun foo(f: () -> String, g: suspend () -> String, h: suspend () -> String) {}
@@ -10,3 +9,5 @@ fun test(f: () -> String, g: suspend () -> String) {
     foo(f, f, g)
     foo(f, g, g)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, stringLiteral, suspend */

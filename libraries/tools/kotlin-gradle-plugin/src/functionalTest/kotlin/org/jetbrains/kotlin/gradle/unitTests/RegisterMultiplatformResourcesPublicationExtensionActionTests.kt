@@ -6,13 +6,11 @@
 package org.jetbrains.kotlin.gradle.unitTests
 
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
-import org.jetbrains.kotlin.gradle.plugin.mpp.resources.KotlinTargetResourcesPublication
 import org.jetbrains.kotlin.gradle.plugin.mpp.resources.resourcesPublicationExtension
 import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
 import org.jetbrains.kotlin.gradle.util.enableMppResourcesPublication
 import org.jetbrains.kotlin.gradle.util.kotlin
-import org.jetbrains.kotlin.gradle.util.runLifecycleAwareTest
-import org.junit.Test
+import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -40,5 +38,4 @@ class RegisterMultiplatformResourcesPublicationExtensionActionTests {
             }.evaluate().multiplatformExtension.resourcesPublicationExtension
         )
     }
-
 }

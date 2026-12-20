@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,27 +8,31 @@ package org.jetbrains.kotlin.analysis.api.fir.components
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.SmartPsiElementPointer
-import org.jetbrains.kotlin.KtFakeSourceElementKind
+import com.intellij.psi.createSmartPointer
+import com.intellij.psi.util.parentOfType
+import com.intellij.psi.util.parentsOfType
 import org.jetbrains.kotlin.analysis.api.components.*
 import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
 import org.jetbrains.kotlin.analysis.api.fir.components.ElementsToShortenCollector.PartialOrderOfScope.Companion.toPartialOrder
+import org.jetbrains.kotlin.analysis.api.fir.getTagIfSubject
 import org.jetbrains.kotlin.analysis.api.fir.isImplicitDispatchReceiver
 import org.jetbrains.kotlin.analysis.api.fir.references.KDocReferenceResolver
 import org.jetbrains.kotlin.analysis.api.fir.utils.computeImportableName
 import org.jetbrains.kotlin.analysis.api.fir.utils.firSymbol
-import org.jetbrains.kotlin.analysis.api.impl.base.components.KaSessionComponent
-import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
+import org.jetbrains.kotlin.analysis.api.fir.utils.getAvailableScopesForPosition
+import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseSessionComponent
+import org.jetbrains.kotlin.analysis.api.impl.base.components.withPsiValidityAssertion
+import org.jetbrains.kotlin.analysis.api.internals.KaInternalsReferenceShortener
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
-import org.jetbrains.kotlin.analysis.low.level.api.fir.api.LLFirResolveSession
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.LLResolutionFacade
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFir
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFirFile
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.resolveToFirSymbol
 import org.jetbrains.kotlin.analysis.low.level.api.fir.resolver.AllCandidatesResolver
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.ContextCollector
-import org.jetbrains.kotlin.analysis.utils.printer.parentOfType
-import org.jetbrains.kotlin.analysis.utils.printer.parentsOfType
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.builder.buildImport
@@ -44,11 +48,11 @@ import org.jetbrains.kotlin.fir.references.FirThisReference
 import org.jetbrains.kotlin.fir.references.builder.buildSimpleNamedReference
 import org.jetbrains.kotlin.fir.resolve.FirSamResolver
 import org.jetbrains.kotlin.fir.resolve.ResolutionMode
-import org.jetbrains.kotlin.fir.resolve.SessionHolderImpl
 import org.jetbrains.kotlin.fir.resolve.calls.OverloadCandidate
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeAmbiguityError
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnmatchedTypeArgumentsError
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
+import org.jetbrains.kotlin.fir.resolve.referencedMemberSymbol
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.resolve.transformers.PackageResolutionResult
 import org.jetbrains.kotlin.fir.resolve.transformers.resolveToPackageOrClass
@@ -65,12 +69,11 @@ import org.jetbrains.kotlin.psi.psiUtil.*
 import org.jetbrains.kotlin.resolve.ROOT_PREFIX_FOR_IDE_RESOLUTION_MODE
 import org.jetbrains.kotlin.resolve.calls.tower.CandidateApplicability
 import org.jetbrains.kotlin.utils.addIfNotNull
-import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 
 internal class KaFirReferenceShortener(
     override val analysisSessionProvider: () -> KaFirSession
-) : KaSessionComponent<KaFirSession>(), KaReferenceShortener, KaFirSessionComponent {
+) : KaBaseSessionComponent<KaFirSession>(), KaInternalsReferenceShortener, KaFirSessionComponent {
     private val context by lazy { FirShorteningContext(analysisSession) }
 
     override fun collectPossibleReferenceShorteningsInElement(
@@ -78,7 +81,7 @@ internal class KaFirReferenceShortener(
         shortenOptions: ShortenOptions,
         classShortenStrategy: (KaClassLikeSymbol) -> ShortenStrategy,
         callableShortenStrategy: (KaCallableSymbol) -> ShortenStrategy
-    ): ShortenCommand = withValidityAssertion {
+    ): ShortenCommand = withPsiValidityAssertion(element) {
         collectPossibleReferenceShortenings(
             element.containingKtFile,
             element.textRange,
@@ -94,14 +97,13 @@ internal class KaFirReferenceShortener(
         shortenOptions: ShortenOptions,
         classShortenStrategy: (KaClassLikeSymbol) -> ShortenStrategy,
         callableShortenStrategy: (KaCallableSymbol) -> ShortenStrategy
-    ): ShortenCommand = withValidityAssertion {
+    ): ShortenCommand = withPsiValidityAssertion(file) {
         require(!file.isCompiled) { "No sense to collect references for shortening in compiled file $file" }
 
         val declarationToVisit = file.findSmallestElementOfTypeContainingSelection<KtDeclaration>(selection)
             ?: file
 
         val firDeclaration = declarationToVisit.getCorrespondingFirElement() ?: return ShortenCommandImpl(
-            @Suppress("DEPRECATION")
             file.createSmartPointer(),
             importsToAdd = emptySet(),
             starImportsToAdd = emptySet(),
@@ -111,7 +113,7 @@ internal class KaFirReferenceShortener(
             kDocQualifiersToShorten = emptyList(),
         )
 
-        val towerContext = FirTowerDataContextProvider.create(firResolveSession, declarationToVisit)
+        val towerContext = FirTowerDataContextProvider.create(resolutionFacade, declarationToVisit)
 
         //TODO: collect all usages of available symbols in the file and prevent importing symbols that could introduce name clashes, which
         // may alter the meaning of existing code.
@@ -123,7 +125,7 @@ internal class KaFirReferenceShortener(
             selection,
             classShortenStrategy = { classShortenStrategy(buildSymbol(it) as KaClassLikeSymbol) },
             callableShortenStrategy = { callableShortenStrategy(buildSymbol(it) as KaCallableSymbol) },
-            firResolveSession,
+            resolutionFacade,
         )
         firDeclaration.accept(CollectingVisitor(collector))
 
@@ -145,7 +147,6 @@ internal class KaFirReferenceShortener(
         )
         kDocCollector.visitElement(declarationToVisit)
 
-        @Suppress("DEPRECATION")
         return ShortenCommandImpl(
             file.createSmartPointer(),
             additionalImports.simpleImports,
@@ -160,7 +161,7 @@ internal class KaFirReferenceShortener(
     private fun KtElement.getCorrespondingFirElement(): FirElement? {
         require(this is KtFile || this is KtDeclaration)
 
-        val firElement = getOrBuildFir(firResolveSession)
+        val firElement = getOrBuildFir(resolutionFacade)
 
         return when (firElement) {
             is FirDeclaration -> firElement
@@ -177,23 +178,14 @@ private class FirTowerDataContextProvider private constructor(
     private val contextProvider: ContextCollector.ContextProvider
 ) {
     companion object {
-        fun create(firResolveSession: LLFirResolveSession, targetElement: KtElement): FirTowerDataContextProvider {
-            val firFile = targetElement.containingKtFile.getOrBuildFirFile(firResolveSession)
-
-            val sessionHolder = run {
-                val firSession = firResolveSession.useSiteFirSession
-                val scopeSession = firResolveSession.getScopeSessionFor(firSession)
-
-                SessionHolderImpl(firSession, scopeSession)
-            }
-
-            val designation = ContextCollector.computeDesignation(firFile, targetElement)
+        fun create(resolutionFacade: LLResolutionFacade, targetElement: KtElement): FirTowerDataContextProvider {
+            val firFile = targetElement.containingKtFile.getOrBuildFirFile(resolutionFacade)
 
             val contextProvider = ContextCollector.process(
                 firFile,
-                sessionHolder,
-                designation,
-                shouldCollectBodyContext = false, // we only query SELF context
+                targetElement,
+                preferBodyContext = false, // we only query SELF context
+                shouldTriggerBodyAnalysis = true,
                 filter = { ContextCollector.FilterResponse.CONTINUE }
             )
 
@@ -275,10 +267,10 @@ private data class AvailableSymbol<out T>(
 )
 
 private class FirShorteningContext(val analysisSession: KaFirSession) {
-    private val firResolveSession = analysisSession.firResolveSession
+    private val resolutionFacade = analysisSession.resolutionFacade
 
     private val firSession: FirSession
-        get() = firResolveSession.useSiteFirSession
+        get() = resolutionFacade.useSiteFirSession
 
     class ClassifierCandidate(val scope: FirScope, val availableSymbol: AvailableSymbol<FirClassifierSymbol<*>>)
 
@@ -316,6 +308,7 @@ private class FirShorteningContext(val analysisSession: KaFirSession) {
         val classLikeSymbol = scope.findFirstClassifierByName(targetClassName) as? FirClassLikeSymbol
             ?: return emptyList()
 
+        @OptIn(DirectDeclarationsAccess::class)
         val constructors = (classLikeSymbol as? FirClassSymbol)?.declarationSymbols?.filterIsInstance<FirConstructorSymbol>().orEmpty()
         val samConstructor = classLikeSymbol.getSamConstructor()
 
@@ -367,9 +360,9 @@ private class FirShorteningContext(val analysisSession: KaFirSession) {
             .asSequence()
             .filter { withImplicitReceivers || it.implicitReceiver == null }
             .flatMap {
-                // We must use `it.getAvailableScopes()` instead of `it.scope` to check scopes of companion objects
+                // We must use `it.getAvailableScopesForPosition(position)` instead of `it.scope` to check scopes of companion objects
                 // and context receivers as well.
-                it.getAvailableScopes()
+                it.getAvailableScopesForPosition(position)
             }
 
         val result = buildList {
@@ -468,6 +461,7 @@ private class CollectingVisitor(private val collector: ElementsToShortenCollecto
     }
 
     override fun visitScript(script: FirScript) {
+        @OptIn(DirectDeclarationsAccess::class)
         script.declarations.forEach {
             it.accept(this)
         }
@@ -529,11 +523,17 @@ private class ElementsToShortenCollector(
     private val selection: TextRange,
     private val classShortenStrategy: (FirClassLikeSymbol<*>) -> ShortenStrategy,
     private val callableShortenStrategy: (FirCallableSymbol<*>) -> ShortenStrategy,
-    private val firResolveSession: LLFirResolveSession,
+    private val resolutionFacade: LLResolutionFacade,
 ) {
     val typesToShorten: MutableList<ShortenType> = mutableListOf()
     val qualifiersToShorten: MutableList<ShortenQualifier> = mutableListOf()
     val labelsToShorten: MutableList<ShortenThisLabel> = mutableListOf()
+
+    private val contextSensitiveResolutionIsEnabled: Boolean
+        get() {
+            val languageVersionSettings = shorteningContext.analysisSession.firSession.languageVersionSettings
+            return languageVersionSettings.supportsFeature(LanguageFeature.ContextSensitiveResolutionUsingExpectedType)
+        }
 
     fun processTypeRef(resolvedTypeRef: FirResolvedTypeRef) {
         val typeElement = resolvedTypeRef.correspondingTypePsi ?: return
@@ -541,38 +541,15 @@ private class ElementsToShortenCollector(
 
         val classifierId = resolvedTypeRef.coneType.abbreviatedTypeOrSelf.lowerBoundIfFlexible().candidateClassId ?: return
 
-        findClassifierQualifierToShorten(classifierId, typeElement)?.let(::addElementToShorten)
+        val enclosingTypeOperatorCall = resolvedTypeRef.enclosingTypeOperatorCall(resolutionFacade)
+
+        findClassifierQualifierToShorten(
+            classifierId,
+            typeElement,
+            wholeQualifierIsResolvableByContextSensitiveResolution =
+                enclosingTypeOperatorCall?.isResolvableByContextSensitiveResolution == true,
+        )?.let(::addElementToShorten)
     }
-
-    /**
-     * Retrieves the corresponding [KtUserType] PSI the given [FirResolvedTypeRef].
-     *
-     * This code handles some quirks of FIR sources and PSI:
-     * - in `vararg args: String` declaration, `String` type reference has fake source, but `Array<String>` has real source
-     * (see [KtFakeSourceElementKind.ArrayTypeFromVarargParameter]).
-     * - if FIR reference points to the type with generic parameters (like `Foo<Bar>`), its source is not [KtTypeReference], but
-     * [KtNameReferenceExpression].
-     */
-    private val FirResolvedTypeRef.correspondingTypePsi: KtUserType?
-        get() {
-            val sourcePsi = when {
-                // array type for vararg parameters is not present in the code, so no need to handle it
-                delegatedTypeRef?.source?.kind == KtFakeSourceElementKind.ArrayTypeFromVarargParameter -> null
-
-                // but the array's underlying type is present with a fake source, and needs to be handled
-                source?.kind == KtFakeSourceElementKind.ArrayTypeFromVarargParameter -> psi
-
-                else -> realPsi
-            }
-
-            val outerTypeElement = when (sourcePsi) {
-                is KtTypeReference -> sourcePsi.typeElement
-                is KtNameReferenceExpression -> sourcePsi.parent as? KtTypeElement
-                else -> null
-            }
-
-            return outerTypeElement?.unwrapNullability() as? KtUserType
-        }
 
     val ConeKotlinType.candidateClassId: ClassId?
         get() {
@@ -610,7 +587,11 @@ private class ElementsToShortenCollector(
             else -> return
         }
 
-        findClassifierQualifierToShorten(wholeClassQualifier, wholeQualifierElement)?.let(::addElementToShorten)
+        findClassifierQualifierToShorten(
+            wholeClassQualifier,
+            wholeQualifierElement,
+            resolvedQualifier.isResolvableByContextSensitiveResolution
+        )?.let(::addElementToShorten)
     }
 
     private val FirClassifierSymbol<*>.classIdIfExists: ClassId?
@@ -635,6 +616,7 @@ private class ElementsToShortenCollector(
         is FirNestedClassifierScope -> klass.classId
         is FirNestedClassifierScopeWithSubstitution -> originalScope.correspondingClassIdIfExists()
         is FirClassUseSiteMemberScope -> ownerClassLookupTag.classId
+        is FirNameAwareCompositeScope -> scopes.firstNotNullOf { it.correspondingClassIdIfExists() }
         else -> errorWithAttachment("FirScope ${this::class}` is expected to be one of FirNestedClassifierScope and FirClassUseSiteMemberScope to get ClassId") {
             withEntry("firScope", this@correspondingClassIdIfExists) { it.toString() }
         }
@@ -642,10 +624,11 @@ private class ElementsToShortenCollector(
 
     private fun ClassId.idWithoutCompanion() = if (shortClassName == SpecialNames.DEFAULT_NAME_FOR_COMPANION_OBJECT) outerClassId else this
 
-    private fun FirScope.isScopeForClass(): Boolean = when {
-        this is FirNestedClassifierScope -> true
-        this is FirNestedClassifierScopeWithSubstitution -> originalScope.isScopeForClass()
-        this is FirClassUseSiteMemberScope -> true
+    private fun FirScope.isScopeForClass(): Boolean = when (this) {
+        is FirNestedClassifierScope -> true
+        is FirNestedClassifierScopeWithSubstitution -> originalScope.isScopeForClass()
+        is FirClassUseSiteMemberScope -> true
+        is FirNameAwareCompositeScope -> scopes.any { it.isScopeForClass() }
         else -> false
     }
 
@@ -747,6 +730,7 @@ private class ElementsToShortenCollector(
                     is FirNestedClassifierScopeWithSubstitution -> originalScope.toPartialOrder()
                     is FirExplicitSimpleImportingScope -> ExplicitSimpleImporting
                     is FirPackageMemberScope -> PackageMember
+                    is FirNameAwareCompositeScope -> scopes.minOf { it.toPartialOrder() }
                     else -> Unclassified
                 }
             }
@@ -776,9 +760,11 @@ private class ElementsToShortenCollector(
      * symbol.
      */
     private fun importDirectiveForDifferentSymbolWithSameNameIsPresent(classId: ClassId): Boolean {
-        val importDirectivesWithSameImportedFqName = containingFile.collectDescendantsOfType { importedDirective: KtImportDirective ->
-            importedDirective.importedFqName?.shortName() == classId.shortClassName
+        val shortClassName = classId.shortClassName
+        val importDirectivesWithSameImportedFqName = containingFile.importDirectives.filter {
+            it.importedFqName?.shortName() == shortClassName
         }
+
         return importDirectivesWithSameImportedFqName.isNotEmpty() &&
                 importDirectivesWithSameImportedFqName.all { it.importedFqName != classId.asSingleFqName() }
     }
@@ -807,7 +793,7 @@ private class ElementsToShortenCollector(
          *    }
          */
         if (shorteningContext.findPropertiesInScopes(scopes, name).isNotEmpty()) {
-            val firForElement = element.getOrBuildFir(firResolveSession) as? FirQualifiedAccessExpression
+            val firForElement = element.getOrBuildFir(resolutionFacade) as? FirQualifiedAccessExpression
             val typeArguments = firForElement?.typeArguments ?: emptyList()
             val qualifiedAccessCandidates = findCandidatesForPropertyAccess(classSymbol.annotations, typeArguments, name, element)
             if (qualifiedAccessCandidates.mapNotNull { it.candidate.originScope }.hasScopeCloserThan(scopeForClass, element)) return false
@@ -816,24 +802,31 @@ private class ElementsToShortenCollector(
         return !importDirectiveForDifferentSymbolWithSameNameIsPresent(classId)
     }
 
-    private fun shortenIfAlreadyImportedAsAlias(referenceExpression: KtElement, referencedSymbolFqName: FqName): ElementToShorten? {
-        val importDirectiveForReferencedSymbol = containingFile.importDirectives.firstOrNull {
-            it.importedFqName == referencedSymbolFqName && it.alias != null
-        } ?: return null
+    private fun shortenIfAlreadyImportedAsAlias(referenceExpression: KtElement, referencedSymbolFqName: FqName?): ElementToShorten? {
+        if (referencedSymbolFqName == null) return null
 
-        val aliasedName = importDirectiveForReferencedSymbol.alias?.name
-        return createElementToShorten(referenceExpression, shortenedRef = aliasedName)
+        val alias = containingFile.findAliasByFqName(referencedSymbolFqName) ?: return null
+        return createElementToShorten(referenceExpression, shortenedRef = alias.name)
     }
 
     private fun shortenClassifierQualifier(
         positionScopes: List<FirScope>,
         qualifierClassId: ClassId,
         qualifierElement: KtElement,
+        isResolvableByContextSensitiveResolution: Boolean,
     ): ElementToShorten? {
         val classSymbol = shorteningContext.toClassSymbol(qualifierClassId) ?: return null
 
         val option = classShortenStrategy(classSymbol)
         if (option == ShortenStrategy.DO_NOT_SHORTEN) return null
+
+        if (
+            contextSensitiveResolutionIsEnabled &&
+            shortenOptions.removeContextSensitiveResolutionQualifiers &&
+            isResolvableByContextSensitiveResolution
+        ) {
+            return createElementToShorten(qualifierElement)
+        }
 
         // If its parent has a type parameter, we do not shorten it ATM because it will lose its type parameter. See KTIJ-26072
         if (classSymbol.hasTypeParameterFromParent()) return null
@@ -891,6 +884,7 @@ private class ElementsToShortenCollector(
     private fun findClassifierQualifierToShorten(
         wholeQualifierClassId: ClassId,
         wholeQualifierElement: KtElement,
+        wholeQualifierIsResolvableByContextSensitiveResolution: Boolean,
     ): ElementToShorten? {
         val positionScopes = shorteningContext.findScopesAtPosition(
             wholeQualifierElement,
@@ -902,10 +896,17 @@ private class ElementsToShortenCollector(
         val allClassIds = wholeQualifierClassId.outerClassesWithSelf
         val allQualifiedElements = wholeQualifierElement.qualifiedElementsWithSelf
 
-        for ((classId, element) in allClassIds.zip(allQualifiedElements)) {
+        for ([classId, element] in allClassIds.zip(allQualifiedElements)) {
             if (!element.inSelection) continue
 
-            shortenClassifierQualifier(positionScopes, classId, element)?.let { return it }
+            val isWholeQualifier = element === wholeQualifierElement
+
+            shortenClassifierQualifier(
+                positionScopes,
+                classId,
+                element,
+                wholeQualifierIsResolvableByContextSensitiveResolution && isWholeQualifier,
+            )?.let { return it }
         }
 
         val lastQualifier = allQualifiedElements.last()
@@ -996,7 +997,7 @@ private class ElementsToShortenCollector(
                 val shortClassName = classToImport.shortClassName
                 if (expression.getReferencedNameAsName() != shortClassName) return
 
-                val contextProvider = FirTowerDataContextProvider.create(firResolveSession, expression)
+                val contextProvider = FirTowerDataContextProvider.create(resolutionFacade, expression)
                 val positionScopes = shorteningContext.findScopesAtPosition(expression, getNamesToImport(), contextProvider) ?: return
                 val availableClassifier = shorteningContext.findFirstClassifierInScopesByName(positionScopes, shortClassName) ?: return
                 when {
@@ -1052,7 +1053,7 @@ private class ElementsToShortenCollector(
             }
         }
         val candidates = AllCandidatesResolver(shorteningContext.analysisSession.firSession).getAllCandidates(
-            firResolveSession, fakeFirQualifiedAccess, name, expressionInScope, ResolutionMode.ContextIndependent,
+            resolutionFacade, fakeFirQualifiedAccess, name, expressionInScope, ResolutionMode.ContextIndependent,
         )
         return candidates.filter { overloadCandidate ->
             when (overloadCandidate.candidate.lowestApplicability) {
@@ -1076,7 +1077,7 @@ private class ElementsToShortenCollector(
             calleeReference = fakeCalleeReference
         }
         val candidates = AllCandidatesResolver(shorteningContext.analysisSession.firSession).getAllCandidates(
-            firResolveSession, fakeFirQualifiedAccess, name, elementInScope, ResolutionMode.ContextIndependent,
+            resolutionFacade, fakeFirQualifiedAccess, name, elementInScope, ResolutionMode.ContextIndependent,
         )
         return candidates.filter { overloadCandidate ->
             overloadCandidate.candidate.lowestApplicability == CandidateApplicability.RESOLVED
@@ -1099,8 +1100,8 @@ private class ElementsToShortenCollector(
      */
     private fun KtExpression.isCompanionMemberUsedForEnumEntryInit(resolvedSymbol: FirCallableSymbol<*>): Boolean {
         val enumEntry = getNonStrictParentOfType<KtEnumEntry>() ?: return false
-        val firEnumEntry = enumEntry.resolveToFirSymbol(firResolveSession) as? FirEnumEntrySymbol ?: return false
-        val classNameOfResolvedSymbol = resolvedSymbol.callableId.className ?: return false
+        val firEnumEntry = enumEntry.resolveToFirSymbol(resolutionFacade) as? FirEnumEntrySymbol ?: return false
+        val classNameOfResolvedSymbol = resolvedSymbol.callableId?.className ?: return false
         return firEnumEntry.callableId.className == classNameOfResolvedSymbol.parent() &&
                 classNameOfResolvedSymbol.shortName() == SpecialNames.DEFAULT_NAME_FOR_COMPANION_OBJECT
     }
@@ -1150,9 +1151,15 @@ private class ElementsToShortenCollector(
                 .hasScopeCloserThan(scopeForQualifiedAccess, expressionInScope)) return false
         val candidatesWithinSamePriorityScopes = candidates.filter { it.candidate.originScope == scopeForQualifiedAccess }
 
+        if (candidatesWithinSamePriorityScopes.isEmpty()) {
+            return true
+        }
+
+        val singleCandidate = candidatesWithinSamePriorityScopes.singleOrNull() ?: return false
+
         // TODO isInBestCandidates should probably be used more actively to filter candidates
-        return candidatesWithinSamePriorityScopes.isEmpty() ||
-                candidatesWithinSamePriorityScopes.singleOrNull()?.isInBestCandidates == true
+        return singleCandidate.isInBestCandidates &&
+                areReceiversEquivalent(firQualifiedAccess, singleCandidate.candidate)
     }
 
     fun processPropertyAccess(firPropertyAccess: FirPropertyAccessExpression) {
@@ -1169,7 +1176,16 @@ private class ElementsToShortenCollector(
         val option = callableShortenStrategy(propertySymbol)
         if (option == ShortenStrategy.DO_NOT_SHORTEN) return
 
-        shortenIfAlreadyImportedAsAlias(qualifiedProperty, propertySymbol.callableId.asSingleFqName())?.let {
+        if (
+            contextSensitiveResolutionIsEnabled &&
+            shortenOptions.removeContextSensitiveResolutionQualifiers &&
+            firPropertyAccess.isResolvableByContextSensitiveResolution
+        ) {
+            addElementToShorten(createElementToShorten(qualifiedProperty))
+            return
+        }
+
+        shortenIfAlreadyImportedAsAlias(qualifiedProperty, propertySymbol.callableId?.asSingleFqName())?.let {
             addElementToShorten(it)
             return
         }
@@ -1183,6 +1199,7 @@ private class ElementsToShortenCollector(
         if (option == ShortenStrategy.SHORTEN_IF_ALREADY_IMPORTED) return
 
         findCallableQualifiedAccessToShorten(
+            firPropertyAccess,
             propertySymbol,
             option,
             qualifiedProperty,
@@ -1220,7 +1237,7 @@ private class ElementsToShortenCollector(
         val option = callableShortenStrategy(calledSymbol)
         if (option == ShortenStrategy.DO_NOT_SHORTEN) return
 
-        shortenIfAlreadyImportedAsAlias(qualifiedCallExpression, calledSymbol.callableId.asSingleFqName())?.let {
+        shortenIfAlreadyImportedAsAlias(qualifiedCallExpression, calledSymbol.callableId?.asSingleFqName())?.let {
             addElementToShorten(it)
             return
         }
@@ -1234,6 +1251,7 @@ private class ElementsToShortenCollector(
         if (option == ShortenStrategy.SHORTEN_IF_ALREADY_IMPORTED) return
 
         findCallableQualifiedAccessToShorten(
+            functionCall,
             calledSymbol,
             option,
             qualifiedCallExpression,
@@ -1242,16 +1260,18 @@ private class ElementsToShortenCollector(
     }
 
     private fun findCallableQualifiedAccessToShorten(
+        qualifiedAccess: FirQualifiedAccessExpression,
         calledSymbol: FirCallableSymbol<*>,
         option: ShortenStrategy,
         qualifiedCallExpression: KtDotQualifiedExpression,
         availableCallables: List<AvailableSymbol<FirCallableSymbol<*>>>,
     ): ElementToShorten? {
         if (option == ShortenStrategy.DO_NOT_SHORTEN) return null
+        if (!canBePossibleToImportReceiver(qualifiedAccess)) return null
 
         val nameToImport = shorteningContext.convertToImportableName(calledSymbol)
 
-        val (matchedCallables, otherCallables) = availableCallables.partition { it.symbol.callableId == calledSymbol.callableId }
+        val [matchedCallables, otherCallables] = availableCallables.partition { it.symbol.callableId == calledSymbol.callableId }
 
         val importKindFromOption = ImportKind.fromShortenOption(option)
         val importKind = matchedCallables.minOfOrNull { it.importKind } ?: importKindFromOption ?: return null
@@ -1288,15 +1308,17 @@ private class ElementsToShortenCollector(
     private fun canBePossibleToDropReceiver(qualifiedAccess: FirQualifiedAccessExpression): Boolean {
         return when (val explicitReceiver = qualifiedAccess.explicitReceiver) {
             is FirThisReceiverExpression -> {
-                shortenOptions.removeThis &&
-                        !explicitReceiver.isImplicit &&
-                        explicitReceiver.calleeReference.referencesClosestReceiver()
+                // any non-implicit 'this' receiver can potentially be shortened by reference shortener
+                shortenOptions.removeThis && !explicitReceiver.isImplicit
             }
 
-            is FirResolvedQualifier -> qualifiedAccess.extensionReceiver == null
-
-            else -> false
+            else -> canBePossibleToImportReceiver(qualifiedAccess)
         }
+    }
+
+    private fun canBePossibleToImportReceiver(firQualifiedAccess: FirQualifiedAccessExpression): Boolean {
+        return firQualifiedAccess.explicitReceiver is FirResolvedQualifier &&
+                firQualifiedAccess.extensionReceiver == null
     }
 
     private fun findUnambiguousReferencedCallableId(namedReference: FirNamedReference): FirCallableSymbol<*>? {
@@ -1319,11 +1341,18 @@ private class ElementsToShortenCollector(
         val candidates = coneAmbiguityError.candidates.map { it.symbol as FirCallableSymbol<*> }
         require(candidates.isNotEmpty()) { "Cannot have zero candidates" }
 
-        val distinctCandidates = candidates.distinctBy { it.callableId }
-        return distinctCandidates.singleOrNull()
-            ?: errorWithAttachment("Expected all candidates to have same callableId but some of them but was different") {
-                withEntry("callableIds", distinctCandidates.map { it.callableId.asSingleFqName() }.joinToString())
+        val distinctCandidates = candidates.distinctBy { candidate ->
+            // A workaround to squash functions and constructors with the same name together.
+            when (candidate) {
+                is FirConstructorSymbol -> {
+                    val classId = candidate.typeAliasConstructorInfo?.typeAliasSymbol?.classId ?: candidate.classIdIfExists
+                    classId?.asSingleFqName()
+                }
+                else -> candidate.callableId?.asSingleFqName()
             }
+        }
+
+        return distinctCandidates.singleOrNull()
     }
 
     private fun findFakePackageToShorten(wholeQualifiedExpression: KtDotQualifiedExpression): ElementToShorten? {
@@ -1344,8 +1373,8 @@ private class ElementsToShortenCollector(
         if (labelName == null) return true
 
         val psi = psi as? KtThisExpression ?: return false
-        val implicitReceivers = towerContextProvider.getClosestAvailableParentContext(psi)?.implicitReceiverStack ?: return false
-        val closestImplicitReceiver = implicitReceivers.lastOrNull() ?: return false
+        val implicitReceivers = towerContextProvider.getClosestAvailableParentContext(psi)?.implicitValueStorage ?: return false
+        val closestImplicitReceiver = implicitReceivers.implicitReceivers.lastOrNull() ?: return false
 
         return boundSymbol == closestImplicitReceiver.boundSymbol
     }
@@ -1364,7 +1393,7 @@ private class ElementsToShortenCollector(
      * for labeled and regular `this` expressions (KT-63555).
      */
     private fun thisLabelShortenStrategy(thisReference: FirThisReference): ShortenStrategy {
-        val referencedSymbol = thisReference.boundSymbol
+        val referencedSymbol = thisReference.referencedMemberSymbol
 
         val strategy = when (referencedSymbol) {
             is FirClassLikeSymbol<*> -> classShortenStrategy(referencedSymbol)
@@ -1540,27 +1569,49 @@ private class KDocQualifiersToShortenCollector(
         // KDocs are only shortened if they are available without imports, so `additionalImports` contain all the imports to add
         if (fqName.isInNewImports(additionalImports)) return true
 
-        val resolvedSymbols = with(analysisSession) {
+        with(analysisSession) {
             val shortFqName = FqName.topLevel(fqName.shortName())
             val owner = kDocName.getContainingDoc().owner
 
             val contextElement = owner ?: kDocName.containingKtFile
-            KDocReferenceResolver.resolveKdocFqName(useSiteSession, shortFqName, shortFqName, contextElement)
-        }
+            // There we have to calculate the resolution results for FQN and short name to then ensure that these sets of symbols are the same
 
-        resolvedSymbols.firstIsInstanceOrNull<KaCallableSymbol>()?.firSymbol?.let { availableCallable ->
-            return canShorten(fqName, availableCallable.callableId.asSingleFqName()) { callableShortenStrategy(availableCallable) }
-        }
+            val containedTagSectionIfSubject = kDocName.getTagIfSubject()?.knownTag
 
-        resolvedSymbols.firstIsInstanceOrNull<KaClassLikeSymbol>()?.firSymbol?.let { availableClassifier ->
-            return canShorten(fqName, availableClassifier.classId.asSingleFqName()) { classShortenStrategy(availableClassifier) }
-        }
+            val resolvedSymbolsByShortName =
+                KDocReferenceResolver.resolveKdocFqName(
+                    useSiteSession,
+                    selectedFqName = shortFqName,
+                    fullFqName = shortFqName,
+                    contextElement,
+                    containedTagSectionIfSubject
+                )
+            val resolvedSymbolsByFQN =
+                KDocReferenceResolver.resolveKdocFqName(
+                    useSiteSession,
+                    selectedFqName = fqName,
+                    fullFqName = fqName,
+                    contextElement,
+                    containedTagSectionIfSubject
+                )
 
-        return false
+            if (resolvedSymbolsByShortName != resolvedSymbolsByFQN) {
+                // Shortening led to another set of symbols being available, so we cannot shorten the KDoc
+                return false
+            }
+
+            val shortenStrategies = resolvedSymbolsByFQN.map { symbol ->
+                when (symbol) {
+                    is KaCallableSymbol -> callableShortenStrategy(symbol.firSymbol)
+                    is KaClassLikeSymbol -> classShortenStrategy(symbol.firSymbol)
+                    else -> ShortenStrategy.DO_NOT_SHORTEN
+                }
+            }
+
+            val singleStrategy = shortenStrategies.distinct().singleOrNull() ?: return false
+            return singleStrategy != ShortenStrategy.DO_NOT_SHORTEN
+        }
     }
-
-    private fun canShorten(fqNameToShorten: FqName, fqNameOfAvailableSymbol: FqName, getShortenStrategy: () -> ShortenStrategy): Boolean =
-        fqNameToShorten == fqNameOfAvailableSymbol && getShortenStrategy() != ShortenStrategy.DO_NOT_SHORTEN
 
     private fun FqName.isInNewImports(additionalImports: AdditionalImports): Boolean =
         this in additionalImports.simpleImports || this.parent() in additionalImports.starImports

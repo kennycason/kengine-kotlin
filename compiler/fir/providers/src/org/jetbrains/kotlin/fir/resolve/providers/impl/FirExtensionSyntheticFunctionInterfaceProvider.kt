@@ -8,26 +8,24 @@ package org.jetbrains.kotlin.fir.resolve.providers.impl
 import org.jetbrains.kotlin.builtins.functions.FunctionTypeKind
 import org.jetbrains.kotlin.builtins.functions.isBuiltin
 import org.jetbrains.kotlin.builtins.functions.isSuspendOrKSuspendFunction
-import org.jetbrains.kotlin.config.AnalysisFlags
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.EffectiveVisibility
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirModuleData
 import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.SessionConfiguration
 import org.jetbrains.kotlin.fir.caches.firCachesFactory
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
-import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
 import org.jetbrains.kotlin.fir.declarations.builder.buildRegularClass
-import org.jetbrains.kotlin.fir.declarations.builder.buildSimpleFunction
+import org.jetbrains.kotlin.fir.declarations.builder.buildNamedFunction
 import org.jetbrains.kotlin.fir.declarations.builder.buildTypeParameter
 import org.jetbrains.kotlin.fir.declarations.builder.buildValueParameter
 import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.declarations.utils.addDeclaration
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
 import org.jetbrains.kotlin.fir.expressions.impl.FirEmptyAnnotationArgumentMapping
-import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.resolve.defaultType
 import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolNamesProvider
 import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProvider
@@ -36,10 +34,11 @@ import org.jetbrains.kotlin.fir.scopes.FirKotlinScopeProvider
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.toFirResolvedTypeRef
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
 import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.resolve.ReturnValueStatus
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.util.OperatorNameConventions
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Provides function interfaces for function kinds from compiler plugins
@@ -75,47 +74,34 @@ class FirExtensionSyntheticFunctionInterfaceProvider(
     }
 }
 
-class FirBuiltinSyntheticFunctionInterfaceProviderImpl internal constructor(
-    session: FirSession, moduleData: FirModuleData, kotlinScopeProvider: FirKotlinScopeProvider
-) : FirBuiltinSyntheticFunctionInterfaceProvider(session, moduleData, kotlinScopeProvider)
-
-/**
- * This class puts generated classes into a list.
- * The list is used later on FIR2IR stage for creating regular IR classes instead of lazy ones.
- * It allows avoiding problems related to lazy classes actualization and fake-overrides building
- * because FIR2IR treats those declarations as declarations in a virtual file despite the fact they are generated ones.
- * The provider is only used for the first common source-set with enabled `stdlibCompilation` mode.
- */
-class FirStdlibBuiltinSyntheticFunctionInterfaceProvider internal constructor(
-    session: FirSession, moduleData: FirModuleData, kotlinScopeProvider: FirKotlinScopeProvider,
-) : FirBuiltinSyntheticFunctionInterfaceProvider(session, moduleData, kotlinScopeProvider) {
-    private val generatedClassesList = mutableListOf<FirRegularClass>()
-    val generatedClasses: List<FirRegularClass>
-        get() = generatedClassesList
-
-    override fun createSyntheticFunctionInterface(classId: ClassId, kind: FunctionTypeKind): FirRegularClassSymbol? {
-        return super.createSyntheticFunctionInterface(classId, kind)?.also { generatedClassesList.add(it.fir) }
-    }
-}
-
 /*
  * Provides kotlin.FunctionN, kotlin.coroutines.SuspendFunctionN, kotlin.reflect.KFunctionN and kotlin.reflect.KSuspendFunctionN
  */
-abstract class FirBuiltinSyntheticFunctionInterfaceProvider(
+class FirBuiltinSyntheticFunctionInterfaceProvider(
     session: FirSession,
     moduleData: FirModuleData,
     kotlinScopeProvider: FirKotlinScopeProvider,
     originateFromFallbackBuiltIns: Boolean = false
 ) : FirSyntheticFunctionInterfaceProviderBase(session, moduleData, kotlinScopeProvider, originateFromFallbackBuiltIns) {
-    companion object {
-        fun initialize(
-            session: FirSession, moduleData: FirModuleData, kotlinScopeProvider: FirKotlinScopeProvider
-        ): FirBuiltinSyntheticFunctionInterfaceProvider {
-            return if (session.languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation)) {
-                FirStdlibBuiltinSyntheticFunctionInterfaceProvider(session, moduleData, kotlinScopeProvider)
-            } else {
-                FirBuiltinSyntheticFunctionInterfaceProviderImpl(session, moduleData, kotlinScopeProvider)
-            }
+    init {
+        @OptIn(SessionConfiguration::class)
+        session.register(FirBuiltinSyntheticFunctionInterfaceProvider::class, this)
+    }
+
+    /** The set is used on FIR2IR stage during stdlib compilation for creating regular IR classes instead of lazy ones.
+     * It allows avoiding problems related to lazy classes actualization and fake-overrides building
+     * because FIR2IR treats those declarations as declarations in a virtual file despite the fact they are generated ones.
+     * The [FirSyntheticFunctionInterfaceProviderBase.cache] can't be used because it doesn't have `values` API.
+     * Make sure the set is thread-safe, because LL providers might access the set from multiple threads.
+     * */
+    private val generatedClassIdSet = ConcurrentHashMap<ClassId, Unit>()
+
+    val generatedClassIds: Set<ClassId>
+        get() = generatedClassIdSet.keys
+
+    override fun createSyntheticFunctionInterface(classId: ClassId, kind: FunctionTypeKind): FirRegularClassSymbol? {
+        return super.createSyntheticFunctionInterface(classId, kind)?.also {
+            generatedClassIdSet[classId] = Unit
         }
     }
 
@@ -123,6 +109,10 @@ abstract class FirBuiltinSyntheticFunctionInterfaceProvider(
         return this.isBuiltin
     }
 }
+
+// It's not nullable because it's initialized in a library session and passed to dependent source sessions
+// If it's accessed but not initialized, then it's a bug
+val FirSession.syntheticFunctionInterfacesSymbolProvider: FirBuiltinSyntheticFunctionInterfaceProvider by FirSession.sessionComponentAccessor()
 
 abstract class FirSyntheticFunctionInterfaceProviderBase(
     session: FirSession,
@@ -173,8 +163,8 @@ abstract class FirSyntheticFunctionInterfaceProviderBase(
     @FirSymbolProviderInternals
     fun getFunctionKindPackageNames(): Set<FqName> = session.functionTypeService.getFunctionKindPackageNames()
 
-    override fun getPackage(fqName: FqName): FqName? {
-        return fqName.takeIf { session.functionTypeService.hasKindWithSpecificPackage(it) }
+    override fun hasPackage(fqName: FqName): Boolean {
+        return session.functionTypeService.hasKindWithSpecificPackage(fqName)
     }
 
     private val cache = moduleData.session.firCachesFactory.createCache(::createSyntheticFunctionInterface)
@@ -184,10 +174,8 @@ abstract class FirSyntheticFunctionInterfaceProviderBase(
     protected open fun createSyntheticFunctionInterface(classId: ClassId, kind: FunctionTypeKind): FirRegularClassSymbol? {
         return with(classId) {
             val builtInOrigin = if (originateFromFallbackBuiltIns) FirDeclarationOrigin.BuiltInsFallback else FirDeclarationOrigin.BuiltIns
-            val className = relativeClassName.asString()
             if (!kind.isAcceptable()) return null
-            val prefix = kind.classNamePrefix
-            val arity = className.substring(prefix.length).toIntOrNull() ?: return null
+            val arity = classId.getArityIfAllowedOrNull(kind) ?: 0
             FirRegularClassSymbol(classId).apply symbol@{
                 buildRegularClass klass@{
                     moduleData = this@FirSyntheticFunctionInterfaceProviderBase.moduleData
@@ -239,9 +227,10 @@ abstract class FirSyntheticFunctionInterfaceProviderBase(
                         isOperator = true
                         isSuspend = kind.isSuspendOrKSuspendFunction
                         hasStableParameterNames = false
+                        returnValueStatus = ReturnValueStatus.MustUse
                     }
                     val typeArguments = typeParameters.map {
-                        ConeTypeParameterTypeImpl(it.symbol.toLookupTag(), false).toFirResolvedTypeRef()
+                        ConeTypeParameterType(it.symbol.toLookupTag(), false).toFirResolvedTypeRef()
                     }
 
                     fun createSuperType(kind: FunctionTypeKind): FirResolvedTypeRef {
@@ -261,51 +250,54 @@ abstract class FirSyntheticFunctionInterfaceProviderBase(
                             .toFirResolvedTypeRef()
                     }
 
-                    addDeclaration(
-                        buildSimpleFunction {
-                            moduleData = this@FirSyntheticFunctionInterfaceProviderBase.moduleData
-                            resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
-                            origin = builtInOrigin
-                            returnTypeRef = typeArguments.last()
-                            this.name = name
-                            status = functionStatus
-                            symbol = FirNamedFunctionSymbol(
-                                CallableId(packageFqName, relativeClassName, name)
-                            )
-                            resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
-                            valueParameters += typeArguments.dropLast(1).mapIndexed { index, typeArgument ->
-                                val parameterName = Name.identifier("p${index + 1}")
-                                buildValueParameter {
-                                    moduleData = this@FirSyntheticFunctionInterfaceProviderBase.moduleData
-                                    containingFunctionSymbol = this@buildSimpleFunction.symbol
-                                    origin = builtInOrigin
-                                    resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
-                                    returnTypeRef = typeArgument
-                                    this.name = parameterName
-                                    symbol = FirValueParameterSymbol(parameterName)
-                                    defaultValue = null
-                                    isCrossinline = false
-                                    isNoinline = false
-                                    isVararg = false
+                    if (!kind.isReflectType) {
+                        addDeclaration(
+                            buildNamedFunction {
+                                moduleData = this@FirSyntheticFunctionInterfaceProviderBase.moduleData
+                                resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
+                                origin = builtInOrigin
+                                returnTypeRef = typeArguments.last()
+                                this.name = name
+                                status = functionStatus
+                                isLocal = false
+                                symbol = FirNamedFunctionSymbol(
+                                    CallableId(packageFqName, relativeClassName, name)
+                                )
+                                resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
+                                valueParameters += typeArguments.dropLast(1).mapIndexed { index, typeArgument ->
+                                    val parameterName = Name.identifier("p${index + 1}")
+                                    buildValueParameter {
+                                        moduleData = this@FirSyntheticFunctionInterfaceProviderBase.moduleData
+                                        containingDeclarationSymbol = this@buildNamedFunction.symbol
+                                        origin = builtInOrigin
+                                        resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
+                                        returnTypeRef = typeArgument
+                                        this.name = parameterName
+                                        symbol = FirValueParameterSymbol()
+                                        defaultValue = null
+                                        isCrossinline = false
+                                        isNoinline = false
+                                        isVararg = false
+                                    }
+                                }
+                                dispatchReceiverType = classId.defaultType(this@klass.typeParameters.map { it.symbol })
+                                kind.annotationOnInvokeClassId?.let { annotationClassId ->
+                                    annotations += buildAnnotation {
+                                        annotationTypeRef = annotationClassId
+                                            .constructClassLikeType()
+                                            .toFirResolvedTypeRef()
+                                        argumentMapping = FirEmptyAnnotationArgumentMapping
+                                    }
                                 }
                             }
-                            dispatchReceiverType = classId.defaultType(this@klass.typeParameters.map { it.symbol })
-                            kind.annotationOnInvokeClassId?.let { annotationClassId ->
-                                annotations += buildAnnotation {
-                                    annotationTypeRef = annotationClassId
-                                        .constructClassLikeType()
-                                        .toFirResolvedTypeRef()
-                                    argumentMapping = FirEmptyAnnotationArgumentMapping
-                                }
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
     }
 
-    private fun FunctionTypeKind.classId(arity: Int) = ClassId(packageFqName, numberedClassName(arity))
+    private fun FunctionTypeKind.classId(arity: Int): ClassId = ClassId(packageFqName, numberedClassName(arity))
 
     companion object {
         @FirSymbolProviderInternals
@@ -324,5 +316,8 @@ abstract class FirSyntheticFunctionInterfaceProviderBase(
          */
         @FirSymbolProviderInternals
         fun ClassId.mayBeSyntheticFunctionClassName(): Boolean = relativeClassName.asString().lastOrNull()?.isDigit() == true
+
+        fun ClassId.getArityIfAllowedOrNull(kind: FunctionTypeKind): Int? =
+            relativeClassName.asString().substring(kind.classNamePrefix.length).toIntOrNull()?.takeIf { it <= kind.maxArity }
     }
 }

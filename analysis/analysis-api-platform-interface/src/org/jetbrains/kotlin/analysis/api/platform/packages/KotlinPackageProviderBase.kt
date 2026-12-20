@@ -7,12 +7,14 @@ package org.jetbrains.kotlin.analysis.api.platform.packages
 
 import com.intellij.openapi.project.Project
 import com.intellij.psi.search.GlobalSearchScope
+import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
 import org.jetbrains.kotlin.analysis.api.platform.utils.forEachNonKotlinPsiElementFinder
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.platform.jvm.isJvm
 
+@KaPlatformInterface
 public abstract class KotlinPackageProviderBase(
     protected val project: Project,
     public val searchScope: GlobalSearchScope,
@@ -35,22 +37,20 @@ public abstract class KotlinPackageProviderBase(
                 return false
             }
             else -> {
-                // non-JVM platforms are not supported yet
                 return false
             }
         }
     }
 
-    override fun getSubPackageFqNames(packageFqName: FqName, platform: TargetPlatform, nameFilter: (Name) -> Boolean): Set<Name> =
+    override fun getSubpackageNames(packageFqName: FqName, platform: TargetPlatform): Set<Name> =
         buildSet {
-            addAll(getKotlinOnlySubPackagesFqNames(packageFqName, nameFilter))
-            addAll(getPlatformSpecificSubPackagesFqNames(packageFqName, platform, nameFilter))
+            addAll(getKotlinOnlySubpackageNames(packageFqName))
+            addAll(getPlatformSpecificSubpackageNames(packageFqName, platform))
         }
 
-    override fun getPlatformSpecificSubPackagesFqNames(
+    override fun getPlatformSpecificSubpackageNames(
         packageFqName: FqName,
-        platform: TargetPlatform,
-        nameFilter: (Name) -> Boolean
+        platform: TargetPlatform
     ): Set<Name> = when {
         platform.isJvm() -> {
             val fqNameString = packageFqName.asString()
@@ -59,14 +59,12 @@ public abstract class KotlinPackageProviderBase(
                     val psiPackage = finder.findPackage(fqNameString) ?: return@forEachNonKotlinPsiElementFinder
                     for (subPackage in finder.getSubPackages(psiPackage, searchScope)) {
                         val name = subPackage.name?.let(Name::identifierIfValid) ?: continue
-                        if (!nameFilter(name)) continue
                         add(name)
                     }
                 }
             }
         }
         else -> {
-            // non-JVM platforms are not supported yet
             emptySet()
         }
     }

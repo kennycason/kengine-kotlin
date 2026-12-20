@@ -1,10 +1,11 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // WITH_STDLIB
 
 // MODULE: m1-common
 // FILE: common.kt
-expect fun interface <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!> {
+<!EXPECT_ACTUAL_IR_INCOMPATIBILITY{JVM}!>expect<!> fun interface Foo {
     fun foo()
 }
 
@@ -18,3 +19,5 @@ expect fun interface <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!> {
 public interface Base {
     void bar();
 }
+
+/* GENERATED_FIR_TAGS: expect, funInterface, functionDeclaration, interfaceDeclaration */

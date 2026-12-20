@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// TARGET_BACKEND: JVM_IR
+// RUN_PIPELINE_TILL: FRONTEND
+// TARGET_BACKEND: JVM
 
 <!WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET!>@file:MyExperimentalAPI<!>
 
@@ -20,3 +20,6 @@ class Bar {
 }
 
 fun main(args: Array<String>) {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetFile, classDeclaration, classReference,
+functionDeclaration */

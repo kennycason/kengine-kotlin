@@ -12,7 +12,6 @@ import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.types.IrSimpleType
-import org.jetbrains.kotlin.ir.types.IrTypeAbbreviation
 
 /**
  * Used to replace symbols that represent references to declarations other than the symbol's owner.
@@ -24,7 +23,12 @@ interface ReferencedSymbolRemapper {
     /**
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
      * - [IrClass.sealedSubclasses]
+     * - [IrFunctionWithLateBinding.companionExtensionClass]
      * - [IrScript.targetClass]
+     * - [IrReplSnippet.stateObject]
+     * - [IrReplSnippet.targetClass]
+     * - [IrSimpleFunction.companionExtensionClass]
+     * - [IrAnnotation.classSymbol]
      * - [IrGetObjectValue.symbol]
      * - [IrCall.superQualifierSymbol]
      * - [IrInstanceInitializerCall.classSymbol]
@@ -41,6 +45,7 @@ interface ReferencedSymbolRemapper {
      * - [IrScript.resultProperty]
      * - [IrSimpleFunction.correspondingPropertySymbol]
      * - [IrPropertyReference.symbol]
+     * - [IrRichPropertyReference.reflectionTargetSymbol]
      */
     fun getReferencedProperty(symbol: IrPropertySymbol): IrPropertySymbol
 
@@ -56,11 +61,13 @@ interface ReferencedSymbolRemapper {
     /**
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
      * - [IrConstructorCall.symbol]
+     * - [IrAnnotation.symbol]
      * - [IrConstantObject.constructor]
      * - [IrDelegatingConstructorCall.symbol]
      * - [IrEnumConstructorCall.symbol]
      * - [IrRawFunctionReference.symbol]
      * - [IrFunctionReference.symbol]
+     * - [IrRichFunctionReference.reflectionTargetSymbol]
      * - [IrReturn.returnTargetSymbol]
      */
     fun getReferencedConstructor(symbol: IrConstructorSymbol): IrConstructorSymbol
@@ -75,6 +82,7 @@ interface ReferencedSymbolRemapper {
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
      * - [IrRawFunctionReference.symbol]
      * - [IrFunctionReference.symbol]
+     * - [IrRichFunctionReference.reflectionTargetSymbol]
      * - [IrReturn.returnTargetSymbol]
      */
     fun getReferencedFunction(symbol: IrFunctionSymbol): IrFunctionSymbol = when (symbol) {
@@ -89,8 +97,10 @@ interface ReferencedSymbolRemapper {
      * - [IrPropertyReference.setter]
      * - [IrLocalDelegatedPropertyReference.getter]
      * - [IrLocalDelegatedPropertyReference.setter]
+     * - [IrRichFunctionReference.overriddenFunctionSymbol]
      * - [IrRawFunctionReference.symbol]
      * - [IrFunctionReference.symbol]
+     * - [IrRichFunctionReference.reflectionTargetSymbol]
      * - [IrReturn.returnTargetSymbol]
      */
     fun getReferencedSimpleFunction(symbol: IrSimpleFunctionSymbol): IrSimpleFunctionSymbol
@@ -106,6 +116,7 @@ interface ReferencedSymbolRemapper {
     /**
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
      * - [IrLocalDelegatedPropertyReference.symbol]
+     * - [IrRichPropertyReference.reflectionTargetSymbol]
      */
     fun getReferencedLocalDelegatedProperty(symbol: IrLocalDelegatedPropertySymbol): IrLocalDelegatedPropertySymbol
 
@@ -116,6 +127,15 @@ interface ReferencedSymbolRemapper {
      * - [IrSetValue.symbol]
      */
     fun getReferencedVariable(symbol: IrVariableSymbol): IrVariableSymbol
+
+    /**
+     * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
+     * - [IrRichPropertyReference.reflectionTargetSymbol]
+     */
+    fun getReferencedDeclarationWithAccessors(symbol: IrDeclarationWithAccessorsSymbol): IrDeclarationWithAccessorsSymbol = when (symbol) {
+        is IrPropertySymbol -> getReferencedProperty(symbol)
+        is IrLocalDelegatedPropertySymbol -> getReferencedLocalDelegatedProperty(symbol)
+    }
 
     /**
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
@@ -166,10 +186,4 @@ interface ReferencedSymbolRemapper {
      * - [IrSetValue.symbol]
      */
     fun getReferencedValueParameter(symbol: IrValueParameterSymbol): IrValueSymbol
-
-    /**
-     * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
-     * - [IrTypeAbbreviation.typeAlias]
-     */
-    fun getReferencedTypeAlias(symbol: IrTypeAliasSymbol): IrTypeAliasSymbol
 }

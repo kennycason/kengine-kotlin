@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class A {
     fun foo() {}
 }
@@ -43,3 +43,6 @@ fun A?.test3() {
     this?.bar()
     this?.buzz()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, nullableType, safeCall,
+thisExpression */

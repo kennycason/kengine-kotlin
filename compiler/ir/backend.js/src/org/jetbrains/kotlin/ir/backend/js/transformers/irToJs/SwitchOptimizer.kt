@@ -20,8 +20,8 @@ class SwitchOptimizer(
     // TODO: reimplement optimization on top of IR
     constructor(context: JsGenerationContext) : this(context, isExpression = false, { it() })
 
-    private val jsEqeqeq = context.staticContext.backendContext.intrinsics.jsEqeqeq
-    private val jsEqeq = context.staticContext.backendContext.intrinsics.jsEqeq
+    private val jsEqeqeq = context.staticContext.backendContext.symbols.jsEqeqeq
+    private val jsEqeq = context.staticContext.backendContext.symbols.jsEqeq
 
     private fun IrConst.isTrueConstant(): Boolean {
         if (kind !== IrConstKind.Boolean) return false
@@ -51,8 +51,8 @@ class SwitchOptimizer(
             // check weather the irCall is `s === #CONST`
             if (irCall.symbol !== jsEqeqeq && irCall.symbol !== jsEqeq) return null
 
-            val op1 = irCall.getValueArgument(0)!!
-            val op2 = irCall.getValueArgument(1)!!
+            val op1 = irCall.arguments[0]!!
+            val op2 = irCall.arguments[1]!!
 
             val constOp = op1 as? IrConst ?: op2 as? IrConst ?: return null
             val varOp = op1 as? IrGetValue ?: op2 as? IrGetValue ?: return null

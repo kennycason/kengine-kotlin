@@ -8,6 +8,7 @@ package org.jetbrains.kotlin.fir.analysis.checkers
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.resolve.substitution.AbstractConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.wrapProjection
+import org.jetbrains.kotlin.fir.resolve.symbol
 import org.jetbrains.kotlin.fir.resolve.withCombinedAttributesFrom
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.ConeAttribute
@@ -44,7 +45,7 @@ internal class FE10LikeConeSubstitutor(
         val projection = substitution[type.lookupTag.symbol] ?: return null
 
         if (projection.isStarProjection) {
-            return StandardClassIds.Any.constructClassLikeType(emptyArray(), isMarkedNullable = true).withProjection(projection)
+            return StandardClassIds.Any.constructClassLikeType(isMarkedNullable = true).withProjection(projection)
         }
 
         val result = projection.type!!.updateNullabilityIfNeeded(type).withCombinedAttributesFrom(type)
@@ -91,7 +92,7 @@ private class OriginalProjectionTypeAttribute(val data: ConeTypeProjection) : Co
         return true
     }
 
-    override fun toString() = "OriginalProjectionTypeAttribute: $data"
+    override fun toString(): String = "OriginalProjectionTypeAttribute: $data"
 
     override val key: KClass<out OriginalProjectionTypeAttribute>
         get() = OriginalProjectionTypeAttribute::class

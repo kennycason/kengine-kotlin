@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51017
 
 interface A
@@ -10,3 +10,6 @@ fun <T : B> T.foo(): T = this
 fun test(list: List<B>) {
     B::foo // No ambiguity, T.foo wins
 }
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, interfaceDeclaration,
+thisExpression, typeConstraint, typeParameter */

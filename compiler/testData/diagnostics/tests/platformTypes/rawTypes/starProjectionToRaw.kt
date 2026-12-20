@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: A.java
 
@@ -24,3 +24,5 @@ class Test {
 fun main(x: B<*>) {
     Test.foo(x)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, starProjection */

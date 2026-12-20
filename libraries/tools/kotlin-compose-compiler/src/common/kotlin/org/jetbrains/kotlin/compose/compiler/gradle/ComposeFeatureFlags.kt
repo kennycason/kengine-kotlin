@@ -63,8 +63,6 @@ sealed interface ComposeFeatureFlag : Named, Serializable {
      *   3) In a subsequent version remove the enum entry and the @JvmField field.
      */
     private enum class Feature(val flag: String) {
-        StrongSkipping("StrongSkipping"),
-        IntrinsicRemember("IntrinsicRemember"),
         OptimizeNonSkippingGroups("OptimizeNonSkippingGroups"),
         PausableComposition("PausableComposition"),
     }
@@ -74,43 +72,6 @@ sealed interface ComposeFeatureFlag : Named, Serializable {
      */
     companion object {
         /**
-         * Enable strong skipping.
-         *
-         * Strong Skipping is a mode that improves the runtime performance of your application by skipping unnecessary
-         * invocations of composable functions for which the parameters have not changed. In particular, when enabled, composable functions
-         * with unstable parameters become skippable and lambdas with unstable captures will be memoized.
-         *
-         * For more information, see this link:
-         *  - [Strong skipping](https://https://github.com/JetBrains/kotlin/blob/master/plugins/compose/design/strong-skipping.md)
-         *
-         * This feature is enabled by default. To disable, provide this feature flag in a [disabled] state:
-         * ```
-         * composeCompiler {
-         *     featureFlags = setOf(ComposeFeatureFlag.StrongSkipping.disabled())
-         * }
-         * ```
-         */
-        @JvmField
-        val StrongSkipping: ComposeFeatureFlag = Enabled(Feature.StrongSkipping)
-
-        /**
-         * Enable the intrinsic remember performance optimization.
-         *
-         * Intrinsic Remember is an optimization mode which improves the runtime performance of your application by inlining `remember`
-         * invocations and replacing `.equals` comparison (for keys) with comparisons of the `$changed` meta parameter when possible. This
-         * results in fewer slots being used and fewer comparisons being done at runtime.
-         *
-         * This feature is enabled by default. To disable, provide this feature flag in a [disabled] state:
-         * ```
-         * composeCompiler {
-         *     featureFlags = setOf(ComposeFeatureFlag.IntrinsicRemember.disabled())
-         * }
-         * ```
-         */
-        @JvmField
-        val IntrinsicRemember: ComposeFeatureFlag = Enabled(Feature.IntrinsicRemember)
-
-        /**
          * Remove groups around non-skipping composable functions.
          *
          * Removing groups around non-skipping composable function is an experimental mode which improves the runtime performance of your
@@ -119,14 +80,17 @@ sealed interface ComposeFeatureFlag : Named, Serializable {
          * `@NonSkippableComposable` and functions that are implicitly not skippable, such as inline functions and functions that return a
          * non-`Unit` value such as `remember`.
          *
-         * This feature is still considered experimental and is thus disabled by default. To enable, add this line
-         * to the `composeCompiler {}` block:
+         * This feature is enabled by default. To disable, provide this feature flag in a [disabled] state:
          * ```
          * composeCompiler {
-         *     featureFlags = setOf(ComposeFeatureFlag.OptimizeNonSkippingGroups)
+         *     featureFlags = setOf(ComposeFeatureFlag.OptimizeNonSkippingGroups.disabled())
          * }
          * ```
          */
+        @Deprecated(
+            message = "This flag is now enabled by default and will be removed in Kotlin 2.6.0.",
+            level = DeprecationLevel.ERROR
+        )
         @JvmField
         val OptimizeNonSkippingGroups: ComposeFeatureFlag = Enabled(Feature.OptimizeNonSkippingGroups)
 
@@ -137,14 +101,17 @@ sealed interface ComposeFeatureFlag : Named, Serializable {
          * and using a runtime version that supports pausable composition. If the runtime used does not support pausable composition, no
          * change is made to the code generation.
          *
-         * This feature is still considered experimental and is thus disabled by default. To enable, add this line
-         * to the `composeCompiler {}` block:
+         * This feature is enabled by default. To disable, provide this feature flag in a [disabled] state:
          *```
          * composeCompiler {
-         *   featureFlag = setOf(ComposeFeatureFlag.PausableComposition)
+         *   featureFlag = setOf(ComposeFeatureFlag.PausableComposition.disabled())
          * }
          * ```
          */
+        @Deprecated(
+            message = "This flag is now enabled by default and will be removed in Kotlin 2.6.0.",
+            level = DeprecationLevel.ERROR
+        )
         @JvmField
         val PausableComposition: ComposeFeatureFlag = Enabled(Feature.PausableComposition)
     }

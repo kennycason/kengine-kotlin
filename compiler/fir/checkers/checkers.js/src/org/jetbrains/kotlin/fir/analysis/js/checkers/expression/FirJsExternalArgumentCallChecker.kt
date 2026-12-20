@@ -22,19 +22,19 @@ import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.name.JsStandardClassIds.Annotations.JsExternalArgument
 
 object FirJsExternalArgumentCallChecker : FirCallChecker(MppCheckerKind.Common) {
-    override fun check(expression: FirCall, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirCall) {
         val arguments = expression.resolvedArgumentMapping ?: return
-        for ((argument, parameter) in arguments) {
+        for ([argument, parameter] in arguments) {
             if (parameter.hasAnnotation(JsExternalArgument, context.session)) {
                 val unwrappedArg = argument.unwrapArgument()
                 val type = unwrappedArg.resolvedType
-                val symbol = type.toRegularClassSymbol(context.session)
+                val symbol = type.toRegularClassSymbol()
                 if (symbol?.isEffectivelyExternal(context.session) == false || type is ConeDynamicType) {
                     reporter.reportOn(
                         unwrappedArg.source,
                         FirJsErrors.JS_EXTERNAL_ARGUMENT,
-                        type,
-                        context
+                        type
                     )
                 }
             }

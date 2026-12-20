@@ -18,13 +18,14 @@ package org.jetbrains.kotlin.gradle
 
 import org.gradle.api.logging.LogLevel
 import org.gradle.util.GradleVersion
-import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
-import org.jetbrains.kotlin.cli.common.arguments.cliArgument
+import org.jetbrains.kotlin.cli.common.arguments.*
+import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.gradle.tasks.USING_JVM_INCREMENTAL_COMPILATION_MESSAGE
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.util.checkBytecodeContains
 import org.jetbrains.kotlin.gradle.util.checkedReplace
 import org.jetbrains.kotlin.gradle.util.testResolveAllConfigurations
+import org.jetbrains.kotlin.testFederation.MustRunAlways
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.condition.DisabledOnOs
@@ -40,6 +41,7 @@ import kotlin.test.assertTrue
 
 @DisplayName("Basic Kotlin/JVM plugin tests")
 @JvmGradlePluginTests
+@MustRunAlways
 class KotlinGradleIT : KGPBaseTest() {
 
     @DisplayName("Kotlin/Java cross compilation")
@@ -80,17 +82,6 @@ class KotlinGradleIT : KGPBaseTest() {
                     ":compileKotlin",
                     ":compileTestKotlin"
                 )
-            }
-        }
-    }
-
-    @DisplayName("Project path contains spaces")
-    @GradleTest
-    fun testKotlinCompileInFolderWithSpaces(gradleVersion: GradleVersion) {
-        project(projectName = "Project Path With Spaces", gradleVersion) {
-            build("build") {
-                assertTasksExecuted(":compileKotlin", ":compileTestKotlin")
-                assertOutputDoesNotContain("Forcing System.gc")
             }
         }
     }
@@ -292,22 +283,34 @@ class KotlinGradleIT : KGPBaseTest() {
 
             // check the arguments are not passed by default (they are inferred by the compiler)
             build("clean", "compileKotlin") {
+                @Suppress("DEPRECATION")
                 assertOutputDoesNotContain(CommonCompilerArguments::languageVersion.cliArgument)
+                @Suppress("DEPRECATION")
                 assertOutputDoesNotContain(CommonCompilerArguments::apiVersion.cliArgument)
                 assertNoBuildWarnings()
             }
 
             // check the arguments are always passed if specified explicitly
-            updateBuildGradle("1.6", "1.6")
+            val firstSupported = LanguageVersion.FIRST_SUPPORTED.versionString
+            val firstApiVersion = LanguageVersion.FIRST_API_SUPPORTED.versionString
+
+            updateBuildGradle(firstSupported, firstApiVersion)
             build("clean", "compileKotlin") {
-                assertOutputContains("${CommonCompilerArguments::languageVersion.cliArgument} 1.6")
-                assertOutputContains("${CommonCompilerArguments::apiVersion.cliArgument} 1.6")
+                @Suppress("DEPRECATION")
+                assertOutputContains("${CommonCompilerArguments::languageVersion.cliArgument} $firstSupported")
+                @Suppress("DEPRECATION")
+                assertOutputContains("${CommonCompilerArguments::apiVersion.cliArgument} $firstApiVersion")
             }
 
-            updateBuildGradle("1.7", "1.7")
+            val latestStable = LanguageVersion.LATEST_STABLE.versionString
+            val latestApiStable = LanguageVersion.LATEST_STABLE.versionString
+
+            updateBuildGradle(latestStable, latestApiStable)
             build("clean", "compileKotlin") {
-                assertOutputContains("${CommonCompilerArguments::languageVersion.cliArgument} 1.7")
-                assertOutputContains("${CommonCompilerArguments::apiVersion.cliArgument} 1.7")
+                @Suppress("DEPRECATION")
+                assertOutputContains("${CommonCompilerArguments::languageVersion.cliArgument} $latestStable")
+                @Suppress("DEPRECATION")
+                assertOutputContains("${CommonCompilerArguments::apiVersion.cliArgument} $latestApiStable")
             }
         }
     }
@@ -490,7 +493,6 @@ class KotlinGradleIT : KGPBaseTest() {
     }
 
     @DisplayName("KGP dependencies in buildSrc module")
-    @GradleTestVersions(minVersion = TestVersions.Gradle.G_8_2) // FIXME: KT-71711
     @GradleTest
     fun testKotlinPluginDependenciesInBuildSrc(gradleVersion: GradleVersion) {
         project("kotlinPluginDepsInBuildSrc", gradleVersion) {
@@ -615,13 +617,15 @@ class KotlinGradleIT : KGPBaseTest() {
                 }
 
                 val publishedPom = moduleDir.resolve("new-model-1.0.pom")
-                val kotlinVersion = buildOptions.kotlinVersion
                 val pomText = publishedPom.readText().replace(Regex("\\s+"), "")
                 assertTrue { "kotlin-gradle-plugin-api</artifactId><scope>compile</scope>" in pomText }
                 assertTrue { "kotlin-stdlib-jdk8</artifactId><scope>runtime</scope>" in pomText }
 
                 assertFileExists(moduleDir.resolve("new-model-1.0-sources.jar"))
             }
+
+            // Workaround for Junit 'Failed to delete temp directory' on Windows OS
+            build("clean")
         }
     }
 
@@ -653,45 +657,20 @@ class KotlinGradleIT : KGPBaseTest() {
             // Break dependency resolution by providing incompatible custom attributes in the target:
             subProject("projB").buildGradle.appendText("\nkotlin.target.attributes.attribute(targetAttribute, \"bar\")")
             buildAndFail(":projB:compileKotlin") {
-                when {
-                    gradleVersion <= GradleVersion.version(TestVersions.Gradle.G_7_6) -> {
-                        // Attributes may change order in the build output message
-                        val expectedLine = output.lines().find {
-                            it.contains(
-                                "No matching variant of project :projA was found. The consumer was configured to find an API of a library " +
-                                        "compatible with Java 17, preferably in the form of class files, " +
-                                        "preferably optimized for standard JVMs, " +
-                                        "and its dependencies declared externally, " +
-                                        "as well as attribute 'org.jetbrains.kotlin.platform.type' with value 'jvm', "
-                            )
-                        }
-
-                        assertNotNull(expectedLine, "Expected variant failure was not found in the build logs.\n${printBuildOutput()}")
-                        assertTrue(
-                            expectedLine.contains("attribute 'com.example.compilation' with value 'foo'"),
-                            "$expectedLine does not contain expected attribute 'com.example.compilation' with value 'foo'"
-                        )
-                        assertTrue(
-                            expectedLine.contains("attribute 'com.example.target' with value 'bar'"),
-                            "$expectedLine does not contain expected attribute 'com.example.target' with value 'bar'"
-                        )
-                    }
-                    else -> {
-                        // Attributes may come in random order
-                        val attributeMatchingString = output.lineSequence().find {
-                            it.trimStart().startsWith(
-                                "> No matching variant of project :projA was found. " +
-                                        "The consumer was configured to find a library for use during compile-time, " +
-                                        "compatible with Java 17, preferably in the form of class files, " +
-                                        "preferably optimized for standard JVMs, and its dependencies declared externally, "
-                            )
-                        }
-                        assertNotNull(attributeMatchingString, "Expected variant mismatch string is not found")
-                        assertTrue(attributeMatchingString.contains("attribute 'com.example.compilation' with value 'foo'"))
-                        assertTrue(attributeMatchingString.contains("attribute 'com.example.target' with value 'bar'"))
-                        assertTrue(attributeMatchingString.contains("attribute 'org.jetbrains.kotlin.platform.type' with value 'jvm'"))
-                    }
+                // Attributes may come in random order
+                val projName = if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_6)) ":projA" else "':projA'"
+                val attributeMatchingString = output.lineSequence().find {
+                    it.trimStart().startsWith(
+                        "> No matching variant of project $projName was found. " +
+                                "The consumer was configured to find a library for use during compile-time, " +
+                                "compatible with Java 17, preferably in the form of class files, " +
+                                "preferably optimized for standard JVMs, and its dependencies declared externally, "
+                    )
                 }
+                assertNotNull(attributeMatchingString, "Expected variant mismatch string is not found")
+                assertTrue(attributeMatchingString.contains("attribute 'com.example.compilation' with value 'foo'"))
+                assertTrue(attributeMatchingString.contains("attribute 'com.example.target' with value 'bar'"))
+                assertTrue(attributeMatchingString.contains("attribute 'org.jetbrains.kotlin.platform.type' with value 'jvm'"))
             }
 
             // And using the compilation attributes (fix the target attributes first):
@@ -703,45 +682,20 @@ class KotlinGradleIT : KGPBaseTest() {
                 """.trimIndent()
             )
             buildAndFail(":projB:compileKotlin") {
-                when {
-                    gradleVersion <= GradleVersion.version(TestVersions.Gradle.G_7_6) -> {
-                        // Attributes may change order in the build output message
-                        val expectedLine = output.lines().find {
-                            it.contains(
-                                "No matching variant of project :projA was found. The consumer was configured to find an API of a library " +
-                                        "compatible with Java 17, preferably in the form of class files, " +
-                                        "preferably optimized for standard JVMs, " +
-                                        "and its dependencies declared externally, " +
-                                        "as well as attribute 'org.jetbrains.kotlin.platform.type' with value 'jvm', "
-                            )
-                        }
-
-                        assertNotNull(expectedLine, "Expected variant failure was not found in the build logs.\n${printBuildOutput()}")
-                        assertTrue(
-                            expectedLine.contains("attribute 'com.example.compilation' with value 'bar'"),
-                            "$expectedLine does not contain expected attribute 'com.example.compilation' with value 'bar'"
-                        )
-                        assertTrue(
-                            expectedLine.contains("attribute 'com.example.target' with value 'foo'"),
-                            "$expectedLine does not contain expected attribute 'com.example.target' with value 'foo'"
-                        )
-                    }
-                    else -> {
-                        // Attributes may come in random order
-                        val attributeMatchingString = output.lineSequence().find {
-                            it.contains(
-                                "No matching variant of project :projA was found. " +
-                                        "The consumer was configured to find a library for use during compile-time, " +
-                                        "compatible with Java 17, preferably in the form of class files, " +
-                                        "preferably optimized for standard JVMs, and its dependencies declared externally, "
-                            )
-                        }
-                        assertNotNull(attributeMatchingString, "Expected variant mismatch string is not found")
-                        assertTrue(attributeMatchingString.contains("attribute 'com.example.compilation' with value 'bar'"))
-                        assertTrue(attributeMatchingString.contains("attribute 'com.example.target' with value 'foo'"))
-                        assertTrue(attributeMatchingString.contains("attribute 'org.jetbrains.kotlin.platform.type' with value 'jvm'"))
-                    }
+                // Attributes may come in random order
+                val projName = if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_6)) ":projA" else "':projA'"
+                val attributeMatchingString = output.lineSequence().find {
+                    it.contains(
+                        "No matching variant of project $projName was found. " +
+                                "The consumer was configured to find a library for use during compile-time, " +
+                                "compatible with Java 17, preferably in the form of class files, " +
+                                "preferably optimized for standard JVMs, and its dependencies declared externally, "
+                    )
                 }
+                assertNotNull(attributeMatchingString, "Expected variant mismatch string is not found")
+                assertTrue(attributeMatchingString.contains("attribute 'com.example.compilation' with value 'bar'"))
+                assertTrue(attributeMatchingString.contains("attribute 'com.example.target' with value 'foo'"))
+                assertTrue(attributeMatchingString.contains("attribute 'org.jetbrains.kotlin.platform.type' with value 'jvm'"))
             }
         }
     }
@@ -840,6 +794,16 @@ class KotlinGradleIT : KGPBaseTest() {
 
             build("compileKotlin") {
                 assertTasksExecuted(":compileKotlin")
+            }
+        }
+    }
+
+    @DisplayName("KT-73090: BTA does not break Gradle convention plugins compilation")
+    @GradleTest
+    fun testConventionPlugins(gradleVersion: GradleVersion) {
+        project("convention-plugin", gradleVersion, buildOptions = defaultBuildOptions.copy(runViaBuildToolsApi = true)) {
+            build("help") {
+                assertOutputContains("my-plugin applied")
             }
         }
     }

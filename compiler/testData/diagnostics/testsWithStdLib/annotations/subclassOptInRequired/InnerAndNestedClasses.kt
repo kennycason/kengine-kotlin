@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 @RequiresOptIn
 annotation class Api
@@ -18,3 +18,5 @@ fun test() {
     }
 }
 
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, functionDeclaration, inner,
+lambdaLiteral, localClass, nestedClass, primaryConstructor */

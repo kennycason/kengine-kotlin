@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package j
 
 interface MyFunc<T> {}
@@ -15,3 +15,7 @@ fun <R> id(r: R) = r
 fun foo(a: A) {
     val r : MyFunc<Int> = id (a.b { x -> x + 14 })
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, functionDeclaration, functionalType, integerLiteral,
+interfaceDeclaration, lambdaLiteral, localProperty, nullableType, operator, primaryConstructor, propertyDeclaration,
+typeParameter */

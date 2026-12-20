@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// LANGUAGE: +NameBasedDestructuring +DeprecateNameMismatchInShortDestructuringWithParentheses +EnableNameBasedDestructuringShortForm
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65584
 // WITH_STDLIB
 
@@ -37,6 +38,10 @@ internal suspend fun init(
         .flatMapLatest { playable ->
             flowOf(playable).map { Triple(it, playable, queueState.playbackEntity.stationId) }
         }
-        .collect { (likeState, playable, stationId) ->
+        .collect { [likeState, playable, stationId] ->
         }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, crossinline, funInterface, funWithExtensionReceiver, functionDeclaration,
+functionalType, in, inline, interfaceDeclaration, lambdaLiteral, localProperty, nullableType, out, primaryConstructor,
+propertyDeclaration, samConversion, suspend, typeParameter */

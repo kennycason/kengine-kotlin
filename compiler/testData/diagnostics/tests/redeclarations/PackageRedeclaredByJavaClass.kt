@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a.kt
 package a.b
 
@@ -7,3 +7,5 @@ package a;
 
 public class b {
 }
+
+/* GENERATED_FIR_TAGS:  */

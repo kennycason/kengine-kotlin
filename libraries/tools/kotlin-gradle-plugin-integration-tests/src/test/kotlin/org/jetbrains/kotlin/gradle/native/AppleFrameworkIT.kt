@@ -5,10 +5,11 @@
 
 package org.jetbrains.kotlin.gradle.native
 
-import org.gradle.api.JavaVersion
+import org.gradle.kotlin.dsl.kotlin
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
 import org.jetbrains.kotlin.gradle.util.replaceText
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.condition.OS
@@ -140,14 +141,14 @@ class AppleFrameworkIT : KGPBaseTest() {
             val environmentVariables = EnvironmentalVariables(
                 "CONFIGURATION" to "debug",
                 "SDK_NAME" to "macosx",
-                "ARCHS" to "x86_64",
+                "ARCHS" to "arm64",
                 "EXPANDED_CODE_SIGN_IDENTITY" to "-",
                 "TARGET_BUILD_DIR" to testBuildDir.toString(),
                 "FRAMEWORKS_FOLDER_PATH" to "build/xcode-derived",
                 "BUILT_PRODUCTS_DIR" to projectPath.resolve("shared/build/builtProductsDir").toString(),
             )
             build(":shared:embedAndSignAppleFrameworkForXcode", environmentVariables = environmentVariables) {
-                assertTasksExecuted(":shared:assembleDebugAppleFrameworkForXcodeMacosX64")
+                assertTasksExecuted(":shared:assembleDebugAppleFrameworkForXcodeMacosArm64")
                 assertSymlinkInProjectExists("shared/build/xcode-frameworks/debug/macosx/sdk.framework/Headers")
                 assertSymlinkExists(testBuildDir.resolve("build/xcode-derived/sdk.framework/Headers"))
             }
@@ -175,6 +176,44 @@ class AppleFrameworkIT : KGPBaseTest() {
             )
             build(":shared:embedAndSignAppleFrameworkForXcode", environmentVariables = environmentVariables) {
                 assertDirectoryInProjectExists("build/xcode-derived/sdk.framework")
+            }
+        }
+    }
+
+    @DisplayName("embedAndSign builds only requested iOS simulator framework")
+    @OptIn(EnvironmentalVariablesOverride::class)
+    @GradleTest
+    fun shouldBuildOnlyRequestedIosSimulatorFrameworkForEmbedAndSign(
+        gradleVersion: GradleVersion,
+    ) {
+
+        nativeProject(
+            "sharedAppleFramework",
+            gradleVersion,
+        ) {
+            fun environmentVariables(configuration: String) = EnvironmentalVariables(
+                "CONFIGURATION" to configuration,
+                "SDK_NAME" to "iphonesimulator",
+                "ARCHS" to "arm64",
+                "TARGET_BUILD_DIR" to projectPath.absolutePathString(),
+                "FRAMEWORKS_FOLDER_PATH" to "build/xcode-derived",
+                "BUILT_PRODUCTS_DIR" to iosBuildProductsDir().absolutePathString(),
+            )
+
+            build(":shared:embedAndSignAppleFrameworkForXcode", environmentVariables = environmentVariables("Debug")) {
+                assertTasksExecuted(
+                    ":shared:linkDebugFrameworkIosSimulatorArm64",
+                    ":shared:assembleDebugAppleFrameworkForXcodeIosSimulatorArm64",
+                )
+                assertTasksAreNotInTaskGraph(":shared:linkReleaseFrameworkIosSimulatorArm64")
+            }
+
+            build(":shared:embedAndSignAppleFrameworkForXcode", environmentVariables = environmentVariables("Release")) {
+                assertTasksExecuted(
+                    ":shared:linkReleaseFrameworkIosSimulatorArm64",
+                    ":shared:assembleReleaseAppleFrameworkForXcodeIosSimulatorArm64",
+                )
+                assertTasksAreNotInTaskGraph(":shared:linkDebugFrameworkIosSimulatorArm64")
             }
         }
     }
@@ -209,11 +248,48 @@ class AppleFrameworkIT : KGPBaseTest() {
     @DisplayName("embedAndSignAppleFrameworkForXcode fail")
     @GradleTest
     fun shouldFailWithExecutingEmbedAndSignAppleFrameworkForXcode(
-        gradleVersion: GradleVersion,
+        gradleVersion: GradleVersion
     ) {
         nativeProject("sharedAppleFramework", gradleVersion) {
             buildAndFail(":shared:embedAndSignAppleFrameworkForXcode") {
                 assertOutputContains("Please run the embedAndSignAppleFrameworkForXcode task from Xcode")
+                assertConfigurationCacheStored()
+            }
+        }
+    }
+
+    @DisplayName("embedAndSignAppleFrameworkForXcode fails for missing configured architecture")
+    @OptIn(EnvironmentalVariablesOverride::class)
+    @GradleTest
+    fun shouldFailWhenXcodeRequestsArchitectureNotConfiguredInGradle(
+        gradleVersion: GradleVersion,
+    ) {
+        project("empty", gradleVersion) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    iosSimulatorArm64().binaries.framework()
+                }
+            }
+
+            val environmentVariables = EnvironmentalVariables(
+                "CONFIGURATION" to "Debug",
+                "SDK_NAME" to "iphonesimulator",
+                "ARCHS" to "arm64 x86_64",
+                "TARGET_BUILD_DIR" to projectPath.absolutePathString(),
+                "FRAMEWORKS_FOLDER_PATH" to "build/xcode-derived",
+                "BUILT_PRODUCTS_DIR" to iosBuildProductsDir().absolutePathString(),
+            )
+
+            buildAndFail(
+                ":embedAndSignAppleFrameworkForXcode",
+                environmentVariables = environmentVariables,
+            ) {
+                assertTasksFailed(":validateArchitecturesForEmbedAndSignAppleFrameworkForXcode")
+                assertHasDiagnostic(KotlinToolingDiagnostics.XcodeArchitectureNotConfiguredInGradle)
+                assertOutputContains("ios_x64")
             }
         }
     }
@@ -398,7 +474,6 @@ class AppleFrameworkIT : KGPBaseTest() {
 
     @DisplayName("Configuration errors reported to Xcode when embedAndSign task requested")
     @OptIn(EnvironmentalVariablesOverride::class)
-    @GradleTestVersions(additionalVersions = [TestVersions.Gradle.G_8_1])
     @GradleTest
     fun shouldReportConfErrorsToXcodeWhenRequestedByEmbedAndSign(
         gradleVersion: GradleVersion,
@@ -555,55 +630,69 @@ class AppleFrameworkIT : KGPBaseTest() {
         }
     }
 
-    @DisplayName("Frameworks can be consumed from other gradle project")
+    @OptIn(EnvironmentalVariablesOverride::class)
+    @DisplayName("Framework contains Kdoc documentation")
     @GradleTest
-    fun shouldCheckFrameworksCanBeConsumedFromOtherGradleProjects(gradleVersion: GradleVersion) {
-        nativeProject("consumableAppleFrameworks", gradleVersion) {
-            build(":consumer:help") {
-                assertOutputContains("RESOLUTION_SUCCESS")
-                assertOutputDoesNotContain("RESOLUTION_FAILURE")
-            }
-        }
-    }
-
-    @DisplayName("Smoke test with apple gradle plugin")
-    @GradleWithJdkTest
-    @JdkVersions(versions = [JavaVersion.VERSION_11])
-    fun smokeTestWithAppleGradlePlugin(
-        gradleVersion: GradleVersion,
-        providedJdk: JdkVersions.ProvidedJdk,
-    ) {
-
+    fun shouldGenerateKdoc(gradleVersion: GradleVersion) {
         nativeProject(
-            "appleGradlePluginConsumesAppleFrameworks",
-            gradleVersion,
-            buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(
-                // Apple plugin doesn't support configuration cache
-                configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED,
-            )
+            "sharedAppleFramework",
+            gradleVersion
         ) {
-            fun dependencyInsight(configuration: String) = arrayOf(
-                ":iosApp:dependencyInsight", "--configuration", configuration, "--dependency", "iosLib"
+            val environmentVariables = EnvironmentalVariables(
+                "CONFIGURATION" to "debug",
+                "SDK_NAME" to "iphoneos123",
+                "ARCHS" to "arm64",
+                "TARGET_BUILD_DIR" to "no use",
+                "FRAMEWORKS_FOLDER_PATH" to "no use",
+                "BUILT_PRODUCTS_DIR" to projectPath.resolve("shared/build/builtProductsDir").toString(),
             )
 
-            subProject("iosApp").buildGradleKts.replaceText("<applePluginTestVersion>", "\"${TestVersions.AppleGradlePlugin.V222_0_21}\"")
+            val getDeviceInfo = projectPath
+                .resolve("kdocs/getDeviceInfo")
+                .readText()
 
-            build(*dependencyInsight("iosAppIosX64DebugImplementation")) {
-                assertOutputContainsNativeFrameworkVariant("mainDynamicDebugFrameworkIos", gradleVersion)
+            val isFeatureSupported = projectPath
+                .resolve("kdocs/isFeatureSupported")
+                .readText()
+
+            build(":shared:assembleDebugAppleFrameworkForXcodeIosArm64", environmentVariables = environmentVariables) {
+                assertTasksExecuted(":shared:assembleDebugAppleFrameworkForXcodeIosArm64")
+
+                val headerText = projectPath
+                    .resolve("shared/build/xcode-frameworks/debug/iphoneos123/sdk.framework/Headers/sdk.h")
+                    .readText()
+
+                assert(headerText.contains(getDeviceInfo)) {
+                    "Expected Kdoc for getDeviceInfo function not found in sdk.ht"
+                }
+
+                assert(headerText.contains(isFeatureSupported)) {
+                    "Expected Kdoc for isFeatureSupported function not found in sdk.h"
+                }
             }
 
-            build(*dependencyInsight("iosAppIosX64ReleaseImplementation")) {
-                assertOutputContainsNativeFrameworkVariant("mainDynamicReleaseFrameworkIos", gradleVersion)
-            }
+            subProject("shared").buildGradleKts.replaceText(
+                "baseName = \"sdk\"",
+                """
+                    baseName = "sdk"
+                    exportKdoc.set(false)
+                """.trimIndent()
+            )
 
-            // NB: '0' is required at the end since dependency is added with custom attribute, and it creates new configuration
-            build(*dependencyInsight("iosAppIosX64DebugImplementation0"), "-PmultipleFrameworks") {
-                assertOutputContainsNativeFrameworkVariant("mainStaticDebugFrameworkIos", gradleVersion)
-            }
+            build(":shared:assembleDebugAppleFrameworkForXcodeIosArm64", environmentVariables = environmentVariables) {
+                assertTasksExecuted(":shared:assembleDebugAppleFrameworkForXcodeIosArm64")
 
-            build(*dependencyInsight("iosAppIosX64ReleaseImplementation0"), "-PmultipleFrameworks") {
-                assertOutputDoesNotContain("mainStaticReleaseFrameworkIos")
+                val headerText = projectPath
+                    .resolve("shared/build/xcode-frameworks/debug/iphoneos123/sdk.framework/Headers/sdk.h")
+                    .readText()
+
+                assert(headerText.contains(getDeviceInfo).not()) {
+                    "Expected no Kdoc for getDeviceInfo function in sdk.ht"
+                }
+
+                assert(headerText.contains(isFeatureSupported).not()) {
+                    "Expected no Kdoc for isFeatureSupported function in sdk.h"
+                }
             }
         }
     }
@@ -612,12 +701,7 @@ class AppleFrameworkIT : KGPBaseTest() {
     @DisplayName("Xcode version too high diagnostic isn't emitted")
     @GradleTest
     fun testXcodeVersionTooHighDiagnosticNotEmitted(gradleVersion: GradleVersion) {
-        nativeProject(
-            "sharedAppleFramework",
-            gradleVersion,
-            // enable CC to make sure that external process isn't run during configuration
-            buildOptions = defaultBuildOptions.copy(configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED),
-        ) {
+        nativeProject("sharedAppleFramework", gradleVersion) {
             build(":shared:linkReleaseFrameworkIosSimulatorArm64") {
                 assertNoDiagnostic(KotlinToolingDiagnostics.XcodeVersionTooHighWarning)
             }

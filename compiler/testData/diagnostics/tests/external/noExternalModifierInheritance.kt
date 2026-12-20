@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 open class A {
     open external fun foo()
 }
@@ -8,3 +8,5 @@ class B : A() {
         super.foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, external, functionDeclaration, override, superExpression */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package n
 
 //+JDK
@@ -11,3 +11,6 @@ fun test(arrayList: ArrayList<Int>, list: List<Int>) {
 }
 
 fun <T> List<T>.reverse() : List<T> = this
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral, localProperty,
+nullableType, propertyDeclaration, thisExpression, typeParameter */

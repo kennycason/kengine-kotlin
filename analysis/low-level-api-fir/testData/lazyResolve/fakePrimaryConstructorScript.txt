@@ -1,10 +1,10 @@
 RAW_FIR:
 FILE: [ResolvedTo(RAW_FIR)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -17,10 +17,10 @@ FILE: [ResolvedTo(RAW_FIR)] fakePrimaryConstructorScript.kts
 IMPORTS:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -33,10 +33,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 COMPILER_REQUIRED_ANNOTATIONS:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -49,10 +49,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 COMPANION_GENERATION:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(COMPANION_GENERATION)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final? [ResolvedTo(COMPANION_GENERATION)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public? [ResolvedTo(COMPANION_GENERATION)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -65,10 +65,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 SUPER_TYPES:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(SUPER_TYPES)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final? [ResolvedTo(SUPER_TYPES)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public? [ResolvedTo(SUPER_TYPES)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -81,10 +81,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 TYPES:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(TYPES)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final? [ResolvedTo(TYPES)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public? [ResolvedTo(TYPES)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -97,10 +97,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 STATUS:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(STATUS)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -113,10 +113,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 EXPECT_ACTUAL_MATCHING:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(EXPECT_ACTUAL_MATCHING)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(EXPECT_ACTUAL_MATCHING)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(EXPECT_ACTUAL_MATCHING)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -129,10 +129,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 CONTRACTS:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(CONTRACTS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(CONTRACTS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(CONTRACTS)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -145,10 +145,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 IMPLICIT_TYPES_BODY_RESOLVE:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -161,10 +161,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 CONSTANT_EVALUATION:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(CONSTANT_EVALUATION)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(CONSTANT_EVALUATION)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(CONSTANT_EVALUATION)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -177,10 +177,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 ANNOTATION_ARGUMENTS:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(ANNOTATION_ARGUMENTS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(ANNOTATION_ARGUMENTS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(ANNOTATION_ARGUMENTS)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 LAZY_super<R|kotlin/Any|>
             }
@@ -193,10 +193,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 BODY_RESOLVE:
 FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(ANNOTATION_ARGUMENTS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(ANNOTATION_ARGUMENTS)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 super<R|kotlin/Any|>()
             }
@@ -209,10 +209,10 @@ FILE: [ResolvedTo(IMPORTS)] fakePrimaryConstructorScript.kts
 FILE RAW TO BODY:
 FILE: [ResolvedTo(BODY_RESOLVE)] fakePrimaryConstructorScript.kts
     SCRIPT: [ResolvedTo(BODY_RESOLVE)] <script-fakePrimaryConstructorScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(BODY_RESOLVE)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(BODY_RESOLVE)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>] class Problem : R|kotlin/Any| {
+        public final [ResolvedTo(BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-fakePrimaryConstructorScript.kts>, ScriptTopLevelDeclaration=true] class Problem : R|kotlin/Any| {
             public [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Problem] constructor(): R|Problem| {
                 super<R|kotlin/Any|>()
             }

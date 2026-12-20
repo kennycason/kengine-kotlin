@@ -5,28 +5,25 @@
 
 private val CUSTOM_FORMATTERS_ATTRIBUTE = objects.named<Usage>("devtools-custom-previews")
 
-val wasmCustomFormatters by configurations.creating {
+val wasmCustomFormatters = configurations.create("wasmCustomFormatters") {
     isCanBeResolved = false
     isCanBeConsumed = false
     isCanBeDeclared = true
-    isVisible = false
 }
 
-val wasmCustomFormattersProvider by configurations.creating {
+val wasmCustomFormattersProvider = configurations.create("wasmCustomFormattersProvider") {
     isCanBeResolved = false
     isCanBeConsumed = true
     isCanBeDeclared = false
-    isVisible = false
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, CUSTOM_FORMATTERS_ATTRIBUTE)
     }
 }
 
-val wasmCustomFormattersResolver by configurations.creating {
+val wasmCustomFormattersResolver = configurations.create("wasmCustomFormattersResolver") {
     isCanBeResolved = true
     isCanBeConsumed = false
     isCanBeDeclared = false
-    isVisible = false
     extendsFrom(wasmCustomFormatters)
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, CUSTOM_FORMATTERS_ATTRIBUTE)

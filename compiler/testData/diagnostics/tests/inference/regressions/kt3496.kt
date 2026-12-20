@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // KT-3496 Type inference bug on y[""]
 
@@ -8,3 +8,6 @@ class B<T> {
     }
     operator fun <S> get(s : String): S = throw Exception()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, localProperty, nullableType, operator, propertyDeclaration,
+stringLiteral, typeParameter */

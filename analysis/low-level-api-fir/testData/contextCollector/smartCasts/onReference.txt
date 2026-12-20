@@ -19,12 +19,13 @@ Tower Data Context:
         Scope: FirLocalScope
 Smart Casts:
     FirValueParameterSymbol a: R|kotlin/Any|
+    Stability: STABLE_VALUE
     Types:
         Foo
         kotlin.Any
 
 FILE: [ResolvedTo(IMPORTS)] onReference.kt
-    public final [ResolvedTo(BODY_RESOLVE)] fun test([ResolvedTo(BODY_RESOLVE)] a: R|kotlin/Any|): R|kotlin/Unit| {
+    public final [ResolvedTo(ANNOTATION_ARGUMENTS)] [PartialBodyAnalysisStateKey=2(2/3) #1] fun test([ResolvedTo(ANNOTATION_ARGUMENTS)] a: R|kotlin/Any|): R|kotlin/Unit| {
         when () {
             (R|<local>/a| !is R|Foo|) ->  {
                 ^test Unit
@@ -32,10 +33,10 @@ FILE: [ResolvedTo(IMPORTS)] onReference.kt
         }
 
         R|/check|(R|<local>/a|.R|/Foo.process|())
+        check#(Boolean(true))
     }
-    public final [ResolvedTo(CONTRACTS)] fun check([ResolvedTo(CONTRACTS)] condition: R|kotlin/Boolean|): R|kotlin/Unit| {
-    }
+    public final [ResolvedTo(STATUS)] fun check([ResolvedTo(STATUS)] condition: R|kotlin/Boolean|): R|kotlin/Unit| { LAZY_BLOCK }
     public abstract [ResolvedTo(STATUS)] interface Foo : R|kotlin/Any| {
-        public abstract [ResolvedTo(CONTRACTS)] fun process(): R|kotlin/Boolean|
+        public abstract [ResolvedTo(STATUS)] fun process(): R|kotlin/Boolean|
 
     }

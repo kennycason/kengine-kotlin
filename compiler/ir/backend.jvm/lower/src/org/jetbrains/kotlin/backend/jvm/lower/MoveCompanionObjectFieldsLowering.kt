@@ -7,13 +7,13 @@ package org.jetbrains.kotlin.backend.jvm.lower
 
 import org.jetbrains.kotlin.backend.common.ClassLoweringPass
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
+import org.jetbrains.kotlin.backend.jvm.ir.addJavaLangDeprecatedAnnotation
 import org.jetbrains.kotlin.backend.jvm.ir.createJvmIrBuilder
 import org.jetbrains.kotlin.backend.jvm.ir.replaceThisByStaticReference
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.builders.declarations.addField
-import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrExpression
@@ -24,12 +24,10 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrSetFieldImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrAnonymousInitializerSymbolImpl
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.resolve.deprecation.DeprecationResolver
 
-@PhaseDescription(
-    name = "MoveOrCopyCompanionObjectFields",
-    description = "Move and/or copy companion object fields to static fields of companion's owner"
-)
+/**
+ * Moves and/or copies companion object fields to static fields of companion's owner.
+ */
 internal class MoveOrCopyCompanionObjectFieldsLowering(val context: JvmBackendContext) : ClassLoweringPass {
     override fun lower(irClass: IrClass) {
         if (irClass.isNonCompanionObject) {
@@ -72,11 +70,15 @@ internal class MoveOrCopyCompanionObjectFieldsLowering(val context: JvmBackendCo
         } else {
             // Anonymous initializers must also be moved and their ordering relative to the fields
             // must be preserved, as the fields can have expression initializers themselves.
-            for ((i, newField) in newDeclarations.withIndex()) {
+            //
+            // Insert declarations right after the companion object class, to preserve initialization order
+            // relative to other declarations (companion blocks).
+            var indexInNewParent = newParent.declarations.indexOf(this).also { require(it != -1) } + 1
+            for ([i, newField] in newDeclarations.withIndex()) {
                 if (newField != null)
-                    newParent.declarations += newField
+                    newParent.declarations.add(indexInNewParent++, newField)
                 if (declarations[i] is IrAnonymousInitializer)
-                    newParent.declarations += makeAnonymousInitializerStatic(declarations[i] as IrAnonymousInitializer, newParent)
+                    newParent.declarations.add(indexInNewParent++, makeAnonymousInitializerStatic(declarations[i] as IrAnonymousInitializer, newParent))
             }
             declarations.removeAll { it is IrAnonymousInitializer }
         }
@@ -110,20 +112,18 @@ internal class MoveOrCopyCompanionObjectFieldsLowering(val context: JvmBackendCo
             }
             annotations += oldField.annotations
             if (oldProperty.parentAsClass.visibility == DescriptorVisibilities.PRIVATE) {
-                context.createJvmIrBuilder(this.symbol).run {
-                    annotations = filterOutAnnotations(DeprecationResolver.JAVA_DEPRECATED, annotations) +
-                            irCall(irSymbols.javaLangDeprecatedConstructorWithDeprecatedFlag)
+                with(context.createJvmIrBuilder(this.symbol)) {
+                    addJavaLangDeprecatedAnnotation()
                 }
             }
         }
     }
 }
 
-@PhaseDescription(
-    name = "RemapObjectFieldAccesses",
-    description = "Make IrGetField/IrSetField to objects' fields point to the static versions",
-    prerequisite = [JvmPropertiesLowering::class],
-)
+/**
+ * Makes [IrGetField]/[IrSetField] to objects' fields point to the static versions.
+ */
+@PhasePrerequisites(JvmPropertiesLowering::class)
 internal class RemapObjectFieldAccesses(val context: JvmBackendContext) : FileLoweringPass, IrElementTransformerVoid() {
     override fun lower(irFile: IrFile) = irFile.transformChildrenVoid()
 

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: -ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty
 // ISSUE: KT-52338
 
@@ -17,13 +18,17 @@ class Sub : Base() {
         val TAG = "FAIL"
     }
 
-    fun log() = TAG
+    fun log() = <!JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY!>TAG<!>
 
-    fun logReference() = this::TAG.get()
+    fun logReference() = this::<!JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY!>TAG<!>.get()
 
     fun logAssignment(): String {
-        TAG = "12"
+        <!JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY!>TAG<!> = "12"
         if (foo() != "12") return "Error writing: ${foo()}"
         return "OK"
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, companionObject, equalityExpression, flexibleType,
+functionDeclaration, ifExpression, javaCallableReference, javaFunction, javaProperty, javaType, objectDeclaration,
+propertyDeclaration, stringLiteral, thisExpression */

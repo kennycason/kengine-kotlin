@@ -97,7 +97,7 @@ fun computeCacheDirName(
     cacheKind: String,
     debuggable: Boolean,
     partialLinkageEnabled: Boolean
-) = "$testTarget${if (debuggable) "-g" else ""}$cacheKind${if (partialLinkageEnabled) "-pl" else ""}"
+) = "$testTarget${if (debuggable) "-g" else ""}${cacheKind}-user${if (partialLinkageEnabled) "-pl" else ""}"
 
 fun TestProject.getFileCache(
     fileProjectName: String,
@@ -108,7 +108,7 @@ fun TestProject.getFileCache(
 ): Path {
     val cacheFlavor = computeCacheDirName(HostManager.host, NativeCacheKind.STATIC.name, true, true)
     val libCacheDir = getICCacheDir(executableName, executableProjectName).resolve(cacheFlavor).resolve("$fileProjectName-per-file-cache")
-    val fileId = cacheFileId(fqName, projectPath.resolve(fileRelativePath).toFile().canonicalPath)
+    val fileId = cacheFileId(fqName, projectPath.toRealPath().resolve(fileRelativePath).toFile().absolutePath)
     return libCacheDir.resolve(fileId)
 }
 

@@ -9,6 +9,10 @@ import org.gradle.api.Project
 import org.gradle.api.artifacts.DependencySet
 import org.gradle.api.artifacts.ProjectDependency
 import org.gradle.api.invocation.Gradle
+import org.jetbrains.kotlin.gradle.dsl.kotlinExtensionOrNull
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilerPluginSupportPlugin
+import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
+import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
 import org.jetbrains.kotlin.gradle.plugin.statistics.plugins.ObservablePlugins
 import org.jetbrains.kotlin.gradle.report.BuildReportType
 import org.jetbrains.kotlin.gradle.utils.*
@@ -24,17 +28,16 @@ internal fun collectGeneralConfigurationTimeMetrics(
     project: Project,
     gradle: Gradle,
     buildReportOutputs: List<BuildReportType>,
-    useClasspathSnapshot: Boolean,
     pluginVersion: String,
     isProjectIsolationEnabled: Boolean,
     isProjectIsolationRequested: Boolean,
-    isConfigurationCacheRequested: Boolean
+    isConfigurationCacheRequested: Boolean,
+    isBuildCacheUsed: Boolean
 ): MetricContainer {
     val configurationTimeMetrics = MetricContainer()
 
     val statisticOverhead = measureTimeMillis {
-        configurationTimeMetrics.put(StringMetrics.KOTLIN_COMPILER_VERSION, pluginVersion)
-        configurationTimeMetrics.put(StringMetrics.USE_CLASSPATH_SNAPSHOT, useClasspathSnapshot.toString())
+        configurationTimeMetrics.put(StringMetrics.KOTLIN_GRADLE_PLUGIN_VERSION, pluginVersion)
         buildReportOutputs.forEach {
             when (it) {
                 BuildReportType.BUILD_SCAN -> configurationTimeMetrics.put(BooleanMetrics.BUILD_SCAN_BUILD_REPORT, true)
@@ -45,7 +48,7 @@ internal fun collectGeneralConfigurationTimeMetrics(
                 BuildReportType.JSON -> configurationTimeMetrics.put(BooleanMetrics.JSON_BUILD_REPORT, true)
             }
         }
-        configurationTimeMetrics.put(StringMetrics.PROJECT_PATH,  project.rootDir.absolutePath)
+        configurationTimeMetrics.put(StringMetrics.PROJECT_PATH, project.rootDir.absolutePath)
         configurationTimeMetrics.put(StringMetrics.GRADLE_VERSION, gradle.gradleVersion)
 
         //will be updated with KT-58266
@@ -58,6 +61,7 @@ internal fun collectGeneralConfigurationTimeMetrics(
 
         configurationTimeMetrics.put(BooleanMetrics.GRADLE_CONFIGURATION_CACHE_ENABLED, isConfigurationCacheRequested)
         configurationTimeMetrics.put(BooleanMetrics.GRADLE_PROJECT_ISOLATION_ENABLED, isProjectIsolationRequested)
+        configurationTimeMetrics.put(BooleanMetrics.GRADLE_BUILD_CACHE_USED, isBuildCacheUsed)
     }
     configurationTimeMetrics.put(NumericalMetrics.STATISTICS_VISIT_ALL_PROJECTS_OVERHEAD, statisticOverhead)
 
@@ -89,6 +93,7 @@ internal fun collectProjectConfigurationTimeMetrics(
                     "kapt" -> {
                         configurationTimeMetrics.put(BooleanMetrics.ENABLED_KAPT, true)
                         for (dependency in dependencies) {
+                            if (dependency is ProjectDependency) continue //access projectDependency leads to a broken configuration cache for Gradle 8
                             when (dependency.group) {
                                 "com.google.dagger" -> configurationTimeMetrics.put(BooleanMetrics.ENABLED_DAGGER, true)
                                 "com.android.databinding" -> configurationTimeMetrics.put(BooleanMetrics.ENABLED_DATABINDING, true)
@@ -127,13 +132,24 @@ internal fun collectProjectConfigurationTimeMetrics(
 
         configurationTimeMetrics.put(NumericalMetrics.NUMBER_OF_SUBPROJECTS, 1)
 
-
         configurationTimeMetrics.put(
             BooleanMetrics.KOTLIN_KTS_USED,
             project.buildscript.sourceFile?.name?.endsWith(".kts") ?: false
         )
 
+        configurationTimeMetrics.put(BooleanMetrics.KOTLIN_BTA_USED, true)
+
+        configurationTimeMetrics.put(
+            StringMetrics.KOTLIN_COMPILER_VERSION,
+            project.kotlinExtensionOrNull?.compilerVersion?.orNull ?: project.getKotlinPluginVersion()
+        )
+
         addTaskMetrics(project, configurationTimeMetrics)
+
+        val crossCompilationEnabled = project.kotlinPropertiesProvider.enableKlibsCrossCompilation
+        if (!crossCompilationEnabled) {
+            configurationTimeMetrics.put(BooleanMetrics.KOTLIN_CROSS_COMPILATION_DISABLED, true)
+        }
 
         if (project.name == "buildSrc") {
             configurationTimeMetrics.put(NumericalMetrics.BUILD_SRC_COUNT, 1)
@@ -167,14 +183,28 @@ private fun addTaskMetrics(
     }
 }
 
+private const val UNKNOWN_VERSION = "0.0.0"
+
 private fun collectAppliedPluginsStatistics(
     project: Project,
     configurationTimeMetrics: MetricContainer,
 ) {
     for (plugin in ObservablePlugins.values()) {
-        if (project.plugins.hasPlugin(plugin.title)) {
+        project.plugins.withId(plugin.title) {
             configurationTimeMetrics.put(plugin.metric, true)
         }
+    }
+
+    //split KSP plugin name to avoid package relocation
+    val prefix = "com"
+    project.plugins.withId(prefix + ".google.devtools.ksp") { plugin ->
+        try {
+            val version = (plugin as? KotlinCompilerPluginSupportPlugin)?.getPluginArtifact()?.version
+            configurationTimeMetrics.put(StringMetrics.KSP_GRADLE_PLUGIN_VERSION, version ?: UNKNOWN_VERSION)
+        } catch (_: Exception) {
+            configurationTimeMetrics.put(StringMetrics.KSP_GRADLE_PLUGIN_VERSION, UNKNOWN_VERSION)
+        }
+
     }
 }
 
@@ -224,4 +254,3 @@ private fun reportLibrariesVersions(
         }
     }
 }
-

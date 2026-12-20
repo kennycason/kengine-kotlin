@@ -1,3 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-9633: SOE occurred before
 interface A<<!FINITE_BOUNDS_VIOLATION!>T : A<in T><!>>
+
+/* GENERATED_FIR_TAGS: inProjection, interfaceDeclaration, typeConstraint, typeParameter */

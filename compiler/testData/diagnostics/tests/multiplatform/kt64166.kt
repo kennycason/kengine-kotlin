@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -13,3 +13,6 @@ expect class Foo : I
 actual class Foo : I by object : I {
     override fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: actual, anonymousObjectExpression, classDeclaration, expect, functionDeclaration,
+inheritanceDelegation, interfaceDeclaration, override */

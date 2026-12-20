@@ -7,23 +7,26 @@ package org.jetbrains.kotlin.diagnostics
 
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.cfg.UnreachableCode
 import org.jetbrains.kotlin.descriptors.MemberDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.lexer.KtTokens.VAL_VAR
 import org.jetbrains.kotlin.psi.*
 import org.jetbrains.kotlin.psi.psiUtil.modalityModifier
 import org.jetbrains.kotlin.psi.psiUtil.visibilityModifier
 import org.jetbrains.kotlin.resolve.multiplatform.K1ExpectActualCompatibility
 
+@K1Deprecation
 object ClassicPositioningStrategies {
     @JvmField
     val ACTUAL_DECLARATION_NAME: PositioningStrategy<KtNamedDeclaration> =
-        object : PositioningStrategies.DeclarationHeader<KtNamedDeclaration>() {
+        object : PositioningStrategies.DeclarationHeader<KtNamedDeclaration>(true) {
             override fun mark(element: KtNamedDeclaration): List<TextRange> {
                 val nameIdentifier = element.nameIdentifier
                 return when {
                     nameIdentifier != null -> markElement(nameIdentifier)
-                    element is KtNamedFunction -> PositioningStrategies.DECLARATION_SIGNATURE.mark(element)
+                    element is KtNamedFunction -> PositioningStrategies.DECLARATION_SIGNATURE_WITH_VALIDITY_CHECK.mark(element)
                     else -> PositioningStrategies.DEFAULT.mark(element)
                 }
             }
@@ -34,8 +37,8 @@ object ClassicPositioningStrategies {
         get() {
             @Suppress("UNCHECKED_CAST")
             val map = when (factoryName) {
-                Errors.NO_ACTUAL_FOR_EXPECT.name -> (this as DiagnosticWithParameters3Marker<*, *, *>).c
-                Errors.ACTUAL_WITHOUT_EXPECT.name -> (this as DiagnosticWithParameters2Marker<*, *>).b
+                Errors.NO_ACTUAL_FOR_EXPECT.name -> (this as DiagnosticWithParameters3<*, *, *, *>).c
+                Errors.ACTUAL_WITHOUT_EXPECT.name -> (this as DiagnosticWithParameters2<*, *, *>).b
                 else -> null
             } as? Map<K1ExpectActualCompatibility.Incompatible<MemberDescriptor>, Collection<MemberDescriptor>> ?: return null
             return map.keys.firstOrNull()
@@ -43,7 +46,7 @@ object ClassicPositioningStrategies {
 
     @JvmField
     val INCOMPATIBLE_DECLARATION: PositioningStrategy<KtNamedDeclaration> =
-        object : PositioningStrategies.DeclarationHeader<KtNamedDeclaration>() {
+        object : PositioningStrategies.DeclarationHeader<KtNamedDeclaration>(true) {
             override fun markDiagnostic(diagnostic: DiagnosticMarker): List<TextRange> {
                 val element = diagnostic.psiElement as KtNamedDeclaration
                 val callableDeclaration = element as? KtCallableDeclaration
@@ -99,7 +102,7 @@ object ClassicPositioningStrategies {
                         element.modifierList
                     }
                     K1ExpectActualCompatibility.Incompatible.PropertyKind -> {
-                        element.node.findChildByType(PositioningStrategies.propertyKindTokens)?.psi
+                        element.node.findChildByType(VAL_VAR)?.psi
                     }
                     K1ExpectActualCompatibility.Incompatible.Supertypes -> {
                         (element as? KtClassOrObject)?.getSuperTypeList()
@@ -121,8 +124,8 @@ object ClassicPositioningStrategies {
     val UNREACHABLE_CODE: PositioningStrategy<PsiElement> = object : PositioningStrategy<PsiElement>() {
         override fun markDiagnostic(diagnostic: DiagnosticMarker): List<TextRange> {
             @Suppress("UNCHECKED_CAST")
-            val unreachableCode = diagnostic as DiagnosticWithParameters2Marker<Set<KtElement>, Set<KtElement>>
-            return UnreachableCode.getUnreachableTextRanges(unreachableCode.psiElement as KtElement, unreachableCode.a, unreachableCode.b)
+            val unreachableCode = diagnostic as DiagnosticWithParameters2<*, Set<KtElement>, Set<KtElement>>
+            return UnreachableCode.getUnreachableTextRanges(diagnostic.psiElement as KtElement, unreachableCode.a, unreachableCode.b)
         }
     }
 

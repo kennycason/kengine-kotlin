@@ -4,56 +4,83 @@
  */
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
 }
 
-repositories {
-    mavenLocal()
-}
+val composeCompilerPlugin = configurations.create("composeCompilerPlugin")
 
 dependencies {
-    testApi(intellijCore())
+    testFixturesImplementation(intellijCore())
 
     testRuntimeOnly(libs.xerces)
-    testRuntimeOnly(commonDependency("commons-lang:commons-lang"))
+    testRuntimeOnly(commonDependency("org.apache.commons:commons-lang3"))
 
-    testImplementation(libs.junit4)
-    testCompileOnly(kotlinTest("junit"))
-    testApi(projectTests(":compiler:tests-common"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
 
-    testRuntimeOnly(project(":core:descriptors.runtime"))
-    testApi(projectTests(":compiler:fir:analysis-tests:legacy-fir-tests"))
-    testApi(project(":compiler:fir:resolve"))
-    testApi(project(":compiler:fir:providers"))
-    testApi(project(":compiler:fir:semantics"))
-    testApi(project(":compiler:fir:dump"))
+    testFixturesApi(testFixtures(project(":compiler:fir:analysis-tests:legacy-fir-tests")))
+    testFixturesApi(project(":compiler:fir:resolve"))
+    testFixturesApi(project(":compiler:fir:providers"))
+    testFixturesApi(project(":compiler:fir:semantics"))
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 
     testRuntimeOnly(project(":compiler:fir:plugin-utils"))
 
-    val asyncProfilerClasspath = project.findProperty("fir.bench.async.profiler.classpath") as? String
-    if (asyncProfilerClasspath != null) {
-        testRuntimeOnly(files(*asyncProfilerClasspath.split(File.pathSeparatorChar).toTypedArray()))
+    composeCompilerPlugin(project(":plugins:compose-compiler-plugin:compiler-hosted")) { isTransitive = false }
+
+    // Used by modularized-tests
+    val asyncProfilerClasspath = project.providers.gradleProperty("fir.bench.async.profiler.classpath")
+    if (asyncProfilerClasspath.isPresent) {
+        testRuntimeOnly(files(*asyncProfilerClasspath.get().split(File.pathSeparatorChar).toTypedArray()))
     }
 }
 
 sourceSets {
     "main" { projectDefault() }
-    "test" { projectDefault() }
+    "test" {
+        projectDefault()
+        generatedTestDir()
+    }
+    "testFixtures" { projectDefault() }
 }
 
-projectTest(minHeapSizeMb = 8192, maxHeapSizeMb = 8192, reservedCodeCacheSizeMb = 512) {
-    dependsOn(":dist")
-    systemProperties(project.properties.filterKeys { it.startsWith("fir.") })
-    workingDir = rootDir
+optInToK1Deprecation()
 
-    run {
-        val argsExt = project.findProperty("fir.modularized.jvm.args") as? String
-        if (argsExt != null) {
+projectTests {
+    testTask(
+        minHeapSize = testMaxHeapSizeHuge,
+        maxHeapSize = testMaxHeapSizeHuge,
+        reservedCodeCacheSize = 512.MiB,
+        garbageCollector = null // explicitly not selecting any GC as the 'fir.modularized.jvm.args' is expected to provide such settings
+    ) {
+        dependsOn(":dist", ":plugins:compose-compiler-plugin:compiler-hosted:jar")
+        systemProperties(providers.gradlePropertiesPrefixedBy("fir.").get())
+        this.workingDir = rootDir
+        systemProperty("fir.bench.compose.plugin.classpath", composeCompilerPlugin.asPath)
+        // Used by modularized-tests kotlin-compiler-modularized-tests-teamcity/files/mt2025/.teamcity/projects/infrastructure/ModularizedTestStep.kt
+        val modularizedJvmArgs = project.providers.gradleProperty("fir.modularized.jvm.args")
+        if (modularizedJvmArgs.isPresent) {
             val paramRegex = "([^\"]\\S*|\".+?\")\\s*".toRegex()
-            jvmArgs(paramRegex.findAll(argsExt).map { it.groupValues[1] }.toList())
+            this.jvmArgs(paramRegex.findAll(modularizedJvmArgs.get()).map<MatchResult, String> { it.groupValues[1] }.toList<String>())
         }
+        systemProperties["junit.jupiter.execution.parallel.enabled"] = true
+    }
+
+    testGenerator(
+        "org.jetbrains.kotlin.fir.generators.tests.GenerateModularizedIsolatedTests",
+        generateTestsInBuildDirectory = true, skipCollectDataTask = true
+    ) {
+        fun String?.withModelDumpOrEmpty() = this?.let { "$it/test-project-model-dump" }.orEmpty()
+        args = args!! + "--" +
+                "Kotlin" + kotlinBuildProperties.pathToKotlinModularizedTestData.withModelDumpOrEmpty() +
+                "IntelliJ" + kotlinBuildProperties.pathToIntellijModularizedTestData.withModelDumpOrEmpty() +
+                "YouTrack" + kotlinBuildProperties.pathToYoutrackModularizedTestData.withModelDumpOrEmpty() +
+                "Space" + kotlinBuildProperties.pathToSpaceModularizedTestData.withModelDumpOrEmpty()
     }
 }
 
-testsJar()

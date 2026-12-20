@@ -1,4 +1,7 @@
-// RENDER_DIAGNOSTICS_FULL_TEXT
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
 // RENDER_IR_DIAGNOSTICS_FULL_TEXT
 // MODULE: m1-common
 // FILE: common.kt
@@ -70,3 +73,7 @@ actual fun <T> <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>inTypeParam<!>() {}
 actual val <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>onGetter<!>: String = ""
 
 actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>onType<!>(param: Any) {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, annotationUseSiteTargetPropertyGetter, classDeclaration, expect,
+functionDeclaration, nullableType, primaryConstructor, propertyDeclaration, stringLiteral, typeAliasDeclaration,
+typeParameter */

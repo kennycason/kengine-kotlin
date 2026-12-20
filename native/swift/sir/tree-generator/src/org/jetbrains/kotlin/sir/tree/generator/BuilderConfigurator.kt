@@ -6,13 +6,16 @@
 package org.jetbrains.kotlin.sir.tree.generator
 
 import org.jetbrains.kotlin.sir.tree.generator.config.AbstractSwiftIrTreeBuilderConfigurator
-import org.jetbrains.kotlin.sir.tree.generator.model.Element
 
 class BuilderConfigurator(model: Model) : AbstractSwiftIrTreeBuilderConfigurator(model) {
 
     override fun configureBuilders() = with(SwiftIrTree) {
-        configureAllLeafBuilders {
-            withCopy()
+        val elementsWithBuildCopyFunctions = listOf(init, function, variable, getter, setter)
+
+        elementsWithBuildCopyFunctions.forEach {
+            builder(it) {
+                withCopy()
+            }
         }
 
         configureFieldInAllLeafBuilders("origin") {
@@ -33,6 +36,30 @@ class BuilderConfigurator(model: Model) : AbstractSwiftIrTreeBuilderConfigurator
 
         configureFieldInAllLeafBuilders("modality") {
             default(it, "SirModality.UNSPECIFIED")
+        }
+
+        configureFieldInAllLeafBuilders("isConvenience") {
+            default(it, "false")
+        }
+
+        configureFieldInAllLeafBuilders("isRequired") {
+            default(it, "false")
+        }
+
+        configureFieldInAllLeafBuilders("errorType") {
+            default(it, "SirType.never")
+        }
+
+        configureFieldInAllLeafBuilders("isAsync") {
+            default(it, "false")
+        }
+
+        configureFieldInAllLeafBuilders("bridges") {
+            default(it, "emptyList()")
+        }
+
+        builder(variable) {
+            default("isConstant", "false")
         }
 
         builder(setter) {

@@ -1,4 +1,4 @@
-// LANGUAGE: +FunctionalInterfaceConversion +SamConversionPerArgument +SamConversionForKotlinFunctions
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun interface Base {
@@ -14,6 +14,8 @@ fun takeWithFun(a: WithFun) {}
 
 fun test() {
     takeBase {}
-    takeWithoutFun(<!TYPE_MISMATCH!>{}<!>)
+    takeWithoutFun(<!ARGUMENT_TYPE_MISMATCH!>{}<!>)
     takeWithFun {}
 }
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, interfaceDeclaration, lambdaLiteral, samConversion */

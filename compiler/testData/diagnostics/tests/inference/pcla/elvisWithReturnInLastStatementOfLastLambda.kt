@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 class Controller<T1> {
     fun yield(t: T1) {}
@@ -27,3 +27,6 @@ fun baz(x: String?) {
         yield(y)
     }.e.length
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, elvisExpression, functionDeclaration, functionalType, getter, lambdaLiteral,
+localProperty, nullableType, propertyDeclaration, typeParameter, typeWithExtension */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class Example {
@@ -64,7 +65,7 @@ fun test() {
     a.get(1)
     a.get("str")
 
-    c <!OPERATOR_MODIFIER_REQUIRED!>+=<!> d
+    <!OPERATOR_MODIFIER_REQUIRED!>c += d<!>
     c -= d
 
     a<!OPERATOR_MODIFIER_REQUIRED!>..<!>b
@@ -139,3 +140,8 @@ fun test3(i: Int, d: Double, b: Boolean) {
     for (element in <!OPERATOR_MODIFIER_REQUIRED!>d<!>) {}
     for (element in <!OPERATOR_MODIFIER_REQUIRED!>b<!>) {}
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, checkNotNullCall, classDeclaration, comparisonExpression,
+equalityExpression, forLoop, funWithExtensionReceiver, functionDeclaration, incrementDecrementExpression, integerLiteral,
+interfaceDeclaration, localProperty, operator, override, propertyDeclaration, rangeExpression, stringLiteral,
+thisExpression */

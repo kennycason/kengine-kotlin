@@ -4,8 +4,9 @@ import org.gradle.internal.jvm.Jvm
 description = "Kotlin \"main\" script definition"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 val jarBaseName = the<BasePluginExtension>().archivesName
@@ -15,21 +16,15 @@ val localPackagesToRelocate =
         "kotlinx.coroutines"
     )
 
-val proguardLibraryJars by configurations.creating {
+val proguardLibraryJars = configurations.create("proguardLibraryJars") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
         attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
     }
 }
 
-val embedded by configurations
-
-val relocatedJarContents by configurations.creating {
-    extendsFrom(embedded)
-}
-
 dependencies {
-    compileOnly(project(":compiler:cli-common"))
+    compileOnly(project(":compiler:cli-base"))
     compileOnly(project(":kotlin-scripting-jvm-host-unshaded"))
     compileOnly(project(":kotlin-scripting-dependencies-maven"))
     runtimeOnly(project(":kotlin-scripting-compiler-embeddable"))
@@ -52,21 +47,26 @@ dependencies {
     proguardLibraryJars(kotlinStdlib())
     proguardLibraryJars(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
     proguardLibraryJars(project(":kotlin-compiler"))
+    proguardLibraryJars(project(":kotlin-script-runtime")) // legacy compat API referenced from embedded kotlin-scripting-jvm
 
-    relocatedJarContents(mainSourceSet.output)
+    testImplementation(project(":kotlin-scripting-dependencies"))
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 sourceSets {
     "main" { projectDefault() }
-    "test" { }
+    "test" { projectDefault() }
 }
 
 publish()
 
-noDefaultJar()
-
-val relocatedJar by task<ShadowJar> {
-    configurations = listOf(relocatedJarContents)
+val embeddedConfiguration = configurations.named("embedded")
+val relocatedJar = tasks.register<ShadowJar>("relocatedJar") {
+    configurations.set(setOf(embeddedConfiguration.get()))
+    from(mainSourceSet.output)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     destinationDirectory.set(layout.buildDirectory.dir("libs"))
     archiveClassifier.set("before-proguard")
@@ -81,7 +81,7 @@ val relocatedJar by task<ShadowJar> {
     }
 }
 
-val proguard by task<CacheableProguardTask> {
+val proguard = tasks.register<CacheableProguardTask>("proguard") {
     dependsOn(relocatedJar)
     configuration("main-kts.pro")
 
@@ -115,7 +115,7 @@ val proguard by task<CacheableProguardTask> {
     )
 }
 
-val resultJar by task<Jar> {
+val resultJar = tasks.register<Jar>("resultJar") {
     val pack = if (kotlinBuildProperties.proguard) proguard else relocatedJar
     dependsOn(pack)
     setupPublicJar(jarBaseName)
@@ -127,3 +127,7 @@ val resultJar by task<Jar> {
 setPublishableArtifact(resultJar)
 sourcesJar()
 javadocJar()
+
+tasks.test {
+    useJUnitPlatform()
+}

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER, -UNUSED_EXPRESSION
 // ISSUES: KT-70133
 
@@ -14,7 +15,7 @@ class A(val k: String)
 fun test1() {
     val x: String
     invokeInline(
-        { <!UNINITIALIZED_VARIABLE!>x<!>.length },
+        { x.length },
         try { x = ""; "" } finally { "" }
     )
 }
@@ -30,7 +31,7 @@ fun test2() {
 fun test3() {
     val x: String
     invokeInline(
-        { <!UNINITIALIZED_VARIABLE!>x<!>.length },
+        { x.length },
         try { "" } catch (e: Exception) { "" } finally { x=""; "" }
     )
 }
@@ -46,7 +47,7 @@ fun test4() {
 fun test5() {
     val x: String
     invokeInline(
-        { <!UNINITIALIZED_VARIABLE!>x<!>.length },
+        { x.length },
         object {
             init {
                 x = ""
@@ -70,7 +71,7 @@ fun test6() {
 fun test7() {
     val x: String
     invokeInline(
-        { <!UNINITIALIZED_VARIABLE!>x<!>.length },
+        { x.length },
         A(if (true) { x = ""; "" } else { x = ""; "" })
     )
 }
@@ -82,3 +83,7 @@ fun test8() {
         A(if (true) { x = ""; "" } else { x = ""; "" })
     )
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, assignment, classDeclaration, functionDeclaration, functionalType,
+ifExpression, init, inline, lambdaLiteral, localProperty, primaryConstructor, propertyDeclaration, stringLiteral,
+tryExpression */

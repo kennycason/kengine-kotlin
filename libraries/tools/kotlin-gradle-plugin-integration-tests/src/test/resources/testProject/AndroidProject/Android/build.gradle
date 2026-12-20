@@ -1,15 +1,17 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
 }
 
 java {
-    toolchain.languageVersion.set(JavaLanguageVersion.of(8))
+    toolchain.languageVersion.set(JavaLanguageVersion.of(17))
 }
 
 android {
-    compileSdkVersion 22
-    namespace 'org.jetbrains.kotlin.gradle.test.androidalfa'
+    compileSdkVersion = 34
+    namespace = 'org.jetbrains.kotlin.gradle.test.androidalfa'
 
     sourceSets {
         main.java.srcDirs += 'src/main/java2'
@@ -18,38 +20,42 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 7
-        targetSdkVersion 22
+        minSdkVersion = 22
+        targetSdkVersion = 34
     }
 
     // Needed for older AGP. It can be removed when the lowest supported AGP version is 4.2.0 or newer.
     compileOptions {
-        sourceCompatibility 1.8
-        targetCompatibility 1.8
+        sourceCompatibility = 1.8
+        targetCompatibility = 1.8
     }
 
     flavorDimensions "myFlavor"
     productFlavors {
         flavor1 {
-            applicationId "com.example.flavor1"
-            versionCode 20
-            dimension "myFlavor"
+            applicationId = "com.example.flavor1"
+            versionCode = 20
+            dimension = "myFlavor"
         }
         flavor2 {
-            applicationId "com.example.flavor2"
-            minSdkVersion 14
-            dimension "myFlavor"
+            applicationId = "com.example.flavor2"
+            minSdkVersion = 27
+            dimension = "myFlavor"
         }
     }
 
     if (GradleVersion.current() < GradleVersion.version("8.5")) {
-        publishNonDefault true
+        publishNonDefault = true
     }
     lintOptions.abortOnError = false
 }
 
 dependencies {
     implementation project(":Lib")
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
-    testImplementation'junit:junit:4.13.2'
+    testImplementation 'junit:junit:4.13.2'
+
+    androidTestImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
 }
+
+kotlin.compilerOptions.jvmTarget = JvmTarget.JVM_1_8

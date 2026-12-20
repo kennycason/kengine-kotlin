@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1
 // FILE: x.kt
 package p
@@ -25,3 +25,5 @@ public interface B : Base
 import p.*
 
 class Foo: A, B
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration */

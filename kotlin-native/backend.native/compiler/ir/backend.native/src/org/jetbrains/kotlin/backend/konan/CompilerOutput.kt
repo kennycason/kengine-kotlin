@@ -5,19 +5,33 @@
 package org.jetbrains.kotlin.backend.konan
 
 import llvm.*
-import org.jetbrains.kotlin.backend.konan.driver.PhaseContext
 import org.jetbrains.kotlin.backend.konan.llvm.*
 import org.jetbrains.kotlin.backend.konan.llvm.objc.patchObjCRuntimeModule
+import org.jetbrains.kotlin.backend.konan.llvm.runtime.RuntimeModule
+import org.jetbrains.kotlin.backend.konan.llvm.runtime.linkRuntimeModules
+import org.jetbrains.kotlin.backend.konan.serialization.CacheDeserializationStrategy
+import org.jetbrains.kotlin.config.nativeBinaryOptions.CCallMode
+import org.jetbrains.kotlin.config.nativeBinaryOptions.CInterfaceGenerationMode
+import org.jetbrains.kotlin.config.nativeBinaryOptions.GC
+import org.jetbrains.kotlin.config.nativeBinaryOptions.GCSchedulerType
 import org.jetbrains.kotlin.konan.file.isBitcode
+import org.jetbrains.kotlin.konan.library.components.bitcode
+import org.jetbrains.kotlin.konan.library.linkerOpts
 import org.jetbrains.kotlin.konan.target.CompilerOutputKind
+import org.jetbrains.kotlin.konan.target.Family
+import org.jetbrains.kotlin.konan.target.supportsCoreSymbolication
+import org.jetbrains.kotlin.konan.target.supportsLibBacktrace
 import org.jetbrains.kotlin.library.isNativeStdlib
+import org.jetbrains.kotlin.library.metadata.isCInteropLibrary
 import org.jetbrains.kotlin.utils.addToStdlib.ifNotEmpty
 import java.io.File
+import kotlin.io.path.absolutePathString
+import kotlin.io.path.pathString
 
 /**
  * Supposed to be true for a single LLVM module within final binary.
  */
-val KonanConfig.isFinalBinary: Boolean get() = when (this.produce) {
+val NativeSecondStageCompilationConfig.isFinalBinary: Boolean get() = when (this.produce) {
     CompilerOutputKind.PROGRAM, CompilerOutputKind.DYNAMIC,
     CompilerOutputKind.STATIC -> true
     CompilerOutputKind.DYNAMIC_CACHE, CompilerOutputKind.STATIC_CACHE, CompilerOutputKind.HEADER_CACHE,
@@ -32,7 +46,7 @@ val CompilerOutputKind.isNativeLibrary: Boolean
 /**
  * Return true if compiler has to generate a C API for dynamic/static library.
  */
-val KonanConfig.produceCInterface: Boolean
+val NativeSecondStageCompilationConfig.produceCInterface: Boolean
     get() = this.produce.isNativeLibrary && this.cInterfaceGenerationMode != CInterfaceGenerationMode.NONE
 
 val CompilerOutputKind.involvesBitcodeGeneration: Boolean
@@ -66,10 +80,10 @@ val CompilerOutputKind.isCache: Boolean
 internal fun produceCStubs(generationState: NativeGenerationState) {
     generationState.cStubsManager.compile(
             generationState.config.clang,
-            generationState.messageCollector,
+            generationState.diagnosticReporter,
             generationState.inVerbosePhase
     ).forEach {
-        parseAndLinkBitcodeFile(generationState, generationState.llvm.module, it.absolutePath)
+        parseAndLinkBitcodeFile(generationState, generationState.llvm.module, it.absolutePathString())
     }
 }
 
@@ -85,33 +99,89 @@ private data class LlvmModules(
  */
 private fun collectLlvmModules(generationState: NativeGenerationState, generatedBitcodeFiles: List<String>): LlvmModules {
     val config = generationState.config
+    val runtimeModulesConfig = generationState.runtimeModulesConfig
 
-    val (bitcodePartOfStdlib, bitcodeLibraries) = generationState.dependenciesTracker.bitcodeToLink
+    val [bitcodePartOfStdlib, bitcodeLibraries] = generationState.dependenciesTracker.bitcodeToLink
+            .filterNot { it.isCInteropLibrary() && config.cCallMode == CCallMode.Direct }
             .partition { it.isNativeStdlib && generationState.producedLlvmModuleContainsStdlib }
             .toList()
             .map { libraries ->
-                libraries.flatMap { it.bitcodePaths }.filter { it.isBitcode }
+                libraries.flatMap { it.bitcode(config.target)?.bitcodeFilePaths.orEmpty() }.filter { it.isBitcode }
             }
 
-    val nativeLibraries = config.nativeLibraries + config.launcherNativeLibraries
-            .takeIf { config.produce == CompilerOutputKind.PROGRAM }.orEmpty()
-    val additionalBitcodeFilesToLink = generationState.llvm.additionalProducedBitcodeFiles
-    val exceptionsSupportNativeLibrary = listOf(config.exceptionsSupportNativeLibrary)
-            .takeIf { config.produce == CompilerOutputKind.DYNAMIC_CACHE }.orEmpty()
-    val xcTestRunnerNativeLibrary = listOf(config.xcTestLauncherNativeLibrary)
-            .takeIf { config.produce == CompilerOutputKind.TEST_BUNDLE }.orEmpty()
-    val additionalBitcodeFiles = nativeLibraries +
-            generatedBitcodeFiles +
-            additionalBitcodeFilesToLink +
-            bitcodeLibraries +
-            exceptionsSupportNativeLibrary +
-            xcTestRunnerNativeLibrary
+    fun MutableList<String>.add(module: RuntimeModule) = add(runtimeModulesConfig.absolutePathFor(module))
 
-    val runtimeNativeLibraries = config.runtimeNativeLibraries
+    val additionalBitcodeFiles = buildList<String> {
+        addAll(config.nativeLibraries)
+        if (config.produce == CompilerOutputKind.PROGRAM) {
+            add(RuntimeModule.LAUNCHER)
+        }
+        addAll(generatedBitcodeFiles)
+        addAll(generationState.llvm.additionalProducedBitcodeFiles)
+        addAll(bitcodeLibraries.map { it.pathString })
+        if (config.produce == CompilerOutputKind.DYNAMIC_CACHE) {
+            add(RuntimeModule.EXCEPTIONS_SUPPORT)
+        }
+        if (config.produce == CompilerOutputKind.TEST_BUNDLE) {
+            add(RuntimeModule.XCTEST_LAUNCHER)
+        }
+    }
 
+    val runtimeBitcodeFiles = buildList<String> {
+        if (runtimeModulesConfig.containsDebuggingRuntime) add(RuntimeModule.DEBUG)
+        add(RuntimeModule.RUNTIME)
+
+        if (config.target.family == Family.OSX && config.minidumpLocation != null) {
+            add(RuntimeModule.BREAKPAD)
+            add(RuntimeModule.CRASH_HANDLER_IMPL)
+        } else {
+            add(RuntimeModule.CRASH_HANDLER_NOOP)
+        }
+        when (config.gcSchedulerType) {
+            GCSchedulerType.MANUAL -> {
+                add(RuntimeModule.GC_SCHEDULER_MANUAL)
+            }
+            GCSchedulerType.ADAPTIVE -> {
+                add(RuntimeModule.GC_SCHEDULER_ADAPTIVE)
+            }
+            GCSchedulerType.AGGRESSIVE -> {
+                add(RuntimeModule.GC_SCHEDULER_AGGRESSIVE)
+            }
+            GCSchedulerType.DISABLED, GCSchedulerType.WITH_TIMER, GCSchedulerType.ON_SAFE_POINTS -> {
+                throw IllegalStateException("Deprecated options must have already been handled")
+            }
+        }
+        when (config.gc) {
+            GC.STOP_THE_WORLD_MARK_AND_SWEEP -> add(RuntimeModule.GC_STOP_THE_WORLD_MARK_AND_SWEEP)
+            GC.NOOP -> add(RuntimeModule.GC_NOOP)
+            GC.PARALLEL_MARK_CONCURRENT_SWEEP -> add(RuntimeModule.GC_PARALLEL_MARK_CONCURRENT_SWEEP)
+            GC.CONCURRENT_MARK_AND_SWEEP -> add(RuntimeModule.GC_CONCURRENT_MARK_AND_SWEEP)
+        }
+        if (config.target.supportsCoreSymbolication()) {
+            add(RuntimeModule.SOURCE_INFO_CORE_SYMBOLICATION)
+        }
+        if (config.target.supportsLibBacktrace()) {
+            add(RuntimeModule.SOURCE_INFO_LIBBACKTRACE)
+            add(RuntimeModule.LIBBACKTRACE)
+        }
+        when (config.allocationMode) {
+            AllocationMode.STD -> {
+                add(RuntimeModule.ALLOC_LEGACY)
+            }
+            AllocationMode.CUSTOM -> {
+                add(RuntimeModule.ALLOC_CUSTOM)
+            }
+        }
+        when (config.checkStateAtExternalCalls) {
+            true -> add(RuntimeModule.EXTERNAL_CALLS_CHECKER_IMPL)
+            false -> add(RuntimeModule.EXTERNAL_CALLS_CHECKER_NOOP)
+        }
+        // Bitcode parts of stdlib are considered part of the runtime
+        addAll(bitcodePartOfStdlib.map { it.pathString })
+    }
 
     fun parseBitcodeFiles(files: List<String>): List<LLVMModuleRef> = files.map { bitcodeFile ->
-        val parsedModule = parseBitcodeFile(generationState, generationState.messageCollector, generationState.llvmContext, bitcodeFile)
+        val parsedModule = parseBitcodeFile(generationState, generationState.diagnosticReporter, generationState.llvmContext, bitcodeFile)
         if (!generationState.shouldUseDebugInfoFromNativeLibs()) {
             LLVMStripModuleDebugInfo(parsedModule)
         }
@@ -119,8 +189,7 @@ private fun collectLlvmModules(generationState: NativeGenerationState, generated
     }
 
     val runtimeModules = parseBitcodeFiles(
-            (runtimeNativeLibraries + bitcodePartOfStdlib)
-                    .takeIf { generationState.shouldLinkRuntimeNativeLibraries }.orEmpty()
+            runtimeBitcodeFiles.takeIf { generationState.shouldLinkRuntimeNativeLibraries }.orEmpty()
     )
     val additionalModules = parseBitcodeFiles(additionalBitcodeFiles)
     return LlvmModules(
@@ -151,15 +220,10 @@ private fun linkAllDependencies(generationState: NativeGenerationState, generate
     }
 }
 
-internal fun insertAliasToEntryPoint(context: PhaseContext, module: LLVMModuleRef) {
-    val config = context.config
-    val nomain = config.configuration.get(KonanConfigKeys.NOMAIN) ?: false
-    if (config.produce != CompilerOutputKind.PROGRAM || nomain)
-        return
-    val entryPointName = config.entryPointName
+internal fun insertAliasToEntryPoint(module: LLVMModuleRef, entryPointName: String) {
     val entryPoint = LLVMGetNamedFunction(module, entryPointName)
             ?: error("Module doesn't contain `$entryPointName`")
-    val programAddressSpace = LLVMGetProgramAddressSpace(module)
+    val programAddressSpace = LLVMKotlinGetProgramAddressSpace(module)
     LLVMAddAlias2(module, getGlobalFunctionType(entryPoint), programAddressSpace, entryPoint, "main")
 }
 
@@ -179,7 +243,7 @@ internal fun linkBitcodeDependencies(generationState: NativeGenerationState,
 }
 
 private fun parseAndLinkBitcodeFile(generationState: NativeGenerationState, llvmModule: LLVMModuleRef, path: String) {
-    val parsedModule = parseBitcodeFile(generationState, generationState.messageCollector, generationState.llvmContext, path)
+    val parsedModule = parseBitcodeFile(generationState, generationState.diagnosticReporter, generationState.llvmContext, path)
     if (!generationState.shouldUseDebugInfoFromNativeLibs()) {
         LLVMStripModuleDebugInfo(parsedModule)
     }
@@ -189,7 +253,7 @@ private fun parseAndLinkBitcodeFile(generationState: NativeGenerationState, llvm
     }
 }
 
-private fun embedAppleLinkerOptionsToBitcode(llvm: CodegenLlvmHelpers, config: KonanConfig) {
+private fun embedAppleLinkerOptionsToBitcode(llvm: CodegenLlvmHelpers, config: NativeSecondStageCompilationConfig) {
     fun findEmbeddableOptions(options: List<String>): List<List<String>> {
         val result = mutableListOf<List<String>>()
         val iterator = options.iterator()
@@ -205,7 +269,7 @@ private fun embedAppleLinkerOptionsToBitcode(llvm: CodegenLlvmHelpers, config: K
     }
 
     val optionsToEmbed = findEmbeddableOptions(config.platform.configurables.linkerKonanFlags) +
-            llvm.dependenciesTracker.allNativeDependencies.flatMap { findEmbeddableOptions(it.linkerOpts) }
+            llvm.dependenciesTracker.allNativeDependencies.flatMap { findEmbeddableOptions(it.linkerOpts) }.toList()
 
     embedLlvmLinkOptions(llvm.llvmContext, llvm.module, optionsToEmbed)
 }

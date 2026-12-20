@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER -NOT_YET_SUPPORTED_IN_INLINE
 
 inline fun<reified T> foo(x: T) {
@@ -8,3 +8,5 @@ inline fun<reified T> foo(x: T) {
 
     bar<T>()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, inline, localFunction, nullableType, reified, typeParameter */

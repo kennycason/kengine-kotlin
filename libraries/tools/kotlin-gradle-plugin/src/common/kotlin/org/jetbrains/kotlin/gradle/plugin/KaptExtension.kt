@@ -16,14 +16,17 @@
 
 package org.jetbrains.kotlin.gradle.plugin
 
-import groovy.lang.Closure
-import org.gradle.api.Project
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.Property
 import org.jetbrains.kotlin.gradle.dsl.KaptArguments
 import org.jetbrains.kotlin.gradle.dsl.KaptExtensionConfig
 import org.jetbrains.kotlin.gradle.dsl.KaptJavacOption
+import org.jetbrains.kotlin.gradle.dsl.KaptStubGenerationScheme
+import org.jetbrains.kotlin.gradle.utils.propertyWithConvention
 import java.util.*
+import javax.inject.Inject
 
-open class KaptExtension : KaptExtensionConfig {
+open class KaptExtension @Inject constructor(objectFactory: ObjectFactory) : KaptExtensionConfig {
     open var generateStubs: Boolean = false
 
     override var useLightAnalysis: Boolean = true
@@ -38,14 +41,16 @@ open class KaptExtension : KaptExtensionConfig {
 
     override var stripMetadata: Boolean = false
 
+    override val stubGenerationScheme: Property<KaptStubGenerationScheme> =
+        objectFactory.propertyWithConvention(KaptStubGenerationScheme.JTREE)
+
     override var showProcessorStats: Boolean = false
 
-    override var detectMemoryLeaks: String = "default"
+    override var detectMemoryLeaks: String = "standard"
 
     override var includeCompileClasspath: Boolean? = null
 
-    @Deprecated("Use `annotationProcessor()` and `annotationProcessors()` instead")
-    open var processors: String = ""
+    internal var processors: String = ""
 
     override var keepJavacAnnotationProcessors: Boolean = false
 
@@ -57,7 +62,6 @@ open class KaptExtension : KaptExtensionConfig {
     private val javacOptionsActions =
         mutableListOf<(KaptJavacOption) -> Unit>()
 
-    @Suppress("DEPRECATION")
     override fun annotationProcessor(fqName: String) {
         val oldProcessors = this.processors
         this.processors = if (oldProcessors.isEmpty()) fqName else "$oldProcessors,$fqName"
@@ -76,101 +80,34 @@ open class KaptExtension : KaptExtensionConfig {
     }
 
     override fun getJavacOptions(): Map<String, String> {
-        @Suppress("DEPRECATION")
         val result = KaptJavacOptionsDelegate()
         javacOptionsActions.forEach { it(result) }
         return result.options
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    @Deprecated(message = "Scheduled for removal in Kotlin 2.2.")
-    fun getAdditionalArguments(project: Project, variantData: Any?, androidExtension: Any?): Map<String, String> {
-        return getAdditionalArguments()
-    }
-
     internal fun getAdditionalArguments(): Map<String, String> {
-        @Suppress("DEPRECATION")
         val result = KaptAnnotationProcessorOptions()
         apOptionsActions.forEach { it(result) }
         return result.options
     }
-
-    @Suppress("UNUSED_PARAMETER")
-    @Deprecated(message = "Scheduled for removal in Kotlin 2.2.")
-    fun getAdditionalArgumentsForJavac(project: Project, variantData: Any?, androidExtension: Any?): List<String> {
-        val javacArgs = mutableListOf<String>()
-        for ((key, value) in getAdditionalArguments()) {
-            javacArgs += "-A" + key + (if (value.isNotEmpty()) "=$value" else "")
-        }
-        return javacArgs
-    }
 }
 
-@Deprecated("This is an internal class of KGP. Consider using the `KaptArguments` interface. Scheduled to be hidden in Kotlin 2.2.")
-open class KaptAnnotationProcessorOptions() : KaptArguments {
-    @Suppress("UNUSED_PARAMETER")
-    @Deprecated(
-        message = "This constructor with parameters is scheduled for removal in Kotlin 2.2. Consider migrating to the constructor without parameters.",
-        replaceWith = ReplaceWith("KaptAnnotationProcessorOptions()")
-    )
-    constructor(
-        project: Project,
-        variant: Any?,
-        android: Any?
-    ) : this()
-
-    internal val options = LinkedHashMap<String, String>()
-
-    @Deprecated(
-        message = "This function with Any parameters is scheduled for removal in Kotlin 2.2. Consider migrating to the function with String parameters.",
-        replaceWith = ReplaceWith("arg(name.toString(), *values.map { it.toString() }.toTypedArray())")
-    )
-    override fun arg(name: Any, vararg values: Any) {
-        arg(name.toString(), *values.map { it.toString() }.toTypedArray())
-    }
+private class KaptAnnotationProcessorOptions : KaptArguments {
+    val options = LinkedHashMap<String, String>()
 
     override fun arg(name: String, vararg values: String) {
         options[name] = values.joinToString(" ")
     }
-
-    @Deprecated("Scheduled for removal in Kotlin 2.2.")
-    fun execute(closure: Closure<*>) = executeClosure(closure)
 }
 
-@Deprecated("This is an internal class of KGP. Consider using the `KaptJavacOption` interface. Scheduled to be hidden in Kotlin 2.2.")
-open class KaptJavacOptionsDelegate : KaptJavacOption {
-    internal val options = LinkedHashMap<String, String>()
-
-    @Deprecated(
-        message = "This function with Any parameters is scheduled for removal in Kotlin 2.2. Consider migrating to the function with String parameters.",
-        replaceWith = ReplaceWith("option(name.toString(), value.toString())")
-    )
-    override fun option(name: Any, value: Any) {
-        option(name.toString(), value.toString())
-    }
+private class KaptJavacOptionsDelegate : KaptJavacOption {
+    val options = LinkedHashMap<String, String>()
 
     override fun option(name: String, value: String) {
         options[name] = value
     }
 
-    @Deprecated(
-        message = "This function with Any parameter is scheduled for removal in Kotlin 2.2. Consider migrating to the function with String parameter.",
-        replaceWith = ReplaceWith("option")
-    )
-    override fun option(name: Any) {
-        option(name.toString())
-    }
-
     override fun option(name: String) {
         options[name] = ""
     }
-
-    @Deprecated("Scheduled for removal in Kotlin 2.2.")
-    fun execute(closure: Closure<*>) = executeClosure(closure)
-}
-
-private fun Any?.executeClosure(closure: Closure<*>) {
-    closure.resolveStrategy = Closure.DELEGATE_FIRST
-    closure.delegate = this
-    closure.call()
 }

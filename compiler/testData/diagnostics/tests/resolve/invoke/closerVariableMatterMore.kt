@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-37375
 
 fun takeDouble(x: Double) {}
@@ -13,3 +13,6 @@ fun test_1() {
     val res = bar() // should resolve to (1)
     takeDouble(res) // should be OK
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, integerLiteral, localFunction, localProperty,
+operator, propertyDeclaration */

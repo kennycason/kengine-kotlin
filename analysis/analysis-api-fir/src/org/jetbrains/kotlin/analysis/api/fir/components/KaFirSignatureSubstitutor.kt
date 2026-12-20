@@ -9,7 +9,7 @@ import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
 import org.jetbrains.kotlin.analysis.api.fir.signatures.KaFirFunctionDummySignature
 import org.jetbrains.kotlin.analysis.api.fir.signatures.KaFirVariableDummySignature
 import org.jetbrains.kotlin.analysis.api.fir.symbols.KaFirSymbol
-import org.jetbrains.kotlin.analysis.api.impl.base.components.KaAbstractSignatureSubstitutor
+import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseSignatureSubstitutor
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.signatures.KaFunctionSignature
 import org.jetbrains.kotlin.analysis.api.signatures.KaVariableSignature
@@ -20,14 +20,14 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirVariableSymbol
 
 internal class KaFirSignatureSubstitutor(
     override val analysisSessionProvider: () -> KaFirSession
-) : KaAbstractSignatureSubstitutor<KaFirSession>(), KaFirSessionComponent {
-    override fun <S : KaFunctionSymbol> S.asSignature(): KaFunctionSignature<S> = withValidityAssertion {
-        val firSymbol = (this as KaFirSymbol<*>).firSymbol as FirFunctionSymbol<*>
+) : KaBaseSignatureSubstitutor<KaFirSession>(), KaFirSessionComponent {
+    override fun <S : KaFunctionSymbol> asSignature(symbol: S): KaFunctionSignature<S> = symbol.withValidityAssertion {
+        val firSymbol = (symbol as KaFirSymbol<*>).firSymbol as FirFunctionSymbol<*>
         return KaFirFunctionDummySignature<S>(analysisSession.token, firSymbol, analysisSession.firSymbolBuilder)
     }
 
-    override fun <S : KaVariableSymbol> S.asSignature(): KaVariableSignature<S> = withValidityAssertion {
-        val firSymbol = (this as KaFirSymbol<*>).firSymbol as FirVariableSymbol<*>
+    override fun <S : KaVariableSymbol> asSignature(symbol: S): KaVariableSignature<S> = symbol.withValidityAssertion {
+        val firSymbol = (symbol as KaFirSymbol<*>).firSymbol as FirVariableSymbol<*>
         return KaFirVariableDummySignature<S>(analysisSession.token, firSymbol, analysisSession.firSymbolBuilder)
     }
 }

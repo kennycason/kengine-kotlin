@@ -14,6 +14,17 @@ class IrStatementOriginImpl(override val debugName: String) : IrStatementOrigin,
 
     override fun toString(): String = debugName
 
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is IrStatementOriginImpl) return false
+
+        if (debugName != other.debugName) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int = debugName.hashCode()
+
     companion object : PropertyDelegateProvider<Any?, ReadOnlyProperty<Any?, IrStatementOriginImpl>> {
         override fun provideDelegate(thisRef: Any?, property: KProperty<*>): ReadOnlyProperty<Any?, IrStatementOriginImpl> =
             IrStatementOriginImpl(property.name)
@@ -73,6 +84,7 @@ interface IrStatementOrigin {
         val PERCEQ by IrStatementOriginImpl
 
         val ARGUMENTS_REORDERING_FOR_CALL by IrStatementOriginImpl
+        val IMPLICIT_ARGUMENT by IrStatementOriginImpl
         val DESTRUCTURING_DECLARATION by IrStatementOriginImpl
 
         /**
@@ -97,8 +109,13 @@ interface IrStatementOrigin {
         val DEFAULT_VALUE by IrStatementOriginImpl
         val ANONYMOUS_FUNCTION by IrStatementOriginImpl
         val OBJECT_LITERAL by IrStatementOriginImpl
+        val COLLECTION_LITERAL by IrStatementOriginImpl
         val ADAPTED_FUNCTION_REFERENCE by IrStatementOriginImpl
-        val SUSPEND_CONVERSION by IrStatementOriginImpl
+
+        /**
+         * For conversion IrBlock node from `() -> Int` to `() -> Unit` or to `suspend () -> Int/Unit`
+         */
+        val FUNCTION_TYPE_EXPRESSION_CONVERSION by IrStatementOriginImpl
         val FUN_INTERFACE_CONSTRUCTOR_REFERENCE by IrStatementOriginImpl
 
         val INITIALIZE_PROPERTY_FROM_PARAMETER by IrStatementOriginImpl
@@ -111,6 +128,13 @@ interface IrStatementOrigin {
         val SYNTHETIC_NOT_AUTOBOXED_CHECK by IrStatementOriginImpl
 
         val PARTIAL_LINKAGE_RUNTIME_ERROR by IrStatementOriginImpl
+
+        val SYNTHESIZED_INIT_BLOCK by IrStatementOriginImpl
+        val DEFAULT_DISPATCH_CALL by IrStatementOriginImpl
+        val STATEMENT_ORIGIN_INITIALIZER_OF_FIELD_FOR_CAPTURED_VALUE by IrStatementOriginImpl("INITIALIZER_OF_FIELD_FOR_CAPTURED_VALUE")
+        val INLINED_FUNCTION_REFERENCE by IrStatementOriginImpl
+        val INLINE_LAMBDA by IrStatementOriginImpl
+        val INLINE_ARGS_CONTAINER by IrStatementOriginImpl
     }
 
     data class COMPONENT_N private constructor(val index: Int) : IrStatementOrigin {
@@ -147,4 +171,14 @@ fun IrStatementOrigin.isAssignmentOperator(): Boolean =
         IrStatementOrigin.DIVEQ,
         IrStatementOrigin.PERCEQ -> true
         else -> isAssignmentOperatorWithResult()
+    }
+
+fun IrStatementOrigin.isComparisonOperator() =
+    when (this) {
+        IrStatementOrigin.LT,
+        IrStatementOrigin.GT,
+        IrStatementOrigin.LTEQ,
+        IrStatementOrigin.GTEQ,
+            -> true
+        else -> false
     }

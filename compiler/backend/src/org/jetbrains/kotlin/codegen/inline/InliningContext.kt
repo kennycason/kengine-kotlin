@@ -7,18 +7,20 @@ package org.jetbrains.kotlin.codegen.inline
 
 import org.jetbrains.kotlin.codegen.ClassBuilder
 import org.jetbrains.kotlin.codegen.state.GenerationState
+import org.jetbrains.kotlin.codegen.state.KotlinTypeMapperBase
 
 class RootInliningContext(
     state: GenerationState,
     nameGenerator: NameGenerator,
     val sourceCompilerForInline: SourceCompilerForInline,
     override val callSiteInfo: InlineCallSiteInfo,
-    val inlineMethodReifier: ReifiedTypeInliner<*>,
-    typeParameterMappings: TypeParameterMappings<*>,
-    inlineScopesGenerator: InlineScopesGenerator?
+    val inlineMethodReifier: ReifiedTypeInliner,
+    typeParameterMappings: TypeParameterMappings,
+    inlineScopesGenerator: InlineScopesGenerator?,
+    typeMapper: KotlinTypeMapperBase,
 ) : InliningContext(
     null, state, nameGenerator, TypeRemapper.createRoot(typeParameterMappings),
-    null, false, inlineScopesGenerator
+    null, false, inlineScopesGenerator, typeMapper,
 )
 
 class RegeneratedClassContext(
@@ -30,7 +32,7 @@ class RegeneratedClassContext(
     override val callSiteInfo: InlineCallSiteInfo,
     override val transformationInfo: TransformationInfo
 ) : InliningContext(
-    parent, state, nameGenerator, typeRemapper, lambdaInfo, true, null
+    parent, state, nameGenerator, typeRemapper, lambdaInfo, true, null, parent.typeMapper,
 ) {
     val continuationBuilders: MutableMap<String, ClassBuilder> = hashMapOf()
 }
@@ -42,7 +44,8 @@ open class InliningContext(
     val typeRemapper: TypeRemapper,
     val lambdaInfo: LambdaInfo?,
     val classRegeneration: Boolean,
-    val inlineScopesGenerator: InlineScopesGenerator?
+    val inlineScopesGenerator: InlineScopesGenerator?,
+    val typeMapper: KotlinTypeMapperBase,
 ) {
     val isInliningLambda
         get() = lambdaInfo != null
@@ -83,13 +86,9 @@ open class InliningContext(
             //mark lambda inlined
             hashMapOf(lambdaInfo.lambdaClassType.internalName to null),
             lambdaInfo,
-            // TODO we also want this for the old backend (KT-28064), but this changes EnclosingMethod of objects
-            //      in inline lambdas, so use a language version flag.
-            if (state.isIrBackend)
-                false // Do not regenerate objects in lambdas inlined into regenerated objects unless needed for some other reason.
-            else
-                classRegeneration,
-            inlineScopesGenerator
+            // Do not regenerate objects in lambdas inlined into regenerated objects unless needed for some other reason.
+            classRegeneration = false,
+            inlineScopesGenerator,
         )
 
     fun subInlineWithClassRegeneration(
@@ -119,7 +118,7 @@ open class InliningContext(
                 //root inline lambda
                 isInliningLambda && !this.isInliningLambda
             ),
-            lambdaInfo, classRegeneration, inlineScopesGenerator
+            lambdaInfo, classRegeneration, inlineScopesGenerator, typeMapper,
         )
     }
 

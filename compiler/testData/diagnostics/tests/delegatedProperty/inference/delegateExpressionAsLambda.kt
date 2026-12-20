@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE, -UNUSED_PARAMETER
 
 import kotlin.reflect.KProperty
@@ -21,3 +21,6 @@ class Sample<K, V>
 
 fun takeSample(g: Sample<Int, String>) {}
 fun <T, S> createSample(i: T, a: (T) -> S): Sample<T, S> = TODO()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+operator, primaryConstructor, propertyDeclaration, propertyDelegate, starProjection, typeParameter */

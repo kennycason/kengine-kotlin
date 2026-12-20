@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 package h
@@ -53,3 +53,7 @@ fun <T> list(value: T) : ArrayList<T> {
 fun <S> newList() : ArrayList<S> {
     return ArrayList<S>()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, integerLiteral, intersectionType, javaFunction, localProperty, nullableType, propertyDeclaration, stringLiteral,
+typeParameter, typeWithExtension */

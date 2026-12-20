@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE
 
 interface I {
@@ -28,3 +28,6 @@ fun main() {
         }
     )
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, functionDeclaration, functionalType, ifExpression, integerLiteral,
+interfaceDeclaration, lambdaLiteral, localProperty, nullableType, primaryConstructor, propertyDeclaration, typeParameter */

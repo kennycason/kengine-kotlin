@@ -7,10 +7,6 @@ package org.jetbrains.kotlin.jvm.abi
 
 import org.jetbrains.kotlin.backend.common.output.OutputFile
 import org.jetbrains.kotlin.backend.common.output.OutputFileCollection
-import org.jetbrains.kotlin.backend.common.output.SimpleOutputBinaryFile
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
-import org.jetbrains.kotlin.cli.common.output.writeAllTo
-import org.jetbrains.kotlin.cli.jvm.compiler.CompileEnvironmentUtil
 import org.jetbrains.kotlin.codegen.ClassFileFactory
 import org.jetbrains.kotlin.codegen.extensions.ClassFileFactoryFinalizerExtension
 import org.jetbrains.kotlin.codegen.inline.*
@@ -21,23 +17,21 @@ import org.jetbrains.org.objectweb.asm.commons.ClassRemapper
 import org.jetbrains.org.objectweb.asm.commons.Remapper
 import org.jetbrains.org.objectweb.asm.tree.FieldNode
 import org.jetbrains.org.objectweb.asm.tree.MethodNode
-import java.io.File
 import kotlin.metadata.jvm.JvmFieldSignature
 import kotlin.metadata.jvm.JvmMethodSignature
 
 class JvmAbiOutputExtension(
-    private val outputPath: File,
     private val abiClassInfoBuilder: () -> Map<String, AbiClassInfo>,
-    private val messageCollector: MessageCollector,
     private val removeDebugInfo: Boolean,
     private val removeDataClassCopyIfConstructorIsPrivate: Boolean,
     private val preserveDeclarationOrder: Boolean,
     private val treatInternalAsPrivate: Boolean,
+    private val writeOutput: (OutputFileCollection) -> Unit,
 ) : ClassFileFactoryFinalizerExtension {
     override fun finalizeClassFactory(factory: ClassFileFactory) {
         // We need to wait until the end to produce any output in order to strip classes
         // from the InnerClasses attributes.
-        val outputFiles =
+        writeOutput(
             AbiOutputFiles(
                 abiClassInfoBuilder(),
                 factory,
@@ -46,20 +40,7 @@ class JvmAbiOutputExtension(
                 preserveDeclarationOrder,
                 treatInternalAsPrivate,
             )
-        if (outputPath.extension == "jar") {
-            // We don't include the runtime or main class in interface jars and always reset time stamps.
-            CompileEnvironmentUtil.writeToJar(
-                outputPath,
-                false,
-                true,
-                true,
-                null,
-                outputFiles,
-                messageCollector
-            )
-        } else {
-            outputFiles.writeAllTo(outputPath)
-        }
+        )
     }
 
     private class InnerClassInfo(val name: String, val outerName: String?, val innerName: String?, val access: Int)
@@ -72,7 +53,7 @@ class JvmAbiOutputExtension(
         val preserveDeclarationOrder: Boolean,
         val treatInternalAsPrivate: Boolean,
     ) : OutputFileCollection {
-        private val classesToBeDeleted = abiClassInfos.mapNotNullTo(mutableSetOf()) { (className, action) ->
+        private val classesToBeDeleted = abiClassInfos.mapNotNullTo(mutableSetOf()) { [className, action] ->
             className.takeIf { action == AbiClassInfo.Deleted }
         }
 
@@ -101,16 +82,23 @@ class JvmAbiOutputExtension(
                         var sourceMap: SourceMapCopier? = null
                         var sourceMapAnnotationPresent = false
 
-                        val writer = ClassWriter(0)
+                        val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
                         val remapper = ClassRemapper(writer, object : Remapper() {
                             override fun map(internalName: String): String =
                                 internalName.also { innerClassesToKeep.add(it) }
+
+                            override fun mapInnerClassName(name: String, ownerName: String?, innerName: String?): String? = innerName
                         })
                         val parsingOptions = if (removeDebugInfo) ClassReader.SKIP_DEBUG else 0
                         ClassReader(outputFile.asByteArray()).accept(object : ClassVisitor(Opcodes.API_VERSION, remapper) {
                             private val keptFields = mutableListOf<FieldNode>()
                             private val keptMethods = mutableListOf<MethodNode>()
                             private val innerClassInfos = mutableMapOf<String, InnerClassInfo>()
+
+                            override fun visitAttribute(attribute: Attribute) {
+                                if (attribute.type == LOADABLE_DESCRIPTORS_ATTRIBUTE_NAME) return
+                                super.visitAttribute(attribute)
+                            }
 
                             override fun visitSource(source: String?, debug: String?) {
                                 sourceFile = source
@@ -199,7 +187,7 @@ class JvmAbiOutputExtension(
                                 }
 
                                 val sourceMapText = sourceMap?.parent?.takeIf { !it.isTrivial }
-                                    ?.let { SMAPBuilder.build(it.resultMappings, backwardsCompatibleSyntax = false) }
+                                    ?.let { SMAPBuilder.build(it.resultMappings, backwardsCompatibleSyntax = false, validate = false) }
                                 // This is technically not the right way to use `ClassVisitor` (`visitSource` should be called before
                                 // `visitMethod` and such), but `ClassWriter` doesn't care, and we're a bit constrained here (see above).
                                 cv.visitSource(sourceFile, sourceMapText)
@@ -260,7 +248,6 @@ private class BodyStrippingMethodVisitor(visitor: MethodVisitor) : MethodVisitor
             visitCode()
             visitInsn(Opcodes.ACONST_NULL)
             visitInsn(Opcodes.ATHROW)
-            visitMaxs(0, 0)
             visitEnd()
         }
         // Only instructions, frames, try-catch, and locals follow after `visitCode`.

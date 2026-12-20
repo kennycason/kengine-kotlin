@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun foo() {
@@ -6,3 +6,5 @@ fun foo() {
     fun bar(x: String, y: String = x) {}
     fun baz(x: Int = <!UNINITIALIZED_PARAMETER!>y<!>, y: Int) {}
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, localFunction */

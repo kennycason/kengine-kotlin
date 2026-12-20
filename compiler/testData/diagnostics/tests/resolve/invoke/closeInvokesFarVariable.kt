@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-37375
 
 val foo: Any = Any()
@@ -16,3 +16,6 @@ fun bar() {
 }
 
 fun takeInt(x: Int) {}
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, integerLiteral, localFunction, operator,
+propertyDeclaration, stringLiteral */

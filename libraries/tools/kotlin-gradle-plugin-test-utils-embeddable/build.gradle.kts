@@ -6,23 +6,30 @@
 description = "Shaded test jars from compiler for Gradle integration tests"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     `java-library`
 }
 
-val projectsToInclude = listOf(
+val fixturesToInclude = listOf(
+    ":compiler:incremental-compilation-impl",
     ":compiler:test-infrastructure-utils",
     ":compiler:tests-common",
-    ":compiler:incremental-compilation-impl",
-    ":kotlin-build-common"
+    ":compiler:tests-compiler-utils",
+    ":kotlin-build-common",
 )
 
-dependencies {
-    for (projectName in projectsToInclude) {
-        api(projectTests(projectName)) { isTransitive = false }
-        embedded(projectTests(projectName)) { isTransitive = false }
+fun Dependency.unsetTransitive() {
+    if (this is ModuleDependency) {
+        isTransitive = false
     }
+}
 
-    embedded(intellijJavaRt())
+dependencies {
+    for (projectName in fixturesToInclude) {
+        api(testFixtures(project(projectName))) { unsetTransitive() }
+        embedded(testFixtures(project(projectName))) { unsetTransitive() }
+    }
 }
 
 runtimeJar(rewriteDefaultJarDepsToShadedCompiler())

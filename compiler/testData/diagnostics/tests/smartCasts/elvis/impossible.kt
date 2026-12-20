@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // See KT-20752
 
 class Unstable {
@@ -38,3 +38,7 @@ fun bar(list: BooleanList, arg: UnstableBoolean) {
         list.remove(arg.first)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, elvisExpression, equalityExpression, funWithExtensionReceiver,
+functionDeclaration, getter, ifExpression, nullableType, propertyDeclaration, safeCall, smartcast, stringLiteral,
+thisExpression */

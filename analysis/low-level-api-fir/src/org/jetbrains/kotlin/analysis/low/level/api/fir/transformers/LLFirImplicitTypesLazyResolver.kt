@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,10 +11,11 @@ import org.jetbrains.kotlin.analysis.low.level.api.fir.file.structure.LLFirDecla
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkInitializerIsResolved
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkReturnTypeRefIsResolved
 import org.jetbrains.kotlin.fir.FirElementWithResolveState
+import org.jetbrains.kotlin.fir.canHaveDeferredReturnTypeCalculation
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.utils.getExplicitBackingField
 import org.jetbrains.kotlin.fir.declarations.utils.isConst
 import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
-import org.jetbrains.kotlin.fir.isCopyCreatedInScope
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirImplicitAwareBodyResolveTransformer
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.ImplicitBodyResolveComputationSession
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
@@ -173,46 +174,52 @@ internal class LLFirImplicitBodyTargetResolver(
     }
 
     override fun doLazyResolveUnderLock(target: FirElementWithResolveState) {
-        when {
-            target is FirCallableDeclaration && target.isCopyCreatedInScope -> {
-                transformer.returnTypeCalculator.callableCopyTypeCalculator.computeReturnType(target)
+        when (target) {
+            is FirCallableDeclaration if target.canHaveDeferredReturnTypeCalculation -> {
+                val typeCalculator = transformer.returnTypeCalculator.callableCopyTypeCalculator
+                typeCalculator.computeReturnType(target)
+
+                val explicitBackingField = (target as? FirProperty)?.getExplicitBackingField()
+                if (explicitBackingField != null) {
+                    typeCalculator.computeReturnType(explicitBackingField)
+                }
             }
 
-            target is FirFunction -> {
+            is FirFunction -> {
                 if (target.returnTypeRef is FirImplicitTypeRef) {
                     resolve(target, BodyStateKeepers.FUNCTION)
                 }
             }
 
-            target is FirProperty -> {
-                if (target.isConst || target.returnTypeRef is FirImplicitTypeRef || target.backingField?.returnTypeRef is FirImplicitTypeRef) {
+            is FirProperty -> {
+                if (target.shouldBeResolvedOnImplicitTypePhase) {
                     resolve(target, BodyStateKeepers.PROPERTY)
                 }
             }
 
-            target is FirField -> {
+            is FirField -> {
                 if (target.returnTypeRef is FirImplicitTypeRef) {
                     resolve(target, BodyStateKeepers.FIELD)
                 }
             }
 
-            target is FirRegularClass ||
-                    target is FirTypeAlias ||
-                    target is FirFile ||
-                    target is FirCodeFragment ||
-                    target is FirAnonymousInitializer ||
-                    target is FirDanglingModifierList ||
-                    target is FirEnumEntry ||
-                    target is FirErrorProperty ||
-                    target is FirScript
-            -> {
+            is FirRegularClass,
+            is FirTypeAlias,
+            is FirFile,
+            is FirCodeFragment,
+            is FirAnonymousInitializer,
+            is FirDanglingModifierList,
+            is FirEnumEntry,
+            is FirScript,
+            is FirReplSnippet,
+                -> {
                 // No implicit bodies here
             }
+
             else -> throwUnexpectedFirElementError(target)
         }
 
-        @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-        (target as FirDeclaration).forEachDeclarationWhichCanHavePostponedSymbols(::publishPostponedSymbols)
+        target.forEachDeclarationWhichCanHavePostponedSymbols(::publishPostponedSymbols)
     }
 
     private fun publishPostponedSymbols(target: FirCallableDeclaration) {
@@ -227,3 +234,9 @@ internal class LLFirImplicitBodyTargetResolver(
         LLFirDeclarationModificationService.bodyResolved(target, resolverPhase)
     }
 }
+
+/**
+ * Whether the property has something to resolve on the [FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE] phase.
+ */
+internal val FirProperty.shouldBeResolvedOnImplicitTypePhase: Boolean
+    get() = isConst || returnTypeRef is FirImplicitTypeRef || backingField?.returnTypeRef is FirImplicitTypeRef

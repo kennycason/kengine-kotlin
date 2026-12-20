@@ -1,8 +1,6 @@
+// IGNORE_BACKEND: JKLIB
 // SKIP_KT_DUMP
 // TARGET_BACKEND: JVM
-
-// SEPARATE_SIGNATURE_DUMP_FOR_K2
-// REASON: KT-70036 Fir2IR Lazy IR does not contain parameter name for fake setters of a1 and a2
 
 // FILE: J.java
 public class J extends A {
@@ -15,8 +13,8 @@ public class J extends A {
 
 // FILE: test.kt
 abstract class A {
-    public var a1 = 0
-    protected var a2 = 0
+    public open var a1 = 0
+    protected open var a2 = 0
 }
 
 class B: J() {}

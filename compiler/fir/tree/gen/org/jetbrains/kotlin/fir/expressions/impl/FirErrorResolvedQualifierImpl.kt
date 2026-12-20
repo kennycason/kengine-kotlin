@@ -11,51 +11,54 @@
 package org.jetbrains.kotlin.fir.expressions.impl
 
 import org.jetbrains.kotlin.KtSourceElement
+import org.jetbrains.kotlin.fir.FirIdeOnly
 import org.jetbrains.kotlin.fir.MutableOrEmptyList
 import org.jetbrains.kotlin.fir.builder.toMutableOrEmpty
 import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnostic
-import org.jetbrains.kotlin.fir.expressions.FirAnnotation
-import org.jetbrains.kotlin.fir.expressions.FirErrorResolvedQualifier
-import org.jetbrains.kotlin.fir.expressions.UnresolvedExpressionTypeAccess
+import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.resolve.FirResolvedSymbolOrigin
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.FirTypeProjection
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.fir.visitors.transformInplace
-import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.Name
 
-@OptIn(UnresolvedExpressionTypeAccess::class)
+@OptIn(FirIdeOnly::class, UnresolvedExpressionTypeAccess::class)
 internal class FirErrorResolvedQualifierImpl(
     override val source: KtSourceElement?,
+    @property:FirIdeOnly
+    override var contextSensitiveAlternative: FirPropertyAccessExpression?,
     @property:UnresolvedExpressionTypeAccess
     override var coneTypeOrNull: ConeKotlinType?,
     override var annotations: MutableOrEmptyList<FirAnnotation>,
     override val packageFqName: FqName,
     override val relativeClassFqName: FqName?,
-    override val symbol: FirClassLikeSymbol<*>?,
-    override var isNullableLHSForCallableReference: Boolean,
-    override var canBeValue: Boolean,
-    override val isFullyQualified: Boolean,
+    override val qualifierSymbol: FirClassLikeSymbol<*>?,
+    override var accessedObjectSymbol: FirRegularClassSymbol?,
+    override var explicitParent: FirResolvedQualifier?,
+    override var isNullableLhsForCallableReference: Boolean,
+    override var resolvedLhsTypeForCallableReferenceOrNull: ConeKotlinType?,
+    override var resolvedToCompanionObject: Boolean,
     override var nonFatalDiagnostics: MutableOrEmptyList<ConeDiagnostic>,
+    override var resolvedSymbolOrigin: FirResolvedSymbolOrigin?,
+    override var originalNameForContextSensitiveResolution: Name?,
     override var typeArguments: MutableOrEmptyList<FirTypeProjection>,
     override val diagnostic: ConeDiagnostic,
 ) : FirErrorResolvedQualifier() {
-    override val classId: ClassId?
-        get() = relativeClassFqName?.let {
-    ClassId(packageFqName, it, isLocal = false)
-}
-    override val resolvedToCompanionObject: Boolean
-        get() = false
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {
         annotations.forEach { it.accept(visitor, data) }
+        explicitParent?.accept(visitor, data)
         typeArguments.forEach { it.accept(visitor, data) }
     }
 
     override fun <D> transformChildren(transformer: FirTransformer<D>, data: D): FirErrorResolvedQualifierImpl {
         transformAnnotations(transformer, data)
+        explicitParent = explicitParent?.transform(transformer, data)
         transformTypeArguments(transformer, data)
         return this
     }
@@ -70,6 +73,10 @@ internal class FirErrorResolvedQualifierImpl(
         return this
     }
 
+    override fun replaceContextSensitiveAlternative(newContextSensitiveAlternative: FirPropertyAccessExpression?) {
+        contextSensitiveAlternative = newContextSensitiveAlternative
+    }
+
     override fun replaceConeTypeOrNull(newConeTypeOrNull: ConeKotlinType?) {
         coneTypeOrNull = newConeTypeOrNull
     }
@@ -78,14 +85,32 @@ internal class FirErrorResolvedQualifierImpl(
         annotations = newAnnotations.toMutableOrEmpty()
     }
 
-    override fun replaceIsNullableLHSForCallableReference(newIsNullableLHSForCallableReference: Boolean) {
-        isNullableLHSForCallableReference = newIsNullableLHSForCallableReference
+    override fun replaceAccessedObjectSymbol(newAccessedObjectSymbol: FirRegularClassSymbol?) {
+        accessedObjectSymbol = newAccessedObjectSymbol
     }
 
-    override fun replaceResolvedToCompanionObject(newResolvedToCompanionObject: Boolean) {}
+    override fun replaceIsNullableLhsForCallableReference(newIsNullableLhsForCallableReference: Boolean) {
+        isNullableLhsForCallableReference = newIsNullableLhsForCallableReference
+    }
 
-    override fun replaceCanBeValue(newCanBeValue: Boolean) {
-        canBeValue = newCanBeValue
+    override fun replaceResolvedLhsTypeForCallableReferenceOrNull(newResolvedLhsTypeForCallableReferenceOrNull: ConeKotlinType?) {
+        resolvedLhsTypeForCallableReferenceOrNull = newResolvedLhsTypeForCallableReferenceOrNull
+    }
+
+    override fun replaceResolvedToCompanionObject(newResolvedToCompanionObject: Boolean) {
+        resolvedToCompanionObject = newResolvedToCompanionObject
+    }
+
+    override fun replaceNonFatalDiagnostics(newNonFatalDiagnostics: List<ConeDiagnostic>) {
+        nonFatalDiagnostics = newNonFatalDiagnostics.toMutableOrEmpty()
+    }
+
+    override fun replaceResolvedSymbolOrigin(newResolvedSymbolOrigin: FirResolvedSymbolOrigin?) {
+        resolvedSymbolOrigin = newResolvedSymbolOrigin
+    }
+
+    override fun replaceOriginalNameForContextSensitiveResolution(newOriginalNameForContextSensitiveResolution: Name?) {
+        originalNameForContextSensitiveResolution = newOriginalNameForContextSensitiveResolution
     }
 
     override fun replaceTypeArguments(newTypeArguments: List<FirTypeProjection>) {

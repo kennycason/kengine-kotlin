@@ -1,51 +1,43 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
 }
 
 dependencies {
-    testImplementation(kotlinStdlib())
-    testImplementation(intellijCore())
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
-    testRuntimeOnly(libs.junit.jupiter.engine)
+    testFixturesImplementation(kotlinStdlib())
+    testFixturesImplementation(intellijCore())
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesImplementation(libs.junit.jupiter.api)
 
-    testImplementation(kotlinTest("junit"))
-    testImplementation(project(":analysis:analysis-internal-utils"))
-    testImplementation(project(":compiler:psi"))
-    testImplementation(project(":analysis:kt-references"))
-    testApi(projectTests(":compiler:tests-common-new"))
-    testApi(projectTests(":compiler:tests-common"))
-    testImplementation(project(":analysis:analysis-api-platform-interface"))
-    testImplementation(project(":analysis:analysis-api"))
-    testApi(project(":analysis:analysis-api-standalone:analysis-api-standalone-base"))
-    testApi(project(":analysis:analysis-api-standalone:analysis-api-fir-standalone-base"))
-    testImplementation(project(":analysis:analysis-api-impl-barebone"))
-    testImplementation(project(":analysis:analysis-api-impl-base"))
-    testImplementation(project(":analysis:decompiled:decompiler-to-psi"))
-    testImplementation(project(":analysis:decompiled:decompiler-to-file-stubs"))
+    testFixturesImplementation(kotlinTest("junit5"))
+    testFixturesImplementation(project(":compiler:psi:psi-api"))
+    testFixturesApi(testFixtures(project(":compiler:psi:psi-api")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesImplementation(project(":analysis:analysis-api-platform-interface"))
+    testFixturesImplementation(project(":analysis:analysis-api"))
+    testFixturesApi(project(":analysis:analysis-api-standalone:analysis-api-standalone-fir"))
+    testFixturesImplementation(project(":analysis:analysis-api-impl-base"))
+    testFixturesImplementation(project(":wasm:wasm.frontend"))
+    testFixturesApi(testFixtures(project(":analysis:test-data-manager")))
 }
 
 sourceSets {
     "main" { none() }
-    "test" { projectDefault() }
+    "test" { none() }
+    "testFixtures" { projectDefault() }
 }
-
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    dependsOn(":plugins:plugin-sandbox:plugin-annotations:jar")
-    workingDir = rootDir
-    useJUnitPlatform()
-}
-
-testsJar()
 
 tasks.withType<KotlinJvmCompile>().configureEach {
-    compilerOptions.freeCompilerArgs.add("-Xcontext-receivers")
-
     compilerOptions.optIn.addAll(
         "org.jetbrains.kotlin.analysis.api.KaExperimentalApi",
         "org.jetbrains.kotlin.analysis.api.KaPlatformInterface",
+        "org.jetbrains.kotlin.analysis.api.KaImplementationDetail",
+        "org.jetbrains.kotlin.analysis.api.KaContextParameterApi",
+        "org.jetbrains.kotlin.analysis.api.KaSpiExtensionPoint",
     )
 }

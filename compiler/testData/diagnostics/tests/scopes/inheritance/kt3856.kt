@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun foo(init: A.() -> Unit) { }
 
 class A {
@@ -32,3 +32,7 @@ class E: C() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, companionObject, funWithExtensionReceiver,
+functionDeclaration, functionalType, init, integerLiteral, lambdaLiteral, nestedClass, objectDeclaration,
+primaryConstructor, propertyDeclaration, thisExpression, typeWithExtension */

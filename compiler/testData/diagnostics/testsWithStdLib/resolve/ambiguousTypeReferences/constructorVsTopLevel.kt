@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65789
 
 // FILE: Foo.kt
@@ -20,3 +20,6 @@ import bar.Foo
 import bar.take
 
 val foo = take<Foo>(Foo("3"))
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, primaryConstructor, propertyDeclaration,
+stringLiteral, typeParameter */

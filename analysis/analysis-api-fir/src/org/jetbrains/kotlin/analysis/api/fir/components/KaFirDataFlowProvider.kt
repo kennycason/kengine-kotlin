@@ -1,34 +1,38 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.fir.components
 
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.psi.util.parentsOfType
 import com.intellij.util.SmartList
-import org.jetbrains.kotlin.KtFakeSourceElement
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtFakeSourceElementKind.DesugaredAugmentedAssign
 import org.jetbrains.kotlin.KtFakeSourceElementKind.DesugaredIncrementOrDecrement
-import org.jetbrains.kotlin.analysis.api.components.*
-import org.jetbrains.kotlin.analysis.api.components.KaDataFlowExitPointSnapshot.DefaultExpressionInfo
-import org.jetbrains.kotlin.analysis.api.components.KaDataFlowExitPointSnapshot.VariableReassignment
+import org.jetbrains.kotlin.analysis.api.dataflow.KaDataFlowExitPointSnapshot
+import org.jetbrains.kotlin.analysis.api.dataflow.KaDataFlowExitPointSnapshot.DefaultExpressionInfo
+import org.jetbrains.kotlin.analysis.api.dataflow.KaDataFlowExitPointSnapshot.VariableReassignment
+import org.jetbrains.kotlin.analysis.api.dataflow.KaImplicitReceiverSmartCast
+import org.jetbrains.kotlin.analysis.api.dataflow.KaImplicitReceiverSmartCastKind
+import org.jetbrains.kotlin.analysis.api.dataflow.KaSmartCastInfo
 import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
 import org.jetbrains.kotlin.analysis.api.fir.utils.unwrap
 import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseImplicitReceiverSmartCast
+import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseSessionComponent
 import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseSmartCastInfo
-import org.jetbrains.kotlin.analysis.api.impl.base.components.KaSessionComponent
-import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
+import org.jetbrains.kotlin.analysis.api.impl.base.components.withPsiValidityAssertion
+import org.jetbrains.kotlin.analysis.api.impl.base.util.withKaModuleEntry
+import org.jetbrains.kotlin.analysis.api.internals.KaInternalsDataFlowProvider
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.analysis.api.utils.errors.withKaModuleEntry
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFir
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFirOfType
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFirSafe
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.resolveToFirSymbol
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.collectUseSiteContainers
-import org.jetbrains.kotlin.analysis.utils.printer.parentsOfType
 import org.jetbrains.kotlin.fir.FirElement
-import org.jetbrains.kotlin.fir.analysis.checkers.declaration.isLocalMember
+import org.jetbrains.kotlin.fir.analysis.checkers.declaration.isLocalDeclaredInBlock
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.impl.FirUnitExpression
@@ -38,6 +42,7 @@ import org.jetbrains.kotlin.fir.resolve.dfa.cfg.*
 import org.jetbrains.kotlin.fir.resolve.dfa.controlFlowGraph
 import org.jetbrains.kotlin.fir.symbols.impl.FirVariableSymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
+import org.jetbrains.kotlin.fir.symbols.resolvedControlFlowGraphReference
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.fir.visitors.FirDefaultVisitorVoid
@@ -45,7 +50,6 @@ import org.jetbrains.kotlin.psi.*
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
-import org.jetbrains.kotlin.psi2ir.deparenthesize
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 import java.util.*
@@ -53,18 +57,31 @@ import kotlin.jvm.optionals.getOrNull
 import kotlin.math.sign
 
 internal class KaFirDataFlowProvider(
-    override val analysisSessionProvider: () -> KaFirSession
-) : KaSessionComponent<KaFirSession>(), KaDataFlowProvider, KaFirSessionComponent {
-    override val KtExpression.smartCastInfo: KaSmartCastInfo?
-        get() = withValidityAssertion {
-            val firSmartCastExpression = getMatchingFirExpressionWithSmartCast(this) ?: return null
-            val type = firSmartCastExpression.smartcastType.coneType.asKtType()
-            return KaBaseSmartCastInfo(type, firSmartCastExpression.isStable)
+    override val analysisSessionProvider: () -> KaFirSession,
+) : KaBaseSessionComponent<KaFirSession>(), KaInternalsDataFlowProvider, KaFirSessionComponent {
+    override fun smartCastInfo(expression: KtExpression): KaSmartCastInfo? =
+        expression.withPsiValidityAssertion {
+            with(analysisSession) {
+                val firSmartCastExpression = getMatchingFirExpressionWithSmartCast(expression) ?: return null
+                val originalType = firSmartCastExpression.originalExpression.resolvedType.asKaType()
+                val smartCastType = firSmartCastExpression.smartcastType.coneType.asKaType()
+
+                if (originalType.semanticallyEquals(smartCastType)) {
+                    // Skip trivial smart casts
+                    return null
+                }
+
+                return KaBaseSmartCastInfo(
+                    backingOriginalType = originalType,
+                    backingSmartCastType = smartCastType,
+                    backingIsStable = firSmartCastExpression.isStable
+                )
+            }
         }
 
-    override val KtExpression.implicitReceiverSmartCasts: Collection<KaImplicitReceiverSmartCast>
-        get() = withValidityAssertion {
-            val firQualifiedExpression = getMatchingFirQualifiedAccessExpression(this) ?: return emptyList()
+    override fun implicitReceiverSmartCasts(expression: KtExpression): Collection<KaImplicitReceiverSmartCast> =
+        expression.withPsiValidityAssertion {
+            val firQualifiedExpression = getMatchingFirQualifiedAccessExpression(expression) ?: return emptyList()
 
             listOfNotNull(
                 createImplicitReceiverSmartCast(firQualifiedExpression, KaImplicitReceiverSmartCastKind.DISPATCH),
@@ -77,7 +94,7 @@ internal class KaFirDataFlowProvider(
 
         val possibleFunctionCall = expression.getPossiblyQualifiedCallExpressionForCallee() ?: expression
 
-        return when (val firExpression = possibleFunctionCall.getOrBuildFir(analysisSession.firResolveSession)) {
+        return when (val firExpression = possibleFunctionCall.getOrBuildFir(analysisSession.resolutionFacade)) {
             is FirSmartCastExpression -> firExpression
             is FirSafeCallExpression -> firExpression.selector as? FirSmartCastExpression
             is FirImplicitInvokeCall -> firExpression.explicitReceiver as? FirSmartCastExpression
@@ -87,7 +104,7 @@ internal class KaFirDataFlowProvider(
 
     private val KtExpression.isExplicitSmartCastInfoTarget: Boolean
         get() {
-            // we want to handle only most top-level parenthesised expressions
+            // we want to handle only most top-level parenthesized expressions
             if (parent is KtParenthesizedExpression) return false
 
             // expressions like `|foo.bar()|` or `|foo?.baz()|` are ignored
@@ -110,7 +127,7 @@ internal class KaFirDataFlowProvider(
             ?: expression.getQualifiedExpressionForSelector()
             ?: expression
 
-        return when (val firExpression = wholeExpression.getOrBuildFir(analysisSession.firResolveSession)) {
+        return when (val firExpression = wholeExpression.getOrBuildFir(analysisSession.resolutionFacade)) {
             is FirQualifiedAccessExpression -> firExpression
             is FirSafeCallExpression -> firExpression.selector as? FirQualifiedAccessExpression
             is FirSmartCastExpression -> firExpression.originalExpression as? FirQualifiedAccessExpression
@@ -146,11 +163,13 @@ internal class KaFirDataFlowProvider(
         if (receiver == null || receiver == firExpression.explicitReceiver) return null
         if (!receiver.isStableSmartcast()) return null
 
-        val type = receiver.resolvedType.asKtType()
+        val type = receiver.resolvedType.asKaType()
         return KaBaseImplicitReceiverSmartCast(type, kind)
     }
 
-    override fun computeExitPointSnapshot(statements: List<KtExpression>): KaDataFlowExitPointSnapshot = withValidityAssertion {
+    override fun computeExitPointSnapshot(
+        statements: List<KtExpression>,
+    ): KaDataFlowExitPointSnapshot = withPsiValidityAssertion(statements) {
         val firStatements = computeStatements(statements)
 
         val collector = FirElementCollector()
@@ -192,7 +211,7 @@ internal class KaFirDataFlowProvider(
     private fun computeStatements(statements: List<KtExpression>): List<FirElement> {
         val firParent = computeCommonParent(statements)
 
-        val firStatements = statements.map { it.unwrap().getOrBuildFirOfType<FirElement>(firResolveSession) }
+        val firStatements = statements.map { it.unwrap().getOrBuildFirOfType<FirElement>(resolutionFacade) }
         val pathSearcher = FirElementPathSearcher(firStatements)
         firParent.accept(pathSearcher)
 
@@ -220,7 +239,7 @@ internal class KaFirDataFlowProvider(
             require(statements[i].parent == parent)
         }
 
-        val firContainer = collectUseSiteContainers(parent, firResolveSession)?.lastOrNull()
+        val firContainer = collectUseSiteContainers(parent, resolutionFacade)?.lastOrNull()
         if (firContainer != null) {
             firContainer.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
             return firContainer
@@ -228,13 +247,13 @@ internal class KaFirDataFlowProvider(
 
         return parent.parentsWithSelf
             .filterIsInstance<KtElement>()
-            .firstNotNullOf { it.getOrBuildFir(firResolveSession) }
+            .firstNotNullOf { it.getOrBuildFir(resolutionFacade) }
     }
 
     private fun computeDefaultExpression(
         defaultStatement: KtExpression,
         firDefaultStatement: FirElement,
-        firValuedReturnExpressions: List<FirReturnExpression>
+        firValuedReturnExpressions: List<FirReturnExpression>,
     ): DefaultExpressionInfo? {
         if (firDefaultStatement in firValuedReturnExpressions) {
             return null
@@ -257,24 +276,23 @@ internal class KaFirDataFlowProvider(
             is FirJump<*>,
             is FirThrowExpression,
             is FirUnitExpression,
-            is FirErrorExpression -> {
+            is FirErrorExpression,
+                -> {
                 return null
             }
 
             is FirBlock,
-            is FirResolvedQualifier -> {
+            is FirResolvedQualifier,
+                -> {
                 if (firDefaultStatement.resolvedType.isUnit) {
                     return null
                 }
             }
         }
 
-        @Suppress("USELESS_IS_CHECK") // K2 warning suppression, TODO: KT-62472
-        require(firDefaultStatement is FirExpression)
-
         val defaultStatementFromFir = firDefaultStatement.psi as? KtExpression ?: return null
 
-        if (!PsiTreeUtil.isAncestor(defaultStatementFromFir, defaultStatement.deparenthesize(), false)) {
+        if (!PsiTreeUtil.isAncestor(defaultStatementFromFir, KtPsiUtil.safeDeparenthesize(defaultStatement), false)) {
             // In certain cases, expressions might be different in PSI and FIR sources.
             // E.g., in 'foo.<expr>bar()</expr>', there is no FIR expression that corresponds to the 'bar()' KtCallExpression.
             return null
@@ -285,7 +303,7 @@ internal class KaFirDataFlowProvider(
 
     private fun computeOperationDefaultType(defaultStatement: KtExpression): ConeKotlinType? {
         val binaryExpression = (defaultStatement as? KtOperationReferenceExpression)?.parent as? KtBinaryExpression ?: return null
-        val expressionCall = binaryExpression.getOrBuildFirSafe<FirQualifiedAccessExpression>(firResolveSession) ?: return null
+        val expressionCall = binaryExpression.getOrBuildFirSafe<FirQualifiedAccessExpression>(resolutionFacade) ?: return null
         val receiverCall = expressionCall.explicitReceiver as? FirQualifiedAccessExpression ?: return null
 
         return receiverCall.resolvedType
@@ -315,7 +333,7 @@ internal class KaFirDataFlowProvider(
     }
 
     private fun ControlFlowGraphIndex.computeHasEscapingJumps(firDefaultStatement: FirElement, collector: FirElementCollector): Boolean {
-        val firTargets = buildSet<FirElement> {
+        val firTargets = buildSet {
             add(firDefaultStatement)
             addAll(collector.firReturnExpressions)
             addAll(collector.firBreakExpressions)
@@ -363,12 +381,10 @@ internal class KaFirDataFlowProvider(
 
         val parentDeclarations = anchor.parentsOfType<KtDeclaration>(withSelf = true)
         for (parentDeclaration in parentDeclarations) {
-            val parentFirDeclaration = parentDeclaration.getOrBuildFir(firResolveSession)
-            if (parentFirDeclaration is FirControlFlowGraphOwner) {
-                val graph = parentFirDeclaration.controlFlowGraphReference?.controlFlowGraph
-                if (graph != null && graph.contains(firCandidates)) {
-                    return graph
-                }
+            val parentSymbol = parentDeclaration.resolveToFirSymbol(resolutionFacade)
+            val graph = parentSymbol.resolvedControlFlowGraphReference?.controlFlowGraph
+            if (graph != null && graph.contains(firCandidates)) {
+                return graph
             }
         }
 
@@ -412,7 +428,8 @@ internal class KaFirDataFlowProvider(
         return when (this) {
             is ExitNodeMarker, is ExitValueParameterNode, is WhenSubjectExpressionExitNode, is AnonymousObjectExpressionExitNode,
             is SmartCastExpressionExitNode, is PostponedLambdaExitNode, is DelegateExpressionExitNode, is WhenBranchResultExitNode,
-            is ElvisExitNode, is ExitSafeCallNode, is LocalClassExitNode, is ElvisLhsExitNode -> {
+            is ElvisExitNode, is ExitSafeCallNode, is LocalClassExitNode, is ElvisLhsExitNode,
+                -> {
                 true
             }
             else -> {
@@ -484,11 +501,8 @@ internal class KaFirDataFlowProvider(
             }
 
             val source = element.source
-            if (source is KtFakeSourceElement && source.kind in FORBIDDEN_FAKE_SOURCE_KINDS) {
-                return false
-            }
-
-            return true
+            val isImplicitWhenSubjectVariable = element is FirProperty && element.isImplicitWhenSubjectVariable
+            return source?.kind !in FORBIDDEN_FAKE_SOURCE_KINDS && !isImplicitWhenSubjectVariable
         }
 
         private inline fun withElement(element: FirElement, block: () -> Unit) {
@@ -526,10 +540,11 @@ internal class KaFirDataFlowProvider(
 
         override fun visitAnonymousFunction(anonymousFunction: FirAnonymousFunction) = visitFunction(anonymousFunction)
         override fun visitPropertyAccessor(propertyAccessor: FirPropertyAccessor) = visitFunction(propertyAccessor)
-        override fun visitSimpleFunction(simpleFunction: FirSimpleFunction) = visitFunction(simpleFunction)
+        override fun visitNamedFunction(namedFunction: FirNamedFunction) = visitFunction(namedFunction)
         override fun visitErrorFunction(errorFunction: FirErrorFunction) = visitFunction(errorFunction)
         override fun visitConstructor(constructor: FirConstructor) = visitFunction(constructor)
-        override fun visitErrorPrimaryConstructor(errorPrimaryConstructor: FirErrorPrimaryConstructor) = visitFunction(errorPrimaryConstructor)
+        override fun visitErrorPrimaryConstructor(errorPrimaryConstructor: FirErrorPrimaryConstructor) =
+            visitFunction(errorPrimaryConstructor)
 
         override fun visitFunction(function: FirFunction) {
             firFunctionDeclarations.add(function)
@@ -569,7 +584,7 @@ internal class KaFirDataFlowProvider(
             val firVariableSymbol = variableAssignment.lValue.toResolvedCallableSymbol(analysisSession.firSession)
             val expression = variableAssignment.psi as? KtExpression
 
-            if (firVariableSymbol is FirVariableSymbol<*> && firVariableSymbol.fir.isLocalMember && expression != null) {
+            if (firVariableSymbol is FirVariableSymbol<*> && firVariableSymbol.fir.isLocalDeclaredInBlock && expression != null) {
                 val variableSymbol = analysisSession.firSymbolBuilder.variableBuilder.buildVariableSymbol(firVariableSymbol)
                 val reassignment = VariableReassignment(expression, variableSymbol, variableAssignment.isAugmented())
                 variableReassignments.add(reassignment)

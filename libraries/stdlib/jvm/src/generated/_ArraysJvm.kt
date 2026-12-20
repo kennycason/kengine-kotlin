@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -120,6 +120,7 @@ public fun <R> Array<*>.filterIsInstance(klass: Class<R>): List<R> {
  * 
  * @sample samples.collections.Collections.Filtering.filterIsInstanceToJVM
  */
+@IgnorableReturnValue
 public fun <C : MutableCollection<in R>, R> Array<*>.filterIsInstanceTo(destination: C, klass: Class<R>): C {
     @Suppress("UNCHECKED_CAST")
     for (element in this) if (klass.isInstance(element)) destination.add(element as R)
@@ -144,6 +145,7 @@ public actual fun ByteArray.asList(): List<Byte> {
         override fun get(index: Int): Byte = this@asList[index]
         override fun indexOf(element: Byte): Int = this@asList.indexOf(element)
         override fun lastIndexOf(element: Byte): Int = this@asList.lastIndexOf(element)
+        
     }
 }
 
@@ -158,6 +160,7 @@ public actual fun ShortArray.asList(): List<Short> {
         override fun get(index: Int): Short = this@asList[index]
         override fun indexOf(element: Short): Int = this@asList.indexOf(element)
         override fun lastIndexOf(element: Short): Int = this@asList.lastIndexOf(element)
+        
     }
 }
 
@@ -172,6 +175,7 @@ public actual fun IntArray.asList(): List<Int> {
         override fun get(index: Int): Int = this@asList[index]
         override fun indexOf(element: Int): Int = this@asList.indexOf(element)
         override fun lastIndexOf(element: Int): Int = this@asList.lastIndexOf(element)
+        
     }
 }
 
@@ -186,6 +190,7 @@ public actual fun LongArray.asList(): List<Long> {
         override fun get(index: Int): Long = this@asList[index]
         override fun indexOf(element: Long): Int = this@asList.indexOf(element)
         override fun lastIndexOf(element: Long): Int = this@asList.lastIndexOf(element)
+        
     }
 }
 
@@ -200,6 +205,7 @@ public actual fun FloatArray.asList(): List<Float> {
         override fun get(index: Int): Float = this@asList[index]
         override fun indexOf(element: Float): Int = this@asList.indexOfFirst { it.toBits() == element.toBits() }
         override fun lastIndexOf(element: Float): Int = this@asList.indexOfLast { it.toBits() == element.toBits() }
+        
     }
 }
 
@@ -214,6 +220,7 @@ public actual fun DoubleArray.asList(): List<Double> {
         override fun get(index: Int): Double = this@asList[index]
         override fun indexOf(element: Double): Int = this@asList.indexOfFirst { it.toBits() == element.toBits() }
         override fun lastIndexOf(element: Double): Int = this@asList.indexOfLast { it.toBits() == element.toBits() }
+        
     }
 }
 
@@ -228,6 +235,7 @@ public actual fun BooleanArray.asList(): List<Boolean> {
         override fun get(index: Int): Boolean = this@asList[index]
         override fun indexOf(element: Boolean): Int = this@asList.indexOf(element)
         override fun lastIndexOf(element: Boolean): Int = this@asList.lastIndexOf(element)
+        
     }
 }
 
@@ -242,6 +250,7 @@ public actual fun CharArray.asList(): List<Char> {
         override fun get(index: Int): Char = this@asList[index]
         override fun indexOf(element: Char): Int = this@asList.indexOf(element)
         override fun lastIndexOf(element: Char): Int = this@asList.lastIndexOf(element)
+        
     }
 }
 
@@ -488,10 +497,7 @@ public actual inline infix fun <T> Array<out T>.contentDeepEquals(other: Array<o
 @JvmName("contentDeepEqualsNullable")
 @kotlin.internal.InlineOnly
 public actual inline infix fun <T> Array<out T>?.contentDeepEquals(other: Array<out T>?): Boolean {
-    if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0))
-        return contentDeepEqualsImpl(other)
-    else
-        return java.util.Arrays.deepEquals(this, other)
+    return contentDeepEqualsImpl(other)
 }
 
 /**
@@ -518,10 +524,7 @@ public actual inline fun <T> Array<out T>.contentDeepHashCode(): Int {
 @JvmName("contentDeepHashCodeNullable")
 @kotlin.internal.InlineOnly
 public actual inline fun <T> Array<out T>?.contentDeepHashCode(): Int {
-    if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0))
-        return contentDeepHashCodeImpl()
-    else
-        return java.util.Arrays.deepHashCode(this)
+    return contentDeepHashCodeImpl()
 }
 
 /**
@@ -554,10 +557,7 @@ public actual inline fun <T> Array<out T>.contentDeepToString(): String {
 @JvmName("contentDeepToStringNullable")
 @kotlin.internal.InlineOnly
 public actual inline fun <T> Array<out T>?.contentDeepToString(): String {
-    if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0))
-        return contentDeepToStringImpl()
-    else
-        return java.util.Arrays.deepToString(this)
+    return contentDeepToStringImpl()
 }
 
 /**
@@ -927,6 +927,7 @@ public actual inline fun CharArray?.contentToString(): String {
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun <T> Array<out T>.copyInto(destination: Array<T>, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): Array<T> {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -950,6 +951,7 @@ public actual fun <T> Array<out T>.copyInto(destination: Array<T>, destinationOf
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun ByteArray.copyInto(destination: ByteArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): ByteArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -973,6 +975,7 @@ public actual fun ByteArray.copyInto(destination: ByteArray, destinationOffset: 
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun ShortArray.copyInto(destination: ShortArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): ShortArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -996,6 +999,7 @@ public actual fun ShortArray.copyInto(destination: ShortArray, destinationOffset
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun IntArray.copyInto(destination: IntArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): IntArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -1019,6 +1023,7 @@ public actual fun IntArray.copyInto(destination: IntArray, destinationOffset: In
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun LongArray.copyInto(destination: LongArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): LongArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -1042,6 +1047,7 @@ public actual fun LongArray.copyInto(destination: LongArray, destinationOffset: 
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun FloatArray.copyInto(destination: FloatArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): FloatArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -1065,6 +1071,7 @@ public actual fun FloatArray.copyInto(destination: FloatArray, destinationOffset
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun DoubleArray.copyInto(destination: DoubleArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): DoubleArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -1088,6 +1095,7 @@ public actual fun DoubleArray.copyInto(destination: DoubleArray, destinationOffs
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun BooleanArray.copyInto(destination: BooleanArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): BooleanArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -1111,6 +1119,7 @@ public actual fun BooleanArray.copyInto(destination: BooleanArray, destinationOf
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual fun CharArray.copyInto(destination: CharArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): CharArray {
     System.arraycopy(this, startIndex, destination, destinationOffset, endIndex - startIndex)
@@ -1345,12 +1354,7 @@ public actual inline fun <T> Array<T>.copyOf(newSize: Int): Array<T?> {
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun <T> Array<T>.copyOfRange(fromIndex: Int, toIndex: Int): Array<T> {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1365,12 +1369,7 @@ public actual inline fun <T> Array<T>.copyOfRange(fromIndex: Int, toIndex: Int):
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun ByteArray.copyOfRange(fromIndex: Int, toIndex: Int): ByteArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1385,12 +1384,7 @@ public actual inline fun ByteArray.copyOfRange(fromIndex: Int, toIndex: Int): By
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun ShortArray.copyOfRange(fromIndex: Int, toIndex: Int): ShortArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1405,12 +1399,7 @@ public actual inline fun ShortArray.copyOfRange(fromIndex: Int, toIndex: Int): S
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun IntArray.copyOfRange(fromIndex: Int, toIndex: Int): IntArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1425,12 +1414,7 @@ public actual inline fun IntArray.copyOfRange(fromIndex: Int, toIndex: Int): Int
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun LongArray.copyOfRange(fromIndex: Int, toIndex: Int): LongArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1445,12 +1429,7 @@ public actual inline fun LongArray.copyOfRange(fromIndex: Int, toIndex: Int): Lo
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun FloatArray.copyOfRange(fromIndex: Int, toIndex: Int): FloatArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1465,12 +1444,7 @@ public actual inline fun FloatArray.copyOfRange(fromIndex: Int, toIndex: Int): F
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun DoubleArray.copyOfRange(fromIndex: Int, toIndex: Int): DoubleArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1485,12 +1459,7 @@ public actual inline fun DoubleArray.copyOfRange(fromIndex: Int, toIndex: Int): 
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun BooleanArray.copyOfRange(fromIndex: Int, toIndex: Int): BooleanArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 /**
@@ -1505,12 +1474,7 @@ public actual inline fun BooleanArray.copyOfRange(fromIndex: Int, toIndex: Int):
 @JvmName("copyOfRangeInline")
 @kotlin.internal.InlineOnly
 public actual inline fun CharArray.copyOfRange(fromIndex: Int, toIndex: Int): CharArray {
-    return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-        copyOfRangeImpl(fromIndex, toIndex)
-    } else {
-        if (toIndex > size) throw IndexOutOfBoundsException("toIndex: $toIndex, size: $size")
-        java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-    }
+    return copyOfRangeImpl(fromIndex, toIndex)
 }
 
 @SinceKotlin("1.3")

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 package second
 
@@ -14,3 +14,6 @@ class MyClass: @Anno(constant) Base by bar() {
     @Target(AnnotationTarget.TYPE)
     annotation class Anno(val string: String)
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, anonymousObjectExpression, classDeclaration, const, functionDeclaration,
+inheritanceDelegation, integerLiteral, interfaceDeclaration, nestedClass, primaryConstructor, propertyDeclaration */

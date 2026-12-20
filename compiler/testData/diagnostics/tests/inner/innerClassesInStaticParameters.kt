@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Test {
     companion object {
         fun test(t: TestInner) = 42
@@ -10,3 +10,6 @@ class Test {
 
     inner class TestInner
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, inner, integerLiteral, nestedClass,
+objectDeclaration */

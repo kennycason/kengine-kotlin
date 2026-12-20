@@ -1,6 +1,6 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
- * that can be found in the license/LICENSE.txt file.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.platform.wasm
@@ -9,19 +9,21 @@ import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.platform.toTargetPlatform
 import org.jetbrains.kotlin.platform.WasmPlatform as CoreWasmPlatform
 
-abstract class WasmPlatform(platformName: String) : CoreWasmPlatform(platformName) {
-    override val oldFashionedDescription: String
-        get() = "Wasm"
-}
+abstract class WasmPlatform : CoreWasmPlatform("Wasm")
 
-object WasmPlatformUnspecifiedTarget : WasmPlatform("Wasm") {
+object WasmPlatformUnspecifiedTarget : WasmPlatform() {
     override val targetName: String
         get() = "general"
 }
 
-class WasmPlatformWithTarget(val target: WasmTarget) : WasmPlatform(target.alias) {
+data class WasmPlatformWithTarget(val target: WasmTarget) : WasmPlatform() {
     override val targetName: String
         get() = target.name
+
+    override val isWeb: Boolean
+        get() = target == WasmTarget.JS
+
+    override fun toString(): String = super.toString()
 }
 
 object WasmPlatforms {

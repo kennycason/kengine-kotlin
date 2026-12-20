@@ -5,19 +5,16 @@
 
 package org.jetbrains.kotlin.backend.wasm.lower
 
-import org.jetbrains.kotlin.backend.common.ModuleLoweringPass
 import org.jetbrains.kotlin.backend.wasm.WasmBackendContext
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.inline.FunctionInlining
-import org.jetbrains.kotlin.ir.util.patchDeclarationParents
+import org.jetbrains.kotlin.ir.inline.InlineMode
 
-internal class WasmFunctionInlining(private val context: WasmBackendContext) : ModuleLoweringPass {
-    override fun lower(irModule: IrModuleFragment) {
-        FunctionInlining(
-            context = context,
-            inlineFunctionResolver = WasmInlineFunctionResolver(context),
-        ).inline(irModule)
+internal class WasmPrivateFunctionInlining(context: WasmBackendContext) : FunctionInlining(
+    context,
+    WasmInlineFunctionResolver(context, inlineMode = InlineMode.PRIVATE_INLINE_FUNCTIONS),
+)
 
-        irModule.patchDeclarationParents()
-    }
-}
+internal class WasmAllFunctionInlining(context: WasmBackendContext) : FunctionInlining(
+    context,
+    WasmInlineFunctionResolver(context, inlineMode = InlineMode.ALL_INLINE_FUNCTIONS),
+)

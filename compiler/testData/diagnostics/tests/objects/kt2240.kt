@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package a
 
 //KT-2240 Wrong overload resolution ambiguity when object literal is involved
@@ -12,3 +12,6 @@ val o = object {
         A().foo(f) // Ambiguity here!
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+nullableType, propertyDeclaration, typeParameter */

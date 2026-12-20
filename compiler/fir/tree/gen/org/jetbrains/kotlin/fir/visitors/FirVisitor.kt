@@ -44,9 +44,6 @@ abstract class FirVisitor<out R, in D> {
     open fun visitControlFlowGraphOwner(controlFlowGraphOwner: FirControlFlowGraphOwner, data: D): R =
         visitElement(controlFlowGraphOwner, data)
 
-    open fun visitContextReceiver(contextReceiver: FirContextReceiver, data: D): R =
-        visitElement(contextReceiver, data)
-
     open fun visitElementWithResolveState(elementWithResolveState: FirElementWithResolveState, data: D): R =
         visitElement(elementWithResolveState, data)
 
@@ -134,8 +131,8 @@ abstract class FirVisitor<out R, in D> {
     open fun visitElvisExpression(elvisExpression: FirElvisExpression, data: D): R =
         visitElement(elvisExpression, data)
 
-    open fun visitContextReceiverArgumentListOwner(contextReceiverArgumentListOwner: FirContextReceiverArgumentListOwner, data: D): R =
-        visitElement(contextReceiverArgumentListOwner, data)
+    open fun visitContextArgumentListOwner(contextArgumentListOwner: FirContextArgumentListOwner, data: D): R =
+        visitElement(contextArgumentListOwner, data)
 
     open fun visitQualifiedAccessExpression(qualifiedAccessExpression: FirQualifiedAccessExpression, data: D): R =
         visitElement(qualifiedAccessExpression, data)
@@ -146,14 +143,17 @@ abstract class FirVisitor<out R, in D> {
     open fun visitLiteralExpression(literalExpression: FirLiteralExpression, data: D): R =
         visitElement(literalExpression, data)
 
+    open fun visitNumericClassConversion(numericClassConversion: FirNumericClassConversion, data: D): R =
+        visitElement(numericClassConversion, data)
+
     open fun visitFunctionCall(functionCall: FirFunctionCall, data: D): R =
         visitElement(functionCall, data)
 
     open fun visitIntegerLiteralOperatorCall(integerLiteralOperatorCall: FirIntegerLiteralOperatorCall, data: D): R =
         visitElement(integerLiteralOperatorCall, data)
 
-    open fun visitArrayLiteral(arrayLiteral: FirArrayLiteral, data: D): R =
-        visitElement(arrayLiteral, data)
+    open fun visitCollectionLiteral(collectionLiteral: FirCollectionLiteral, data: D): R =
+        visitElement(collectionLiteral, data)
 
     open fun visitCheckNotNullCall(checkNotNullCall: FirCheckNotNullCall, data: D): R =
         visitElement(checkNotNullCall, data)
@@ -209,8 +209,8 @@ abstract class FirVisitor<out R, in D> {
     open fun visitOuterClassTypeParameterRef(outerClassTypeParameterRef: FirOuterClassTypeParameterRef, data: D): R =
         visitElement(outerClassTypeParameterRef, data)
 
-    open fun visitSimpleFunction(simpleFunction: FirSimpleFunction, data: D): R =
-        visitElement(simpleFunction, data)
+    open fun visitNamedFunction(namedFunction: FirNamedFunction, data: D): R =
+        visitElement(namedFunction, data)
 
     open fun visitContractDescriptionOwner(contractDescriptionOwner: FirContractDescriptionOwner, data: D): R =
         visitElement(contractDescriptionOwner, data)
@@ -284,6 +284,21 @@ abstract class FirVisitor<out R, in D> {
     open fun visitCodeFragment(codeFragment: FirCodeFragment, data: D): R =
         visitElement(codeFragment, data)
 
+    open fun visitReplSnippet(replSnippet: FirReplSnippet, data: D): R =
+        visitElement(replSnippet, data)
+
+    open fun visitReplDeclarationReference(replDeclarationReference: FirReplDeclarationReference, data: D): R =
+        visitElement(replDeclarationReference, data)
+
+    open fun visitReplExpressionReference(replExpressionReference: FirReplExpressionReference, data: D): R =
+        visitElement(replExpressionReference, data)
+
+    open fun visitReplPropertyInitializer(replPropertyInitializer: FirReplPropertyInitializer, data: D): R =
+        visitElement(replPropertyInitializer, data)
+
+    open fun visitReplPropertyDelegate(replPropertyDelegate: FirReplPropertyDelegate, data: D): R =
+        visitElement(replPropertyDelegate, data)
+
     open fun visitPackageDirective(packageDirective: FirPackageDirective, data: D): R =
         visitElement(packageDirective, data)
 
@@ -326,6 +341,9 @@ abstract class FirVisitor<out R, in D> {
     open fun visitCallableReferenceAccess(callableReferenceAccess: FirCallableReferenceAccess, data: D): R =
         visitElement(callableReferenceAccess, data)
 
+    open fun visitQualifierWithContextSensitiveAlternative(qualifierWithContextSensitiveAlternative: FirQualifierWithContextSensitiveAlternative, data: D): R =
+        visitElement(qualifierWithContextSensitiveAlternative, data)
+
     open fun visitPropertyAccessExpression(propertyAccessExpression: FirPropertyAccessExpression, data: D): R =
         visitElement(propertyAccessExpression, data)
 
@@ -344,8 +362,8 @@ abstract class FirVisitor<out R, in D> {
     open fun visitVarargArgumentsExpression(varargArgumentsExpression: FirVarargArgumentsExpression, data: D): R =
         visitElement(varargArgumentsExpression, data)
 
-    open fun visitSamConversionExpression(samConversionExpression: FirSamConversionExpression, data: D): R =
-        visitElement(samConversionExpression, data)
+    open fun visitFunctionTypeConversionExpression(functionTypeConversionExpression: FirFunctionTypeConversionExpression, data: D): R =
+        visitElement(functionTypeConversionExpression, data)
 
     open fun visitResolvedQualifier(resolvedQualifier: FirResolvedQualifier, data: D): R =
         visitElement(resolvedQualifier, data)
@@ -392,6 +410,9 @@ abstract class FirVisitor<out R, in D> {
     open fun visitResolvedNamedReference(resolvedNamedReference: FirResolvedNamedReference, data: D): R =
         visitElement(resolvedNamedReference, data)
 
+    open fun visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference: FirPropertyWithExplicitBackingFieldResolvedNamedReference, data: D): R =
+        visitElement(propertyWithExplicitBackingFieldResolvedNamedReference, data)
+
     open fun visitResolvedCallableReference(resolvedCallableReference: FirResolvedCallableReference, data: D): R =
         visitElement(resolvedCallableReference, data)
 
@@ -416,8 +437,8 @@ abstract class FirVisitor<out R, in D> {
     open fun visitResolvedTypeRef(resolvedTypeRef: FirResolvedTypeRef, data: D): R =
         visitElement(resolvedTypeRef, data)
 
-    open fun visitTypeRefWithNullability(typeRefWithNullability: FirTypeRefWithNullability, data: D): R =
-        visitElement(typeRefWithNullability, data)
+    open fun visitUnresolvedTypeRef(unresolvedTypeRef: FirUnresolvedTypeRef, data: D): R =
+        visitElement(unresolvedTypeRef, data)
 
     open fun visitUserTypeRef(userTypeRef: FirUserTypeRef, data: D): R =
         visitElement(userTypeRef, data)
@@ -440,11 +461,20 @@ abstract class FirVisitor<out R, in D> {
     open fun visitErrorNamedReference(errorNamedReference: FirErrorNamedReference, data: D): R =
         visitElement(errorNamedReference, data)
 
+    open fun visitErrorSuperReference(errorSuperReference: FirErrorSuperReference, data: D): R =
+        visitElement(errorSuperReference, data)
+
     open fun visitIntersectionTypeRef(intersectionTypeRef: FirIntersectionTypeRef, data: D): R =
         visitElement(intersectionTypeRef, data)
 
+    open fun visitUnionTypeRef(unionTypeRef: FirUnionTypeRef, data: D): R =
+        visitElement(unionTypeRef, data)
+
     open fun visitThisReceiverExpression(thisReceiverExpression: FirThisReceiverExpression, data: D): R =
         visitElement(thisReceiverExpression, data)
+
+    open fun visitSuperReceiverExpression(superReceiverExpression: FirSuperReceiverExpression, data: D): R =
+        visitElement(superReceiverExpression, data)
 
     open fun visitInaccessibleReceiverExpression(inaccessibleReceiverExpression: FirInaccessibleReceiverExpression, data: D): R =
         visitElement(inaccessibleReceiverExpression, data)
@@ -481,4 +511,10 @@ abstract class FirVisitor<out R, in D> {
 
     open fun visitLegacyRawContractDescription(legacyRawContractDescription: FirLegacyRawContractDescription, data: D): R =
         visitElement(legacyRawContractDescription, data)
+
+    open fun visitLazyContractDescription(lazyContractDescription: FirLazyContractDescription, data: D): R =
+        visitElement(lazyContractDescription, data)
+
+    open fun visitErrorContractDescription(errorContractDescription: FirErrorContractDescription, data: D): R =
+        visitElement(errorContractDescription, data)
 }

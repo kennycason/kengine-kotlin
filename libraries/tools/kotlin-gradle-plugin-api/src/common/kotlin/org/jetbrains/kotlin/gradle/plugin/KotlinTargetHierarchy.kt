@@ -5,16 +5,21 @@
 
 package org.jetbrains.kotlin.gradle.plugin
 
+// Could be removed once minimal supported AGP version 8.8+
 /**
  * @suppress
  */
-@Deprecated("Use KotlinSourceSetTree instead")
+@Deprecated("Use KotlinSourceSetTree instead", level = DeprecationLevel.ERROR)
 interface KotlinTargetHierarchy {
 
     /**
      * @suppress
      */
-    @Deprecated("Use KotlinSourceSetTree instead", replaceWith = ReplaceWith("KotlinSourceSetTree"))
+    @Deprecated(
+        "Use KotlinSourceSetTree instead",
+        level = DeprecationLevel.ERROR,
+        replaceWith = ReplaceWith("KotlinSourceSetTree")
+    )
     class SourceSetTree(val name: String)  {
         override fun toString(): String = name
 
@@ -27,7 +32,12 @@ interface KotlinTargetHierarchy {
             return name.hashCode()
         }
 
-        @Suppress("DEPRECATION")
+        @Deprecated(
+            "Use KotlinSourceSetTree instead",
+            level = DeprecationLevel.ERROR,
+            replaceWith = ReplaceWith("KotlinSourceSetTree")
+        )
+        @Suppress("DEPRECATION_ERROR")
         companion object {
             val main = SourceSetTree("main")
             val test = SourceSetTree("test")

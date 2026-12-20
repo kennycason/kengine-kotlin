@@ -6,7 +6,9 @@
 package org.jetbrains.kotlin.fir.resolve.dfa
 
 import kotlinx.collections.immutable.*
+import org.jetbrains.kotlin.fir.DfaType
 import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.expressions.UnresolvedExpressionTypeAccess
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.types.AbstractTypeChecker
 import java.util.*
@@ -16,8 +18,6 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
     val session: FirSession get() = context.session
     private val nullableNothingType = session.builtinTypes.nullableNothingType.coneType
     private val anyType = session.builtinTypes.anyType.coneType
-
-    abstract val variableStorage: VariableStorage
 
     protected open fun ConeKotlinType.isAcceptableForSmartcast(): Boolean {
         return !isNullableNothing
@@ -42,6 +42,7 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         // and joining that with a non-empty flow from another branch will fail.
         val commonFlow = flows.reduce { a, b -> a.lowestCommonAncestor(b) ?: error("no common ancestor in $a, $b") }
         val result = commonFlow.fork()
+        result.mergeVariables(flows)
         result.mergeAssignments(flows)
         if (union) {
             result.copyNonConflictingAliases(flows, commonFlow)
@@ -56,16 +57,34 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
     fun addLocalVariableAlias(flow: MutableFlow, alias: RealVariable, underlyingVariable: RealVariable) {
         if (underlyingVariable == alias) return // x = x
         flow.directAliasMap[alias] = underlyingVariable
-        flow.backwardsAliasMap[underlyingVariable] = flow.backwardsAliasMap[underlyingVariable]?.add(alias) ?: persistentSetOf(alias)
+        flow.backwardsAliasMap[underlyingVariable] = flow.backwardsAliasMap[underlyingVariable]?.adding(alias) ?: persistentSetOf(alias)
+    }
+
+    fun addOneWayAlias(flow: MutableFlow, alias: RealVariable, underlyingVariable: RealVariable) {
+        if (underlyingVariable == alias) return // x = x
+        flow.oneWayAliasMap[underlyingVariable] = flow.oneWayAliasMap[underlyingVariable]?.adding(alias) ?: persistentSetOf(alias)
+    }
+
+    fun copyImplicationsForOneWayAlias(flow: MutableFlow, alias: RealVariable, underlyingVariable: RealVariable) {
+        if (underlyingVariable == alias) return // x = x
+        val implications = flow.implications[underlyingVariable] ?: return
+
+        for ((condition, effect) in implications) {
+            addImplication(flow, Implication(OperationStatement(alias, condition.operation), effect))
+        }
     }
 
     fun addTypeStatement(flow: MutableFlow, statement: TypeStatement): TypeStatement? {
-        if (statement.exactType.isEmpty()) return null
+        if (statement.isEmpty) return null
         val variable = statement.variable
-        val oldExactType = flow.approvedTypeStatements[variable]?.exactType
-        val newExactType = oldExactType?.addAll(statement.exactType) ?: statement.exactType.toPersistentSet()
-        if (newExactType === oldExactType) return null
-        return PersistentTypeStatement(variable, newExactType).also { flow.approvedTypeStatements[variable] = it }
+        val oldStatement = flow.approvedTypeStatements[variable]
+        val oldUpperTypes = oldStatement?.upperTypes
+        val oldLowerTypes = oldStatement?.lowerTypes
+        val newUpperTypes = oldUpperTypes?.addingAll(statement.upperTypes) ?: statement.upperTypes.toPersistentSet()
+        val newLowerTypes = oldLowerTypes?.addingAll(statement.lowerTypes) ?: statement.lowerTypes.toPersistentSet()
+        if (newUpperTypes === oldUpperTypes && newLowerTypes === oldLowerTypes) return null
+        return PersistentTypeStatement(variable, newUpperTypes, newLowerTypes)
+            .also { flow.approvedTypeStatements[variable] = it }
     }
 
     fun addTypeStatements(flow: MutableFlow, statements: TypeStatements): List<TypeStatement> =
@@ -74,8 +93,7 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
     fun addImplication(flow: MutableFlow, implication: Implication) {
         val effect = implication.effect
         val redundant = effect == implication.condition || when (effect) {
-            is TypeStatement ->
-                effect.isEmpty || flow.approvedTypeStatements[effect.variable]?.exactType?.containsAll(effect.exactType) == true
+            is TypeStatement -> effect.isEmpty || flow.containsAlready(effect)
             // Synthetic variables can only be referenced in tree order, so implications with synthetic variables can
             // only look like "if <expression> is A, then <part of that expression> is B". If we don't already have any
             // statements about a part of the expression, then we never will, as we're already exiting the entire expression.
@@ -83,7 +101,13 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         }
         if (redundant) return
         val variable = implication.condition.variable
-        flow.implications[variable] = flow.implications[variable]?.add(implication) ?: persistentListOf(implication)
+        flow.implications[variable] = flow.implications[variable]?.adding(implication) ?: persistentListOf(implication)
+    }
+
+    private fun MutableFlow.containsAlready(effect: TypeStatement): Boolean {
+        val approved = approvedTypeStatements[effect.variable] ?: return false
+        return approved.upperTypes.containsAll(effect.upperTypes)
+                && approved.lowerTypes.containsAll(effect.lowerTypes)
     }
 
     fun translateVariableFromConditionInStatements(
@@ -122,18 +146,24 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         flow.assignmentIndex[variable] = index
     }
 
-    fun isSameValueIn(a: PersistentFlow, b: PersistentFlow, variable: RealVariable): Boolean =
-        a.assignmentIndex[variable] == b.assignmentIndex[variable]
-
-    fun isSameValueIn(a: PersistentFlow, b: MutableFlow, variable: RealVariable): Boolean {
+    fun isSameValueIn(a: Flow, b: Flow, variable: RealVariable): Boolean {
         return a.assignmentIndex[variable] == b.assignmentIndex[variable]
+    }
+
+    private fun MutableFlow.mergeVariables(flows: Collection<PersistentFlow>) {
+        for (flow in flows) {
+            realVariables += flow.realVariables
+            for ([key, values] in flow.memberVariables) {
+                memberVariables.addAll(key, values)
+            }
+        }
     }
 
     private fun MutableFlow.mergeAssignments(flows: Collection<PersistentFlow>) {
         // If a variable was reassigned in one branch, it was reassigned at the join point.
         val reassignedVariables = mutableMapOf<RealVariable, Int>()
         for (flow in flows) {
-            for ((variable, index) in flow.assignmentIndex) {
+            for ([variable, index] in flow.assignmentIndex) {
                 if (assignmentIndex[variable] != index) {
                     // Ideally we should generate an entirely new index here, but it doesn't really
                     // matter; the important part is that it's different from `commonFlow.previousFlow`.
@@ -141,13 +171,13 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
                 }
             }
         }
-        for ((variable, index) in reassignedVariables) {
+        for ([variable, index] in reassignedVariables) {
             recordNewAssignment(this, variable, index)
         }
     }
 
     private fun MutableFlow.copyCommonAliases(flows: Collection<PersistentFlow>) {
-        for ((from, to) in flows.first().directAliasMap) {
+        for ([from, to] in flows.first().directAliasMap) {
             // If `from -> to` is still in `this` (was not removed by the above code), then it is also in all `flows`,
             // as the only way to break aliasing is by reassignment.
             if (directAliasMap[from] != to && flows.all { it.unwrapVariable(from) == to }) {
@@ -156,12 +186,19 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
                 addLocalVariableAlias(this, from, to)
             }
         }
+        for ([to, froms] in flows.first().oneWayAliasMap) {
+            for (from in froms) {
+                if (flows.all { it.oneWayAliasMap[to]?.contains(from) == true }) {
+                    addOneWayAlias(this, from, to)
+                }
+            }
+        }
     }
 
     private fun MutableFlow.copyNonConflictingAliases(flows: Collection<PersistentFlow>, commonFlow: PersistentFlow) {
         val candidates = mutableMapOf<RealVariable, RealVariable?>()
         for (flow in flows) {
-            for ((from, to) in flow.directAliasMap) {
+            for ([from, to] in flow.directAliasMap) {
                 candidates[from] = when {
                     // f({ a = b }, { notReassigning() }) -> a = b
                     commonFlow.assignmentIndex[from] == flow.assignmentIndex[from] -> continue
@@ -172,7 +209,7 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
                 }
             }
         }
-        for ((from, to) in candidates) {
+        for ([from, to] in candidates) {
             addLocalVariableAlias(this, from, to ?: continue)
         }
     }
@@ -223,10 +260,12 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
                 assert(variable !in backwardsAliasMap)
                 assert(variable !in implications)
                 assert(variable !in approvedTypeStatements)
+                assert(variable !in oneWayAliasMap)
+                assert(oneWayAliasMap.none { (value) -> variable in value })
             }
             val siblings = backwardsAliasMap.getValue(original)
             if (siblings.size > 1) {
-                backwardsAliasMap[original] = siblings.remove(variable)
+                backwardsAliasMap[original] = siblings.removing(variable)
             } else {
                 backwardsAliasMap.remove(original)
             }
@@ -234,18 +273,37 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
                 addLocalVariableAlias(this, replacement, original)
             }
         } else {
-            val aliases = backwardsAliasMap.remove(variable)
+            val backwardsAliases = backwardsAliasMap.remove(variable)
             // If asked to remove the variable but there are aliases, replace with a new representative for the alias group instead.
-            val replacementOrNext = replacement ?: aliases?.first()
-            variableStorage.replaceReceiverReferencesInMembers(variable, replacementOrNext) { old, new -> replaceVariable(old, new) }
+            val replacementOrNext = replacement ?: backwardsAliases?.first()
+            replaceReceiverReferencesInMembers(variable, replacementOrNext) { old, new -> replaceVariable(old, new) }
             implications.replaceVariable(variable, replacementOrNext)
             approvedTypeStatements.replaceVariable(variable, replacementOrNext)
-            if (aliases != null && replacementOrNext != null) {
+
+            if (backwardsAliases != null && replacementOrNext != null) {
                 directAliasMap -= replacementOrNext
-                val withoutSelf = aliases - replacementOrNext
+                val withoutSelf = backwardsAliases - replacementOrNext
                 if (withoutSelf.isNotEmpty()) {
                     withoutSelf.associateWithTo(directAliasMap) { replacementOrNext }
-                    backwardsAliasMap[replacementOrNext] = backwardsAliasMap[replacementOrNext]?.addAll(withoutSelf) ?: withoutSelf
+                    backwardsAliasMap[replacementOrNext] = backwardsAliasMap[replacementOrNext]?.addingAll(withoutSelf) ?: withoutSelf
+                }
+            }
+
+            val oneWayAliases = oneWayAliasMap.remove(variable)
+            if (oneWayAliases != null && replacementOrNext != null) {
+                val withoutSelf = oneWayAliases - replacementOrNext
+                if (withoutSelf.isNotEmpty()) {
+                    oneWayAliasMap[replacementOrNext] = oneWayAliasMap[replacementOrNext]?.addingAll(withoutSelf) ?: withoutSelf
+                }
+            }
+            for ([anotherVariable, aliases] in oneWayAliasMap) {
+                if (variable in aliases) {
+                    val withoutSelf = (aliases - variable)
+                    when {
+                        replacementOrNext != null -> oneWayAliasMap[anotherVariable] = withoutSelf.adding(replacementOrNext)
+                        withoutSelf.isNotEmpty() -> oneWayAliasMap[anotherVariable] = withoutSelf
+                        else -> oneWayAliasMap.remove(anotherVariable)
+                    }
                 }
             }
         }
@@ -256,7 +314,7 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         approvedStatement: OperationStatement,
         removeApprovedOrImpossible: Boolean
     ): TypeStatements {
-        val result = mutableMapOf<RealVariable, MutableTypeStatement>()
+        val result = mutableMapOf<DataFlowVariable, MutableTypeStatement>()
         val queue = LinkedList<OperationStatement>().apply { this += approvedStatement }
         val approved = mutableSetOf<OperationStatement>()
         while (queue.isNotEmpty()) {
@@ -266,13 +324,21 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
 
             val operation = next.operation
             val variable = next.variable
-            if (variable.isReal()) {
-                val impliedType = if (operation == Operation.EqNull) nullableNothingType else anyType
-                result.getOrPut(variable) { MutableTypeStatement(variable) }.exactType.add(impliedType)
+
+            val impliedType = if (operation == Operation.EqNull) nullableNothingType else anyType
+            val resultStatement = result.getOrPut(variable) { MutableTypeStatement(variable) }
+            resultStatement.upperTypes.add(impliedType)
+            // We could additionally imply the opposite lower type, but it won't bring us anything new
+            // because `Nothing?` and `Any` are disjoint, and we already store the upper type.
+            // For booleans it makes sense because we don't store `EqTrue` and `EqFalse`.
+            when (operation) {
+                Operation.EqTrue -> resultStatement.lowerTypes.add(DfaType.BooleanLiteral(false))
+                Operation.EqFalse -> resultStatement.lowerTypes.add(DfaType.BooleanLiteral(true))
+                else -> {}
             }
 
             val statements = logicStatements[variable] ?: continue
-            val stillUnknown = statements.removeAll {
+            val stillUnknown = statements.removingAll {
                 val knownValue = it.condition.operation.valueIfKnown(operation)
                 if (knownValue == true) {
                     when (val effect = it.effect) {
@@ -294,13 +360,38 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         return result
     }
 
+    @OptIn(UnresolvedExpressionTypeAccess::class)
+    fun approveTypeStatement(flow: Flow, statement: TypeStatement): Boolean {
+        val variable = statement.variable
+        val typeFromVar =
+            if (variable is SyntheticVariable) variable.fir.coneTypeOrNull
+            else variable.originalType
+        val known = flow.getTypeStatement(variable)
+        val approvedStatements = when {
+            known != null && typeFromVar != null -> mapOf(variable to known.toMutable().also { it.upperTypes += typeFromVar })
+            known != null && typeFromVar == null -> mapOf(variable to known)
+            known == null && typeFromVar != null -> mapOf(variable to MutableTypeStatement(variable, mutableSetOf(typeFromVar)))
+            else -> return false
+        }
+
+        val approvedUpper = approvedStatements.values.getUnifiedUpperType()
+        val approvedLower = approvedStatements.values.getIntersectedLowerType()
+
+        val statementUpper = listOf(statement).getUnifiedUpperType()
+        val statementLower = listOf(statement).getIntersectedLowerType()
+
+        return (approvedUpper == null || statementUpper == null || AbstractTypeChecker.isSubtypeOf(context, approvedUpper, statementUpper))
+            && (approvedLower == null || statementUpper == null || !AbstractTypeChecker.isSubtypeOf(context, statementUpper, approvedLower))
+            && (statementLower == null || approvedUpper == null || !AbstractTypeChecker.isSubtypeOf(context, approvedUpper, statementLower))
+    }
+
     // ------------------------------- Public TypeStatement util functions -------------------------------
 
     fun orForTypeStatements(left: TypeStatements, right: TypeStatements): TypeStatements = when {
         left.isEmpty() -> left
         right.isEmpty() -> right
         else -> buildMap {
-            for ((variable, leftStatement) in left) {
+            for ([variable, leftStatement] in left) {
                 put(variable, or(listOf(leftStatement, right[variable] ?: continue)) ?: continue)
             }
         }
@@ -310,14 +401,20 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         left.isEmpty() -> right
         right.isEmpty() -> left
         else -> left.toMutableMap().apply {
-            for ((variable, rightStatement) in right) {
+            for ([variable, rightStatement] in right) {
                 this[variable] = and(this[variable], rightStatement)
             }
         }
     }
 
     private operator fun MutableTypeStatement.plusAssign(other: TypeStatement) {
-        exactType += other.exactType
+        // See `Merging Type Statements` in `data-flow-based-exhaustiveness.md`.
+        // Specifically, "Upper Bounds" (for the simple cases without negative information)
+        // and "(Complex) Lower Bounds" (for the cases where we include negative types).
+        // In general, for an `and` over `TypeStatement`s, it's enough to simply gather all
+        // the information together as is.
+        upperTypes += other.upperTypes
+        lowerTypes += other.lowerTypes
     }
 
     fun and(a: TypeStatement?, b: TypeStatement): TypeStatement {
@@ -345,31 +442,73 @@ abstract class LogicSystem(private val context: ConeInferenceContext) {
         val variable = statements.first().variable
         assert(statements.all { it.variable == variable }) { "folding statements for different variables" }
         if (statements.any { it.isEmpty }) return null
-        val intersected = statements.map { ConeTypeIntersector.intersectTypes(context, it.exactType.toList()) }
-        val unified = context.commonSuperTypeOrNull(intersected) ?: return null
-        val result = when {
-            unified.isNullableAny -> return null
-            unified.isAcceptableForSmartcast() -> unified
-            unified.canBeNull(context.session) -> return null
-            else -> context.anyType()
+        val unifiedUpperType = statements.getUnifiedUpperType()
+        val newUpperTypes = when {
+            unifiedUpperType == null -> persistentSetOf()
+            unifiedUpperType.isNullableAny -> persistentSetOf()
+            unifiedUpperType.isAcceptableForSmartcast() -> persistentSetOf(unifiedUpperType)
+            unifiedUpperType.canBeNull(context.session) -> persistentSetOf()
+            else -> persistentSetOf(context.anyType())
         }
-        return PersistentTypeStatement(variable, persistentSetOf(result))
+        // See `data-flow-based-exhaustiveness.md` for more details on what "excluded values" are,
+        // why they exist separately from `DfaType::Cone` and why `or`-ing `TypeStatement`s calculates
+        // some "intersected lower type" (on that specifically - `Lower Bounds` and `Complex Lower Bounds`,
+        // the `or` cases in both chapters).
+        val newLowerTypes = setOfNotNull(statements.getIntersectedLowerType()?.let(DfaType::Cone)) + statements.getCommonExcludedValues()
+        return if (newUpperTypes.isNotEmpty() || newLowerTypes.isNotEmpty()) {
+            PersistentTypeStatement(variable, newUpperTypes, newLowerTypes.toPersistentSet())
+        } else {
+            null
+        }
     }
+
+    private fun Collection<TypeStatement>.getUnifiedUpperType(): ConeKotlinType? {
+        val intersectedUpperTypes = map { statement ->
+            statement.upperTypesOrNull?.toList()?.let { ConeTypeIntersector.intersectTypes(context, it) } ?: context.nullableAnyType()
+        }
+        return context.commonSuperTypeOrNull(intersectedUpperTypes)
+    }
+
+    private fun Collection<TypeStatement>.getIntersectedLowerType(): ConeKotlinType? =
+        flatMap { statement ->
+            // This is not quite correct, and what we should do instead is `¬(A | B) | ¬(B | C)` (e.g., for 2 statements),
+            // but because we only have `commonSuperType()` (and it wouldn't preserve `¬B` here), then for the completely
+            // correct approach, we'd have to do `¬(A & B) & ¬(A & C) & ¬(B & B) & ¬(B & C)`, which doesn't seem all that
+            // great: taking all possible permutations with one bound from each statement is an exponential process.
+
+            // Intersecting everything instead isn't unsound, it just loses some information, so it's acceptable.
+            // Note that we do correctly handle the similar situation for upper bounds, but for them the use of
+            // `commonSuperType()` isn't that critical (remember it's exactly the `commonSuperType` that requires
+            // this whole mechanism with lower bounds for DFA-based exhaustiveness).
+            // See `Complex Lower Bounds` (the `or` case) in `data-flow-based-exhaustiveness.md` for more details.
+
+            statement.lowerTypes.mapNotNull { (it as? DfaType.Cone)?.type }.takeIf { it.isNotEmpty() }
+                ?: listOf(context.nothingType())
+        }.let {
+            ConeTypeIntersector.intersectTypes(context, it)
+        }.takeIf { !it.isNothing }
+
+    private fun Collection<TypeStatement>.getCommonExcludedValues(): Set<DfaType.Symbol> =
+        flatMap { it.lowerTypes.filterIsInstance<DfaType.Symbol>() }
+            .groupingBy { it }
+            .eachCount()
+            .filterValues { it == size }
+            .keys
 }
 
 private fun TypeStatement.toPersistent(): PersistentTypeStatement = when (this) {
     is PersistentTypeStatement -> this
     // If this statement was obtained via `toMutable`, `toPersistentSet` will call `build`.
-    else -> PersistentTypeStatement(variable, exactType.toPersistentSet())
+    else -> PersistentTypeStatement(variable, upperTypes.toPersistentSet(), lowerTypes.toPersistentSet())
 }
 
 private fun TypeStatement.toMutable(): MutableTypeStatement = when (this) {
-    is PersistentTypeStatement -> MutableTypeStatement(variable, exactType.builder())
-    else -> MutableTypeStatement(variable, LinkedHashSet(exactType))
+    is PersistentTypeStatement -> MutableTypeStatement(variable, upperTypes.builder(), lowerTypes.builder())
+    else -> MutableTypeStatement(variable, LinkedHashSet(upperTypes), LinkedHashSet(lowerTypes))
 }
 
 @JvmName("replaceVariableInStatements")
-private fun MutableMap<RealVariable, PersistentTypeStatement>.replaceVariable(from: RealVariable, to: RealVariable?) {
+private fun MutableMap<DataFlowVariable, PersistentTypeStatement>.replaceVariable(from: DataFlowVariable, to: DataFlowVariable?) {
     val existing = remove(from) ?: return
     if (to != null) {
         put(to, existing.copy(variable = to))
@@ -379,15 +518,15 @@ private fun MutableMap<RealVariable, PersistentTypeStatement>.replaceVariable(fr
 @JvmName("replaceVariableInImplications")
 private fun MutableMap<DataFlowVariable, PersistentList<Implication>>.replaceVariable(from: RealVariable, to: RealVariable?) {
     val existing = remove(from)
-    val toReplace = entries.mapNotNull { (variable, implications) ->
+    val toReplace = entries.mapNotNull { [variable, implications] ->
         val newImplications = if (to != null) {
             implications.replaceAll { it.replaceVariable(from, to) }
         } else {
-            implications.removeAll { it.effect.variable == from }
+            implications.removingAll { it.effect.variable == from }
         }
         if (newImplications != implications) variable to newImplications else null
     }
-    for ((variable, implications) in toReplace) {
+    for ([variable, implications] in toReplace) {
         if (implications.isEmpty()) {
             remove(variable)
         } else {
@@ -419,6 +558,6 @@ private fun Statement.replaceVariable(from: RealVariable, to: RealVariable): Sta
     return when (this) {
         is OperationStatement -> copy(variable = to)
         is PersistentTypeStatement -> copy(variable = to)
-        is MutableTypeStatement -> MutableTypeStatement(to, exactType)
+        is MutableTypeStatement -> MutableTypeStatement(to, upperTypes, lowerTypes)
     }
 }

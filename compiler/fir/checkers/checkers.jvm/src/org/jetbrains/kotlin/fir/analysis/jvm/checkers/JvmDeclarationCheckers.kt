@@ -13,8 +13,8 @@ object JvmDeclarationCheckers : DeclarationCheckers() {
         get() = setOf(
             FirJvmExternalDeclarationChecker,
             FirJvmNameChecker,
+            FirJvmExposeBoxedChecker,
             FirJvmDefaultChecker,
-            FirJvmFunctionDelegateMemberNameClashChecker,
             FirJvmStaticChecker,
             FirRepeatableAnnotationChecker,
             FirJvmInvalidAndDangerousCharactersChecker,
@@ -31,13 +31,16 @@ object JvmDeclarationCheckers : DeclarationCheckers() {
             FirStrictfpApplicabilityChecker,
             FirOverrideJavaNullabilityWarningChecker.Regular,
             FirOverrideJavaNullabilityWarningChecker.ForExpectClass,
+            FirImplementationByDelegationWithDifferentGenericSignatureChecker,
+            FirPropertyHidesJavaFieldChecker,
+            FirIncompatibleAnnotationsChecker,
         )
 
     override val regularClassCheckers: Set<FirRegularClassChecker>
         get() = setOf(
             FirJvmRecordChecker,
             FirJvmInlineApplicabilityChecker,
-            FirInlineBodyRegularClassChecker,
+            FirInterfaceJvmFieldApplicabilityChecker,
         )
 
     override val classLikeCheckers: Set<FirClassLikeChecker>
@@ -45,10 +48,16 @@ object JvmDeclarationCheckers : DeclarationCheckers() {
             FirJvmConflictsChecker,
         )
 
+    override val callableDeclarationCheckers: Set<FirCallableDeclarationChecker>
+        get() = setOf(
+            FirJvmFunctionDelegateMemberNameClashChecker,
+        )
+
     override val propertyCheckers: Set<FirPropertyChecker>
         get() = setOf(
             FirJvmFieldApplicabilityChecker,
             FirJvmSyntheticApplicabilityChecker,
+            FirJvmAnnotationsTargetNonExistentAccessorChecker,
             FirPropertyJavaNullabilityWarningChecker,
         )
 
@@ -56,8 +65,8 @@ object JvmDeclarationCheckers : DeclarationCheckers() {
         get() = setOf(
             FirSynchronizedAnnotationChecker,
             FirOverloadsChecker,
-            FirFunctionJavaNullabilityWarningChecker,
             FirJvmThrowsChecker,
+            FirJvmVersionOverloadsChecker,
         )
 
     override val typeParameterCheckers: Set<FirTypeParameterChecker>
@@ -65,14 +74,18 @@ object JvmDeclarationCheckers : DeclarationCheckers() {
             FirUpperBoundsChecker,
         )
 
-    override val simpleFunctionCheckers: Set<FirSimpleFunctionChecker>
+    override val namedFunctionCheckers: Set<FirNamedFunctionChecker>
         get() = setOf(
-            FirInlineBodySimpleFunctionChecker,
             FirAccidentalOverrideClashChecker,
         )
 
     override val valueParameterCheckers: Set<FirValueParameterChecker>
         get() = setOf(
             FirValueParameterJavaNullabilityWarningChecker
+        )
+
+    override val anonymousFunctionCheckers: Set<FirAnonymousFunctionChecker>
+        get() = setOf(
+            FirJvmIndyAnnotatedLambdaChecker,
         )
 }

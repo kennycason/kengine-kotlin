@@ -3,28 +3,32 @@ KaClassErrorType:
     abbreviation: null
     annotations: []
     classId: expansion/FooAlias
-    nullability: NON_NULLABLE
     qualifiers: [
-      qualifier:
+      KaResolvedClassTypeQualifier:
         name: FooAlias
         symbol: KaTypeAliasSymbol(expansion/FooAlias)
         typeArguments: []
     ]
     symbol: KaTypeAliasSymbol(expansion/FooAlias)
     typeArguments: []
+    isMarkedNullable: false
+    isNullable: false
+    hasFlexibleNullability: false
   annotations: []
   candidateSymbols: []
   errorMessage: Symbol not found for base/Foo
-  nullability: NON_NULLABLE
   presentableText: base.Foo
   qualifiers: [
-    qualifier:
+    KaUnresolvedClassTypeQualifier:
       name: base
       typeArguments: []
-    qualifier:
+    KaUnresolvedClassTypeQualifier:
       name: Foo
       typeArguments: []
   ]
+  isMarkedNullable: false
+  isNullable: false
+  hasFlexibleNullability: false
 
 Rendered type:
 expansion.FooAlias

@@ -1,4 +1,4 @@
-// NI_EXPECTED_FILE
+// RUN_PIPELINE_TILL: FRONTEND
 
 package i
 
@@ -6,7 +6,7 @@ val <T> List<T>.length = <!EXTENSION_PROPERTY_WITH_BACKING_FIELD, UNRESOLVED_REF
 
 val <T> List<T>.length1 : Int get() = size
 
-val String.bd = <!EXTENSION_PROPERTY_WITH_BACKING_FIELD!><!NO_THIS!>this<!> <!DEBUG_INFO_MISSING_UNRESOLVED!>+<!> "!"<!>
+val String.bd = <!EXTENSION_PROPERTY_WITH_BACKING_FIELD!><!NO_THIS!>this<!> + "!"<!>
 
 val String.bd1 : String get() = this + "!"
 
@@ -29,3 +29,6 @@ val C.foo : C.D = <!EXTENSION_PROPERTY_WITH_BACKING_FIELD!><!UNRESOLVED_REFERENC
 val C.bar : C.D = <!EXTENSION_PROPERTY_WITH_BACKING_FIELD!>C().D()<!>
 
 val C.foo1 : C.D get() = D()
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, getter, inner, integerLiteral, nullableType,
+propertyDeclaration, propertyWithExtensionReceiver, stringLiteral, thisExpression, typeParameter */

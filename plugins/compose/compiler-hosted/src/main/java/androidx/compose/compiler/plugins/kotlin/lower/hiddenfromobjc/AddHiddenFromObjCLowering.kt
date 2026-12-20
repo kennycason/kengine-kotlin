@@ -27,7 +27,7 @@ import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.types.defaultType
@@ -46,15 +46,16 @@ val hiddenFromObjCClassId = ClassId.fromString("kotlin/native/HiddenFromObjC")
  */
 class AddHiddenFromObjCLowering(
     private val pluginContext: IrPluginContext,
+    irModule: IrModuleFragment,
     metrics: ModuleMetrics,
-    private val hideFromObjCDeclarationsSet: HideFromObjCDeclarationsSet?,
     stabilityInferencer: StabilityInferencer,
     featureFlags: FeatureFlags,
 ) : AbstractComposeLowering(
     pluginContext,
+    irModule,
     metrics,
     stabilityInferencer,
-    featureFlags
+    featureFlags,
 ) {
 
     private val hiddenFromObjCAnnotation: IrClassSymbol by lazy {
@@ -63,12 +64,12 @@ class AddHiddenFromObjCLowering(
 
     private var currentShouldAnnotateClass = false
 
-    override fun lower(module: IrModuleFragment) {
+    override fun lower(irModule: IrModuleFragment) {
         require(context.platform.isNative()) {
             "AddHiddenFromObjCLowering is expected to run only for k/native. " +
                     "The platform - ${context.platform}"
         }
-        module.transformChildrenVoid(this)
+        irModule.transformChildrenVoid(this)
     }
 
     /** `visitClass` is only needed until [issue](https://youtrack.jetbrains.com/issue/KT-65288/) fix
@@ -85,7 +86,6 @@ class AddHiddenFromObjCLowering(
         // data classes can't be open, so it should work.
         if (currentShouldAnnotateClass && cls.isData) {
             cls.addHiddenFromObjCAnnotation()
-            hideFromObjCDeclarationsSet?.add(cls)
         }
 
         currentShouldAnnotateClass = previousShouldAnnotateClass
@@ -93,7 +93,7 @@ class AddHiddenFromObjCLowering(
     }
 
     private fun IrFunction.isSyntheticFun(): Boolean =
-        origin == IrDeclarationOrigin.FAKE_OVERRIDE || startOffset < 0 || endOffset < 0
+        origin == IrDeclarationOrigin.FAKE_OVERRIDE
 
 
     override fun visitFunction(declaration: IrFunction): IrStatement {
@@ -106,7 +106,6 @@ class AddHiddenFromObjCLowering(
 
         if (f.hasComposableAnnotation() || f.needsComposableRemapping()) {
             f.addHiddenFromObjCAnnotation()
-            hideFromObjCDeclarationsSet?.add(f)
             currentShouldAnnotateClass = true
         }
 
@@ -123,7 +122,6 @@ class AddHiddenFromObjCLowering(
 
         if (shouldAdd) {
             p.addHiddenFromObjCAnnotation()
-            hideFromObjCDeclarationsSet?.add(p)
             currentShouldAnnotateClass = true
         }
 
@@ -134,7 +132,7 @@ class AddHiddenFromObjCLowering(
         if (!hasFirDeclaration()) {
             return
         }
-        val annotation = IrConstructorCallImpl.fromSymbolOwner(
+        val annotation = IrAnnotationImpl.fromSymbolOwner(
             type = hiddenFromObjCAnnotation.defaultType,
             constructorSymbol = hiddenFromObjCAnnotation.constructors.first()
         )

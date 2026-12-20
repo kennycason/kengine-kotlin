@@ -83,14 +83,6 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(controlFlowGraphOwner)
     }
 
-    final override fun visitContextReceiver(contextReceiver: FirContextReceiver, data: Nothing?) {
-        visitContextReceiver(contextReceiver)
-    }
-
-    open fun visitContextReceiver(contextReceiver: FirContextReceiver) {
-        visitElement(contextReceiver)
-    }
-
     final override fun visitElementWithResolveState(elementWithResolveState: FirElementWithResolveState, data: Nothing?) {
         visitElementWithResolveState(elementWithResolveState)
     }
@@ -323,12 +315,12 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(elvisExpression)
     }
 
-    final override fun visitContextReceiverArgumentListOwner(contextReceiverArgumentListOwner: FirContextReceiverArgumentListOwner, data: Nothing?) {
-        visitContextReceiverArgumentListOwner(contextReceiverArgumentListOwner)
+    final override fun visitContextArgumentListOwner(contextArgumentListOwner: FirContextArgumentListOwner, data: Nothing?) {
+        visitContextArgumentListOwner(contextArgumentListOwner)
     }
 
-    open fun visitContextReceiverArgumentListOwner(contextReceiverArgumentListOwner: FirContextReceiverArgumentListOwner) {
-        visitElement(contextReceiverArgumentListOwner)
+    open fun visitContextArgumentListOwner(contextArgumentListOwner: FirContextArgumentListOwner) {
+        visitElement(contextArgumentListOwner)
     }
 
     final override fun visitQualifiedAccessExpression(qualifiedAccessExpression: FirQualifiedAccessExpression, data: Nothing?) {
@@ -355,6 +347,14 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(literalExpression)
     }
 
+    final override fun visitNumericClassConversion(numericClassConversion: FirNumericClassConversion, data: Nothing?) {
+        visitNumericClassConversion(numericClassConversion)
+    }
+
+    open fun visitNumericClassConversion(numericClassConversion: FirNumericClassConversion) {
+        visitElement(numericClassConversion)
+    }
+
     final override fun visitFunctionCall(functionCall: FirFunctionCall, data: Nothing?) {
         visitFunctionCall(functionCall)
     }
@@ -371,12 +371,12 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(integerLiteralOperatorCall)
     }
 
-    final override fun visitArrayLiteral(arrayLiteral: FirArrayLiteral, data: Nothing?) {
-        visitArrayLiteral(arrayLiteral)
+    final override fun visitCollectionLiteral(collectionLiteral: FirCollectionLiteral, data: Nothing?) {
+        visitCollectionLiteral(collectionLiteral)
     }
 
-    open fun visitArrayLiteral(arrayLiteral: FirArrayLiteral) {
-        visitElement(arrayLiteral)
+    open fun visitCollectionLiteral(collectionLiteral: FirCollectionLiteral) {
+        visitElement(collectionLiteral)
     }
 
     final override fun visitCheckNotNullCall(checkNotNullCall: FirCheckNotNullCall, data: Nothing?) {
@@ -523,12 +523,12 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(outerClassTypeParameterRef)
     }
 
-    final override fun visitSimpleFunction(simpleFunction: FirSimpleFunction, data: Nothing?) {
-        visitSimpleFunction(simpleFunction)
+    final override fun visitNamedFunction(namedFunction: FirNamedFunction, data: Nothing?) {
+        visitNamedFunction(namedFunction)
     }
 
-    open fun visitSimpleFunction(simpleFunction: FirSimpleFunction) {
-        visitElement(simpleFunction)
+    open fun visitNamedFunction(namedFunction: FirNamedFunction) {
+        visitElement(namedFunction)
     }
 
     final override fun visitContractDescriptionOwner(contractDescriptionOwner: FirContractDescriptionOwner, data: Nothing?) {
@@ -723,6 +723,46 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(codeFragment)
     }
 
+    final override fun visitReplSnippet(replSnippet: FirReplSnippet, data: Nothing?) {
+        visitReplSnippet(replSnippet)
+    }
+
+    open fun visitReplSnippet(replSnippet: FirReplSnippet) {
+        visitElement(replSnippet)
+    }
+
+    final override fun visitReplDeclarationReference(replDeclarationReference: FirReplDeclarationReference, data: Nothing?) {
+        visitReplDeclarationReference(replDeclarationReference)
+    }
+
+    open fun visitReplDeclarationReference(replDeclarationReference: FirReplDeclarationReference) {
+        visitElement(replDeclarationReference)
+    }
+
+    final override fun visitReplExpressionReference(replExpressionReference: FirReplExpressionReference, data: Nothing?) {
+        visitReplExpressionReference(replExpressionReference)
+    }
+
+    open fun visitReplExpressionReference(replExpressionReference: FirReplExpressionReference) {
+        visitElement(replExpressionReference)
+    }
+
+    final override fun visitReplPropertyInitializer(replPropertyInitializer: FirReplPropertyInitializer, data: Nothing?) {
+        visitReplPropertyInitializer(replPropertyInitializer)
+    }
+
+    open fun visitReplPropertyInitializer(replPropertyInitializer: FirReplPropertyInitializer) {
+        visitElement(replPropertyInitializer)
+    }
+
+    final override fun visitReplPropertyDelegate(replPropertyDelegate: FirReplPropertyDelegate, data: Nothing?) {
+        visitReplPropertyDelegate(replPropertyDelegate)
+    }
+
+    open fun visitReplPropertyDelegate(replPropertyDelegate: FirReplPropertyDelegate) {
+        visitElement(replPropertyDelegate)
+    }
+
     final override fun visitPackageDirective(packageDirective: FirPackageDirective, data: Nothing?) {
         visitPackageDirective(packageDirective)
     }
@@ -835,6 +875,14 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(callableReferenceAccess)
     }
 
+    final override fun visitQualifierWithContextSensitiveAlternative(qualifierWithContextSensitiveAlternative: FirQualifierWithContextSensitiveAlternative, data: Nothing?) {
+        visitQualifierWithContextSensitiveAlternative(qualifierWithContextSensitiveAlternative)
+    }
+
+    open fun visitQualifierWithContextSensitiveAlternative(qualifierWithContextSensitiveAlternative: FirQualifierWithContextSensitiveAlternative) {
+        visitElement(qualifierWithContextSensitiveAlternative)
+    }
+
     final override fun visitPropertyAccessExpression(propertyAccessExpression: FirPropertyAccessExpression, data: Nothing?) {
         visitPropertyAccessExpression(propertyAccessExpression)
     }
@@ -883,12 +931,12 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(varargArgumentsExpression)
     }
 
-    final override fun visitSamConversionExpression(samConversionExpression: FirSamConversionExpression, data: Nothing?) {
-        visitSamConversionExpression(samConversionExpression)
+    final override fun visitFunctionTypeConversionExpression(functionTypeConversionExpression: FirFunctionTypeConversionExpression, data: Nothing?) {
+        visitFunctionTypeConversionExpression(functionTypeConversionExpression)
     }
 
-    open fun visitSamConversionExpression(samConversionExpression: FirSamConversionExpression) {
-        visitElement(samConversionExpression)
+    open fun visitFunctionTypeConversionExpression(functionTypeConversionExpression: FirFunctionTypeConversionExpression) {
+        visitElement(functionTypeConversionExpression)
     }
 
     final override fun visitResolvedQualifier(resolvedQualifier: FirResolvedQualifier, data: Nothing?) {
@@ -1011,6 +1059,14 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(resolvedNamedReference)
     }
 
+    final override fun visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference: FirPropertyWithExplicitBackingFieldResolvedNamedReference, data: Nothing?) {
+        visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference)
+    }
+
+    open fun visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference: FirPropertyWithExplicitBackingFieldResolvedNamedReference) {
+        visitElement(propertyWithExplicitBackingFieldResolvedNamedReference)
+    }
+
     final override fun visitResolvedCallableReference(resolvedCallableReference: FirResolvedCallableReference, data: Nothing?) {
         visitResolvedCallableReference(resolvedCallableReference)
     }
@@ -1075,12 +1131,12 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(resolvedTypeRef)
     }
 
-    final override fun visitTypeRefWithNullability(typeRefWithNullability: FirTypeRefWithNullability, data: Nothing?) {
-        visitTypeRefWithNullability(typeRefWithNullability)
+    final override fun visitUnresolvedTypeRef(unresolvedTypeRef: FirUnresolvedTypeRef, data: Nothing?) {
+        visitUnresolvedTypeRef(unresolvedTypeRef)
     }
 
-    open fun visitTypeRefWithNullability(typeRefWithNullability: FirTypeRefWithNullability) {
-        visitElement(typeRefWithNullability)
+    open fun visitUnresolvedTypeRef(unresolvedTypeRef: FirUnresolvedTypeRef) {
+        visitElement(unresolvedTypeRef)
     }
 
     final override fun visitUserTypeRef(userTypeRef: FirUserTypeRef, data: Nothing?) {
@@ -1139,6 +1195,14 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(errorNamedReference)
     }
 
+    final override fun visitErrorSuperReference(errorSuperReference: FirErrorSuperReference, data: Nothing?) {
+        visitErrorSuperReference(errorSuperReference)
+    }
+
+    open fun visitErrorSuperReference(errorSuperReference: FirErrorSuperReference) {
+        visitElement(errorSuperReference)
+    }
+
     final override fun visitIntersectionTypeRef(intersectionTypeRef: FirIntersectionTypeRef, data: Nothing?) {
         visitIntersectionTypeRef(intersectionTypeRef)
     }
@@ -1147,12 +1211,28 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
         visitElement(intersectionTypeRef)
     }
 
+    final override fun visitUnionTypeRef(unionTypeRef: FirUnionTypeRef, data: Nothing?) {
+        visitUnionTypeRef(unionTypeRef)
+    }
+
+    open fun visitUnionTypeRef(unionTypeRef: FirUnionTypeRef) {
+        visitElement(unionTypeRef)
+    }
+
     final override fun visitThisReceiverExpression(thisReceiverExpression: FirThisReceiverExpression, data: Nothing?) {
         visitThisReceiverExpression(thisReceiverExpression)
     }
 
     open fun visitThisReceiverExpression(thisReceiverExpression: FirThisReceiverExpression) {
         visitElement(thisReceiverExpression)
+    }
+
+    final override fun visitSuperReceiverExpression(superReceiverExpression: FirSuperReceiverExpression, data: Nothing?) {
+        visitSuperReceiverExpression(superReceiverExpression)
+    }
+
+    open fun visitSuperReceiverExpression(superReceiverExpression: FirSuperReceiverExpression) {
+        visitElement(superReceiverExpression)
     }
 
     final override fun visitInaccessibleReceiverExpression(inaccessibleReceiverExpression: FirInaccessibleReceiverExpression, data: Nothing?) {
@@ -1249,5 +1329,21 @@ abstract class FirVisitorVoid : FirVisitor<Unit, Nothing?>() {
 
     open fun visitLegacyRawContractDescription(legacyRawContractDescription: FirLegacyRawContractDescription) {
         visitElement(legacyRawContractDescription)
+    }
+
+    final override fun visitLazyContractDescription(lazyContractDescription: FirLazyContractDescription, data: Nothing?) {
+        visitLazyContractDescription(lazyContractDescription)
+    }
+
+    open fun visitLazyContractDescription(lazyContractDescription: FirLazyContractDescription) {
+        visitElement(lazyContractDescription)
+    }
+
+    final override fun visitErrorContractDescription(errorContractDescription: FirErrorContractDescription, data: Nothing?) {
+        visitErrorContractDescription(errorContractDescription)
+    }
+
+    open fun visitErrorContractDescription(errorContractDescription: FirErrorContractDescription) {
+        visitElement(errorContractDescription)
     }
 }

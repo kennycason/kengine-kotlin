@@ -5,10 +5,12 @@
 
 package org.jetbrains.kotlin.backend.konan.objcexport
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.analyzer.ModuleInfo
 import org.jetbrains.kotlin.backend.konan.InternalKotlinNativeApi
-import org.jetbrains.kotlin.backend.konan.UnitSuspendFunctionObjCExport
+import org.jetbrains.kotlin.config.nativeBinaryOptions.UnitSuspendFunctionObjCExport
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.Annotations
 import org.jetbrains.kotlin.descriptors.impl.PropertyDescriptorImpl
@@ -27,7 +29,6 @@ import org.jetbrains.kotlin.resolve.BindingTrace
 import org.jetbrains.kotlin.resolve.BindingTraceContext
 import org.jetbrains.kotlin.resolve.DescriptorResolver
 import org.jetbrains.kotlin.resolve.TypeResolver
-import org.jetbrains.kotlin.resolve.deprecation.DeprecationResolver
 import org.jetbrains.kotlin.resolve.descriptorUtil.module
 import org.jetbrains.kotlin.resolve.lazy.FileScopeProvider
 import org.jetbrains.kotlin.resolve.lazy.KotlinCodeAnalyzer
@@ -46,6 +47,8 @@ interface ObjCExportLazy {
         fun isIncluded(moduleInfo: ModuleInfo): Boolean
         fun getCompilerModuleName(moduleInfo: ModuleInfo): String
         val objcGenerics: Boolean
+        val objcExportBlockExplicitParameterNames: Boolean
+            get() = false
 
         val disableSwiftMemberNameMangling: Boolean
             get() = false
@@ -63,29 +66,10 @@ interface ObjCExportLazy {
     fun translate(file: KtFile): List<ObjCTopLevel>
 }
 
-@JvmOverloads
-fun createObjCExportLazy(
-    configuration: ObjCExportLazy.Configuration,
-    problemCollector: ObjCExportProblemCollector,
-    codeAnalyzer: KotlinCodeAnalyzer,
-    typeResolver: TypeResolver,
-    descriptorResolver: DescriptorResolver,
-    fileScopeProvider: FileScopeProvider,
-    builtIns: KotlinBuiltIns,
-    deprecationResolver: DeprecationResolver? = null,
-): ObjCExportLazy = ObjCExportLazyImpl(
-    configuration,
-    problemCollector,
-    codeAnalyzer,
-    typeResolver,
-    descriptorResolver,
-    fileScopeProvider,
-    builtIns,
-    deprecationResolver
-)
-
+@OptIn(K1Deprecation::class)
 @InternalKotlinNativeApi
 class ObjCExportLazyImpl(
+    languageVersionSettings: LanguageVersionSettings,
     private val configuration: ObjCExportLazy.Configuration,
     problemCollector: ObjCExportProblemCollector,
     private val codeAnalyzer: KotlinCodeAnalyzer,
@@ -93,7 +77,6 @@ class ObjCExportLazyImpl(
     private val descriptorResolver: DescriptorResolver,
     private val fileScopeProvider: FileScopeProvider,
     builtIns: KotlinBuiltIns,
-    deprecationResolver: DeprecationResolver?,
 ) : ObjCExportLazy {
 
     private val namerConfiguration = createNamerConfiguration(configuration)
@@ -101,7 +84,7 @@ class ObjCExportLazyImpl(
     private val nameTranslator: ObjCExportNameTranslator = ObjCExportNameTranslatorImpl(namerConfiguration)
 
     private val mapper = ObjCExportMapper(
-        deprecationResolver,
+        languageVersionSettings,
         local = true,
         configuration.unitSuspendFunctionExport,
         configuration.entryPoints,
@@ -114,11 +97,9 @@ class ObjCExportLazyImpl(
         mapper,
         namer,
         problemCollector,
-        configuration.objcGenerics
+        configuration.objcGenerics,
+        configuration.objcExportBlockExplicitParameterNames
     )
-
-    private val isValid: Boolean
-        get() = codeAnalyzer.moduleDescriptor.isValid
 
     override fun generateBase() = translator.generateBaseDeclarations()
 
@@ -209,7 +190,7 @@ class ObjCExportLazyImpl(
 
         val result = mutableListOf<ObjCInterface>()
 
-        extensions.mapTo(result) { (classDescriptor, declarations) ->
+        extensions.mapTo(result) { [classDescriptor, declarations] ->
             translateExtensions(file, classDescriptor, declarations)
         }
 
@@ -356,7 +337,7 @@ class ObjCExportLazyImpl(
 
         override val origin: ObjCExportStubOrigin? by lazy { ObjCExportStubOrigin(descriptor) }
 
-        override fun computeRealStub(): ObjCInterface = lazy.translator.translateClass(descriptor)
+        override fun computeRealStub(): ObjCInterface = lazy.translator.translateClass(descriptor).objCInterface
     }
 
     private class LazyObjCFileInterface(
@@ -462,6 +443,7 @@ internal fun createNamerConfiguration(configuration: ObjCExportLazy.Configuratio
         override val topLevelNamePrefix = abbreviate(configuration.frameworkName)
 
         override fun getAdditionalPrefix(module: ModuleDescriptor): String? {
+            @OptIn(K1Deprecation::class)
             if (module.isNativeStdlib() || module.isCommonStdlibCheckSpecificallyForIDE()) return "Kotlin"
 
             // Note: incorrect for compiler since it doesn't store ModuleInfo to ModuleDescriptor.

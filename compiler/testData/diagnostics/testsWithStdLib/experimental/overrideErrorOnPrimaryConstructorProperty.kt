@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-37786
 
 @RequiresOptIn
@@ -10,7 +11,7 @@ interface Foo {
     val foo: Int
 }
 
-data class Bar @Experimental constructor(override val foo: Int): Foo
+data class Bar @Experimental constructor(override val <!OPT_IN_OVERRIDE_ERROR!>foo<!>: Int): Foo
 
 fun main() {
     @OptIn(Experimental::class)
@@ -18,3 +19,6 @@ fun main() {
 
     bar.foo
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, data, functionDeclaration,
+integerLiteral, interfaceDeclaration, localProperty, override, primaryConstructor, propertyDeclaration */

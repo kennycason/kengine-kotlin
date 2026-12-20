@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun regular() {
     <!UNSUPPORTED_CLASS_LITERALS_WITH_EMPTY_LHS!>::class<!>
 
@@ -16,3 +16,5 @@ class A {
         <!UNSUPPORTED_CLASS_LITERALS_WITH_EMPTY_LHS!>::class<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, funWithExtensionReceiver, functionDeclaration, lambdaLiteral */

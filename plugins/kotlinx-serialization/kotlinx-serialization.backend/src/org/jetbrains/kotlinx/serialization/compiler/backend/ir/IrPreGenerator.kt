@@ -7,15 +7,17 @@ package org.jetbrains.kotlinx.serialization.compiler.backend.ir
 
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.ValueClassBackendAgnosticApi
 import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.addFunction
 import org.jetbrains.kotlin.ir.builders.declarations.addTypeParameter
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrClass
-import org.jetbrains.kotlin.ir.declarations.isSingleFieldValueClass
+import org.jetbrains.kotlin.ir.declarations.isInlineClass
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.companionObject
 import org.jetbrains.kotlin.ir.util.copyTo
+import org.jetbrains.kotlin.ir.util.nonDispatchParameters
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.platform.jvm.isJvm
@@ -48,11 +50,8 @@ class IrPreGenerator(
 
         val serializerClass = irClass.findSerializerForGeneratedMethods(compilerContext)?.owner ?: return
 
-        if (!irClass.shouldHaveSpecificSyntheticMethods {
-                serializerClass.findPluginGeneratedMethod(
-                    SerialEntityNames.SAVE,
-                    compilerContext.afterK2
-                )
+        if (!irClass.shouldHaveSpecificSyntheticMethods(isJvm = compilerContext.platform.isJvm()) {
+                serializerClass.findPluginGeneratedMethod(SerialEntityNames.SAVE)
             }) return
         if (irClass.findWriteSelfMethod() != null) return
         val method = irClass.addFunction {
@@ -70,8 +69,8 @@ class IrPreGenerator(
             )
         }
         // Despite this function should be static in bytecode, registerFunctionAsMetadataVisible needs a correct dispatch receiver
-        // to handle function metadata correctly. This dispatchReceiverParameter will become `null` later.
-        method.dispatchReceiverParameter = irClass.thisReceiver?.copyTo(method, remapTypeMap = typeParamsMap)
+        // to handle function metadata correctly. This dispatchReceiverParameter will be removed later.
+        method.parameters = listOfNotNull(irClass.thisReceiver?.copyTo(method, remapTypeMap = typeParamsMap))
         val typeParamsAsArguments = typeParamsMap.values.map { it.defaultType }
 
         // object
@@ -101,22 +100,23 @@ class IrPreGenerator(
             )
         }
 
-        compilerContext.referenceClass(StandardClassIds.Annotations.jvmStatic)
+        compilerContext.finderForBuiltins().findClass(StandardClassIds.Annotations.jvmStatic)
             ?.let { method.annotations += method.createAnnotationCallWithoutArgs(it) }
 
         compilerContext.metadataDeclarationRegistrar.registerFunctionAsMetadataVisible(method)
 
         // Make function static in bytecode (see JvmStaticAnnotationLowering.makeStatic).
-        method.dispatchReceiverParameter = null
+        method.parameters = method.nonDispatchParameters
     }
 
+    @OptIn(ValueClassBackendAgnosticApi::class)
     private fun preGenerateDeserializationConstructorIfNeeded() {
         if (!irClass.shouldHaveGeneratedMethods()) return
         // do not add synthetic deserialization constructor if .deserialize method is customized
         if (irClass.hasCompanionObjectAsSerializer && irClass.companionObject()
-                ?.findPluginGeneratedMethod(SerialEntityNames.LOAD, compilerContext.afterK2) == null
+                ?.findPluginGeneratedMethod(SerialEntityNames.LOAD) == null
         ) return
-        if (irClass.isSingleFieldValueClass) return
+        if (irClass.isInlineClass(treatCompatibleFullValueClassesAsInline = !compilerContext.platform.isJvm())) return
         if (irClass.findSerializableSyntheticConstructor() != null) return
         val ctor = irClass.addConstructor {
             origin = SERIALIZATION_PLUGIN_ORIGIN

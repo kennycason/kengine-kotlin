@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun foo() {}
@@ -9,3 +9,5 @@ fun fn(f: () -> Unit) {}
 fun test() {
     fn(::foo)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType */

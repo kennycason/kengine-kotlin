@@ -32,13 +32,12 @@ class ProjectIsolationIT : KGPBaseTest() {
 
     @DisplayName("project with buildSrc should be compatible with project isolation")
     @JvmGradlePluginTests
-    @GradleTestVersions(minVersion = TestVersions.Gradle.G_8_2) // FIXME: KT-71711
+    @GradleTestVersions
     @GradleTest
     fun testProjectIsolationWithBuildSrc(gradleVersion: GradleVersion) {
         project(
             projectName = "kt-63990-buildSrcWithKotlinJvmPlugin",
             gradleVersion = gradleVersion,
-            buildOptions = defaultBuildOptions.copy(configurationCache = BuildOptions.ConfigurationCacheValue.UNSPECIFIED)
         ) {
             build("tasks")
         }
@@ -46,12 +45,11 @@ class ProjectIsolationIT : KGPBaseTest() {
 
     @DisplayName("Multi-module Android project")
     @GradleAndroidTest
-    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_83)
     @AndroidGradlePluginTests
     fun testProjectIsolationAndroid(
-       gradleVersion: GradleVersion,
-       agpVersion: String,
-       jdkVersion: JdkVersions.ProvidedJdk
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk
     ) {
         project(
             projectName = "AndroidIncrementalMultiModule",
@@ -65,20 +63,20 @@ class ProjectIsolationIT : KGPBaseTest() {
 
     @DisplayName("Kapt multi-module project")
     @OtherGradlePluginTests
-    @TestMetadata("kapt2/javacIsLoadedOnce")
+    @TestMetadata("kapt/javacIsLoadedOnce")
     @GradleTest
     fun testProjectIsolationKapt(
         gradleVersion: GradleVersion
     ) {
-        project("kapt2/javacIsLoadedOnce", gradleVersion) {
+        project("kapt/javacIsLoadedOnce", gradleVersion) {
             build("assemble")
         }
     }
 
     @DisplayName("Kapt with Android multi-module project")
     @AndroidGradlePluginTests
-    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_83)
-    @TestMetadata("kapt2/android-databinding")
+    @AndroidTestVersions(maxVersion = TestVersions.AGP.AGP_813)
+    @TestMetadata("kapt/android-databinding")
     @GradleAndroidTest
     fun testProjectIsolationAndroidWithKapt(
         gradleVersion: GradleVersion,
@@ -86,7 +84,7 @@ class ProjectIsolationIT : KGPBaseTest() {
         jdkVersion: JdkVersions.ProvidedJdk
     ) {
         project(
-            projectName = "kapt2/android-databinding",
+            projectName = "kapt/android-databinding",
             gradleVersion = gradleVersion,
             buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
             buildJdk = jdkVersion.location

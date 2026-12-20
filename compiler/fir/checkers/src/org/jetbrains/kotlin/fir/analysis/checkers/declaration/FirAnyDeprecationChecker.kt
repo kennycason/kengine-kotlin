@@ -11,15 +11,16 @@ import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.checkers.getAnnotationClassForOptInMarker
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
-import org.jetbrains.kotlin.fir.declarations.FirSimpleFunction
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
 import org.jetbrains.kotlin.fir.declarations.annotationPlatformSupport
 import org.jetbrains.kotlin.fir.declarations.toAnnotationClassId
-import org.jetbrains.kotlin.fir.declarations.utils.isMethodOfAny
+import org.jetbrains.kotlin.fir.declarations.isMethodOfAny
 import org.jetbrains.kotlin.fir.declarations.utils.isOverride
 
-object FirAnyDeprecationChecker : FirSimpleFunctionChecker(MppCheckerKind.Common) {
-    override fun check(declaration: FirSimpleFunction, context: CheckerContext, reporter: DiagnosticReporter) {
-        if (!declaration.isOverride || !declaration.symbol.isMethodOfAny) return
+object FirAnyDeprecationChecker : FirNamedFunctionChecker(MppCheckerKind.Common) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirNamedFunction) {
+        if (!declaration.isOverride || !declaration.isMethodOfAny) return
         val deprecationAnnotations =
             context.session.annotationPlatformSupport.deprecationAnnotationsWithOverridesPropagation
         declaration.annotations.forEach { annotation ->
@@ -27,7 +28,7 @@ object FirAnyDeprecationChecker : FirSimpleFunctionChecker(MppCheckerKind.Common
             val isOptInMarker =
                 annotation.getAnnotationClassForOptInMarker(context.session) != null
             if (isDeprecationMarker || isOptInMarker)
-                reporter.reportOn(annotation.source, FirErrors.POTENTIALLY_NON_REPORTED_ANNOTATION, context)
+                reporter.reportOn(annotation.source, FirErrors.POTENTIALLY_NON_REPORTED_ANNOTATION)
         }
     }
 }

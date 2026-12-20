@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // Issue: KT-30734
 
@@ -9,6 +10,9 @@ fun test(ls: Sample?) {
     val filter: () -> Boolean = if (ls == null) {
         { false }
     } else {
-        { <!DEBUG_INFO_SMARTCAST!>ls<!>.foo() } // OK in OI, error in NI
+        { ls.foo() } // OK in OI, error in NI
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, functionDeclaration, functionalType, ifExpression,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, smartcast */

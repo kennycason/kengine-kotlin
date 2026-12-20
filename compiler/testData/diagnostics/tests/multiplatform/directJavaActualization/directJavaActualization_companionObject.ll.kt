@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // WITH_STDLIB
@@ -12,3 +13,5 @@ expect class Foo {
 // FILE: Foo.java
 @kotlin.annotations.jvm.KotlinActual public class Foo {
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, expect, objectDeclaration */

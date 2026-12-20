@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class A<T> {
@@ -12,3 +12,6 @@ public fun <E : B> E.bar() : A<out E> = null!!
 fun baz(x: B) {
     x.bar().foo()
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, funWithExtensionReceiver, functionDeclaration, integerLiteral,
+interfaceDeclaration, nullableType, outProjection, typeConstraint, typeParameter */

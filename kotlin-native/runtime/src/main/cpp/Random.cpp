@@ -3,11 +3,11 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
+#include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
 
-#if KONAN_MACOSX || KONAN_IOS || KONAN_TVOS || KONAN_WATCHOS || KONAN_ANDROID || KONAN_SWITCH
-#if KONAN_MACOSX || KONAN_IOS || KONAN_TVOS || KONAN_WATCHOS || KONAN_ANDROID || KONAN_N64
+#if KONAN_MACOSX || KONAN_IOS || KONAN_TVOS || KONAN_WATCHOS || KONAN_ANDROID || KONAN_SWITCH || KONAN_N64
 #include <stdlib.h>
 #elif KONAN_LINUX
 #include <unistd.h>
@@ -28,7 +28,7 @@
 namespace {
 
 #if KONAN_LINUX || KONAN_WINDOWS
-void throwReadingRandomBytesFailed(const char* format, ...) {
+RUNTIME_NORETURN __attribute__((format(printf, 1, 2))) void throwReadingRandomBytesFailed(const char* format, ...) {
     va_list args;
     va_start(args, format);
     std::array<char, 128> buffer;
@@ -37,7 +37,7 @@ void throwReadingRandomBytesFailed(const char* format, ...) {
     va_end(args);
 
     ObjHolder holder;
-    StringFromUtf8Buffer(buffer.data(), buffer.size() - span.size(), holder.slot());
+    CreateStringFromUtf8(buffer.data(), buffer.size() - span.size(), holder.slot());
     ThrowIllegalStateExceptionWithMessage(holder.obj());
 }
 #endif
@@ -47,13 +47,13 @@ void throwReadingRandomBytesFailed(const char* format, ...) {
 
 extern "C" {
 
-// Mostly taken from kotlin-native/runtime/src/mimalloc/c/random.c
+// Mostly taken from mimalloc's random.c
 void Kotlin_Uuid_getRandomBytes(KRef byteArray, KInt size) {
     kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
     ArrayHeader* array = byteArray->array();
     uint8_t* address = reinterpret_cast<uint8_t*>(ByteArrayAddressOfElementAt(array, 0));
 
-#if KONAN_MACOSX || KONAN_IOS || KONAN_TVOS || KONAN_WATCHOS || KONAN_ANDROID || KONAN_SWITCH
+#if KONAN_MACOSX || KONAN_IOS || KONAN_TVOS || KONAN_WATCHOS || KONAN_ANDROID || KONAN_SWITCH || KONAN_N64
     arc4random_buf(address, size);
 #elif KONAN_LINUX
     long count = 0;
@@ -62,7 +62,7 @@ void Kotlin_Uuid_getRandomBytes(KRef byteArray, KInt size) {
         if (ret >= 0) {
             count += ret;
         } else if (errno != EINTR) { // repeat if interrupted
-            throwReadingRandomBytesFailed("getrandom returned a negative value: %ld, errno: %d", ret, errno);
+            throwReadingRandomBytesFailed("getrandom returned a negative value: %ld, error: %s", ret, strerror(errno));
         }
     }
 #elif KONAN_WINDOWS

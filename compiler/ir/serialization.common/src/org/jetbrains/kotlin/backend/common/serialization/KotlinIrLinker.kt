@@ -5,98 +5,197 @@
 
 package org.jetbrains.kotlin.backend.common.serialization
 
+import org.jetbrains.kotlin.backend.common.linkage.IrDeserializer
 import org.jetbrains.kotlin.backend.common.linkage.issues.*
+import org.jetbrains.kotlin.backend.common.linkage.partial.PartialLinkageDiagnostics
 import org.jetbrains.kotlin.backend.common.linkage.partial.PartialLinkageSupportForLinker
 import org.jetbrains.kotlin.backend.common.overrides.FileLocalAwareLinker
 import org.jetbrains.kotlin.backend.common.overrides.IrLinkerFakeOverrideProvider
 import org.jetbrains.kotlin.backend.common.serialization.encodings.BinarySymbolData
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
-import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
-import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.cli.report
+import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.descriptors.ModuleDescriptor
 import org.jetbrains.kotlin.ir.IrBuiltIns
-import org.jetbrains.kotlin.ir.builders.TranslationPluginContext
-import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.linkage.IrDeserializer
+import org.jetbrains.kotlin.ir.declarations.IrDeclaration
+import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.impl.IrModuleFragmentImpl
+import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.*
-import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.types.IrTypeSystemContext
+import org.jetbrains.kotlin.ir.types.IrTypeSystemContextImpl
+import org.jetbrains.kotlin.ir.util.IdSignature
+import org.jetbrains.kotlin.ir.util.KotlinMangler
+import org.jetbrains.kotlin.ir.util.SymbolTable
+import org.jetbrains.kotlin.ir.util.toIdSignature
 import org.jetbrains.kotlin.library.KotlinLibrary
-import org.jetbrains.kotlin.library.uniqueName
-import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.resolve.descriptorUtil.module
+import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.CallableId
+import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.utils.putToMultiMap
 
 abstract class KotlinIrLinker(
-    private val currentModule: ModuleDescriptor?,
-    val messageCollector: MessageCollector,
-    val builtIns: IrBuiltIns,
     val symbolTable: SymbolTable,
-    private val exportedDependencies: List<ModuleDescriptor>,
-    val symbolProcessor: IrSymbolDeserializer.(IrSymbol, IdSignature) -> IrSymbol = { s, _ -> s },
+    val errorCallback: (String) -> Unit,
+    val deserializedSymbolPostProcessor: (IrSymbol, IdSignature, IrFileSymbol) -> IrSymbol = { s, _, _ -> s },
 ) : IrDeserializer, FileLocalAwareLinker {
-    val irInterner = IrInterningService()
+    constructor(
+        configuration: CompilerConfiguration,
+        symbolTable: SymbolTable,
+        deserializedSymbolPostProcessor: (IrSymbol, IdSignature, IrFileSymbol) -> IrSymbol = { s, _, _ -> s },
+    ) : this(
+        symbolTable,
+        errorCallback = { configuration.report(PartialLinkageDiagnostics.IR_LINKER_ERROR, it) },
+        deserializedSymbolPostProcessor
+    )
 
+    val anyClass = symbolTable.referenceClass(StandardClassIds.Any.toIdSignature())
+    val unitClass = symbolTable.referenceClass(StandardClassIds.Unit.toIdSignature())
+    val nothingClass = symbolTable.referenceClass(StandardClassIds.Nothing.toIdSignature())
+
+    val irInterner = IrInterningService()
+    val fileEntryDeserializer = FileEntryDeserializer(irInterner)
+
+    /**
+     * This is the queue of modules containing top-level declarations to be deserialized. This is
+     * the third-layer queue on top of [BasicIrModuleDeserializer.ModuleDeserializationState.filesWithPendingTopLevels] and
+     * [FileDeserializationState.reachableTopLevels].
+     *
+     * A module can be enqueued using [BasicIrModuleDeserializer.ModuleDeserializationState.enqueueFile].
+     * TODO: provide a more clear API for enqueueing IR modules, KT-73819
+     *
+     * The deserialization happens on invocation of [deserializeAllReachableTopLevels]. This in its turn
+     * invokes [IrModuleDeserializer.deserializeReachableDeclarations] for each scheduled module.
+     *
+     * Note: A module is removed from the queue after all top-level declarations scheduled for
+     * deserialization in that module have been actually deserialized. Later the module can be enqueued
+     * once again to deserialize other top-level declaration(s). This process can be repeated multiple times.
+     */
     val modulesWithReachableTopLevels = linkedSetOf<IrModuleDeserializer>()
 
-    protected val deserializersForModules = linkedMapOf<String, IrModuleDeserializer>()
+    protected val klibDeserializers = linkedMapOf<KotlinLibrary, IrModuleDeserializer>()
+    private val nonKlibDeserializers = mutableListOf<IrModuleDeserializer>()
+    private val moduleDeserializersByPackageName = mutableMapOf<FqName, MutableList<IrModuleDeserializer>>()
+    private val moduleDeserializersWithUnknownPackageNames = mutableListOf<IrModuleDeserializer>()
+
+    val allModuleDeserializers: List<IrModuleDeserializer>
+        get() = klibDeserializers.values + nonKlibDeserializers
+
+    val allModuleFragments: List<IrModuleFragment>
+        get() = allModuleDeserializers.map { it.moduleFragment }
+
+    abstract val irMangler: KotlinMangler.IrMangler
 
     abstract val fakeOverrideBuilder: IrLinkerFakeOverrideProvider
 
-    abstract val translationPluginContext: TranslationPluginContext?
-
     private val triedToDeserializeDeclarationForSymbol = hashSetOf<IrSymbol>()
-
-    private lateinit var linkerExtensions: Collection<IrDeserializer.IrLinkerExtension>
 
     open val partialLinkageSupport: PartialLinkageSupportForLinker get() = PartialLinkageSupportForLinker.DISABLED
 
     open val returnUnboundSymbolsIfSignatureNotFound: Boolean
         get() = partialLinkageSupport.isEnabled
 
-    protected open val userVisibleIrModulesSupport: UserVisibleIrModulesSupport get() = UserVisibleIrModulesSupport.DEFAULT
+    open val moduleDependencyTracker: IrModuleDependencyTracker get() = IrModuleDependencyTracker.DISABLED
+
+    // Represents the fact that the linkage process was finished.
+    // In case if a symbol was asked after deserialization, we would like to make sure that it is correctly and fully linked.
+    private var finished = false
 
     fun deserializeOrReturnUnboundIrSymbolIfPartialLinkageEnabled(
         idSignature: IdSignature,
         symbolKind: BinarySymbolData.SymbolKind,
-        moduleDeserializer: IrModuleDeserializer
+        moduleDeserializer: IrModuleDeserializer,
     ): IrSymbol {
         val topLevelSignature: IdSignature = idSignature.topLevelSignature()
 
         // Note: The top-level symbol might be gone in newer version of dependency KLIB. Then the KLIB that was compiled against
         // the older version of dependency KLIB will still have a reference to non-existing symbol. And the linker will have to
         // handle such situation appropriately. See KT-41378.
-        val actualModuleDeserializer: IrModuleDeserializer? = moduleDeserializer.findModuleDeserializerForTopLevelId(topLevelSignature)
+
+        var currentModuleIfSearched: IrModuleDeserializer? = null
+        var actualModuleDeserializer: IrModuleDeserializer? = null
+        if (moduleDeserializer.preferLinkingToTheCurrentModule) {
+            // First, look for the declaration in the current module (the module with a use-site of this signature).
+            // This influences how duplicated declarations are handled. Longer explanation:
+            //
+            // At first, this was done as an optimization. Any given symbol is most likely to be found in the same Klib as it is used from.
+            // So it made sense to check it first, only then iterate over all other Klibs.
+            // Now, with an introduction of package index (KT-84837), this optimization becomes mostly unnecessary. We expect it's OK to
+            // iterate over all Klibs to define a given package, as usually there should be only one or very few.
+            // So this logic could be removed. However, we keep it to preserve the old behavior when two Klibs define the same declaration
+            // (even though that behavior is very much imperfect) until we have a definite answer to this problem (KT-82172).
+            // Hence, this logic could be theoretically removed. However, we keep it to preserve the old behavior when two Klibs define the
+            // same declaration (even though the behavior is very much imperfect) until we have a definite answer to this problem (KT-82172).
+            // It goes like this: Assuming there are two Klibs, libA and libB, both defining a class C, then:
+            // - If both libA and libB reference class C, each will try to link to "their own" version of the class. In practice,
+            //      this will usually fail, with the second deserialization call failing with an exception like "Class C is already bound".
+            // - If only libA or libB reference class C, and that reference is the first one met by the linker, the corresponding version
+            //     of class C will be linked.
+            // - Otherwise, class C will be arbitrarily linked from either libA or libB.
+            if (topLevelSignature in moduleDeserializer) {
+                actualModuleDeserializer = moduleDeserializer
+            }
+            currentModuleIfSearched = moduleDeserializer
+        }
+        if (actualModuleDeserializer == null) {
+            val candidateModules = getModulesDefiningPackage(topLevelSignature.packageFqName())
+            actualModuleDeserializer = candidateModules.firstOrNull { it != currentModuleIfSearched && topLevelSignature in it }
+        }
 
         // Note: It might happen that the top-level symbol still exists in KLIB, but nested symbol has been removed.
         // Then the `actualModuleDeserializer` will be non-null, but `actualModuleDeserializer.tryDeserializeIrSymbol()` call
         // might return null (like KonanInteropModuleDeserializer does) or non-null unbound symbol (like JsModuleDeserializer does).
         val symbol: IrSymbol? = actualModuleDeserializer?.tryDeserializeIrSymbol(idSignature, symbolKind)
 
-        return symbol ?: run {
-            if (returnUnboundSymbolsIfSignatureNotFound)
-                referenceDeserializedSymbol(symbolTable, null, symbolKind, idSignature)
-            else
-                SignatureIdNotFoundInModuleWithDependencies(
-                    idSignature = idSignature,
-                    problemModuleDeserializer = moduleDeserializer,
-                    allModuleDeserializers = deserializersForModules.values,
-                    userVisibleIrModulesSupport = userVisibleIrModulesSupport
-                ).raiseIssue(messageCollector)
+        if (symbol != null) {
+            moduleDependencyTracker.trackDependency(
+                fromModule = moduleDeserializer.moduleFragment,
+                toModule = actualModuleDeserializer.moduleFragment
+            )
+
+            return symbol
+        } else if (returnUnboundSymbolsIfSignatureNotFound)
+            return referenceDeserializedSymbol(symbolTable, null, symbolKind, idSignature)
+        else
+            SignatureIdNotFoundInModuleWithDependencies(
+                idSignature = idSignature,
+                problemModuleDeserializer = moduleDeserializer,
+            ).raiseIssue(errorCallback)
+    }
+
+    private fun resolveModuleDeserializer(irFile: IrFile): IrModuleDeserializer? {
+        val candidateModules = getModulesDefiningPackage(irFile.packageFqName)
+        return candidateModules.firstOrNull { moduleDeserializer ->
+            moduleDeserializer.fileDeserializers().any { it.file == irFile }
         }
     }
 
-    fun resolveModuleDeserializer(module: ModuleDescriptor, idSignature: IdSignature?): IrModuleDeserializer {
-        return deserializersForModules[module.name.asString()]
-            ?: NoDeserializerForModule(module.name, idSignature).raiseIssue(messageCollector)
+    private fun resolveModuleDeserializer(idSignature: IdSignature): IrModuleDeserializer? {
+        val candidateModules = getModulesDefiningPackage(idSignature.packageFqName())
+        return candidateModules.firstOrNull { idSignature in it }
+    }
+
+    private fun getModulesDefiningPackage(packageFqName: FqName): List<IrModuleDeserializer> {
+        val indexedModules = moduleDeserializersByPackageName[packageFqName].orEmpty()
+        return if (moduleDeserializersWithUnknownPackageNames.isEmpty()) indexedModules
+        else indexedModules + moduleDeserializersWithUnknownPackageNames
     }
 
     protected abstract fun createModuleDeserializer(
-        moduleDescriptor: ModuleDescriptor,
+        moduleFragment: IrModuleFragment,
         klib: KotlinLibrary?,
         strategyResolver: (String) -> DeserializationStrategy,
     ): IrModuleDeserializer
 
-    protected abstract fun isBuiltInModule(moduleDescriptor: ModuleDescriptor): Boolean
+    protected abstract fun isBuiltInModule(module: IrModuleFragment): Boolean
 
+    fun getBuiltInsModule(): IrModuleFragment =
+        allModuleDeserializers.firstOrNull { it is IrModuleDeserializerWithBuiltIns }?.moduleFragment
+            ?: error("The module with the built-ins has not been deserialized yet")
+
+    /**
+     * Run deserialization of top-level declarations previously scheduled for deserialization in the current [KotlinIrLinker].
+     */
     fun deserializeAllReachableTopLevels() {
         while (modulesWithReachableTopLevels.isNotEmpty()) {
             val moduleDeserializer = modulesWithReachableTopLevels.first()
@@ -106,61 +205,32 @@ abstract class KotlinIrLinker(
         }
     }
 
-    private fun findDeserializedDeclarationForSymbol(symbol: IrSymbol): DeclarationDescriptor? {
-        if (!triedToDeserializeDeclarationForSymbol.add(symbol)) return null
-        val descriptor = if (symbol.hasDescriptor) symbol.descriptor else return null
+    private fun findDeserializedDeclarationForSymbol(symbol: IrSymbol): Boolean {
+        if (!triedToDeserializeDeclarationForSymbol.add(symbol)) return false
 
-        val moduleDeserializer = resolveModuleDeserializer(descriptor.module, symbol.signature)
+        val signature = symbol.signature ?: return false
+        val moduleDeserializer = resolveModuleDeserializer(signature)
+            ?: return false
         moduleDeserializer.declareIrSymbol(symbol)
 
         deserializeAllReachableTopLevels()
 
-        return if (symbol.isBound) descriptor else null
+        return symbol.isBound
     }
 
-    protected open fun platformSpecificSymbol(symbol: IrSymbol): Boolean = false
-
-    private fun tryResolveCustomDeclaration(symbol: IrSymbol): IrDeclaration? {
-        val descriptor = if (symbol.hasDescriptor) symbol.descriptor else return null
-        if (descriptor is CallableMemberDescriptor) {
-            if (descriptor.kind == CallableMemberDescriptor.Kind.FAKE_OVERRIDE) {
-                // skip fake overrides
-                return null
-            }
-        }
-
-        return translationPluginContext?.let { ctx ->
-            linkerExtensions.firstNotNullOfOrNull {
-                it.resolveSymbol(symbol, ctx)
-            }?.also {
-                require(symbol.owner == it)
-            }
-        }
-    }
+    protected open fun createTypeSystemContext(irBuiltIns: IrBuiltIns): IrTypeSystemContext = IrTypeSystemContextImpl(irBuiltIns)
 
     override fun getDeclaration(symbol: IrSymbol): IrDeclaration? =
-        deserializeOrResolveDeclaration(symbol, false)
+        deserializeOrResolveDeclaration(symbol)
 
-    protected fun deserializeOrResolveDeclaration(symbol: IrSymbol, allowSymbolsWithoutSignaturesFromOtherModule: Boolean): IrDeclaration? {
-        if (!allowSymbolsWithoutSignaturesFromOtherModule) {
-            if (!symbol.isPublicApi && symbol.hasDescriptor && !platformSpecificSymbol(symbol) &&
-                symbol.descriptor.module !== currentModule
-            ) return null
-        }
-
+    private fun deserializeOrResolveDeclaration(symbol: IrSymbol): IrDeclaration? {
         if (!symbol.isBound) {
             try {
-                findDeserializedDeclarationForSymbol(symbol)
-                    ?: tryResolveCustomDeclaration(symbol)
-                    ?: return null
+                if (!findDeserializedDeclarationForSymbol(symbol)) return null
             } catch (e: IrSymbolTypeMismatchException) {
-                SymbolTypeMismatch(e, deserializersForModules.values, userVisibleIrModulesSupport).raiseIssue(messageCollector)
+                SymbolTypeMismatch(e).raiseIssue(errorCallback)
             }
         }
-
-        // TODO: we do have serializations for those, but let's just create a stub for now.
-        if (!symbol.isBound && (symbol.descriptor.isExpectMember || symbol.descriptor.containingDeclaration?.isExpectMember == true))
-            return null
 
         if (!symbol.isBound) return null
 
@@ -171,58 +241,44 @@ abstract class KotlinIrLinker(
         return symbol.owner as IrDeclaration
     }
 
-    open fun getFileOf(declaration: IrDeclaration): IrFile = declaration.file
-
-    override fun tryReferencingSimpleFunctionByLocalSignature(parent: IrDeclaration, idSignature: IdSignature): IrSimpleFunctionSymbol? {
-        if (idSignature.isPubliclyVisible) return null
-        val file = getFileOf(parent)
-        val moduleDescriptor = file.moduleDescriptor
-        return resolveModuleDeserializer(moduleDescriptor, null).referenceSimpleFunctionByLocalSignature(file, idSignature)
+    override fun tryReferencingSimpleFunctionByLocalSignature(file: IrFile?, idSignature: IdSignature): IrSimpleFunctionSymbol? {
+        if (idSignature.isPubliclyVisible || file == null) return null
+        return resolveModuleDeserializer(file)?.referenceSimpleFunctionByLocalSignature(file, idSignature)
     }
 
-    override fun tryReferencingPropertyByLocalSignature(parent: IrDeclaration, idSignature: IdSignature): IrPropertySymbol? {
-        if (idSignature.isPubliclyVisible) return null
-        val file = getFileOf(parent)
-        val moduleDescriptor = file.moduleDescriptor
-        return resolveModuleDeserializer(moduleDescriptor, null).referencePropertyByLocalSignature(file, idSignature)
+    override fun tryReferencingPropertyByLocalSignature(file: IrFile?, idSignature: IdSignature): IrPropertySymbol? {
+        if (idSignature.isPubliclyVisible || file == null) return null
+        return resolveModuleDeserializer(file)?.referencePropertyByLocalSignature(file, idSignature)
     }
 
-    protected open fun createCurrentModuleDeserializer(moduleFragment: IrModuleFragment, dependencies: Collection<IrModuleDeserializer>): IrModuleDeserializer =
-        CurrentModuleDeserializer(moduleFragment, dependencies)
-
-    override fun init(moduleFragment: IrModuleFragment?, extensions: Collection<IrDeserializer.IrLinkerExtension>) {
-        linkerExtensions = extensions
-        if (moduleFragment != null) {
-            val currentModuleDependencies = moduleFragment.descriptor.allDependencyModules.map {
-                resolveModuleDeserializer(it, null)
-            }
-            val currentModuleDeserializer = createCurrentModuleDeserializer(moduleFragment, currentModuleDependencies)
-            deserializersForModules[moduleFragment.name.asString()] =
-                maybeWrapWithBuiltInAndInit(moduleFragment.descriptor, currentModuleDeserializer)
+    override fun getSymbolAndPutIntoQueue(signature: IdSignature, kind: IrDeserializer.TopLevelSymbolKind): IrSymbol? {
+        val moduleDeserializer = resolveModuleDeserializer(signature) ?: return null
+        return moduleDeserializer.tryDeserializeIrSymbol(signature, topLevelKindToSymbolKind(kind)).also {
+            if (finished) deserializeAllReachableTopLevels()
         }
-        deserializersForModules.values.forEach { it.init() }
     }
 
     fun clear() {
         irInterner.reset()
     }
 
-    override fun postProcess(inOrAfterLinkageStep: Boolean) {
+    override fun postProcess(irBuiltIns: IrBuiltIns, inOrAfterLinkageStep: Boolean) {
+        finished = finished || inOrAfterLinkageStep
         if (inOrAfterLinkageStep) {
             // We have to exclude classifiers with unbound symbols in supertypes and in type parameter upper bounds from F.O. generation
             // to avoid failing with `Symbol for <signature> is unbound` error or generating fake overrides with incorrect signatures.
             partialLinkageSupport.exploreClassifiers(fakeOverrideBuilder)
+            partialLinkageSupport.preprocessBeforeFakeOverridesBuilding(symbolTable, fakeOverrideBuilder)
         }
 
         // Fake override generator creates new IR declarations. This may have effect of binding for certain symbols.
-        fakeOverrideBuilder.provideFakeOverrides()
+        fakeOverrideBuilder.provideFakeOverrides(createTypeSystemContext(irBuiltIns))
         triedToDeserializeDeclarationForSymbol.clear()
 
         if (inOrAfterLinkageStep) {
             // Finally, generate stubs for the remaining unbound symbols and patch every usage of any unbound symbol inside the IR tree.
-            partialLinkageSupport.generateStubsAndPatchUsages(symbolTable) {
-                deserializersForModules.values.asSequence().map { it.moduleFragment }
-            }
+            partialLinkageSupport.generateStubsAndPatchUsages(irBuiltIns, symbolTable)
+            allModuleDeserializers.forEach { if (it is IrModuleDeserializerWithBuiltIns) it.finish(irBuiltIns) }
         }
         // TODO: fix IrPluginContext to make it not produce additional external reference
         // symbolTable.noUnboundLeft("unbound after fake overrides:")
@@ -237,57 +293,77 @@ abstract class KotlinIrLinker(
         }
     }
 
-    override fun resolveBySignatureInModule(signature: IdSignature, kind: IrDeserializer.TopLevelSymbolKind, moduleName: Name): IrSymbol {
-        val moduleDeserializer =
-            deserializersForModules.entries.find { it.key == moduleName.asString() }?.value
-                ?: error("No module for name '$moduleName' found")
-        assert(signature == signature.topLevelSignature()) { "Signature '$signature' has to be top level" }
-        if (signature !in moduleDeserializer) error("No signature $signature in module $moduleName")
-        return moduleDeserializer.deserializeIrSymbolOrFail(signature, topLevelKindToSymbolKind(kind)).also {
-            deserializeAllReachableTopLevels()
-        }
-    }
+    fun getOrCreateDeserializerForModule(
+        moduleDescriptor: ModuleDescriptor,
+        kotlinLibrary: KotlinLibrary,
+        deserializationStrategy: (String) -> DeserializationStrategy,
+    ): IrModuleDeserializer = klibDeserializers[kotlinLibrary]
+        ?: createAndRegisterModuleDeserializer(moduleDescriptor, kotlinLibrary, deserializationStrategy)
 
     fun deserializeIrModuleHeader(
         moduleDescriptor: ModuleDescriptor,
-        kotlinLibrary: KotlinLibrary?,
+        kotlinLibrary: KotlinLibrary,
         deserializationStrategy: (String) -> DeserializationStrategy = { DeserializationStrategy.ONLY_REFERENCED },
-        _moduleName: String? = null
     ): IrModuleFragment {
-        assert(kotlinLibrary != null || _moduleName != null) { "Either library or explicit name have to be provided $moduleDescriptor" }
-        val moduleName = kotlinLibrary?.uniqueName?.let { "<$it>" } ?: _moduleName!!
-        assert(moduleDescriptor.name.asString() == moduleName) {
-            "${moduleDescriptor.name.asString()} != $moduleName"
-        }
-        val deserializerForModule = deserializersForModules.getOrPut(moduleName) {
-            maybeWrapWithBuiltInAndInit(moduleDescriptor, createModuleDeserializer(moduleDescriptor, kotlinLibrary, deserializationStrategy))
-        }
+        val deserializer = getOrCreateDeserializerForModule(moduleDescriptor, kotlinLibrary, deserializationStrategy)
         // The IrModule and its IrFiles have been created during module initialization.
-        return deserializerForModule.moduleFragment
+        return deserializer.moduleFragment
     }
 
-    protected open fun maybeWrapWithBuiltInAndInit(
+    fun createAndRegisterModuleDeserializer(
         moduleDescriptor: ModuleDescriptor,
-        moduleDeserializer: IrModuleDeserializer
-    ): IrModuleDeserializer =
-        if (isBuiltInModule(moduleDescriptor)) IrModuleDeserializerWithBuiltIns(builtIns, moduleDeserializer) else moduleDeserializer
+        kotlinLibrary: KotlinLibrary?,
+        deserializationStrategy: (String) -> DeserializationStrategy,
+    ): IrModuleDeserializer {
+        val moduleFragment = IrModuleFragmentImpl(moduleDescriptor)
+        moduleFragment.kotlinLibrary = kotlinLibrary
 
-    fun deserializeIrModuleHeader(moduleDescriptor: ModuleDescriptor, kotlinLibrary: KotlinLibrary?, moduleName: String): IrModuleFragment {
-        // TODO: consider skip deserializing explicitly exported declarations for libraries.
-        // Now it's not valid because of all dependencies that must be computed.
-        val deserializationStrategy: (String) -> DeserializationStrategy =
-            if (exportedDependencies.contains(moduleDescriptor)) {
-                { DeserializationStrategy.ALL }
-            } else {
-                { DeserializationStrategy.EXPLICITLY_EXPORTED }
+        val deserializer = maybeWrapWithBuiltIn(
+            createModuleDeserializer(
+                moduleFragment = moduleFragment,
+                klib = kotlinLibrary,
+                strategyResolver = deserializationStrategy
+            )
+        )
+
+        if (kotlinLibrary != null) {
+            require(klibDeserializers[kotlinLibrary] == null) { "Deserializers for ${kotlinLibrary.path} is already registered" }
+            klibDeserializers[kotlinLibrary] = deserializer
+        } else {
+            nonKlibDeserializers += deserializer
+        }
+
+        val definedPackageNames = deserializer.getDefinedPackageNames()
+        if (definedPackageNames == null) {
+            moduleDeserializersWithUnknownPackageNames += deserializer
+        } else {
+            for (packageName in definedPackageNames) {
+                moduleDeserializersByPackageName.putToMultiMap(packageName, deserializer)
             }
-        return deserializeIrModuleHeader(moduleDescriptor, kotlinLibrary, deserializationStrategy, moduleName)
+        }
+
+        moduleDependencyTracker.addModuleForTracking(module = deserializer.moduleFragment)
+
+        return deserializer
     }
+
+    private fun maybeWrapWithBuiltIn(
+        moduleDeserializer: IrModuleDeserializer,
+    ): IrModuleDeserializer =
+        if (isBuiltInModule(moduleDeserializer.moduleFragment)) {
+            IrModuleDeserializerWithBuiltIns(
+                moduleDeserializer.moduleFragment,
+                symbolTable,
+                irMangler,
+                { clazz, signature -> fakeOverrideBuilder.enqueueClass(clazz, signature, moduleDeserializer.compatibilityMode) },
+                moduleDeserializer
+            )
+        } else moduleDeserializer
 
     fun deserializeFullModule(moduleDescriptor: ModuleDescriptor, kotlinLibrary: KotlinLibrary): IrModuleFragment =
         deserializeIrModuleHeader(moduleDescriptor, kotlinLibrary, { DeserializationStrategy.ALL })
 
-    fun deserializeOnlyHeaderModule(moduleDescriptor: ModuleDescriptor, kotlinLibrary: KotlinLibrary?): IrModuleFragment =
+    fun deserializeOnlyHeaderModule(moduleDescriptor: ModuleDescriptor, kotlinLibrary: KotlinLibrary): IrModuleFragment =
         deserializeIrModuleHeader(moduleDescriptor, kotlinLibrary, { DeserializationStrategy.ONLY_DECLARATION_HEADERS })
 
     fun deserializeHeadersWithInlineBodies(moduleDescriptor: ModuleDescriptor, kotlinLibrary: KotlinLibrary): IrModuleFragment =
@@ -298,6 +374,12 @@ abstract class KotlinIrLinker(
             if (it in dirtyFiles) DeserializationStrategy.ALL
             else DeserializationStrategy.WITH_INLINE_BODIES
         })
+    }
+
+    fun getAllMatchingSignatures(callableId: CallableId, signatureKind: IrDeserializer.TopLevelSymbolKind): List<IdSignature> {
+        return allModuleDeserializers.flatMap { moduleDeserializer ->
+            moduleDeserializer.getAllMatchingSignatures(callableId, signatureKind)
+        }
     }
 }
 
@@ -315,3 +397,15 @@ enum class DeserializationStrategy(
     ONLY_DECLARATION_HEADERS(false, false, false, false, false),
     WITH_INLINE_BODIES(false, false, false, false, true)
 }
+
+/**
+ * This is an auxiliary attribute that is used to store [KotlinLibrary] instance for deserialized [IrModuleFragment].
+ *
+ * It is stamped by [KotlinIrLinker] for every module fragment created during IR linkage. Code that creates a synthetic
+ * module fragment for an already deserialized library module must stamp the new fragment manually.
+ *
+ * The attribute stays `null` for module fragments that the linker did not create: the fragment of the module being
+ * compiled, fragments on backends that have no klibs at all (JVM), and the single fragment that the frontend creates
+ * for all binary dependencies at once, see `DependencyListForCliModule.Builder`.
+ */
+var IrModuleFragment.kotlinLibrary: KotlinLibrary? by irAttribute(copyByDefault = false)

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +OverloadResolutionByLambdaReturnType
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE -UNUSED_EXPRESSION -OPT_IN_USAGE -EXPERIMENTAL_UNSIGNED_LITERALS
 // ISSUE: KT-11265
@@ -54,3 +53,7 @@ fun test_3(name: Name, toplevelDescriptors: List<DeclarationDescriptor>): List<D
     }
     return candidates
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, checkNotNullCall, elvisExpression, funWithExtensionReceiver,
+functionDeclaration, functionalType, inline, interfaceDeclaration, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, stringLiteral, typeParameter */

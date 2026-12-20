@@ -6,6 +6,7 @@
 package org.jetbrains.kotlin.serialization
 
 import com.intellij.openapi.project.Project
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.builtins.isSuspendFunctionType
 import org.jetbrains.kotlin.builtins.transformSuspendFunctionToRuntimeFunctionType
@@ -34,7 +35,6 @@ import org.jetbrains.kotlin.resolve.constants.IntValue
 import org.jetbrains.kotlin.resolve.constants.NullValue
 import org.jetbrains.kotlin.resolve.constants.StringValue
 import org.jetbrains.kotlin.resolve.descriptorUtil.inlineClassRepresentation
-import org.jetbrains.kotlin.resolve.descriptorUtil.multiFieldValueClassRepresentation
 import org.jetbrains.kotlin.resolve.descriptorUtil.nonSourceAnnotations
 import org.jetbrains.kotlin.resolve.isValueClass
 import org.jetbrains.kotlin.serialization.deserialization.ProtoEnumFlags
@@ -45,6 +45,7 @@ import org.jetbrains.kotlin.types.extensions.TypeAttributeTranslators
 import org.jetbrains.kotlin.types.typeUtil.replaceAnnotations
 import java.util.*
 
+@K1Deprecation
 class DescriptorSerializer private constructor(
     private val containingDeclaration: DeclarationDescriptor?,
     private val typeParameters: Interner<TypeParameterDescriptor>,
@@ -175,16 +176,6 @@ class DescriptorSerializer private constructor(
             }
         }
 
-        classDescriptor.multiFieldValueClassRepresentation?.let { multiFieldValueClassRepresentation ->
-            val namesToTypes = multiFieldValueClassRepresentation.underlyingPropertyNamesToTypes
-            builder.addAllMultiFieldValueClassUnderlyingName(namesToTypes.map { (name, _) -> getSimpleNameIndex(name) })
-            if (useTypeTable()) {
-                builder.addAllMultiFieldValueClassUnderlyingTypeId(namesToTypes.map { (_, kotlinType) -> typeId(kotlinType) })
-            } else {
-                builder.addAllMultiFieldValueClassUnderlyingType(namesToTypes.map { (_, kotlinType) -> type(kotlinType).build() })
-            }
-        }
-
         if (versionRequirementTable == null) error("Version requirements must be serialized for classes: $classDescriptor")
 
         builder.addAllVersionRequirement(versionRequirementTable.serializeVersionRequirements(classDescriptor))
@@ -257,7 +248,7 @@ class DescriptorSerializer private constructor(
             ProtoEnumFlags.modality(descriptor.modality),
             ProtoEnumFlags.memberKind(descriptor.kind),
             descriptor.isVar, hasGetter, hasSetter, hasConstant, descriptor.isConst, descriptor.isLateInit, descriptor.isExternal,
-            descriptor.isDelegated, descriptor.isExpect
+            descriptor.isDelegated, descriptor.isExpect, false, ProtoBuf.ReturnValueStatus.UNSPECIFIED
         )
         if (flags != builder.flags) {
             builder.flags = flags
@@ -332,7 +323,9 @@ class DescriptorSerializer private constructor(
             ProtoEnumFlags.modality(descriptor.modality),
             ProtoEnumFlags.memberKind(descriptor.kind),
             descriptor.isOperator, descriptor.isInfix, descriptor.isInline, descriptor.isTailrec, descriptor.isExternal,
-            descriptor.isSuspend, descriptor.isExpect, shouldSerializeHasStableParameterNames(descriptor)
+            descriptor.isSuspend, descriptor.isExpect,
+            shouldSerializeHasStableParameterNames(descriptor), false,
+            ProtoBuf.ReturnValueStatus.UNSPECIFIED,
         )
         if (flags != builder.flags) {
             builder.flags = flags
@@ -398,7 +391,7 @@ class DescriptorSerializer private constructor(
 
         val flags = Flags.getConstructorFlags(
             hasAnnotations(descriptor), ProtoEnumFlags.descriptorVisibility(normalizeVisibility(descriptor)), !descriptor.isPrimary,
-            shouldSerializeHasStableParameterNames(descriptor)
+            shouldSerializeHasStableParameterNames(descriptor), ProtoBuf.ReturnValueStatus.UNSPECIFIED
         )
         if (flags != builder.flags) {
             builder.flags = flags
@@ -845,30 +838,12 @@ class DescriptorSerializer private constructor(
             versionRequirementTable: MutableVersionRequirementTable
         ): Int {
             val languageVersion = languageFeature.sinceVersion!!
-            return writeVersionRequirement(
+            return VersionRequirementUtils.writeVersionRequirement(
                 languageVersion.major, languageVersion.minor, 0,
                 ProtoBuf.VersionRequirement.VersionKind.LANGUAGE_VERSION,
                 versionRequirementTable
             )
         }
 
-        fun writeVersionRequirement(
-            major: Int,
-            minor: Int,
-            patch: Int,
-            versionKind: ProtoBuf.VersionRequirement.VersionKind,
-            versionRequirementTable: MutableVersionRequirementTable
-        ): Int {
-            val requirement = ProtoBuf.VersionRequirement.newBuilder().apply {
-                VersionRequirement.Version(major, minor, patch).encode(
-                    writeVersion = { version = it },
-                    writeVersionFull = { versionFull = it }
-                )
-                if (versionKind != defaultInstanceForType.versionKind) {
-                    this.versionKind = versionKind
-                }
-            }
-            return versionRequirementTable[requirement]
-        }
     }
 }

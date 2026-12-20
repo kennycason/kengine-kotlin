@@ -1,18 +1,20 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FIR2IR
 // LANGUAGE: +MultiPlatformProjects
 
 // MODULE: common
 // FILE: common.kt
-expect class <!NO_ACTUAL_FOR_EXPECT!>A<!> {
+expect class A {
     class N
 }
 
-expect class <!NO_ACTUAL_FOR_EXPECT!>B<!> {}
+expect class B {}
 
-expect class <!NO_ACTUAL_FOR_EXPECT!>C<!> {
-    class N
+expect class C {
+    class <!AMBIGUOUS_ACTUALS{JVM}!>N<!>
 }
 
-expect abstract class <!NO_ACTUAL_FOR_EXPECT!>D<!>()
+expect abstract class D()
 
 class E : D() {
     class N
@@ -40,3 +42,5 @@ actual class C {
 actual abstract class D {
     class N
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, nestedClass, primaryConstructor */

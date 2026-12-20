@@ -9,28 +9,34 @@ import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
+import org.jetbrains.kotlin.ir.backend.js.mainFunctionWrapper
 import org.jetbrains.kotlin.ir.backend.js.utils.JsMainFunctionDetector
 import org.jetbrains.kotlin.ir.backend.js.utils.compileSuspendAsJsGenerator
 import org.jetbrains.kotlin.ir.backend.js.utils.isLoweredSuspendFunction
 import org.jetbrains.kotlin.ir.backend.js.utils.isStringArrayParameter
 import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.impl.IrRawFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
-import org.jetbrains.kotlin.ir.util.toIrConst
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
+/**
+ * Generates main function call inside the wrapper-function.
+ */
 class MainFunctionCallWrapperLowering(private val context: JsIrBackendContext) : FileLoweringPass {
     private val mainFunctionDetector = JsMainFunctionDetector(context)
-    private var IrSimpleFunction.mainFunctionWrapper by context.mapping.mainFunctionToItsWrapper
-    private val mainFunctionArgs by lazy(LazyThreadSafetyMode.NONE) {
-        context.mainCallArguments ?: error("Expect to have main call args at this point")
+
+    override fun lower(irModule: IrModuleFragment) {
+        if (context.callMain) {
+            super.lower(irModule)
+        }
     }
 
     override fun lower(irFile: IrFile) {
-        if (context.mainCallArguments == null) return
         val mainFunction = mainFunctionDetector.getMainFunctionOrNull(irFile) ?: return
         val mainFunctionWrapper = context.irFactory.stageController.restrictTo(mainFunction) {
             mainFunction.generateWrapperForMainFunction().also {
@@ -64,22 +70,23 @@ class MainFunctionCallWrapperLowering(private val context: JsIrBackendContext) :
                 val shouldCallMainFunctionAsCoroutine = isLoweredSuspendFunction(context) && context.compileSuspendAsJsGenerator
                 val functionSymbolToCall = when {
                     !shouldCallMainFunctionAsCoroutine -> originalFunctionSymbol
-                    hasStringArrayParameter() -> context.intrinsics.startCoroutineUninterceptedOrReturnGeneratorVersion2
-                    else -> context.intrinsics.startCoroutineUninterceptedOrReturnGeneratorVersion1
+                    hasStringArrayParameter() -> context.symbols.startCoroutineUninterceptedOrReturnGeneratorVersion2
+                    else -> context.symbols.startCoroutineUninterceptedOrReturnGeneratorVersion1
                 }
 
                 val mainFunctionCall = JsIrBuilder.buildCall(functionSymbolToCall).apply {
+                    arguments.clear()
                     if (shouldCallMainFunctionAsCoroutine) {
-                        extensionReceiver = IrRawFunctionReferenceImpl(
-                            UNDEFINED_OFFSET,
-                            UNDEFINED_OFFSET,
-                            context.irBuiltIns.anyType,
-                            originalFunctionSymbol
+                        arguments.add(
+                            IrRawFunctionReferenceImpl(
+                                UNDEFINED_OFFSET,
+                                UNDEFINED_OFFSET,
+                                context.irBuiltIns.anyType,
+                                originalFunctionSymbol
+                            )
                         )
                     }
-                    generateMainArguments().forEachIndexed { index, arg ->
-                        putValueArgument(index, arg)
-                    }
+                    arguments.addAll(generateMainArguments())
                 }
 
                 statements.add(mainFunctionCall)
@@ -91,22 +98,22 @@ class MainFunctionCallWrapperLowering(private val context: JsIrBackendContext) :
         return listOfNotNull(
             runIf(hasStringArrayParameter()) {
                 context.platformArgumentsProviderJsExpression?.let {
-                    JsIrBuilder.buildCall(context.intrinsics.jsCode).apply {
-                        putValueArgument(0, it.toIrConst(context.irBuiltIns.stringType))
+                    JsIrBuilder.buildCall(context.symbols.jsCode).apply {
+                        arguments[0] = JsIrBuilder.buildString(context.irBuiltIns.stringType, it)
                     }
                 } ?: JsIrBuilder.buildArray(
-                    mainFunctionArgs.map { it.toIrConst(context.irBuiltIns.stringType) },
-                    valueParameters.first().type,
-                    context.irBuiltIns.stringType
+                    elements = emptyList(),
+                    type = parameters[0].type,
+                    elementType = context.irBuiltIns.stringType
                 )
             },
             runIf(isLoweredSuspendFunction(context)) {
-                JsIrBuilder.buildCall(context.coroutineEmptyContinuation.owner.getter!!.symbol)
+                JsIrBuilder.buildCall(context.symbols.coroutineEmptyContinuation.owner.getter!!.symbol)
             }
         )
     }
 
     private fun IrSimpleFunction.hasStringArrayParameter(): Boolean {
-        return valueParameters.firstOrNull()?.isStringArrayParameter() == true
+        return parameters.firstOrNull { it.kind == IrParameterKind.Regular }?.isStringArrayParameter() == true
     }
 }

@@ -5,15 +5,14 @@
 
 package org.jetbrains.kotlin.gradle
 
+import org.gradle.api.logging.configuration.WarningMode
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.internals.asFinishLogMessage
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy
 import org.jetbrains.kotlin.gradle.tasks.USING_JVM_INCREMENTAL_COMPILATION_MESSAGE
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.junit.jupiter.api.DisplayName
-import kotlin.io.path.deleteExisting
 import kotlin.io.path.writeText
 
 @DisplayName("JVM compilation via the Build Tools API")
@@ -22,76 +21,26 @@ class BuildToolsApiJvmCompilationIT : KGPBaseTest() {
     override val defaultBuildOptions = super.defaultBuildOptions.copy(runViaBuildToolsApi = true)
 
     @GradleTest
-    @DisplayName("Build Tools version consistency checker works if the old way of compilation is used together with the build tools API transform")
-    fun versionConsistencyDiagnosticWorks(gradleVersion: GradleVersion) {
+    @DisplayName("Classpath snapshotting works with a compiler older than the snapshotting options known to KGP")
+    fun classpathSnapshottingWithOlderCompilerVersion(gradleVersion: GradleVersion) {
         project(
-            "simpleProject", gradleVersion, buildOptions = defaultBuildOptions.copy(
-                runViaBuildToolsApi = false,
-                incremental = false,
-            ),
+            "incrementalMultiproject", gradleVersion,
+            buildOptions = defaultBuildOptions.copy(expandTypeAliasesInClasspathSnapshots = true),
         ) {
-            build("assemble") {
-                assertNoDiagnostic(KotlinToolingDiagnostics.BuildToolsApiVersionInconsistency)
-            }
-            chooseCompilerVersion(TestVersions.Kotlin.STABLE_RELEASE)
-            buildAndFail("assemble") {
-                assertHasDiagnostic(KotlinToolingDiagnostics.BuildToolsApiVersionInconsistency)
-                assertOutputContains("Expected version: ${defaultBuildOptions.kotlinVersion}")
-                assertOutputContains("Actual resolved version: ${TestVersions.Kotlin.STABLE_RELEASE}")
-            }
-        }
-    }
-
-    @GradleTest
-    @DisplayName("Build Tools version consistency checker disabled if compilation goes via the build tools api")
-    fun versionConsistencyDiagnosticDisabled(gradleVersion: GradleVersion) {
-        project(
-            "simpleProject", gradleVersion, buildOptions = defaultBuildOptions.copy(
-                incremental = false,
-            )
-        ) {
-            chooseCompilerVersion(TestVersions.Kotlin.STABLE_RELEASE)
-            buildGradle.append( // FIXME: this is a workaround for KT-68107
-                // language=Gradle
-                """
-                configurations {
-                    kotlinCompilerPluginClasspathMain {
-                        resolutionStrategy.force("org.jetbrains.kotlin:kotlin-scripting-compiler-embeddable:${TestVersions.Kotlin.STABLE_RELEASE}")
+            listOf("lib", "app").forEach { subProjectName ->
+                subProject(subProjectName).buildGradle.append(
+                    // language=Gradle
+                    """
+                    kotlin {
+                        compilerVersion.set("${"2.4.20-RC"}")
+                        coreLibrariesVersion = "${"2.4.20-RC"}"
                     }
-                }    
-                """.trimIndent()
-            )
-            build("assemble") {
-                assertNoDiagnostic(KotlinToolingDiagnostics.BuildToolsApiVersionInconsistency)
+                    """.trimIndent()
+                )
             }
-        }
-    }
 
-    @GradleTest
-    @DisplayName("Gradle side outputs backup works")
-    fun outputsBackupWorks(gradleVersion: GradleVersion) {
-        project(
-            "simpleProject", gradleVersion, buildOptions = defaultBuildOptions.copy(
-                usePreciseOutputsBackup = false,
-                keepIncrementalCompilationCachesInMemory = false,
-            )
-        ) {
-            build("compileKotlin") {
-                assertTasksExecuted(":compileKotlin")
-            }
-            val newBrokenSrc = kotlinSourcesDir().resolve("broken.kt")
-            newBrokenSrc.writeText(
-                //language=kt
-                """
-                broken code
-                """.trimIndent()
-            )
-            buildAndFail("compileKotlin") {
-                assertTasksFailed(":compileKotlin")
-            }
-            newBrokenSrc.deleteExisting()
-            build("compileKotlin") {
-                assertTasksUpToDate(":compileKotlin")
+            build("assemble") {
+                assertTasksExecuted(":lib:compileKotlin", ":app:compileKotlin")
             }
         }
     }
@@ -144,6 +93,24 @@ class BuildToolsApiJvmCompilationIT : KGPBaseTest() {
         assertOutputContains(USING_JVM_INCREMENTAL_COMPILATION_MESSAGE)
     }
 
+    @GradleTest
+    @DisplayName("Test logging produces errors with e: prefix and no [KOTLIN] prefix")
+    fun compileErrorCorrectPrefix(gradleVersion: GradleVersion) {
+        project(
+            "simpleProject",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(warningMode = WarningMode.Fail),
+        ) {
+            kotlinSourcesDir().resolve("helloWorld.kt").writeText("fun f() = fffffffffffffffff")
+            buildAndFail("assemble", forwardBuildOutput = true) {
+                assertOutputContainsExactlyTimes(
+                    Regex("\ne: file://.*/src/main/kotlin/helloWorld.kt:1:11 Unresolved reference 'fffffffffffffffff'."),
+                    1
+                )
+            }
+        }
+    }
+
     private fun testSimpleProject(gradleVersion: GradleVersion, buildOptions: BuildOptions, assertions: BuildResult.() -> Unit) {
         project("simpleProject", gradleVersion, buildOptions = buildOptions) {
             build("assemble", "compileDeployKotlin") {
@@ -155,4 +122,5 @@ class BuildToolsApiJvmCompilationIT : KGPBaseTest() {
             }
         }
     }
+
 }

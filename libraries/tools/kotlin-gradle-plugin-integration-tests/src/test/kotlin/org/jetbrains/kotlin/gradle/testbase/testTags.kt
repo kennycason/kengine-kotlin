@@ -5,6 +5,9 @@
 
 package org.jetbrains.kotlin.gradle.testbase
 
+import org.jetbrains.kotlin.testFederation.MustRunOnChangesInJs
+import org.jetbrains.kotlin.testFederation.MustRunOnChangesInNative
+import org.jetbrains.kotlin.testFederation.MustRunOnChangesInSwiftExport
 import org.junit.jupiter.api.Tag
 
 /**
@@ -41,7 +44,21 @@ annotation class JvmGradlePluginTests
 @Target(AnnotationTarget.CLASS, AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
 @Tag("JsKGP")
+@MustRunOnChangesInJs
 annotation class JsGradlePluginTests
+
+/**
+ * Add it to tests covering Kotlin Gradle Plugin/JS platform that require to run browser.
+ *
+ * You could add tag onto test suite once, but then all tests
+ * in test suite should be for the related tag.
+ * Preferably add tag for each test.
+ */
+@Target(AnnotationTarget.CLASS, AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+@Tag("JsBrowserKGP")
+@MustRunOnChangesInJs
+annotation class JsBrowserGradlePluginTests
 
 /**
  * Add it to tests covering Kotlin Gradle Plugin/Native platform.
@@ -53,7 +70,20 @@ annotation class JsGradlePluginTests
 @Target(AnnotationTarget.CLASS, AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
 @Tag("NativeKGP")
+@MustRunOnChangesInNative
 annotation class NativeGradlePluginTests
+
+/**
+ * Add it to tests covering SwiftPM import feature.
+ *
+ * You could add tag onto test suite once, but then all tests
+ * in test suite should be for the related tag.
+ * Preferably add tag for each test.
+ */
+@Target(AnnotationTarget.CLASS, AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+@Tag("SwiftPMImportKGP")
+annotation class SwiftPMImportGradlePluginTests
 
 /**
  * Add it to tests covering Swift Export Kotlin Gradle Plugin/Native platform.
@@ -65,6 +95,7 @@ annotation class NativeGradlePluginTests
 @Target(AnnotationTarget.CLASS, AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.RUNTIME)
 @Tag("SwiftExportKGP")
+@MustRunOnChangesInSwiftExport
 annotation class SwiftExportGradlePluginTests
 
 /**
@@ -104,4 +135,3 @@ annotation class AndroidGradlePluginTests
 @Retention(AnnotationRetention.RUNTIME)
 @Tag("OtherKGP")
 annotation class OtherGradlePluginTests
-

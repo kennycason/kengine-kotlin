@@ -215,9 +215,6 @@ fun ValueParameterDescriptor.declaresOrInheritsDefaultValue(): Boolean {
 fun Annotated.isAnnotatedWithKotlinRepeatable(): Boolean =
     annotations.findAnnotation(StandardNames.FqNames.repeatable) != null
 
-fun Annotated.isDocumentedAnnotation(): Boolean =
-    annotations.findAnnotation(StandardNames.FqNames.mustBeDocumented) != null
-
 fun Annotated.getAnnotationRetention(): KotlinRetention? {
     return annotations.findAnnotation(StandardNames.FqNames.retention)?.getAnnotationRetention()
 }
@@ -463,6 +460,3 @@ fun <D : CallableDescriptor> D.shouldBeSubstituteWithStubTypes() =
 
 val ClassDescriptor?.inlineClassRepresentation: InlineClassRepresentation<SimpleType>?
     get() = this?.valueClassRepresentation as? InlineClassRepresentation<SimpleType>
-
-val ClassDescriptor?.multiFieldValueClassRepresentation: MultiFieldValueClassRepresentation<SimpleType>?
-    get() = this?.valueClassRepresentation as? MultiFieldValueClassRepresentation<SimpleType>

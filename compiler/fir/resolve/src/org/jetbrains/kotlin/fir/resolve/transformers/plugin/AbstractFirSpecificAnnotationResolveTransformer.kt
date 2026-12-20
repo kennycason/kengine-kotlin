@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,276 +7,258 @@ package org.jetbrains.kotlin.fir.resolve.transformers.plugin
 
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
+import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.expressions.builder.buildArgumentList
+import org.jetbrains.kotlin.fir.expressions.builder.buildGetClassCallCopy
+import org.jetbrains.kotlin.fir.expressions.builder.buildLiteralExpression
+import org.jetbrains.kotlin.fir.expressions.builder.buildPropertyAccessExpression
 import org.jetbrains.kotlin.fir.expressions.builder.buildResolvedQualifier
+import org.jetbrains.kotlin.fir.expressions.builder.buildVarargArgumentsExpression
+import org.jetbrains.kotlin.fir.expressions.impl.FirAnnotationArgumentMappingImpl
 import org.jetbrains.kotlin.fir.extensions.*
-import org.jetbrains.kotlin.fir.references.FirErrorNamedReference
 import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
 import org.jetbrains.kotlin.fir.references.impl.FirSimpleNamedReference
-import org.jetbrains.kotlin.fir.resolve.ResolutionMode
-import org.jetbrains.kotlin.fir.resolve.ScopeSession
-import org.jetbrains.kotlin.fir.resolve.shortName
-import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.fir.resolve.*
+import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnresolvedArgumentDuringCompilerRequiredAnnotations
 import org.jetbrains.kotlin.fir.resolve.transformers.FirSpecificTypeResolverTransformer
-import org.jetbrains.kotlin.fir.resolve.transformers.ScopeClassDeclaration
-import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirAbstractBodyResolveTransformerDispatcher
-import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirDeclarationsResolveTransformer
-import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirExpressionsResolveTransformer
 import org.jetbrains.kotlin.fir.resolve.transformers.withClassDeclarationCleanup
 import org.jetbrains.kotlin.fir.scopes.FirScope
 import org.jetbrains.kotlin.fir.scopes.createImportingScopes
-import org.jetbrains.kotlin.fir.scopes.getProperties
 import org.jetbrains.kotlin.fir.scopes.getSingleClassifier
-import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.scopes.impl.FirAbstractImportingScope
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirEnumEntrySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildPlaceholderProjection
 import org.jetbrains.kotlin.fir.types.builder.buildStarProjection
 import org.jetbrains.kotlin.fir.types.builder.buildTypeProjectionWithVariance
 import org.jetbrains.kotlin.fir.types.builder.buildUserTypeRef
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.fir.types.impl.FirQualifierPartImpl
 import org.jetbrains.kotlin.fir.types.impl.FirTypeArgumentListImpl
 import org.jetbrains.kotlin.fir.visitors.FirDefaultTransformer
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.util.PrivateForInline
-import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
 @OptIn(PrivateForInline::class)
 abstract class AbstractFirSpecificAnnotationResolveTransformer(
-    @property:PrivateForInline val session: FirSession,
-    @property:PrivateForInline val scopeSession: ScopeSession,
+    @property:PrivateForInline override val session: FirSession,
+    @property:PrivateForInline override val scopeSession: ScopeSession,
     @property:PrivateForInline val computationSession: CompilerRequiredAnnotationsComputationSession,
-    containingDeclarations: List<FirDeclaration> = emptyList()
-) : FirDefaultTransformer<Nothing?>() {
-    inner class FirEnumAnnotationArgumentsTransformerDispatcher : FirAbstractBodyResolveTransformerDispatcher(
-        session,
-        FirResolvePhase.COMPILER_REQUIRED_ANNOTATIONS,
-        scopeSession = scopeSession,
-        implicitTypeOnly = false,
-        // This transformer is only used for COMPILER_REQUIRED_ANNOTATIONS, which is <=SUPER_TYPES,
-        // so we can't yet expand typealiases.
-        expandTypeAliases = false,
+    containingDeclarations: List<FirDeclaration> = emptyList(),
+) : FirDefaultTransformer<Nothing?>(), SessionAndScopeSessionHolder {
+
+    private fun resolveCompilerRequiredArguments(
+        annotationCall: FirAnnotationCall,
+        parameters: List<FirCompilerRequiredParameterDescription>,
     ) {
-        override val expressionsTransformer: FirExpressionsResolveTransformer = FirEnumAnnotationArgumentsTransformer(this)
-        override val declarationsTransformer: FirDeclarationsResolveTransformer? = null
-    }
+        val mapping = mutableMapOf<Name, FirExpression>()
 
-    /**
-     * Special transformer that resolves qualified expressions exclusively to enums from import scope. This doesn't
-     * trigger body resolve.
-     */
-    private inner class FirEnumAnnotationArgumentsTransformer(transformer: FirAbstractBodyResolveTransformerDispatcher) :
-        FirExpressionsResolveTransformer(transformer) {
-        override fun transformAnnotation(annotation: FirAnnotation, data: ResolutionMode): FirStatement {
-            dataFlowAnalyzer.enterAnnotation()
-            annotation.transformChildren(transformer, ResolutionMode.ContextDependent)
-            dataFlowAnalyzer.exitAnnotation()
-            return annotation
-        }
-
-        override fun transformAnnotationCall(annotationCall: FirAnnotationCall, data: ResolutionMode): FirStatement {
-            return transformAnnotation(annotationCall, data)
-        }
-
-        override fun transformErrorAnnotationCall(errorAnnotationCall: FirErrorAnnotationCall, data: ResolutionMode): FirStatement {
-            return transformAnnotation(errorAnnotationCall, data)
-        }
-
-        override fun transformExpression(expression: FirExpression, data: ResolutionMode): FirStatement {
-            return expression.transformChildren(transformer, data) as FirStatement
-        }
-
-        override fun FirQualifiedAccessExpression.isAcceptableResolvedQualifiedAccess(): Boolean {
-            return calleeReference !is FirErrorNamedReference
-        }
-
-        override fun transformBlock(block: FirBlock, data: ResolutionMode): FirStatement {
-            return block
-        }
-
-        override fun transformThisReceiverExpression(
-            thisReceiverExpression: FirThisReceiverExpression,
-            data: ResolutionMode,
-        ): FirStatement {
-            return thisReceiverExpression
-        }
-
-        override fun transformComparisonExpression(
-            comparisonExpression: FirComparisonExpression,
-            data: ResolutionMode,
-        ): FirStatement {
-            return comparisonExpression
-        }
-
-        override fun transformTypeOperatorCall(
-            typeOperatorCall: FirTypeOperatorCall,
-            data: ResolutionMode,
-        ): FirStatement {
-            return typeOperatorCall
-        }
-
-        override fun transformCheckNotNullCall(
-            checkNotNullCall: FirCheckNotNullCall,
-            data: ResolutionMode,
-        ): FirStatement {
-            return checkNotNullCall
-        }
-
-        override fun transformBooleanOperatorExpression(
-            booleanOperatorExpression: FirBooleanOperatorExpression,
-            data: ResolutionMode,
-        ): FirStatement {
-            return booleanOperatorExpression
-        }
-
-        override fun transformVariableAssignment(
-            variableAssignment: FirVariableAssignment,
-            data: ResolutionMode,
-        ): FirStatement {
-            return variableAssignment
-        }
-
-        override fun transformCallableReferenceAccess(
-            callableReferenceAccess: FirCallableReferenceAccess,
-            data: ResolutionMode,
-        ): FirStatement {
-            return callableReferenceAccess
-        }
-
-        override fun transformDelegatedConstructorCall(
-            delegatedConstructorCall: FirDelegatedConstructorCall,
-            data: ResolutionMode,
-        ): FirStatement {
-            return delegatedConstructorCall
-        }
-
-        override fun transformIndexedAccessAugmentedAssignment(
-            indexedAccessAugmentedAssignment: FirIndexedAccessAugmentedAssignment,
-            data: ResolutionMode,
-        ): FirStatement {
-            return indexedAccessAugmentedAssignment
-        }
-
-        override fun transformArrayLiteral(arrayLiteral: FirArrayLiteral, data: ResolutionMode): FirStatement {
-            arrayLiteral.transformChildren(transformer, data)
-            return arrayLiteral
-        }
-
-        override fun transformAnonymousObjectExpression(
-            anonymousObjectExpression: FirAnonymousObjectExpression,
-            data: ResolutionMode,
-        ): FirStatement {
-            return anonymousObjectExpression
-        }
-
-        override fun transformAnonymousFunctionExpression(
-            anonymousFunctionExpression: FirAnonymousFunctionExpression,
-            data: ResolutionMode,
-        ): FirStatement {
-            return anonymousFunctionExpression
-        }
-
-        override fun shouldComputeTypeOfGetClassCallWithNotQualifierInLhs(getClassCall: FirGetClassCall): Boolean {
-            return false
-        }
-
-        override fun transformFunctionCall(functionCall: FirFunctionCall, data: ResolutionMode): FirStatement {
-            // transform arrayOf arguments to handle `@Foo(bar = arrayOf(X))`
-            functionCall.transformChildren(transformer, data)
-            return functionCall
-        }
-
-        override fun resolveQualifiedAccessAndSelectCandidate(
-            qualifiedAccessExpression: FirQualifiedAccessExpression,
-            isUsedAsReceiver: Boolean,
-            isUsedAsGetClassReceiver: Boolean,
-            callSite: FirElement,
-            data: ResolutionMode,
-        ): FirQualifiedAccessExpression {
-            qualifiedAccessExpression.resolveFromImportScope()
-            return qualifiedAccessExpression
-        }
-
-        private fun FirQualifiedAccessExpression.resolveFromImportScope() {
-            val calleeReference = calleeReference as? FirSimpleNamedReference ?: return
-            val receiver = explicitReceiver as? FirQualifiedAccessExpression
-
-            if (receiver != null) {
-                // Simple case X.Y or fully qualified case a.b.X.Y
-                // Resolve receiver from import scope.
-
-                val receiverCalleeReference = receiver.calleeReference as? FirSimpleNamedReference ?: return
-                val receiverName = receiverCalleeReference.name.takeIf { !it.isSpecial } ?: return
-
-                val symbol = scopes.firstNotNullOfOrNull {
-                    it.getSingleClassifier(receiverName) as? FirClassSymbol<*>
-                } ?: return
-
-                // If fully qualified, check that given package name matches the resolved one.
-                val segments = generateSequence(receiver.explicitReceiver) { (it as? FirQualifiedAccessExpression)?.explicitReceiver }
-                    .mapNotNull { (it.toReference(session) as? FirSimpleNamedReference)?.name?.identifier }
-                    .toList()
-
-                if (segments.isNotEmpty() && FqName.fromSegments(segments.asReversed()) != symbol.classId.packageFqName) {
-                    return
-                }
-
-                val resolvedReceiver = buildResolvedQualifier {
-                    source = receiver.source
-                    packageFqName = symbol.classId.packageFqName
-                    relativeClassFqName = symbol.classId.relativeClassName
-                    coneTypeOrNull = session.builtinTypes.unitType.coneType
-                    this.symbol = symbol
-                    isFullyQualified = segments.isNotEmpty()
-                }
-
-                // Resolve enum entry by name from the declarations of the receiver.
-                val calleeSymbol = symbol.fir.declarations.firstOrNull {
-                    it is FirEnumEntry && it.name == calleeReference.name
-                }?.symbol as? FirEnumEntrySymbol ?: return
-
-                val enhancedCalleeSymbol = session.compilerRequiredAnnotationEnhancementProvider?.enhance(symbol, calleeSymbol, session)
-                    ?: calleeSymbol
-
-                updateCallee(calleeReference, enhancedCalleeSymbol)
-
-                replaceExplicitReceiver(resolvedReceiver)
-                replaceDispatchReceiver(resolvedReceiver)
-            } else {
-                // Case where enum entry is explicitly imported.
-                val calleeSymbol = scopes.firstNotNullOfOrNull {
-                    it.getProperties(calleeReference.name).firstOrNull()
-                } as? FirEnumEntrySymbol ?: return
-
-                updateCallee(calleeReference, calleeSymbol)
+        for (parameter in parameters) {
+            val arguments = annotationCall.findArgumentsForCompilerRequiredParameter(parameter)
+            val value = when (val type = parameter.kind) {
+                is FirCraParameterKind.EnumParameter -> resolveEnumArguments(arguments, type)
+                is FirCraParameterKind.LiteralParameter -> resolveLiteralArgument(arguments, type.constKind)
+                is FirCraParameterKind.GetClassParameter -> resolveGetClassArguments(arguments, type)
+            }
+            if (value != null) {
+                mapping[parameter.name] = value
             }
         }
 
-        private fun FirQualifiedAccessExpression.updateCallee(
-            calleeReference: FirSimpleNamedReference,
-            calleeSymbol: FirEnumEntrySymbol
-        ) {
-            session.lookupTracker?.recordNameLookup(
-                calleeReference.name,
-                calleeSymbol.dispatchReceiverType?.classId?.asFqNameString() ?: calleeSymbol.callableId.packageName.asString(),
-                this.source,
-                context.file.source,
+        annotationCall.replaceArgumentMapping(
+            FirAnnotationArgumentMappingImpl(
+                annotationCall.argumentMapping.source,
+                mapping,
             )
+        )
+    }
 
-            replaceCalleeReference(buildResolvedNamedReference {
-                source = calleeReference.source
-                name = calleeReference.name
-                resolvedSymbol = calleeSymbol
-            })
+    private fun FirAnnotationCall.findArgumentsForCompilerRequiredParameter(
+        parameter: FirCompilerRequiredParameterDescription,
+    ): List<FirExpression> {
+        val namedArgument = arguments.firstNotNullOfOrNull { argument ->
+            (argument as? FirNamedArgumentExpression)?.takeIf { it.name == parameter.name }?.expression
+        }
 
-            calleeSymbol.containingClassLookupTag()
-                ?.let { ConeClassLikeTypeImpl(it, emptyArray(), false) }
-                ?.let { replaceConeTypeOrNull(it) }
+        if (namedArgument != null) return [namedArgument]
+
+        // We rely here on the fact that currently vararg compiler-required parameters are always the only ones
+        if (parameter.kind.isVararg) {
+            return arguments
+        }
+
+        return parameter.position?.let(arguments::getOrNull)?.takeIf { it !is FirNamedArgumentExpression }.let(::listOfNotNull)
+    }
+
+    private fun resolveEnumArguments(
+        arguments: List<FirExpression>,
+        parameter: FirCraParameterKind.EnumParameter,
+    ): FirExpression? {
+        if (arguments.isEmpty()) return null
+
+        val entries = arguments.flatMap { it.unwrapAndFlattenArgument(flattenArrays = true) }.map { argument ->
+            val symbol = (argument as? FirPropertyAccessExpression)?.let {
+                resolveEnumEntrySymbolFromImports(it, it.calleeReference.name, parameter.enumClassId)
+            }
+
+            when (symbol) {
+                null -> buildUnresolvedArgumentDuringCompilerRequiredAnnotations(argument.source)
+                else -> buildResolvedEnumEntryAccess(argument, symbol)
+            }
+        }
+
+        if (!parameter.isVararg) {
+            return entries.firstOrNull() ?: buildUnresolvedArgumentDuringCompilerRequiredAnnotations(arguments.first().source)
+        }
+
+        val elementType = ConeClassLikeTypeImpl(parameter.enumClassId.toLookupTag(), typeArguments = [], isMarkedNullable = false)
+        return buildVarargArgumentsExpression {
+            this.arguments += entries
+            coneElementTypeOrNull = elementType
+            coneTypeOrNull = elementType.createOutArrayType()
+            source = arguments.first().source
         }
     }
+
+    private fun resolveLiteralArgument(arguments: List<FirExpression>, kind: ConstantValueKind): FirExpression? {
+        require(kind is ConstantValueKind.String) {
+            "Currently, only string literals can be compiler-required arguments. " +
+                    "If you added a new compiler-required parameter with other ${ConstantValueKind::class.simpleName}, " +
+                    "this function needs to be updated."
+        }
+        if (arguments.isEmpty()) return null
+        val literal = (arguments.firstOrNull()?.unwrapArgument() as? FirLiteralExpression)?.takeIf { it.kind == ConstantValueKind.String }
+            ?: return buildUnresolvedArgumentDuringCompilerRequiredAnnotations(arguments.firstOrNull()?.source)
+
+        return buildLiteralExpression(literal.source, literal.kind, literal.value, setType = true)
+    }
+
+    private fun resolveGetClassArguments(
+        arguments: List<FirExpression>,
+        parameter: FirCraParameterKind.GetClassParameter,
+    ): FirExpression? {
+        if (arguments.isEmpty()) return null
+
+        val entries = arguments.flatMap { it.unwrapAndFlattenArgument(flattenArrays = true) }.map { argument ->
+            val qualifier = (argument as? FirGetClassCall)?.argument as? FirPropertyAccessExpression
+            val symbol = qualifier?.let { resolveQualifierFromImports(it) }
+
+            when (symbol) {
+                null -> buildUnresolvedArgumentDuringCompilerRequiredAnnotations(argument.source)
+                else -> buildResolvedGetClassCall(argument, qualifier, symbol)
+            }
+        }
+
+        if (!parameter.isVararg) {
+            return entries.firstOrNull() ?: buildUnresolvedArgumentDuringCompilerRequiredAnnotations(arguments.first().source)
+        }
+
+        val elementType = ConeClassLikeTypeImpl(StandardClassIds.KClass.toLookupTag(), typeArguments = [ConeStarProjection], isMarkedNullable = false)
+        return buildVarargArgumentsExpression {
+            this.arguments += entries
+            coneElementTypeOrNull = elementType
+            coneTypeOrNull = elementType.createOutArrayType()
+            source = arguments.first().source
+        }
+    }
+
+    private fun buildResolvedEnumEntryAccess(
+        propertyAccess: FirPropertyAccessExpression,
+        symbol: FirEnumEntrySymbol,
+    ): FirExpression {
+        val calleeReference = propertyAccess.calleeReference
+        val enumClassLookupTag = symbol.containingClassLookupTag()
+
+        // We deliberately omit receivers here; our goal is just to put some
+        // resolved value to the mapping. Expressions from argument mappings should
+        // never be asked for their structure, but rather for values they represent.
+        return buildPropertyAccessExpression {
+            source = propertyAccess.source
+            this.calleeReference = buildResolvedNamedReference {
+                source = calleeReference.source
+                name = calleeReference.name
+                resolvedSymbol = symbol
+            }
+            coneTypeOrNull = enumClassLookupTag?.let { ConeClassLikeTypeImpl(it, typeArguments = [], isMarkedNullable = false) }
+        }
+    }
+
+    private fun buildResolvedGetClassCall(
+        getClassCall: FirGetClassCall,
+        qualifierExpression: FirPropertyAccessExpression,
+        symbol: FirClassLikeSymbol<*>,
+    ): FirExpression {
+        val typeArguments = qualifierExpression.typeArguments.map { it.toConeTypeProjection() }.toTypedArray()
+        val targetType = symbol.classId.constructClassLikeType(typeArguments)
+        val kclassType = StandardClassIds.KClass.constructClassLikeType(typeArguments = [targetType])
+
+        // We deliberately leave further explicit receivers here; our goal is just to put some
+        // resolved value to the mapping. Expressions from argument mappings should
+        // never be asked for their structure, but rather for values they represent.
+        return buildGetClassCallCopy(getClassCall) {
+            source = getClassCall.source
+            coneTypeOrNull = kclassType
+            argumentList = buildArgumentList {
+                source = getClassCall.argumentList.source
+                arguments += buildResolvedQualifier {
+                    source = qualifierExpression.source
+                    packageFqName = symbol.classId.packageFqName
+                    relativeClassFqName = symbol.classId.relativeClassName
+                    qualifierSymbol = symbol
+                    resolvedToCompanionObject = false
+                    coneTypeOrNull = targetType
+                }
+            }
+        }
+    }
+
+    private fun resolveEnumEntrySymbolFromImports(
+        propertyAccess: FirPropertyAccessExpression,
+        name: Name,
+        expectedEnumClassId: ClassId,
+    ): FirEnumEntrySymbol? {
+        fun guessEnumEntryByName(): FirEnumEntrySymbol? {
+            return (expectedEnumClassId.toSymbol() as? FirRegularClassSymbol)?.declarationSymbols?.firstNotNullOfOrNull { declaration ->
+                (declaration as? FirEnumEntrySymbol)?.takeIf { it.name == name }
+            }
+        }
+
+        // with explicit receiver, it is impossible that enum entry was renamed through import
+        if (propertyAccess.explicitReceiver != null) return guessEnumEntryByName()
+
+        @OptIn(FirImplementationDetail::class)
+        val fromImports = scopes.firstNotNullOfOrNull { scope ->
+            (scope as? FirAbstractImportingScope)?.findEnumEntryWithoutResolution(name)
+                ?.takeIf { it.containingClassLookupTag()?.classId == expectedEnumClassId }
+        }
+
+        return fromImports ?: guessEnumEntryByName()
+    }
+
+    private fun resolveQualifierFromImports(receiver: FirPropertyAccessExpression): FirClassLikeSymbol<*>? {
+        val segments = generateSequence(receiver.explicitReceiver) { (it as? FirPropertyAccessExpression)?.explicitReceiver }
+            .mapNotNull { (it.toReference(session) as? FirSimpleNamedReference)?.name?.identifier }
+            .toList()
+
+        // We could, hypothetically, try "continuing" some existing imported paths further by looking up
+        // the first segment as a classifier or by appending the pre-imported paths as package segments,
+        // but it's non-trivial and we don't have enough motivation for it.
+        return when {
+            segments.isEmpty() -> scopes.firstNotNullOfOrNull { it.getSingleClassifier(receiver.calleeReference.name) as? FirClassLikeSymbol<*> }
+            else -> ClassId(FqName.fromSegments(segments.asReversed()), receiver.calleeReference.name).toSymbol() as? FirClassLikeSymbol<*>
+        }
+    }
+
+    private fun buildUnresolvedArgumentDuringCompilerRequiredAnnotations(source: KtSourceElement?): FirErrorExpression =
+        buildErrorExpression(source, ConeUnresolvedArgumentDuringCompilerRequiredAnnotations)
 
     private val predicateBasedProvider = session.predicateBasedProvider
 
@@ -284,7 +266,7 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
     private val metaAnnotationsFromPlugins: Set<AnnotationFqn> = session.registeredPluginAnnotations.metaAnnotations
 
     protected open val shouldRecordIntoPredicateBasedProvider: Boolean
-        get() = true
+        get() = session.registeredPluginAnnotations.hasRegisteredAnnotations
 
     @PrivateForInline
     val typeResolverTransformer: FirSpecificTypeResolverTransformer = FirSpecificTypeResolverTransformer(
@@ -295,9 +277,6 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         // so we can't yet expand typealiases.
         expandTypeAliases = false,
     )
-
-    @PrivateForInline
-    val argumentsTransformer: FirEnumAnnotationArgumentsTransformerDispatcher = FirEnumAnnotationArgumentsTransformerDispatcher()
 
     @PrivateForInline
     var owners: PersistentList<FirDeclaration> = persistentListOf()
@@ -322,7 +301,7 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
     fun transformAnnotationCall(annotationCall: FirAnnotationCall, typeRef: FirUserTypeRef) {
         val transformedAnnotationType = typeResolverTransformer.transformUserTypeRef(
             userTypeRef = createDeepCopyOfTypeRef(typeRef),
-            data = ScopeClassDeclaration(scopes.asReversed(), classDeclarationsStack),
+            data = TypeResolutionConfiguration(scopes.asReversed(), classDeclarationsStack, currentFile),
         ) as? FirResolvedTypeRef ?: return
 
         resolveAnnotationsOnAnnotationIfNeeded(transformedAnnotationType)
@@ -331,11 +310,12 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
 
         annotationCall.replaceAnnotationTypeRef(transformedAnnotationType)
         annotationCall.replaceAnnotationResolvePhase(FirAnnotationResolvePhase.CompilerRequiredAnnotations)
+        computationSession.annotationResolved(annotationCall)
 
-        val requiredAnnotationsWithArguments = session.annotationPlatformSupport.requiredAnnotationsWithArguments
-
-        if (transformedAnnotationType.coneType.classLikeLookupTagIfAny?.classId in requiredAnnotationsWithArguments) {
-            argumentsTransformer.transformAnnotation(annotationCall, ResolutionMode.ContextDependent)
+        val annotationClassId = transformedAnnotationType.coneType.classLikeLookupTagIfAny?.classId
+        val compilerRequiredParameters = annotationClassId?.let { session.annotationPlatformSupport.requiredAnnotationsWithArguments[it] }
+        if (compilerRequiredParameters != null) {
+            resolveCompilerRequiredArguments(annotationCall, compilerRequiredParameters)
         }
     }
 
@@ -348,10 +328,18 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         error("Should not be there")
     }
 
-    fun shouldRunAnnotationResolve(typeRef: FirUserTypeRef): Boolean {
-        val name = typeRef.shortName
+    private fun shouldRunAnnotationResolve(typeRef: FirUserTypeRef): Boolean {
         if (metaAnnotationsFromPlugins.isNotEmpty()) return true
-        return name in session.annotationPlatformSupport.requiredAnnotationsShortClassNames || annotationsFromPlugins.any { it.shortName() == name }
+        val name = typeRef.shortName
+        if (name.isPotentiallyCompilerRequiredAnnotationName()) return true
+
+        val originalName = aliasedImports[name] ?: return false
+        return originalName.isPotentiallyCompilerRequiredAnnotationName()
+    }
+
+    private fun Name.isPotentiallyCompilerRequiredAnnotationName(): Boolean {
+        return this in session.annotationPlatformSupport.requiredAnnotationsShortClassNames ||
+                annotationsFromPlugins.any { it.shortName() == this }
     }
 
     private fun FirResolvedTypeRef.requiredToSave(): Boolean {
@@ -365,7 +353,7 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
     }
 
     private fun ConeKotlinType.markedWithMetaAnnotation(session: FirSession, metaAnnotations: Set<AnnotationFqn>): Boolean {
-        return toRegularClassSymbol(session).markedWithMetaAnnotationImpl(session, metaAnnotations, includeItself = true, mutableSetOf()) {
+        return markedWithMetaAnnotationImpl(session, metaAnnotations, includeItself = true, mutableSetOf()) {
             computationSession.resolveAnnotationsOnAnnotationIfNeeded(it, scopeSession)
             it.annotations
         }
@@ -373,34 +361,63 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
 
 
     override fun transformRegularClass(regularClass: FirRegularClass, data: Nothing?): FirStatement {
-        resolveRegularClass(
+        resolveClass(
             regularClass,
             transformChildren = {
                 regularClass.transformDeclarations(this, data)
             },
-            afterChildrenTransform = {
-                calculateDeprecations(regularClass)
-            }
         )
+
         return regularClass
     }
 
-    inline fun resolveRegularClass(
-        regularClass: FirRegularClass,
-        transformChildren: () -> Unit,
-        afterChildrenTransform: () -> Unit
-    ) {
-        withRegularClass(regularClass) {
-            if (!shouldTransformDeclaration(regularClass)) return
-            if (!computationSession.annotationResolutionWasAlreadyStarted(regularClass)) {
-                computationSession.recordThatAnnotationResolutionStarted(regularClass)
-                transformDeclaration(regularClass, null)
-                computationSession.recordThatAnnotationsAreResolved(regularClass)
+    override fun transformAnonymousObject(
+        anonymousObject: FirAnonymousObject,
+        data: Nothing?,
+    ): FirStatement {
+        resolveClass(
+            anonymousObject,
+            transformChildren = {
+                anonymousObject.transformDeclarations(this, data)
             }
-            transformChildren(regularClass) {
+        )
+        return anonymousObject
+    }
+
+    inline fun resolveClass(
+        klass: FirClass,
+        transformChildren: () -> Unit,
+    ) {
+        withClass(klass) {
+            if (!shouldTransformDeclaration(klass)) return
+            if (!computationSession.annotationResolutionWasAlreadyStarted(klass)) {
+                computationSession.recordThatAnnotationResolutionStarted(klass)
+                transformDeclaration(klass, null)
+                computationSession.recordThatAnnotationsAreResolved(klass)
+            }
+
+            transformChildren(klass) {
+                if (klass is FirRegularClass) {
+                    klass.transformContextParameters(this, null)
+                }
                 transformChildren()
             }
-            afterChildrenTransform()
+
+            calculateDeprecations(klass)
+        }
+    }
+
+    inline fun resolveScript(
+        script: FirScript,
+        transformChildren: () -> Unit,
+    ) {
+        if (!shouldTransformDeclaration(script)) return
+
+        computationSession.recordThatAnnotationsAreResolved(script)
+        transformDeclaration(script, null).also {
+            transformChildren(script) {
+                transformChildren()
+            }
         }
     }
 
@@ -408,22 +425,39 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         script: FirScript,
         data: Nothing?,
     ): FirScript {
-        if (shouldTransformDeclaration(script)) {
-            computationSession.recordThatAnnotationsAreResolved(script)
-            transformDeclaration(script, null).also {
-                transformChildren(script) {
-                    script.transformDeclarations(this, data)
-                }
-            }
+        resolveScript(script) {
+            script.transformDeclarations(this, data)
         }
+
         return script
     }
 
-    inline fun withRegularClass(
-        regularClass: FirRegularClass,
+    inline fun resolveReplSnippet(
+        replSnippet: FirReplSnippet,
+        block: () -> Unit,
+    ) {
+        if (!shouldTransformDeclaration(replSnippet)) return
+
+        computationSession.recordThatAnnotationsAreResolved(replSnippet)
+        transformDeclaration(replSnippet, data = null)
+        transformChildren(replSnippet) {
+            block()
+        }
+    }
+
+    override fun transformReplSnippet(replSnippet: FirReplSnippet, data: Nothing?): FirReplSnippet {
+        resolveReplSnippet(replSnippet) {
+            replSnippet.transformChildren(this, data)
+        }
+
+        return replSnippet
+    }
+
+    inline fun withClass(
+        klass: FirClass,
         action: () -> Unit
     ) {
-        withClassDeclarationCleanup(classDeclarationsStack, regularClass) {
+        withClassDeclarationCleanup(classDeclarationsStack, klass) {
             action()
         }
     }
@@ -436,6 +470,16 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         } as FirTypeAlias
     }
 
+    override fun transformDanglingModifierList(danglingModifierList: FirDanglingModifierList, data: Nothing?): FirDanglingModifierList {
+        if (!shouldTransformDeclaration(danglingModifierList)) return danglingModifierList
+        computationSession.recordThatAnnotationsAreResolved(danglingModifierList)
+        return transformDeclaration(danglingModifierList, data).also {
+            transformChildren(danglingModifierList) {
+                danglingModifierList.transformContextParameters(this, data)
+            }
+        } as FirDanglingModifierList
+    }
+
     @OptIn(FirExtensionApiInternals::class)
     override fun transformDeclaration(declaration: FirDeclaration, data: Nothing?): FirDeclaration {
         return (transformAnnotationContainer(declaration, data) as FirDeclaration).also {
@@ -446,17 +490,26 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
     }
 
     override fun transformFile(file: FirFile, data: Nothing?): FirFile {
-        if (!shouldTransformDeclaration(file)) return file
-        withFileAndFileScopes(file) {
+        resolveFile(file) {
             file.transformDeclarations(this, data)
         }
 
         return file
     }
 
+    inline fun resolveFile(
+        file: FirFile,
+        crossinline transformChildren: () -> Unit,
+    ) {
+        if (!shouldTransformDeclaration(file)) return
+        withFileAndFileScopes(file) {
+            transformChildren()
+        }
+    }
+
     fun withFileAndFileScopes(file: FirFile, action: () -> Unit) {
         withFile(file) {
-            withFileScopes(file) {
+            withFileScopesAndImports(file) {
                 transformChildren(file) {
                     action()
                 }
@@ -464,13 +517,17 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         }
     }
 
+    @PrivateForInline
+    @JvmField
+    var currentFile: FirFile? = null
+
     inline fun <T> withFile(file: FirFile, f: () -> T): T {
-        typeResolverTransformer.withFile(file) {
-            argumentsTransformer.context.withFile(file, argumentsTransformer.components) {
-                return withFileAnalysisExceptionWrapping(file) {
-                    f()
-                }
-            }
+        val oldValue = currentFile
+        currentFile = file
+        return try {
+            withFileAnalysisExceptionWrapping(file, f)
+        } finally {
+            currentFile = oldValue
         }
     }
 
@@ -489,18 +546,32 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
     private fun <T> transformCallableDeclarationForDeprecations(
         callableDeclaration: T,
         data: Nothing?,
-    ): FirStatement where T : FirCallableDeclaration, T : FirStatement {
+    ): T where T : FirCallableDeclaration, T : FirStatement {
         if (!shouldTransformDeclaration(callableDeclaration)) return callableDeclaration
         computationSession.recordThatAnnotationsAreResolved(callableDeclaration)
+
+        @Suppress("UNCHECKED_CAST")
         return transformDeclaration(callableDeclaration, data).also {
+            transformChildren(callableDeclaration) {
+                callableDeclaration.transformContextParameters(this, data)
+            }
+
             calculateDeprecations(callableDeclaration)
-        } as FirStatement
+        } as T
     }
 
     lateinit var scopes: List<FirScope>
+    lateinit var aliasedImports: Map<Name, Name>
 
-    inline fun <T> withFileScopes(file: FirFile, f: () -> T): T {
+    inline fun <T> withFileScopesAndImports(file: FirFile, f: () -> T): T {
         scopes = createImportingScopes(file, session, scopeSession, useCaching = computationSession.useCacheForImportScope)
+        aliasedImports = buildMap {
+            for (import in file.imports) {
+                val importedName = import.importedFqName?.shortName() ?: continue
+                val aliasName = import.aliasName ?: continue
+                put(aliasName, importedName)
+            }
+        }
         return f()
     }
 
@@ -511,7 +582,25 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
     }
 
     override fun transformPropertyAccessor(propertyAccessor: FirPropertyAccessor, data: Nothing?): FirStatement {
-        return transformCallableDeclarationForDeprecations(propertyAccessor, data)
+        return transformFunctionDeclarationForDeprecations(propertyAccessor, data)
+    }
+
+    private fun <T> transformFunctionDeclarationForDeprecations(
+        function: T,
+        data: Nothing?,
+    ): T where T : FirFunction, T : FirStatement {
+        if (!shouldTransformDeclaration(function)) return function
+        computationSession.recordThatAnnotationsAreResolved(function)
+
+        @Suppress("UNCHECKED_CAST")
+        return transformDeclaration(function, data).also {
+            transformChildren(function) {
+                function.transformContextParameters(this, data)
+                function.transformValueParameters(this, data)
+            }
+
+            calculateDeprecations(function)
+        } as T
     }
 
     override fun transformProperty(property: FirProperty, data: Nothing?): FirStatement {
@@ -521,6 +610,7 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
             property.moveJavaDeprecatedAnnotationToBackingField()
 
             transformChildren(property) {
+                property.transformContextParameters(this, data)
                 property.transformSetter(this, data)
                 property.transformGetter(this, data)
                 property.transformBackingField(this, data)
@@ -536,35 +626,15 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         backingField?.replaceAnnotations(newPosition.backingFieldAnnotations)
     }
 
-    override fun transformSimpleFunction(
-        simpleFunction: FirSimpleFunction,
+    override fun transformNamedFunction(
+        namedFunction: FirNamedFunction,
         data: Nothing?
-    ): FirSimpleFunction {
-        if (!shouldTransformDeclaration(simpleFunction)) return simpleFunction
-        computationSession.recordThatAnnotationsAreResolved(simpleFunction)
-        return transformDeclaration(simpleFunction, data).also {
-            transformChildren(simpleFunction) {
-                simpleFunction.transformValueParameters(this, data)
-            }
-
-            calculateDeprecations(simpleFunction)
-        } as FirSimpleFunction
-    }
+    ): FirNamedFunction = transformFunctionDeclarationForDeprecations(namedFunction, data)
 
     override fun transformConstructor(
         constructor: FirConstructor,
         data: Nothing?
-    ): FirConstructor {
-        if (!shouldTransformDeclaration(constructor)) return constructor
-        computationSession.recordThatAnnotationsAreResolved(constructor)
-        return transformDeclaration(constructor, data).also {
-            transformChildren(constructor) {
-                constructor.transformValueParameters(this, data)
-            }
-
-            calculateDeprecations(constructor)
-        } as FirConstructor
-    }
+    ): FirConstructor = transformFunctionDeclarationForDeprecations(constructor, data)
 
     override fun transformErrorPrimaryConstructor(errorPrimaryConstructor: FirErrorPrimaryConstructor, data: Nothing?): FirConstructor =
         transformConstructor(errorPrimaryConstructor, data)
@@ -579,6 +649,10 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
 
     override fun transformValueParameter(valueParameter: FirValueParameter, data: Nothing?): FirStatement {
         return transformCallableDeclarationForDeprecations(valueParameter, data)
+    }
+
+    override fun transformErrorProperty(errorProperty: FirErrorProperty, data: Nothing?): FirStatement {
+        return transformProperty(errorProperty, data)
     }
 
     override fun transformTypeRef(typeRef: FirTypeRef, data: Nothing?): FirTypeRef {
@@ -605,7 +679,7 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
      */
     fun beforeTransformingChildren(parentDeclaration: FirDeclaration): PersistentList<FirDeclaration> {
         val current = owners
-        owners = owners.add(parentDeclaration)
+        owners = owners.adding(parentDeclaration)
         return current
     }
 
@@ -630,7 +704,7 @@ abstract class AbstractFirSpecificAnnotationResolveTransformer(
         }
     }
 
-    fun createDeepCopyOfTypeRef(original: FirUserTypeRef): FirUserTypeRef = buildUserTypeRef {
+    private fun createDeepCopyOfTypeRef(original: FirUserTypeRef): FirUserTypeRef = buildUserTypeRef {
         source = original.source
         isMarkedNullable = original.isMarkedNullable
         annotations.addAll(original.annotations)

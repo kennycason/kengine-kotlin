@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KProperty1
@@ -16,7 +17,11 @@ class DTO<T> {
 
 fun main(intDTO: DTO<Int>?) {
     if (intDTO != null) {
-        <!DEBUG_INFO_SMARTCAST!>intDTO<!>[DTO<Int>::q] = <!DEBUG_INFO_SMARTCAST!>intDTO<!>[DTO<Int>::test]!!.size
-        <!DEBUG_INFO_SMARTCAST!>intDTO<!>[DTO<Int>::q] = <!DEBUG_INFO_SMARTCAST!>intDTO<!>[DTO<Int>::test]!!.size
+        intDTO[DTO<Int>::q] = intDTO[DTO<Int>::test]!!.size
+        intDTO[DTO<Int>::q] = intDTO[DTO<Int>::test]!!.size
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, callableReference, checkNotNullCall, classDeclaration, equalityExpression,
+functionDeclaration, ifExpression, integerLiteral, nullableType, operator, propertyDeclaration, smartcast,
+starProjection, typeParameter */

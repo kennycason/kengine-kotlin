@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 //KT-4586 this@ does not work for builders
 
@@ -16,3 +16,6 @@ val str = string l@{
         this@l.append(this)
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, functionalType, javaFunction, lambdaLiteral, localProperty,
+propertyDeclaration, stringLiteral, thisExpression, typeWithExtension */

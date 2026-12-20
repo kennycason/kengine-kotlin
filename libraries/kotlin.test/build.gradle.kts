@@ -1,27 +1,41 @@
 @file:Suppress("UNUSED_VARIABLE")
 
 import com.google.gson.GsonBuilder
+import org.gradle.kotlin.dsl.support.serviceOf
 import com.google.gson.JsonObject
+import org.gradle.api.internal.tasks.testing.junitplatform.JUnitPlatformTestFramework
 import org.gradle.api.publish.internal.PublicationInternal
 import org.gradle.jvm.tasks.Jar
+import org.gradle.kotlin.dsl.withType
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.dsl.KotlinCommonCompilerOptions
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.GenerateProjectStructureMetadata
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
+import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsTargetDsl
 import org.jetbrains.kotlin.library.KOTLINTEST_MODULE_NAME
+import org.jetbrains.kotlin.testFederation.testFederation
 import plugins.configureDefaultPublishing
 import plugins.configureKotlinPomAttributes
 import plugins.publishing.configureMultiModuleMavenPublishing
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("multiplatform")
     `maven-publish`
-    signing
+    id("signing-convention")
+    id("binaryen-configuration")
+    id("nodejs-configuration")
 }
 
 description = "Kotlin Test Library"
 base.archivesName = "kotlin-test"
+val buildFeatures = serviceOf<BuildFeatures>()
 
-configureJvmToolchain(JdkMajorVersion.JDK_1_8)
+jvmToolchains {
+    targetBytecodeVersion = JdkMajorVersion.JDK_1_8
+}
 
 val kotlinTestCapability = "$group:${base.archivesName.get()}:$version" // add to variants with explicit capabilities when the default one is needed, too
 val baseCapability = "$group:kotlin-test-framework:$version"
@@ -36,9 +50,20 @@ enum class JvmTestFramework {
 }
 val jvmTestFrameworks = JvmTestFramework.values().toList()
 
-kotlin {
+fun KotlinCommonCompilerOptions.addReturnValueCheckerInfo() {
+    freeCompilerArgs.add("-Xreturn-value-checker=full")
+}
 
+kotlin {
     explicitApi()
+
+    metadata { // For common sources in IDE
+        compilations.all {
+            compileTaskProvider.configure {
+                compilerOptions.addReturnValueCheckerInfo()
+            }
+        }
+    }
 
     jvm {
         compilations {
@@ -50,8 +75,13 @@ kotlin {
                     }
                 }
             }
-            val main by getting
-            val test by getting
+            val main = getByName("main")
+            val test = getByName("test")
+
+            main.compileTaskProvider.configure {
+                compilerOptions.addReturnValueCheckerInfo()
+            }
+
             configureJava9Compilation(
                 "kotlin.test",
                 listOf(main.output.allOutputs),
@@ -83,60 +113,59 @@ kotlin {
                 )
                 val java9CompileOnly = configurations[frameworkJava9SourceSet.compileOnlyConfigurationName]
                 project.dependencies {
-                    java9CompileOnly(project)
+                    java9CompileOnly(project(project.path))
                 }
             }
             test.associateWith(getByName("JUnit"))
         }
     }
+
     js {
-        if (!kotlinBuildProperties.isTeamcityBuild) {
-            browser {}
+        if (!buildFeatures.isolatedProjects.active.get()) {
+            if (!kotlinBuildProperties.isTeamcityBuild.get()) {
+                browser {}
+            }
+            nodejs {}
         }
-        nodejs {}
         compilations["main"].compileTaskProvider.configure {
-            compilerOptions.freeCompilerArgs.add("-Xir-module-name=$KOTLINTEST_MODULE_NAME")
+            compilerOptions.freeCompilerArgs.addAll(
+                "-Xir-module-name=$KOTLINTEST_MODULE_NAME",
+            )
+            compilerOptions.addReturnValueCheckerInfo()
         }
     }
 
-    // Please remove this check after bootstrap and replacing @ExperimentalWasmDsl
-    val newExperimentalWasmDslAvailable = runCatching {
-        Class.forName("org.jetbrains.kotlin.gradle.ExperimentalWasmDsl")
-    }.isSuccess
-
-    if (newExperimentalWasmDslAvailable) {
-        logger.warn(
-            """
-            Apparently kotlin bootstrap just happened. And @ExperimentalWasmDsl annotation was moved to a new FQN.
-            Please replace 'org.jetbrains.kotlin.gradle.targets.js.dsl.ExperimentalWasmDsl' 
-            with 'org.jetbrains.kotlin.gradle.ExperimentalWasmDsl'
-            and remove this check.
-            
-            Please note that the same check exists in kotlin-stdlib module. Fix it there too.
-            """.trimIndent()
-        )
-    }
-
-    @Suppress("OPT_IN_USAGE")
-    // Remove line above and uncomment line below after bootstrap
-    // @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    @OptIn(ExperimentalWasmDsl::class)
     wasmJs {
-        nodejs()
+        if (!buildFeatures.isolatedProjects.active.get()) {
+            nodejs()
+        }
+        compilerOptions {
+            sourceMap = false
+            sourceMapEmbedSources.unsetConvention()
+        }
         compilations["main"].compileTaskProvider.configure {
             compilerOptions.freeCompilerArgs.add("-Xir-module-name=$KOTLINTEST_MODULE_NAME")
+            compilerOptions.addReturnValueCheckerInfo()
         }
     }
-
-    @Suppress("OPT_IN_USAGE")
-    // Remove line above and uncomment line below after bootstrap
-    // @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    @OptIn(ExperimentalWasmDsl::class)
     wasmWasi {
-        nodejs()
+        if (!buildFeatures.isolatedProjects.active.get()) {
+            @Suppress("DEPRECATION")
+            nodejs()
+        }
+        // cast is necessary because of KT-85971
+        // update after bootstrap
+        (this as KotlinJsTargetDsl).compilerOptions {
+            sourceMap = false
+            sourceMapEmbedSources.unsetConvention()
+        }
         compilations["main"].compileTaskProvider.configure {
             compilerOptions.freeCompilerArgs.add("-Xir-module-name=$KOTLINTEST_MODULE_NAME")
+            compilerOptions.addReturnValueCheckerInfo()
         }
     }
-
     targets.all {
         compilations.all {
             compileTaskProvider.configure {
@@ -152,31 +181,31 @@ kotlin {
     }
 
     sourceSets {
-        val commonMain by getting {
+        val commonMain = getByName("commonMain") {
             dependencies {
                 api(kotlinStdlib())
             }
         }
-        val annotationsCommonMain by creating {
+        val annotationsCommonMain = create("annotationsCommonMain") {
             dependsOn(commonMain)
             kotlin.srcDir("annotations-common/src/main/kotlin")
         }
-        val assertionsCommonMain by creating {
+        val assertionsCommonMain = create("assertionsCommonMain") {
             dependsOn(commonMain)
             kotlin.srcDir("common/src/main/kotlin")
         }
-        val commonTest by getting {
+        val commonTest = getByName("commonTest") {
             kotlin.srcDir("annotations-common/src/test/kotlin")
             kotlin.srcDir("common/src/test/kotlin")
         }
-        val jvmMain by getting {
+        val jvmMain = getByName("jvmMain") {
             dependsOn(assertionsCommonMain)
             kotlin.srcDir("jvm/src/main/kotlin")
         }
-        val jvmTest by getting {
+        val jvmTest = getByName("jvmTest") {
             kotlin.srcDir("jvm/src/test/kotlin")
         }
-        val jvmJUnit by getting {
+        val jvmJUnit = getByName("jvmJUnit") {
             dependsOn(annotationsCommonMain)
             kotlin.srcDir("junit/src/main/kotlin")
             resources.srcDir("junit/src/main/resources")
@@ -184,11 +213,11 @@ kotlin {
                 api("junit:junit:4.13.2")
             }
         }
-        val jvmJUnitTest by getting {
+        val jvmJUnitTest = getByName("jvmJUnitTest") {
             dependsOn(commonTest)
             kotlin.srcDir("junit/src/test/kotlin")
         }
-        val jvmJUnit5 by getting {
+        val jvmJUnit5 = getByName("jvmJUnit5") {
             dependsOn(annotationsCommonMain)
             kotlin.srcDir("junit5/src/main/kotlin")
             resources.srcDir("junit5/src/main/resources")
@@ -196,7 +225,7 @@ kotlin {
                 compileOnly("org.junit.jupiter:junit-jupiter-api:5.0.0")
             }
         }
-        val jvmJUnit5Test by getting {
+        val jvmJUnit5Test = getByName("jvmJUnit5Test") {
             dependsOn(commonTest)
             kotlin.srcDir("junit5/src/test/kotlin")
             dependencies {
@@ -204,7 +233,7 @@ kotlin {
                 runtimeOnly(libs.junit.platform.launcher)
             }
         }
-        val jvmTestNG by getting {
+        val jvmTestNG = getByName("jvmTestNG") {
             dependsOn(annotationsCommonMain)
             kotlin.srcDir("testng/src/main/kotlin")
             resources.srcDir("testng/src/main/resources")
@@ -212,34 +241,34 @@ kotlin {
                 api("org.testng:testng:7.0.0")
             }
         }
-        val jvmTestNGTest by getting {
+        val jvmTestNGTest = getByName("jvmTestNGTest") {
             dependsOn(commonTest)
             kotlin.srcDir("testng/src/test/kotlin")
             dependencies {
                 implementation("org.testng:testng:7.5.1")
             }
         }
-        val jsMain by getting {
+        val jsMain = getByName("jsMain") {
             dependsOn(assertionsCommonMain)
             dependsOn(annotationsCommonMain)
             kotlin.srcDir("js/src/main/kotlin")
         }
-        val jsTest by getting {
+        val jsTest = getByName("jsTest") {
             kotlin.srcDir("js/src/test/kotlin")
         }
-        val wasmCommonMain by creating {
+        val wasmCommonMain = create("wasmCommonMain") {
             dependsOn(assertionsCommonMain)
             dependsOn(annotationsCommonMain)
             kotlin.srcDir("wasm/src/main/kotlin")
         }
-        val wasmJsMain by getting {
+        val wasmJsMain = getByName("wasmJsMain") {
             dependsOn(wasmCommonMain)
             kotlin.srcDir("wasm/js/src/main/kotlin")
         }
-        val wasmJsTest by getting {
+        val wasmJsTest = getByName("wasmJsTest") {
             kotlin.srcDir("wasm/js/src/test/kotlin")
         }
-        val wasmWasiMain by getting {
+        val wasmWasiMain = getByName("wasmWasiMain") {
             dependsOn(wasmCommonMain)
             kotlin.srcDir("wasm/wasi/src/main/kotlin")
         }
@@ -247,15 +276,15 @@ kotlin {
 }
 
 tasks {
-    val allMetadataJar by existing(Jar::class) {
+    val allMetadataJar = named("allMetadataJar", Jar::class) {
         archiveClassifier = "all"
     }
-    val jvmJar by existing(Jar::class) {
+    val jvmJar = named("jvmJar", Jar::class) {
         archiveAppendix = null
         from(project.sourceSets["jvmJava9"].output)
         manifestAttributes(manifest, "Test", multiRelease = true)
     }
-    val jvmSourcesJar by existing(Jar::class) {
+    val jvmSourcesJar = named("jvmSourcesJar", Jar::class) {
         archiveAppendix = null
         kotlin.sourceSets["annotationsCommonMain"].let { sourceSet ->
             into(sourceSet.name) {
@@ -282,19 +311,19 @@ tasks {
             }
         }
     }
-    val jsJar by existing(Jar::class) {
+    val jsJar = named("jsJar", Jar::class) {
         manifestAttributes(manifest, "Test")
         manifest.attributes("Implementation-Title" to "${archiveBaseName.get()}-${archiveAppendix.get()}")
     }
-    val wasmJsJar by existing(Jar::class) {
+    val wasmJsJar = named("wasmJsJar", Jar::class) {
         manifestAttributes(manifest, "Test")
         manifest.attributes("Implementation-Title" to "${archiveBaseName.get()}-${archiveAppendix.get()}")
     }
-    val wasmWasiJar by existing(Jar::class) {
+    val wasmWasiJar = named("wasmWasiJar", Jar::class) {
         manifestAttributes(manifest, "Test")
         manifest.attributes("Implementation-Title" to "${archiveBaseName.get()}-${archiveAppendix.get()}")
     }
-    val assemble by existing {
+    val assemble = named("assemble") {
         dependsOn(jvmJarTasks)
     }
 
@@ -310,6 +339,7 @@ tasks {
                     filter.excludePatterns += "*ContributorTest"
                 }
                 testClassesDirs = testCompilation.output.classesDirs
+
                 when (framework) {
                     JvmTestFramework.JUnit -> useJUnit()
                     JvmTestFramework.JUnit5 -> useJUnitPlatform()
@@ -318,11 +348,10 @@ tasks {
             }
         }
     }
-    val allTests by existing {
+    val allTests = named("allTests") {
         dependsOn(jvmTestTasks)
     }
-
-    val generateProjectStructureMetadata by existing(GenerateProjectStructureMetadata::class) {
+    val generateProjectStructureMetadata = named("generateProjectStructureMetadata", GenerateProjectStructureMetadata::class) {
         val outputTestFile = file("kotlin-project-structure-metadata.beforePatch.json")
         val patchedFile = file("kotlin-project-structure-metadata.json")
 
@@ -350,7 +379,7 @@ tasks {
 }
 
 configurations {
-    val metadataApiElements by getting
+    val metadataApiElements = getByName("metadataApiElements")
     metadataApiElements.outgoing.capability(kotlinTestCapability)
 
     for (framework in jvmTestFrameworks) {
@@ -398,8 +427,8 @@ configurations {
             }
         }
         dependencies {
-            apiElements(project)
-            runtimeDeps(project)
+            apiElements(project(project.path))
+            runtimeDeps(project(project.path))
             when (framework) {
                 JvmTestFramework.JUnit -> {}
                 JvmTestFramework.JUnit5 -> {
@@ -419,26 +448,23 @@ configurations {
         }
     }
 
-    for (configurationName in listOf("kotlinTestCommon", "kotlinTestAnnotationsCommon")) {
-        val legacyConfigurationDeps = create("${configurationName}Dependencies") {
-            isCanBeResolved = true
-            isCanBeConsumed = false
+    val legacyConfigurationDeps = dependencyScope("legacyDependencies")
+    resolvable("legacyClasspath") {
+        extendsFrom(legacyConfigurationDeps.get())
+    }
+    consumable("legacyElements") {
+        attributes {
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
         }
-        val legacyConfiguration = create("${configurationName}Elements") {
-            isCanBeResolved = false
-            isCanBeConsumed = false
-            attributes {
-                attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
-            }
-            extendsFrom(legacyConfigurationDeps)
-        }
-        dependencies {
-            legacyConfigurationDeps(project)
-        }
+        extendsFrom(legacyConfigurationDeps.get())
+    }
+    dependencies {
+        legacyConfigurationDeps(project(project.path))
     }
 
-    val jvmMainApi by getting
-    val nativeApiElements by creating
+    val jvmMainApi = getByName("jvmMainApi")
+    val metadataCompilationApi = getByName("metadataCompilationApi")
+    val nativeApiElements = create("nativeApiElements")
     for (artifactName in listOf("kotlin-test-common", "kotlin-test-annotations-common")) {
         dependencies {
             constraints {
@@ -446,7 +472,7 @@ configurations {
                 // there is no dependency anymore from kotlin-test to kotlin-test-common and -annotations-common,
                 // but use this constraint to align it if another library brings it transitively
                 jvmMainApi(artifactCoordinates)
-                metadataApiElements(artifactCoordinates)
+                metadataCompilationApi(artifactCoordinates)
                 nativeApiElements(artifactCoordinates)
             }
         }
@@ -537,7 +563,7 @@ publishing {
                 configureKotlinPomAttributes(project, "Legacy artifact of Kotlin Test library. Use kotlin-test instead", packaging = "pom")
                 (this as PublicationInternal<*>).isAlias = true
             }
-            variant("kotlinTestCommonElements")
+            variant("legacyElements")
         }
         module("testAnnotationsCommonModule") {
             mavenPublication {
@@ -545,7 +571,7 @@ publishing {
                 configureKotlinPomAttributes(project, "Legacy artifact of Kotlin Test library. Use kotlin-test instead", packaging = "pom")
                 (this as PublicationInternal<*>).isAlias = true
             }
-            variant("kotlinTestAnnotationsCommonElements")
+            variant("legacyElements")
         }
 
         // Makes all variants from accompanying artifacts visible through `available-at`
@@ -558,8 +584,8 @@ publishing {
             listOf("jsModule", "Js", "kotlin-test-js", "jsRuntimeClasspath"),
             listOf("wasmJsModule", "Wasm-Js", "kotlin-test-wasm-js", "wasmJsRuntimeClasspath"),
             listOf("wasmWasiModule", "Wasm-Wasi", "kotlin-test-wasm-wasi", "wasmWasiRuntimeClasspath"),
-            listOf("testCommonModule", "Common", "kotlin-test-common", "kotlinTestCommonDependencies"),
-            listOf("testAnnotationsCommonModule", "AnnotationsCommon", "kotlin-test-annotations-common", "kotlinTestAnnotationsCommonDependencies"),
+            listOf("testCommonModule", "Common", "kotlin-test-common", "legacyClasspath"),
+            listOf("testAnnotationsCommonModule", "AnnotationsCommon", "kotlin-test-annotations-common", "legacyClasspath"),
         ) + jvmTestFrameworks.map { framework ->
             listOf("${framework.lowercase()}Module", "$framework", "kotlin-test-${framework.lowercase()}", "jvm${framework}RuntimeDependencies")
         }).forEach { (module, sbomTarget, sbomDocument, classpath) ->
@@ -568,6 +594,15 @@ publishing {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    if (testFramework !is JUnitPlatformTestFramework) {
+        testFederation {
+            // Not JUnit Platform, so Test Federation cannot select a subset of it
+            smokeTests { skip() }
+            contractTests { skip() }
+        }
+    }
+}
 
 tasks.withType<GenerateModuleMetadata> {
     val publication = publication.get() as MavenPublication

@@ -1,8 +1,9 @@
 description = "Kotlin Library (KLIB) metadata manipulation library"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 group = "org.jetbrains.kotlinx"
@@ -15,28 +16,35 @@ sourceSets {
     "test" { projectDefault() }
 }
 
-val embedded by configurations
+optInToK1Deprecation()
+
+val embedded = configurations.embedded.get()
 embedded.isTransitive = false
-configurations.getByName("compileOnly").extendsFrom(embedded)
-configurations.getByName("testApi").extendsFrom(embedded)
+configurations.compileOnly.get().extendsFrom(embedded)
+configurations.testApi.get().extendsFrom(embedded)
 
 dependencies {
     api(kotlinStdlib())
     embedded(project(":kotlin-metadata"))
     embedded(project(":core:compiler.common"))
+    embedded(project(":core:names"))
     embedded(project(":core:deserialization"))
     embedded(project(":core:deserialization.common"))
+    embedded(project(":compiler:serialization.common"))
     embedded(project(":compiler:serialization"))
     embedded(project(":kotlin-util-klib-metadata"))
     embedded(project(":kotlin-util-klib"))
     embedded(project(":kotlin-util-io"))
     embedded(protobufLite())
-    testImplementation(kotlinTest("junit"))
-    testImplementation(libs.junit4)
+    testImplementation(kotlinTest("junit5"))
 }
 
 if (deployVersion != null) {
     publish()
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 runtimeJarWithRelocation {

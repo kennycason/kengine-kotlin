@@ -28,7 +28,6 @@ object Main {
         CLASSFILE("classfile"),
         JAR("jar"),
         SCRIPT("script");
-        // TODO: consider implementing REPL as well
 
         companion object {
             val validValues = "${GUESS.argName} (default), ${CLASSFILE.argName}, ${JAR.argName}, ${SCRIPT.argName} (or .<script filename extension>)"
@@ -120,6 +119,10 @@ object Main {
                 arg.startsWith("-X") -> {
                     compilerArguments.add(arg)
                 }
+                arg.startsWith("-P") -> {
+                    compilerArguments.add(arg)
+                    compilerArguments.add(next())
+                }
                 "-language-version" == arg -> {
                     compilerArguments.add(arg)
                     compilerArguments.add(next())
@@ -171,7 +174,7 @@ object Main {
         }
 
         if (runner == null) {
-            setRunner(ReplRunner())
+            throw RunnerException("no command specified, see 'kotlin -help'")
         }
 
         if (runner is RunnerWithCompiler && compilerClasspath.isEmpty()) {
@@ -180,7 +183,7 @@ object Main {
             }
         }
 
-        runner!!.run(classpath, compilerArguments, arguments, compilerClasspath)
+        runner.run(classpath, compilerArguments, arguments, compilerClasspath)
     }
 
     private fun MutableList<URL>.addPath(path: String) {
@@ -191,15 +194,28 @@ object Main {
     fun main(args: Array<String>) {
         try {
             run(args)
-        }
-        catch (e: RunnerException) {
+        } catch (e: RunnerException) {
             System.err.println("error: " + e.message)
             exitProcess(1)
+        } catch (e: Throwable) {
+            for (exception in generateSequence(e, Throwable::cause)) {
+                exception.stackTrace = sanitizeStackTrace(exception.stackTrace)
+            }
+            throw e
         }
     }
 
+    private fun sanitizeStackTrace(trace: Array<StackTraceElement>): Array<StackTraceElement> =
+        trace.dropLastWhile {
+            val name = it.className
+            name.startsWith("org.jetbrains.kotlin.runner.") ||
+                    name.startsWith("java.lang.reflect.") ||
+                    name.startsWith("sun.reflect.") ||
+                    name.startsWith("jdk.internal.reflect.")
+        }.toTypedArray()
+
     private fun printUsageAndExit() {
-        println("""kotlin: run Kotlin programs, scripts or REPL.
+        println("""kotlin: run Kotlin programs or scripts.
 
 Usage: kotlin <options> <command> [<arguments>]
 where possible options include:
@@ -210,7 +226,7 @@ where possible options include:
   -J<option>                 Pass an option directly to JVM
   -no-stdlib                 Don't include Kotlin standard library into classpath
   -no-reflect                Don't include Kotlin reflection implementation into classpath
-  -compiler-path             Kotlin compiler classpath for compiling script or expression or running REPL 
+  -compiler-path             Kotlin compiler classpath for compiling script or expression
                              If not specified, try to find the compiler in the environment
   -X<flag>[=value]           Pass -X argument to the compiler
   -version                   Display Kotlin version
@@ -223,7 +239,6 @@ or, in case of guess, according to the following rules:
                              (compiler arguments are ignored and no Kotlin stdlib is added to the classpath)
   script.kts                 Compiles and runs the given script, passing <arguments> to it
   -expression (-e) '2+2'     Evaluates the expression and prints the result, passing <arguments> to it
-  <no command>               Runs Kotlin REPL
 arguments are passed to the main function when running class or jar file, and for standard script definitions
 as the 'args' parameter when running script or expression
 """)

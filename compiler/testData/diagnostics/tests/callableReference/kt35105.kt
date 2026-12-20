@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KClass
@@ -19,3 +19,6 @@ class Testclass {
         distinct(Testclass::entry, "filter")
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, classReference, functionDeclaration, inline, outProjection,
+propertyDeclaration, reified, stringLiteral, typeConstraint, typeParameter, vararg */

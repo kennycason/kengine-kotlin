@@ -10,33 +10,43 @@ import org.jetbrains.kotlin.KtRealSourceElementKind
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.KtDiagnosticFactory2
+import org.jetbrains.kotlin.diagnostics.KtDiagnosticFactory3
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.StandardTypes
 import org.jetbrains.kotlin.fir.analysis.checkers.*
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.expressions.FirEqualityOperatorCall
 import org.jetbrains.kotlin.fir.expressions.FirOperation
+import org.jetbrains.kotlin.fir.analysis.checkers.firPlatformSpecificEqualityChecker
+import org.jetbrains.kotlin.fir.declarations.calculateEqualityBoundType
 import org.jetbrains.kotlin.fir.expressions.FirSmartCastExpression
+import org.jetbrains.kotlin.fir.isDisabled
+import org.jetbrains.kotlin.fir.isEnabled
 import org.jetbrains.kotlin.fir.types.*
 
 object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheckerKind.Common) {
-    override fun check(expression: FirEqualityOperatorCall, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirEqualityOperatorCall) {
         val arguments = expression.argumentList.arguments
         require(arguments.size == 2) { "Equality operator call with non-2 arguments" }
 
-        val l = arguments[0].unwrapToMoreUsefulExpression().toArgumentInfo(context)
-        val r = arguments[1].unwrapToMoreUsefulExpression().toArgumentInfo(context)
+        val l = arguments[0].toArgumentInfo()
+        val r = arguments[1].toArgumentInfo()
 
-        checkSenselessness(l.smartCastType, r.smartCastType, context, expression, reporter)
+        checkSenselessness(l.smartCastType, r.smartCastType, expression)
 
-        val checkApplicability = when (expression.operation) {
-            FirOperation.EQ, FirOperation.NOT_EQ -> ::checkEqualityApplicability
-            FirOperation.IDENTITY, FirOperation.NOT_IDENTITY -> ::checkIdentityApplicability
-            else -> error("Invalid operator of FirEqualityOperatorCall")
-        }
+        val isThereAnySmartCast = l.argument is FirSmartCastExpression || r.argument is FirSmartCastExpression
 
-        checkApplicability(l.originalTypeInfo, r.originalTypeInfo, context).ifInapplicable {
+        context.session.firPlatformSpecificEqualityChecker.runApplicabilityCheck(
+            expression.operation,
+            l.originalType,
+            r.originalType,
+            this
+        ).ifInapplicable {
+            // we only want to report weak equality bound warning for `smartCastType`s
+            if (it == Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_WEAK && isThereAnySmartCast) return@ifInapplicable
             // K1 checks consist of 2 parts: reporting a
             // diagnostic if the intersection is empty,
             // and otherwise reporting a diagnostic if
@@ -46,31 +56,46 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
             // account for them.
             val isCaseMissedByK1 = isCaseMissedByK1Intersector(l.originalTypeInfo, r.originalTypeInfo)
                     && isCaseMissedByAdditionalK1IncompatibleEnumsCheck(l.originalType, r.originalType, context.session)
-            val replicateK1Behavior = !context.languageVersionSettings.supportsFeature(LanguageFeature.ReportErrorsForComparisonOperators)
+            val replicateK1Behavior = LanguageFeature.ReportErrorsForComparisonOperators.isDisabled()
 
             return reporter.reportInapplicabilityDiagnostic(
                 expression, it, expression.operation, forceWarning = isCaseMissedByK1 && replicateK1Behavior,
                 l.originalTypeInfo, r.originalTypeInfo,
-                l.userType, r.userType, context,
+                l.userType, r.userType,
             )
         }
 
-        if (l.argument !is FirSmartCastExpression && r.argument !is FirSmartCastExpression) {
-            return
-        }
+        if (!isThereAnySmartCast) return
 
-        checkApplicability(l.smartCastTypeInfo, r.smartCastTypeInfo, context).ifInapplicable {
+        context.session.firPlatformSpecificEqualityChecker.runApplicabilityCheck(
+            expression.operation,
+            l.smartCastType,
+            r.smartCastType,
+            this
+        ).ifInapplicable {
             return reporter.reportInapplicabilityDiagnostic(
                 expression, it, expression.operation, forceWarning = true,
                 l.smartCastTypeInfo, r.smartCastTypeInfo,
-                l.userType, r.userType, context,
+                l.userType, r.userType,
             )
         }
     }
 
-    private fun checkEqualityApplicability(l: TypeInfo, r: TypeInfo, context: CheckerContext): Applicability {
+    // checks applicability with no platform-specific rules
+    context(context: CheckerContext)
+    fun checkApplicability(operation: FirOperation, l: TypeInfo, r: TypeInfo): Applicability = when (operation) {
+        FirOperation.EQ, FirOperation.NOT_EQ -> { checkEqualityApplicability(l, r) }
+        FirOperation.IDENTITY, FirOperation.NOT_IDENTITY -> { checkIdentityApplicability(l, r) }
+        else -> error("Invalid operator of FirEqualityOperatorCall")
+    }
+
+    context(context: CheckerContext)
+    private fun checkEqualityApplicability(l: TypeInfo, r: TypeInfo): Applicability {
         val oneIsBuiltin = l.isBuiltin || r.isBuiltin
-        val oneIsIdentityLess = l.isIdentityLess(context.session) || r.isIdentityLess(context.session)
+        val oneIsInlineValue = l.isInlineValueClass || r.isInlineValueClass
+        val oneIsStructuralFinal = l.isStructuralClass && l.isFinal || r.isStructuralClass && r.isFinal
+
+        val shouldReportAsPerRules1 by lazy { shouldReportAsPerRules1(l, r) }
 
         // The compiler should only check comparisons
         // when builtins are involved.
@@ -78,18 +103,41 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
         // the list of special fqNames described in RULES1
 
         return when {
-            (oneIsBuiltin || oneIsIdentityLess) && shouldReportAsPerRules1(l, r, context) -> getInapplicabilityFor(l, r)
+            (oneIsBuiltin || oneIsInlineValue) && shouldReportAsPerRules1 -> getInapplicabilityFor(l, r)
+            LanguageFeature.StrictEqualsForStructuralClasses.isEnabled() && oneIsStructuralFinal && shouldReportAsPerRules1 -> {
+                Applicability.INAPPLICABLE_AS_STRUCTURAL_CLASSES
+            }
+            else -> checkEqualityApplicabilityByEqualityBounds(l, r)
+        }
+    }
+
+    context(context: CheckerContext)
+    private fun checkEqualityApplicabilityByEqualityBounds(l: TypeInfo, r: TypeInfo): Applicability {
+        if (LanguageFeature.StrictEquals.isDisabled()) return Applicability.APPLICABLE
+        fun TypeInfo.toBoundTypeInfo(): TypeInfo? {
+            return type.calculateEqualityBoundType()?.toTypeInfo(context.session)
+        }
+
+        val lBound = l.toBoundTypeInfo()
+        val rBound = r.toBoundTypeInfo()
+        return when {
+            lBound != null && shouldReportAsPerRules1(lBound, r) -> Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_STRONG_LEFT
+            rBound != null && shouldReportAsPerRules1(l, rBound) -> Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_STRONG_RIGHT
+            lBound != null && rBound != null && shouldReportWeakEqualityBoundWarning(l, r, lBound, rBound) -> {
+                Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_WEAK
+            }
             else -> Applicability.APPLICABLE
         }
     }
 
-    private fun checkIdentityApplicability(l: TypeInfo, r: TypeInfo, context: CheckerContext): Applicability {
+    context(context: CheckerContext)
+    private fun checkIdentityApplicability(l: TypeInfo, r: TypeInfo): Applicability {
         val oneIsNotNull = !l.type.isMarkedOrFlexiblyNullable || !r.type.isMarkedOrFlexiblyNullable
 
         return when {
             l.type.isNullableNothing || r.type.isNullableNothing -> Applicability.APPLICABLE
             l.isIdentityLess(context.session) || r.isIdentityLess(context.session) -> Applicability.INAPPLICABLE_AS_IDENTITY_LESS
-            oneIsNotNull && shouldReportAsPerRules1(l, r, context) -> getInapplicabilityFor(l, r)
+            oneIsNotNull && shouldReportAsPerRules1(l, r) -> getInapplicabilityFor(l, r)
             else -> Applicability.APPLICABLE
         }
     }
@@ -114,35 +162,55 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
      * the proper version will be picked later
      * when reporting the diagnostic.
      */
-    private enum class Applicability {
+    enum class Applicability {
         APPLICABLE,
         GENERALLY_INAPPLICABLE,
         INAPPLICABLE_AS_ENUMS,
         INAPPLICABLE_AS_IDENTITY_LESS,
+        INAPPLICABLE_AS_STRUCTURAL_CLASSES,
+
+        /**
+         * `RHS` and `EB(LHS)` are incompatible
+         */
+        INAPPLICABLE_BY_EQUALITY_BOUNDS_STRONG_LEFT,
+
+        /**
+         * `LHS` and `EB(RHS)` are incompatible
+         */
+        INAPPLICABLE_BY_EQUALITY_BOUNDS_STRONG_RIGHT,
+
+        /**
+         * `LHS </: EB(RHS)` and `RHS </: EB(LHS)` at the same time
+         */
+        INAPPLICABLE_BY_EQUALITY_BOUNDS_WEAK,
     }
 
-    private inline fun Applicability.ifInapplicable(block: (Applicability) -> Unit) = when (this) {
-        Applicability.APPLICABLE -> {}
-        else -> block(this)
+    inline fun Applicability.ifInapplicable(block: (Applicability) -> Unit) {
+        when (this) {
+            Applicability.APPLICABLE -> {}
+            else -> block(this)
+        }
     }
 
-    private fun getGeneralInapplicabilityDiagnostic(forceWarning: Boolean) = when {
-        forceWarning -> FirErrors.EQUALITY_NOT_APPLICABLE_WARNING
-        else -> FirErrors.EQUALITY_NOT_APPLICABLE
+    private fun getGeneralInapplicabilityDiagnostic(forceWarning: Boolean): KtDiagnosticFactory3<String, ConeKotlinType, ConeKotlinType> {
+        return when {
+            forceWarning -> FirErrors.EQUALITY_NOT_APPLICABLE_WARNING
+            else -> FirErrors.EQUALITY_NOT_APPLICABLE
+        }
     }
 
+    context(context: CheckerContext)
     private fun getIdentityLessInapplicabilityDiagnostic(
         l: TypeInfo,
         r: TypeInfo,
         forceWarning: Boolean,
-        context: CheckerContext,
     ): KtDiagnosticFactory2<ConeKotlinType, ConeKotlinType> {
         val areBothPrimitives = l.isNotNullPrimitive && r.isNotNullPrimitive
         val areSameTypes = l.type.classId == r.type.classId
-        val shouldProperlyReportError = context.languageVersionSettings.supportsFeature(LanguageFeature.ReportErrorsForComparisonOperators)
+        val shouldProperlyReportError = LanguageFeature.ReportErrorsForComparisonOperators.isEnabled()
 
         // In this case K1 reports nothing
-        val shouldRelaxDiagnostic = (l.isPrimitive || r.isPrimitive) && areRelated(l, r, context)
+        val shouldRelaxDiagnostic = (l.isPrimitive || r.isPrimitive) && areRelated(l, r)
                 && !shouldProperlyReportError
 
         return when {
@@ -155,30 +223,23 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
         }
     }
 
-    private fun isIdentityComparedWithImplicitBoxing(l: TypeInfo, r: TypeInfo, session: FirSession) =
+    private fun isIdentityComparedWithImplicitBoxing(l: TypeInfo, r: TypeInfo, session: FirSession): Boolean =
         arePrimitiveAndNonPrimitiveSupertypeRespectively(l, r, session) || arePrimitiveAndNonPrimitiveSupertypeRespectively(r, l, session)
 
-    private fun arePrimitiveAndNonPrimitiveSupertypeRespectively(l: TypeInfo, r: TypeInfo, session: FirSession) =
+    private fun arePrimitiveAndNonPrimitiveSupertypeRespectively(l: TypeInfo, r: TypeInfo, session: FirSession): Boolean =
         l.isNotNullPrimitive && !r.isNotNullPrimitive && l.type.isSubtypeOf(r.type, session)
 
-    private fun getSourceLessInapplicabilityDiagnostic(forceWarning: Boolean) = when {
+    private fun getSourceLessInapplicabilityDiagnostic(forceWarning: Boolean): KtDiagnosticFactory2<ConeKotlinType, ConeKotlinType> = when {
         forceWarning -> FirErrors.INCOMPATIBLE_TYPES_WARNING
         else -> FirErrors.INCOMPATIBLE_TYPES
     }
 
+    context(context: CheckerContext)
     private fun getEnumInapplicabilityDiagnostic(
         l: TypeInfo,
         r: TypeInfo,
         forceWarning: Boolean,
-        context: CheckerContext,
     ): KtDiagnosticFactory2<ConeKotlinType, ConeKotlinType> {
-        // Preserving the behavior on the old test data
-        // simplifies detecting fir-differences,
-        // which is crucial for this checker
-        val isOldTestData = !context.languageVersionSettings.supportsFeature(
-            LanguageFeature.ProhibitComparisonOfIncompatibleEnums,
-        )
-
         // In this corner case K1 reports nothing
         val bothNullableEnums = l.isNullableEnum && r.isNullableEnum
         // When comparing enums, for type parameters K1
@@ -188,16 +249,17 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
         // K2 reports the same as K1
         val areIntersectionsInvolved = l.type is ConeIntersectionType || r.type is ConeIntersectionType
 
-        val shouldProperlyReportError = context.languageVersionSettings.supportsFeature(LanguageFeature.ReportErrorsForComparisonOperators)
+        val shouldProperlyReportError = LanguageFeature.ReportErrorsForComparisonOperators.isEnabled()
         val shouldRelaxDiagnostic = (bothNullableEnums || areIntersectionsInvolved) && !shouldProperlyReportError
 
         return when {
-            forceWarning || isOldTestData || shouldRelaxDiagnostic -> FirErrors.INCOMPATIBLE_ENUM_COMPARISON
+            forceWarning || shouldRelaxDiagnostic -> FirErrors.INCOMPATIBLE_ENUM_COMPARISON
             else -> FirErrors.INCOMPATIBLE_ENUM_COMPARISON_ERROR
         }
     }
 
-    private fun DiagnosticReporter.reportInapplicabilityDiagnostic(
+    context(context: CheckerContext)
+    fun DiagnosticReporter.reportInapplicabilityDiagnostic(
         expression: FirEqualityOperatorCall,
         applicability: Applicability,
         operation: FirOperation,
@@ -206,34 +268,76 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
         r: TypeInfo,
         lUserType: ConeKotlinType,
         rUserType: ConeKotlinType,
-        context: CheckerContext,
-    ): Unit = when {
-        applicability == Applicability.INAPPLICABLE_AS_IDENTITY_LESS -> reportOn(
-            expression.source, getIdentityLessInapplicabilityDiagnostic(l, r, forceWarning, context),
-            lUserType, rUserType, context,
+    ): Unit = when (applicability) {
+        Applicability.INAPPLICABLE_AS_IDENTITY_LESS -> reportOn(
+            expression.source,
+            getIdentityLessInapplicabilityDiagnostic(
+                l,
+                r,
+                forceWarning
+            ),
+            lUserType,
+            rUserType
         )
-        applicability == Applicability.INAPPLICABLE_AS_ENUMS -> reportOn(
-            expression.source, getEnumInapplicabilityDiagnostic(l, r, forceWarning, context),
-            lUserType, rUserType, context,
+        Applicability.INAPPLICABLE_AS_ENUMS -> reportOn(
+            expression.source,
+            getEnumInapplicabilityDiagnostic(l, r, forceWarning),
+            lUserType,
+            rUserType
+        )
+        Applicability.INAPPLICABLE_AS_STRUCTURAL_CLASSES -> reportOn(
+            expression.source,
+            FirErrors.INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON,
+            lUserType,
+            rUserType,
+        )
+        Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_STRONG_LEFT -> reportOn(
+            expression.source,
+            // currently, always a warning
+            FirErrors.EQUALITY_NOT_APPLICABLE_BY_EQUALITY_BOUNDS,
+            lUserType.calculateEqualityBoundType() ?: StandardTypes.NullableAny,
+            rUserType,
+            "equality bound type of left-hand side",
+            "type of right-hand side",
+        )
+        Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_STRONG_RIGHT -> reportOn(
+            expression.source,
+            // currently, always a warning
+            FirErrors.EQUALITY_NOT_APPLICABLE_BY_EQUALITY_BOUNDS,
+            lUserType,
+            rUserType.calculateEqualityBoundType() ?: StandardTypes.NullableAny,
+            "type of left-hand side",
+            "equality bound type of right-hand side",
+        )
+        Applicability.INAPPLICABLE_BY_EQUALITY_BOUNDS_WEAK -> reportOn(
+            expression.source,
+            FirErrors.EQUALITY_SUSPICIOUS_BY_EQUALITY_BOUNDS,
+            lUserType,
+            rUserType,
+            lUserType.calculateEqualityBoundType() ?: StandardTypes.NullableAny,
+            rUserType.calculateEqualityBoundType() ?: StandardTypes.NullableAny,
         )
         // This check ensures K2 reports the same diagnostics as K1 used to.
-        expression.source?.kind !is KtRealSourceElementKind -> reportOn(
-            expression.source, getSourceLessInapplicabilityDiagnostic(forceWarning),
-            lUserType, rUserType, context,
+        else if (expression.source?.kind !is KtRealSourceElementKind) -> reportOn(
+            expression.source,
+            getSourceLessInapplicabilityDiagnostic(forceWarning),
+            lUserType,
+            rUserType
         )
-        applicability == Applicability.GENERALLY_INAPPLICABLE -> reportOn(
-            expression.source, getGeneralInapplicabilityDiagnostic(forceWarning),
-            operation.operator, lUserType, rUserType, context,
+        Applicability.GENERALLY_INAPPLICABLE -> reportOn(
+            expression.source,
+            getGeneralInapplicabilityDiagnostic(forceWarning),
+            operation.operator,
+            lUserType, rUserType
         )
-        else -> error("Shouldn't be here")
+        Applicability.APPLICABLE -> error("Shouldn't be here")
     }
 
+    context(context: CheckerContext, reporter: DiagnosticReporter)
     private fun checkSenselessness(
         lType: ConeKotlinType,
         rType: ConeKotlinType,
-        context: CheckerContext,
-        expression: FirEqualityOperatorCall,
-        reporter: DiagnosticReporter
+        expression: FirEqualityOperatorCall
     ) {
         val type = when {
             rType.isNullableNothing -> lType
@@ -254,9 +358,9 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
         // only intended for cases where the branch condition contains a null. Also, the error message for SENSELESS_NULL_IN_WHEN
         // says the value is *never* equal to null, so we can't report it if the value is *always* equal to null.
         if (expression.source?.elementType != KtNodeTypes.BINARY_EXPRESSION && type === lType && !compareResult) {
-            reporter.reportOn(expression.source, FirErrors.SENSELESS_NULL_IN_WHEN, context)
+            reporter.reportOn(expression.source, FirErrors.SENSELESS_NULL_IN_WHEN)
         } else {
-            reporter.reportOn(expression.source, FirErrors.SENSELESS_COMPARISON, compareResult, context)
+            reporter.reportOn(expression.source, FirErrors.SENSELESS_COMPARISON, compareResult)
         }
     }
 }
@@ -273,7 +377,7 @@ object FirEqualityCompatibilityChecker : FirEqualityOperatorCallChecker(MppCheck
  *
  * See: [org.jetbrains.kotlin.types.TypeIntersector.intersectTypes]
  */
-internal fun isCaseMissedByK1Intersector(a: TypeInfo, b: TypeInfo) =
+internal fun isCaseMissedByK1Intersector(a: TypeInfo, b: TypeInfo): Boolean =
     a.canHaveSubtypesAccordingToK1 && b.canHaveSubtypesAccordingToK1
 
 /**

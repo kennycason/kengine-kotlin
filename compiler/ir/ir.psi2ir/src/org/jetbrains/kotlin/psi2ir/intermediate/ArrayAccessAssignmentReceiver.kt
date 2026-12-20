@@ -14,7 +14,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrTypeOperatorCallImpl
 import org.jetbrains.kotlin.ir.util.inlineStatement
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.psi.KtExpression
@@ -102,7 +102,7 @@ internal class ArrayAccessAssignmentReceiver(
         if (samConversionsCollector.samConversionsPerVariable.isEmpty()) return
 
         val samConvertedVars = hashMapOf<IrVariable, IrVariable>()
-        for ((irIndexVar, samConversions) in samConversionsCollector.samConversionsPerVariable) {
+        for ([irIndexVar, samConversions] in samConversionsCollector.samConversionsPerVariable) {
             var mostSpecificSamConversion: IrTypeOperatorCall = samConversions.first()
             for (samConversion in samConversions) {
                 if (samConversion === mostSpecificSamConversion) continue
@@ -151,7 +151,7 @@ internal class ArrayAccessAssignmentReceiver(
 
     private class SamConversionsCollector(
         private val compoundAssignmentInfo: CompoundAssignmentInfo
-    ) : IrElementVisitorVoid {
+    ) : IrVisitorVoid() {
         val samConversionsPerVariable = HashMap<IrVariable, MutableList<IrTypeOperatorCall>>()
 
         override fun visitElement(element: IrElement) {
@@ -207,7 +207,7 @@ internal class ArrayAccessAssignmentReceiver(
         createIndexValue: (Int, IrExpression) -> IntermediateValue
     ): LValueWithGetterAndSetterCalls {
         val ktExpressionToIrIndexValue = HashMap<KtExpression, IntermediateValue>()
-        for ((i, irIndex) in irIndexExpressions.withIndex()) {
+        for ([i, irIndex] in irIndexExpressions.withIndex()) {
             ktExpressionToIrIndexValue[ktIndexExpressions[i]] =
                 createIndexValue(i, irIndex)
         }

@@ -6,7 +6,6 @@
 package org.jetbrains.kotlin.gradle.plugin.diagnostics
 
 import org.gradle.api.Project
-import org.gradle.api.logging.Logger
 
 /**
  * Facade for [KotlinToolingDiagnosticsCollector] that simplifies diagnostic reporting to just one method [report]
@@ -19,30 +18,30 @@ internal abstract class PreparedKotlinToolingDiagnosticsCollector(
     abstract fun report(diagnostic: ToolingDiagnostic, reportOnce: Boolean = true, key: String = diagnostic.id)
 
     companion object {
-        fun create(task: UsesKotlinToolingDiagnostics): PreparedKotlinToolingDiagnosticsCollector =
-            create(task, task.logger)
-
-        fun create(parameters: UsesKotlinToolingDiagnosticsParameters, logger: Logger): PreparedKotlinToolingDiagnosticsCollector =
-            PreparedForExecutionPhaseDiagnosticsCollector(parameters, logger)
+        fun create(parameters: UsesKotlinToolingDiagnosticsParameters): PreparedKotlinToolingDiagnosticsCollector =
+            PreparedForExecutionPhaseDiagnosticsCollector(parameters)
 
         fun create(project: Project): PreparedKotlinToolingDiagnosticsCollector =
-            PreparedForConfigurationPhaseDiagnosticCollector(project)
+            PreparedForConfigurationPhaseDiagnosticCollector(
+                project.toolingDiagnosticsContext,
+                project.kotlinToolingDiagnosticsCollector,
+            )
     }
 }
 
 private class PreparedForExecutionPhaseDiagnosticsCollector(
-    private val kotlinToolingDiagnosticsParameters: UsesKotlinToolingDiagnosticsParameters,
-    private val logger: Logger
+    private val kotlinToolingDiagnosticsParameters: UsesKotlinToolingDiagnosticsParameters
 ) : PreparedKotlinToolingDiagnosticsCollector(kotlinToolingDiagnosticsParameters.toolingDiagnosticsCollector.get()) {
     override fun report(diagnostic: ToolingDiagnostic, reportOnce: Boolean, key: String) {
-        collector.report(kotlinToolingDiagnosticsParameters, logger, diagnostic, reportOnce, key)
+        collector.report(kotlinToolingDiagnosticsParameters, diagnostic, reportOnce, key)
     }
 }
 
 private class PreparedForConfigurationPhaseDiagnosticCollector(
-    private val project: Project
-) : PreparedKotlinToolingDiagnosticsCollector(project.kotlinToolingDiagnosticsCollector) {
+    private val context: ToolingDiagnosticsContext,
+    collector: KotlinToolingDiagnosticsCollector,
+) : PreparedKotlinToolingDiagnosticsCollector(collector) {
     override fun report(diagnostic: ToolingDiagnostic, reportOnce: Boolean, key: String) {
-        collector.report(project, diagnostic, reportOnce, key)
+        collector.report(context, diagnostic, reportOnce, key)
     }
 }

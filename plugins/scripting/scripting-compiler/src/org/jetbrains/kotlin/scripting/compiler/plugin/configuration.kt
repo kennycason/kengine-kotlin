@@ -5,15 +5,16 @@
 
 package org.jetbrains.kotlin.scripting.compiler.plugin
 
-import com.intellij.openapi.project.Project
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.cli.jvm.config.jvmClasspathRoots
 import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.scripting.compiler.plugin.impl.reporter
 import org.jetbrains.kotlin.scripting.configuration.ScriptingConfigurationKeys
 import org.jetbrains.kotlin.scripting.definitions.loadScriptTemplatesFromClasspath
 import kotlin.script.experimental.host.ScriptingHostConfiguration
-import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
+import kotlin.script.experimental.host.ScriptingHostConfigurationKeys
+import kotlin.script.experimental.util.PropertiesCollection
 
 const val KOTLIN_SCRIPTING_PLUGIN_ID = "kotlin.scripting"
 
@@ -25,9 +26,18 @@ fun configureScriptDefinitions(
     hostConfiguration: ScriptingHostConfiguration
 ) {
     // TODO: consider using escaping to allow kotlin escaped names in class names
+    // The explicitly requested definitions are loaded from the compilation classpath plus the dedicated definitions
+    // classpath, which keeps the definitions and their dependencies (e.g. of the refinement handlers) off the former.
+    val definitionsClasspath = configuration.getList(ScriptingConfigurationKeys.SCRIPT_DEFINITIONS_CLASSPATH)
     val templatesFromClasspath = loadScriptTemplatesFromClasspath(
-        scriptTemplates, configuration.jvmClasspathRoots, emptyList(), baseClassloader, hostConfiguration, messageCollector.reporter
+        scriptTemplates,
+        configuration.jvmClasspathRoots + definitionsClasspath,
+        emptyList(),
+        baseClassloader,
+        hostConfiguration,
+        messageCollector.reporter
     )
     configuration.addAll(ScriptingConfigurationKeys.SCRIPT_DEFINITIONS, templatesFromClasspath.toList())
 }
 
+val ScriptingHostConfigurationKeys.configureFirSession by PropertiesCollection.key<FirSession.() -> Unit>(isTransient = true)

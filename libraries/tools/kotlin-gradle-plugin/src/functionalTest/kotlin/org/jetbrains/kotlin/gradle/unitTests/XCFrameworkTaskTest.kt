@@ -3,20 +3,22 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
+@file:Suppress("DEPRECATION")
+
 package org.jetbrains.kotlin.gradle.unitTests
 
 import org.gradle.api.Project
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
-import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFrameworkConfig
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFrameworkTask
 import org.jetbrains.kotlin.gradle.tasks.FatFrameworkTask
 import org.jetbrains.kotlin.gradle.util.*
 import org.jetbrains.kotlin.konan.target.Family
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.util.assertThrows
-import org.junit.Assume
+import org.junit.jupiter.api.Assumptions
 import java.io.File
 import kotlin.test.*
 
@@ -24,7 +26,7 @@ class XCFrameworkTaskTest {
 
     @BeforeTest
     fun runOnMacOSOnly() {
-        Assume.assumeTrue(HostManager.hostIsMac)
+        Assumptions.assumeTrue(HostManager.hostIsMac)
     }
 
     @Test
@@ -47,7 +49,7 @@ class XCFrameworkTaskTest {
             listOf(
                 project.buildFile("bin/iosSimulatorArm64/releaseFramework/test.framework")
             ),
-            xcframeworkTask.xcframeworkSlices().map { it.file }
+            xcframeworkTask.xcframeworkSlices().map { it.descriptor.file }
         )
     }
 
@@ -74,7 +76,7 @@ class XCFrameworkTaskTest {
                 project.buildFile("bin/iosSimulatorArm64/releaseFramework/test.framework"),
                 project.buildFile("bin/iosArm64/releaseFramework/test.framework"),
             ),
-            xcframeworkTask.xcframeworkSlices().map { it.file }
+            xcframeworkTask.xcframeworkSlices().map { it.descriptor.file }
         )
     }
 
@@ -85,6 +87,7 @@ class XCFrameworkTaskTest {
             kotlin {
                 listOf(
                     iosSimulatorArm64(),
+                    @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                     iosX64(),
                     iosArm64(),
                 ).forEach {
@@ -102,7 +105,7 @@ class XCFrameworkTaskTest {
                 project.buildFile("testXCFrameworkTemp/fatframework/release/iosSimulator/test.framework"),
                 project.buildFile("bin/iosArm64/releaseFramework/test.framework"),
             ),
-            xcframeworkTask.xcframeworkSlices().map { it.file }
+            xcframeworkTask.xcframeworkSlices().map { it.descriptor.file }
         )
     }
 
@@ -113,10 +116,10 @@ class XCFrameworkTaskTest {
             kotlin {
                 listOf(
                     iosSimulatorArm64(),
+                    @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                     iosX64(),
                     watchosArm64(),
                     watchosDeviceArm64(),
-                    watchosArm32(),
                 ).forEach {
                     it.binaries.framework {
                         xcframework.add(this)
@@ -132,7 +135,7 @@ class XCFrameworkTaskTest {
                 project.buildFile("testXCFrameworkTemp/fatframework/release/iosSimulator/test.framework"),
                 project.buildFile("testXCFrameworkTemp/fatframework/release/watchos/test.framework"),
             ),
-            xcframeworkTask.xcframeworkSlices().map { it.file }
+            xcframeworkTask.xcframeworkSlices().map { it.descriptor.file }
         )
 
         val universalFrameworkTasks = xcframeworkTask.taskDependencies.getDependencies(null)
@@ -144,6 +147,7 @@ class XCFrameworkTaskTest {
         val watchosUniversalFrameworkTask = universalFrameworkTasks.single { it.frameworks.first().target.family == Family.WATCHOS }
         val iosUniversalFrameworkTask = universalFrameworkTasks.single { it.frameworks.first().target.family == Family.IOS }
 
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         assertEquals(
             setOf(
                 project.multiplatformExtension.iosSimulatorArm64().binaries.getFramework(NativeBuildType.RELEASE).linkTaskProvider.get(),
@@ -166,7 +170,6 @@ class XCFrameworkTaskTest {
             listOf(
                 project.buildFile("bin/watchosArm64/releaseFramework/test.framework"),
                 project.buildFile("bin/watchosDeviceArm64/releaseFramework/test.framework"),
-                project.buildFile("bin/watchosArm32/releaseFramework/test.framework"),
             ),
             watchosUniversalFrameworkTask.frameworks.map { it.file },
         )
@@ -203,13 +206,14 @@ class XCFrameworkTaskTest {
         val project = buildProjectWithMPP {
             val xcframework = XCFramework()
             kotlin {
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 listOf(
                     iosSimulatorArm64(),
                     iosX64(),
                     iosArm64(),
                 ).forEach {
                     it.binaries.framework {
-                        baseName = "bar"
+                        baseName = "Bar"
                         xcframework.add(this)
                     }
                 }
@@ -219,10 +223,10 @@ class XCFrameworkTaskTest {
         assertEquals(
             listOf(
                 "xcodebuild", "-create-xcframework",
-                "-framework", project.buildFile("testXCFrameworkTemp/fatframework/release/iosSimulator/bar.framework").path,
-                "-debug-symbols", project.buildFile("testXCFrameworkTemp/fatframework/release/iosSimulator/bar.framework.dSYM").path,
-                "-framework", project.buildFile("bin/iosArm64/releaseFramework/bar.framework").path,
-                "-debug-symbols", project.buildFile("bin/iosArm64/releaseFramework/bar.framework.dSYM").path,
+                "-framework", project.buildFile("testXCFrameworkTemp/fatframework/release/iosSimulator/Bar.framework").path,
+                "-debug-symbols", project.buildFile("testXCFrameworkTemp/fatframework/release/iosSimulator/Bar.framework.dSYM").path,
+                "-framework", project.buildFile("bin/iosArm64/releaseFramework/Bar.framework").path,
+                "-debug-symbols", project.buildFile("bin/iosArm64/releaseFramework/Bar.framework.dSYM").path,
                 "-output", project.buildFile("XCFrameworks/release/test.xcframework").path,
             ),
             assertIsInstance<XCFrameworkTask>(
@@ -292,6 +296,30 @@ class XCFrameworkTaskTest {
         }
     }
 
+    @Test
+    fun `KT-86858 - XCFramework declared before the kotlin extension is registered does not crash`() {
+        // AndroidX applies the multiplatform plugin lazily, so XCFramework() runs before the
+        // `kotlin` extension is registered. If the SwiftPM check isn't deferred, configuration
+        // fails with UnknownDomainObjectException.
+        var xcframework: XCFrameworkConfig? = null
+        val project = buildProjectWithMPP(
+            preApplyCode = {
+                xcframework = XCFramework()
+            }
+        ) {
+            kotlin {
+                iosSimulatorArm64().binaries.framework {
+                    baseName = "bar"
+                    xcframework!!.add(this)
+                }
+            }
+        }.evaluate()
+
+        assertIsInstance<XCFrameworkTask>(
+            project.tasks.getByName("assembleTestReleaseXCFramework")
+        )
+    }
+
     private fun Project.buildFile(path: String) = layout.buildDirectory.file(path).get().asFile
 
 }
@@ -304,5 +332,5 @@ fun XCFrameworkTask.xcodebuildArguments(
     fileExists = fileExists,
 )
 
-fun XCFrameworkTask.singleFrameworkName() = singleFrameworkName(xcFrameworkName.get())
-fun XCFrameworkTask.xcframeworkSlices() = xcframeworkSlices(singleFrameworkName())
+internal fun XCFrameworkTask.singleFrameworkName() = singleFrameworkName(xcFrameworkName.get())
+internal fun XCFrameworkTask.xcframeworkSlices() = xcframeworkSlices(singleFrameworkName())

@@ -10,8 +10,6 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.kotlin.codegen.AsmUtil;
 import org.jetbrains.kotlin.load.kotlin.JvmDescriptorTypeWriter;
 import org.jetbrains.kotlin.resolve.jvm.jvmSignature.JvmMethodGenericSignature;
-import org.jetbrains.kotlin.resolve.jvm.jvmSignature.JvmMethodParameterKind;
-import org.jetbrains.kotlin.resolve.jvm.jvmSignature.JvmMethodParameterSignature;
 import org.jetbrains.kotlin.types.Variance;
 import org.jetbrains.org.objectweb.asm.Type;
 import org.jetbrains.org.objectweb.asm.commons.Method;
@@ -21,13 +19,9 @@ import java.util.List;
 
 public class JvmSignatureWriter extends JvmDescriptorTypeWriter<Type> {
 
-    private final List<JvmMethodParameterSignature> kotlinParameterTypes = new ArrayList<>();
+    private final List<Type> kotlinParameterTypes = new ArrayList<>();
 
     private Type jvmReturnType;
-
-    private JvmMethodParameterKind currentParameterKind;
-
-    private int currentSignatureSize = 0;
 
     public JvmSignatureWriter() {
         super(AsmTypeFactory.INSTANCE);
@@ -98,20 +92,11 @@ public class JvmSignatureWriter extends JvmDescriptorTypeWriter<Type> {
         clearCurrentType();
     }
 
-    public void writeParameterType(@NotNull JvmMethodParameterKind parameterKind) {
-        writeParameterType(parameterKind, parameterKind.isSkippedInGenericSignature());
-    }
-
-    public void writeParameterType(@NotNull JvmMethodParameterKind parameterKind, boolean isSkippedInGenericSignature) {
-        currentParameterKind = parameterKind;
+    public void writeParameterType(WritingParameterToGenericSignatureMode mode) {
     }
 
     public void writeParameterTypeEnd() {
-        //noinspection ConstantConditions
-        kotlinParameterTypes.add(new JvmMethodParameterSignature(getJvmCurrentType(), currentParameterKind));
-        currentSignatureSize += getJvmCurrentType().getSize();
-
-        currentParameterKind = null;
+        kotlinParameterTypes.add(getJvmCurrentType());
         clearCurrentType();
     }
 
@@ -144,14 +129,10 @@ public class JvmSignatureWriter extends JvmDescriptorTypeWriter<Type> {
     public JvmMethodGenericSignature makeJvmMethodSignature(@NotNull String name) {
         Type[] types = new Type[kotlinParameterTypes.size()];
         for (int i = 0; i < kotlinParameterTypes.size(); i++) {
-            types[i] = kotlinParameterTypes.get(i).getAsmType();
+            types[i] = kotlinParameterTypes.get(i);
         }
         Method asmMethod = new Method(name, jvmReturnType, types);
         return new JvmMethodGenericSignature(asmMethod, kotlinParameterTypes, makeJavaGenericSignature());
-    }
-
-    public int getCurrentSignatureSize() {
-        return currentSignatureSize;
     }
 
     public boolean skipGenericSignature() {

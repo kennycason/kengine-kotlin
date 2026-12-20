@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-59550
 // FILE: Base.kt
 abstract class Base(private val foo: String) {
@@ -12,8 +13,11 @@ public class Intermediate extends Base {
 }
 
 // FILE: main.kt
-class Final(val i: Intermediate) : Intermediate(i.foo)
+class Final(val i: Intermediate) : Intermediate(i.<!INVISIBLE_REFERENCE!>foo<!>)
 
 fun test(x: Final) {
-    x.foo
+    x.<!INVISIBLE_REFERENCE!>foo<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaProperty, javaType, primaryConstructor,
+propertyDeclaration */

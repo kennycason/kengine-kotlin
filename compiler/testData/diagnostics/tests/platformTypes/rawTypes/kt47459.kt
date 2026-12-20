@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: MapObjectManager.java
 abstract class MapObjectManager<C extends MapObjectManager.Collection> {
     public class Collection {
@@ -22,3 +22,6 @@ fun foo(markerManager: MarkerManager) {
     val test: MarkerManager.Collection = markerManager.getCollection("FOO")!!
     test.setOnMarkerClickListener()
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, flexibleType, functionDeclaration, javaFunction, javaType, localProperty,
+propertyDeclaration, stringLiteral */

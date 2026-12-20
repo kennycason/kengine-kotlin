@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun takeCovArray(a: Array<out Number>) {}
@@ -21,3 +21,5 @@ fun test() {
     takeCovArray(arrayOutId(foo()))
     takeInArray(arrayInId(bar()))
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, inProjection, nullableType, outProjection, typeParameter */

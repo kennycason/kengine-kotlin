@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 abstract class Checker<StateT>
 
 class ToolchainPanel {
@@ -7,3 +7,6 @@ class ToolchainPanel {
         object : Checker<MyState>() {}
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, localClass, nullableType,
+primaryConstructor, propertyDeclaration, typeParameter */

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,43 +8,48 @@ package org.jetbrains.kotlin.light.classes.symbol.parameters
 import com.intellij.psi.PsiIdentifier
 import com.intellij.psi.PsiModifierList
 import com.intellij.psi.PsiType
-import com.intellij.psi.util.TypeConversionUtil
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.components.asPsiType
+import org.jetbrains.kotlin.analysis.api.javaInterop.isPrimitiveBacked
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaReceiverParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.markers.KaNamedSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
-import org.jetbrains.kotlin.analysis.api.types.KaTypeNullability
+import org.jetbrains.kotlin.analysis.api.types.hasFlexibleNullability
+import org.jetbrains.kotlin.analysis.api.types.isMarkedNullable
 import org.jetbrains.kotlin.asJava.classes.lazyPub
 import org.jetbrains.kotlin.codegen.AsmUtil
-import org.jetbrains.kotlin.light.classes.symbol.*
-import org.jetbrains.kotlin.light.classes.symbol.annotations.*
-import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightAnnotationsMethod
+import org.jetbrains.kotlin.light.classes.symbol.annotations.GranularAnnotationsBox
+import org.jetbrains.kotlin.light.classes.symbol.annotations.NullabilityAnnotationsProvider
+import org.jetbrains.kotlin.light.classes.symbol.annotations.SymbolAnnotationsProvider
+import org.jetbrains.kotlin.light.classes.symbol.annotations.suppressWildcard
 import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightMethodBase
-import org.jetbrains.kotlin.light.classes.symbol.methods.canHaveValueClassInSignature
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightClassModifierList
+import org.jetbrains.kotlin.light.classes.symbol.utils.*
 import org.jetbrains.kotlin.psi.KtParameter
 
 internal class SymbolLightParameterForReceiver private constructor(
-    private val receiverPointer: KaSymbolPointer<KaReceiverParameterSymbol>,
+    override val symbolPointer: KaSymbolPointer<KaReceiverParameterSymbol>,
     methodName: String,
     method: SymbolLightMethodBase,
-) : SymbolLightParameterBase(method) {
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
+) : SymbolLightParameterBase<KaReceiverParameterSymbol>(method) {
     private inline fun <T> withReceiverSymbol(crossinline action: context(KaSession) (KaReceiverParameterSymbol) -> T): T =
-        receiverPointer.withSymbol(ktModule, action)
+        symbolPointer.withSymbol(useSiteModule, action)
 
     companion object {
         fun tryGet(
             callableSymbolPointer: KaSymbolPointer<KaCallableSymbol>,
             method: SymbolLightMethodBase
-        ): SymbolLightParameterForReceiver? = callableSymbolPointer.withSymbol(method.ktModule) { callableSymbol ->
+        ): SymbolLightParameterForReceiver? = callableSymbolPointer.withSymbol(method.useSiteModule) { callableSymbol ->
             if (callableSymbol !is KaNamedSymbol) return@withSymbol null
             if (!callableSymbol.isExtension) return@withSymbol null
+            // Companion extensions hide their receiver from the JVM signature (KEEP-0449 §1.3.6, §4.1.3),
+            // so the light class must not expose a leading receiver value parameter.
+            if (callableSymbol.isCompanion) return@withSymbol null
             val receiverSymbol = callableSymbol.receiverParameter ?: return@withSymbol null
 
             SymbolLightParameterForReceiver(
-                receiverPointer = receiverSymbol.createPointer(),
+                symbolPointer = receiverSymbol.createPointer(),
                 methodName = callableSymbol.name.asString(),
                 method = method,
             )
@@ -52,7 +57,7 @@ internal class SymbolLightParameterForReceiver private constructor(
     }
 
     private val _name: String by lazyPub {
-        if (method is SymbolLightAnnotationsMethod) "p0" else AsmUtil.getLabeledThisName(methodName, AsmUtil.LABELED_THIS_PARAMETER, AsmUtil.RECEIVER_PARAMETER_NAME)
+        AsmUtil.getLabeledThisName(methodName, AsmUtil.LABELED_THIS_PARAMETER, AsmUtil.RECEIVER_PARAMETER_NAME)
     }
 
     override fun getNameIdentifier(): PsiIdentifier? = null
@@ -64,21 +69,20 @@ internal class SymbolLightParameterForReceiver private constructor(
 
     override val kotlinOrigin: KtParameter? = null
 
-    override fun getModifierList(): PsiModifierList = _modifierList
-
-    private val _modifierList: PsiModifierList by lazyPub {
-        if (method is SymbolLightAnnotationsMethod)
-            SymbolLightClassModifierList(containingDeclaration = this)
-        else SymbolLightClassModifierList(
+    override fun getModifierList(): PsiModifierList = cachedValue {
+        SymbolLightClassModifierList(
             containingDeclaration = this,
             annotationsBox = GranularAnnotationsBox(
                 annotationsProvider = SymbolAnnotationsProvider(
-                    ktModule = ktModule,
-                    annotatedSymbolPointer = receiverPointer,
+                    useSiteModule = useSiteModule,
+                    annotatedSymbolPointer = symbolPointer,
                 ),
                 additionalAnnotationsProvider = NullabilityAnnotationsProvider {
                     withReceiverSymbol { receiver ->
-                        receiver.returnType.let { if (it.isPrimitiveBacked) KaTypeNullability.UNKNOWN else it.nullability }
+                        receiver.returnType.let {
+                            if (it.isPrimitiveBacked || it.hasFlexibleNullability) NullabilityAnnotation.NOT_REQUIRED
+                            else NullabilityAnnotation.create(it.isMarkedNullable)
+                        }
                     }
                 },
             ),
@@ -88,25 +92,13 @@ internal class SymbolLightParameterForReceiver private constructor(
     private val _type: PsiType by lazyPub {
         withReceiverSymbol { receiver ->
             val ktType = receiver.returnType
-            val psiType = ktType.asPsiType(
-                this,
+            ktType.asPsiType(
+                this@SymbolLightParameterForReceiver,
                 allowErrorTypes = true,
                 getTypeMappingMode(ktType),
                 suppressWildcards = receiver.suppressWildcard() ?: method.suppressWildcards(),
-                forceValueClassResolution = method.canHaveValueClassInSignature(),
                 allowNonJvmPlatforms = true,
             )
-
-            if (method is SymbolLightAnnotationsMethod) {
-                val erased = TypeConversionUtil.erasure(psiType)
-                val name = erased.canonicalText
-                method.getPropertyTypeParameters()
-                    .firstOrNull { it.name == name }
-                    ?.superTypes
-                    ?.firstOrNull()
-                    ?.let { TypeConversionUtil.erasure(it) }
-                    ?: erased
-            } else psiType
         } ?: nonExistentType()
     }
 
@@ -114,10 +106,10 @@ internal class SymbolLightParameterForReceiver private constructor(
 
     override fun equals(other: Any?): Boolean = this === other ||
             other is SymbolLightParameterForReceiver &&
-            ktModule == other.ktModule &&
-            compareSymbolPointers(receiverPointer, other.receiverPointer)
+            useSiteModule == other.useSiteModule &&
+            compareSymbolPointers(symbolPointer, other.symbolPointer)
 
     override fun hashCode(): Int = _name.hashCode()
 
-    override fun isValid(): Boolean = super.isValid() && receiverPointer.isValid(ktModule)
+    override fun isValid(): Boolean = super.isValid() && symbolPointer.isValid(useSiteModule)
 }

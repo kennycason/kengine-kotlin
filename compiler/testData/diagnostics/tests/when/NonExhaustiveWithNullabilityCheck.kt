@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -13,7 +14,7 @@
 enum class X { A, B }
 fun foo(arg: X?): Int {
     if (arg != null) {
-        return <!NO_ELSE_IN_WHEN!>when<!> (<!DEBUG_INFO_SMARTCAST!>arg<!>) {
+        return <!NO_ELSE_IN_WHEN!>when<!> (arg) {
             X.B -> 2
         }
     } 
@@ -21,3 +22,6 @@ fun foo(arg: X?): Int {
         return 0
     }
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+nullableType, smartcast, whenExpression, whenWithSubject */

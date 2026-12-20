@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -13,3 +13,6 @@ object Main {
         KOTLIN_HOME = File(home)
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, equalityExpression, flexibleType, ifExpression, init, integerLiteral, javaFunction,
+localProperty, objectDeclaration, propertyDeclaration, smartcast, stringLiteral */

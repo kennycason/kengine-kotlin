@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.regressionTests
 
 import org.gradle.api.artifacts.Configuration
@@ -15,11 +13,7 @@ import org.gradle.api.attributes.Attribute
 import org.gradle.api.attributes.AttributeContainer
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.Usage
-import org.gradle.kotlin.dsl.dependencies
-import org.gradle.kotlin.dsl.withType
-import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.kotlinExtension
-import org.jetbrains.kotlin.gradle.plugin.KotlinJsCompilerType
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
@@ -29,6 +23,7 @@ import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget
 import org.jetbrains.kotlin.gradle.util.*
 import org.jetbrains.kotlin.gradle.utils.targets
 import org.jetbrains.kotlin.gradle.utils.toMap
+import org.junit.jupiter.api.Disabled
 import java.util.*
 import kotlin.test.*
 
@@ -77,58 +72,59 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
 
         commonMainApi.assertHasDependency("non-transitive string notation of junit:junit:4.13.2") {
             this is ModuleDependency &&
-            group == "junit" &&
-            name == "junit" &&
-            version == "4.13.2" &&
-            !isTransitive
+                    group == "junit" &&
+                    name == "junit" &&
+                    version == "4.13.2" &&
+                    !isTransitive
         }
 
         commonMainApi.assertHasDependency("non-transitive dependency notation of kotlin-reflect without version") {
             this is ModuleDependency &&
-            group == "org.jetbrains.kotlin" &&
-            name == "kotlin-reflect" &&
-            version == null &&
-            !isTransitive
+                    group == "org.jetbrains.kotlin" &&
+                    name == "kotlin-reflect" &&
+                    version == null &&
+                    !isTransitive
         }
 
         commonMainApi.assertHasDependency("dependency notation of kotlin-reflect:1.3.0") {
             this is ModuleDependency &&
-            group == "org.jetbrains.kotlin" &&
-            name == "kotlin-reflect" &&
-            version == "1.3.0"
+                    group == "org.jetbrains.kotlin" &&
+                    name == "kotlin-reflect" &&
+                    version == "1.3.0"
         }
 
         commonMainApi.assertHasDependency("project notation of :lib:outputConfiguration") {
             this is ProjectDependency &&
-            dependencyProject == lib &&
-            targetConfiguration == "outputConfiguration"
+                    path == lib.path &&
+                    targetConfiguration == "outputConfiguration"
         }
 
         commonMainImplementation.assertHasDependency("dependency notation of kotlin-reflect:1.2.71") {
             this is ModuleDependency &&
-            group == "org.jetbrains.kotlin" &&
-            name == "kotlin-reflect" &&
-            version == "1.2.71"
+                    group == "org.jetbrains.kotlin" &&
+                    name == "kotlin-reflect" &&
+                    version == "1.2.71"
         }
 
         commonMainCompileOnly.assertHasDependency("dependency notation of kotlin-reflect:1.2.70") {
             this is ModuleDependency &&
-            group == "org.jetbrains.kotlin" &&
-            name == "kotlin-reflect" &&
-            version == "1.2.70"
+                    group == "org.jetbrains.kotlin" &&
+                    name == "kotlin-reflect" &&
+                    version == "1.2.70"
         }
 
         commonMainRuntimeOnly.assertHasDependency("dependency notation of kotlin-reflect:1.2.60") {
             this is ModuleDependency &&
-            group == "org.jetbrains.kotlin" &&
-            name == "kotlin-reflect" &&
-            version == "1.2.60"
+                    group == "org.jetbrains.kotlin" &&
+                    name == "kotlin-reflect" &&
+                    version == "1.2.60"
         }
     }
 
     @Test
     fun `consumable configurations except sourcesElements with platform target are marked with Category LIBRARY`() {
         kotlin.linuxX64()
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         kotlin.iosX64()
         kotlin.iosArm64()
         kotlin.jvm()
@@ -159,9 +155,8 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
     fun `don't publish wasm targets with KotlinJsCompilerAttribute attribute`() {
         with(kotlin) {
             val jsAttribute = Attribute.of(String::class.java)
-            js("nodeJs", KotlinJsCompilerType.IR) { attributes { attribute(jsAttribute, "nodeJs") } }
-            js("browser", KotlinJsCompilerType.IR) { attributes { attribute(jsAttribute, "browser") } }
-            @OptIn(ExperimentalWasmDsl::class)
+            js("nodeJs") { attributes { attribute(jsAttribute, "nodeJs") } }
+            js("browser") { attributes { attribute(jsAttribute, "browser") } }
             wasmJs()
 
             val allJs = sourceSets.create("allJs")
@@ -174,14 +169,6 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
         val targetSpecificConfigurationsToCheck = listOf(
             "ApiElements",
             "RuntimeElements",
-
-            "MainApiDependenciesMetadata",
-            "MainCompileOnlyDependenciesMetadata",
-            "MainImplementationDependenciesMetadata",
-
-            "TestApiDependenciesMetadata",
-            "TestCompileOnlyDependenciesMetadata",
-            "TestImplementationDependenciesMetadata",
         )
 
         // WASM
@@ -195,23 +182,6 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
             "All WASM configurations should not contain KotlinJsCompilerAttribute"
         )
 
-        val commonSourceSetsConfigurationsToCheck = listOf(
-            "ApiDependenciesMetadata",
-            "CompileOnlyDependenciesMetadata",
-            "ImplementationDependenciesMetadata",
-        )
-
-        // commonMain
-        val actualCommonMainConfigurations = commonSourceSetsConfigurationsToCheck
-            .map { project.configurations.getByName("commonMain$it") }
-            .filter { it.attributes.contains(KotlinJsCompilerAttribute.jsCompilerAttribute) }
-
-        assertEquals(
-            emptyList(),
-            actualCommonMainConfigurations,
-            "commonMain configurations should not contain KotlinJsCompilerAttribute"
-        )
-
     }
 
     @Test
@@ -219,8 +189,9 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
         val project = buildProjectWithMPP {
             kotlin {
                 js()
-                targets.withType<KotlinJsIrTarget> {
-                    compilations.getByName("main").dependencies {
+                targets.withType(KotlinJsIrTarget::class.java) {
+                    @Suppress("DEPRECATION")
+                    it.compilations.getByName("main").dependencies {
                         api("test:compilation-dependency")
                     }
                 }
@@ -253,6 +224,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
                 jvm()
                 js()
                 linuxX64("linux")
+                @Suppress("DEPRECATION")
                 androidTarget()
             }
         }
@@ -306,8 +278,9 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
         }
     }
 
+    @Disabled("withJava() is no longer supported since Gradle 9.0")
     class TestDisambiguationAttributePropagation {
-        private val disambiguationAttribute = org.gradle.api.attributes.Attribute.of("disambiguationAttribute", String::class.java)
+        private val disambiguationAttribute = Attribute.of("disambiguationAttribute", String::class.java)
 
         private val mppProject
             get() = buildProjectWithMPP {
@@ -317,6 +290,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
                     }
 
                     jvm("jvmWithJava") {
+                        @Suppress("DEPRECATION_ERROR")
                         withJava()
                         attributes { attribute(disambiguationAttribute, "jvmWithJava") }
                     }
@@ -338,7 +312,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
         )
 
         @Test
-        fun `test that jvm target attributes are propagated to java configurations`() {
+        fun `test that jvm target attributes are propagated to java configurations in plain Jvm project`() {
             val kotlinJvmConfigurations = listOf(
                 "jvmWithJavaCompileClasspath",
                 "jvmWithJavaRuntimeClasspath",
@@ -348,11 +322,67 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
                 "jvmWithJavaCompilationRuntimeOnly",
             )
 
+            val javaWithJavaJvmConfigurations = listOf(
+                "jvmWithJavaMainApi",
+                "jvmWithJavaMainCompileClasspath",
+                "jvmWithJavaMainCompileOnly",
+                "jvmWithJavaMainImplementation",
+                "jvmWithJavaMainRuntimeClasspath",
+                "jvmWithJavaMainRuntimeOnly",
+                "jvmWithJavaTestApi",
+                "jvmWithJavaTestCompileOnly",
+                "jvmWithJavaTestImplementation",
+                "jvmWithJavaTestRuntimeOnly",
+            )
+
+            val javaPlainJvmConfigurations = listOf(
+                "plainJvmMainApi",
+                "plainJvmMainCompileClasspath",
+                "plainJvmMainCompileOnly",
+                "plainJvmMainImplementation",
+                "plainJvmMainRuntimeClasspath",
+                "plainJvmMainRuntimeOnly",
+                "plainJvmTestApi",
+                "plainJvmTestCompileClasspath",
+                "plainJvmTestCompileOnly",
+                "plainJvmTestImplementation",
+                "plainJvmTestRuntimeClasspath",
+                "plainJvmTestRuntimeOnly",
+            )
+
+            // These configurations are only created in a projects with more than one KotlinJvmTarget
+            // which are prohibited for users
+            val jvmWithJavaPlainJvmConfigurations = listOf(
+                "jvmWithJavaPlainJvmMainApi",
+                "jvmWithJavaPlainJvmMainCompilationApi",
+                "jvmWithJavaPlainJvmMainCompilationCompileOnly",
+                "jvmWithJavaPlainJvmMainCompilationImplementation",
+                "jvmWithJavaPlainJvmMainCompilationRuntimeOnly",
+                "jvmWithJavaPlainJvmMainCompileClasspath",
+                "jvmWithJavaPlainJvmMainCompileOnly",
+                "jvmWithJavaPlainJvmMainImplementation",
+                "jvmWithJavaPlainJvmMainRuntimeClasspath",
+                "jvmWithJavaPlainJvmMainRuntimeOnly",
+                "jvmWithJavaPlainJvmTestApi",
+                "jvmWithJavaPlainJvmTestCompilationApi",
+                "jvmWithJavaPlainJvmTestCompilationCompileOnly",
+                "jvmWithJavaPlainJvmTestCompilationImplementation",
+                "jvmWithJavaPlainJvmTestCompilationRuntimeOnly",
+                "jvmWithJavaPlainJvmTestCompileClasspath",
+                "jvmWithJavaPlainJvmTestCompileOnly",
+                "jvmWithJavaPlainJvmTestImplementation",
+                "jvmWithJavaPlainJvmTestRuntimeClasspath",
+                "jvmWithJavaPlainJvmTestRuntimeOnly",
+            )
+
             val outgoingConfigurations = listOf(
                 "jvmWithJavaApiElements",
                 "jvmWithJavaRuntimeElements",
                 "jvmWithJavaSourcesElements",
             )
+
+            // They are created together with target.kotlinComponents
+            val outgoingPublishedConfigurations = outgoingConfigurations.map { "$it-published" }
 
             val testJavaConfigurations = listOf(
                 "testCompileClasspath",
@@ -373,7 +403,11 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
 
             val expectedConfigurationsWithDisambiguationAttribute = javaConfigurations +
                     kotlinJvmConfigurations +
+                    javaWithJavaJvmConfigurations +
+                    javaPlainJvmConfigurations +
+                    jvmWithJavaPlainJvmConfigurations +
                     outgoingConfigurations +
+                    outgoingPublishedConfigurations +
                     testJavaConfigurations +
                     jvmWithJavaTestConfigurations
 
@@ -416,58 +450,6 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
         }
     }
 
-    @Test
-    fun `test platform notation for BOM is consumable in dependencies`() {
-        val project = buildProjectWithMPP {
-            kotlin {
-                jvm()
-                sourceSets.getByName("jvmMain").apply {
-                    dependencies {
-                        api(
-                            // Deprecated in KT-58759, remove test after deletion
-                            @Suppress("DEPRECATION")
-                            platform("test:platform-dependency:1.0.0")
-                        )
-                    }
-                }
-            }
-        }
-
-        project.evaluate()
-
-        project.assertContainsDependencies("jvmMainApi", project.dependencies.platform("test:platform-dependency:1.0.0"))
-    }
-
-
-    @Test
-    fun `test enforcedPlatform notation for BOM is consumable in dependencies`() {
-        val project = buildProjectWithMPP {
-            kotlin {
-                js("browser") {
-                    browser {
-                        binaries.executable()
-                    }
-                }
-                sourceSets.getByName("browserMain").apply {
-                    dependencies {
-                        implementation(
-                            // Deprecated in KT-58759, remove test after deletion
-                            @Suppress("DEPRECATION")
-                            enforcedPlatform("test:enforced-platform-dependency")
-                        )
-                    }
-                }
-            }
-        }
-
-        project.evaluate()
-
-        project.assertContainsDependencies(
-            "browserMainImplementation",
-            project.dependencies.enforcedPlatform("test:enforced-platform-dependency")
-        )
-    }
-
     /**
      * This tests verifies only turkish letters 'İ' and 'ı' because only with turkish locale ASCII letters 'i' and 'I' are
      * capitalised/decapitalised to non-ascii letters.
@@ -491,6 +473,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
                 kotlin {
                     jvm()
                     js().nodejs()
+                    @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                     iosX64()
                     iosArm64()
                 }
@@ -506,7 +489,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
                     kotlin.sourceSets.names,
                     kotlin.targets.names,
                     @Suppress("DEPRECATION_ERROR")
-                    kotlin.presets.names,
+                    kotlin.presetFunctions.presets.names,
                 ).flatten()
             }
 
@@ -529,9 +512,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
             }
         }
 
-        project.dependencies {
-            add("compileOnly", "org:example:1.0")
-        }
+        project.dependencies.add("compileOnly", "org:example:1.0")
 
         project.evaluate()
 
@@ -547,8 +528,6 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
         assertFalse(isTestDependencyPresent("debugUnitTestCompileClasspath"))
         assertFalse(isTestDependencyPresent("debugUnitTestRuntimeClasspath"))
         assertFalse(isTestDependencyPresent("releaseRuntimeClasspath"))
-        assertFalse(isTestDependencyPresent("releaseUnitTestCompileClasspath"))
-        assertFalse(isTestDependencyPresent("releaseUnitTestRuntimeClasspath"))
     }
 
     // See KT-55751
@@ -562,10 +541,12 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
                 jvm { attributes { attribute(distinguishingAttribute, "jvm") } }
                 jvm("jvm2") { attributes { attribute(distinguishingAttribute, "jvm2") } }
 
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 macosX64 {
                     binaries.framework("main", listOf(NativeBuildType.DEBUG))
                 }
 
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 iosX64 {
                     binaries.framework("foo", listOf(NativeBuildType.DEBUG)) { baseName = "foo" }
                     binaries.framework("bar", listOf(NativeBuildType.DEBUG)) { baseName = "bar" }
@@ -613,6 +594,7 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
             plugins.apply("maven-publish")
             kotlin {
                 jvm()
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 iosX64 {
                     attributes { attribute(attribute, "foo") }
                 }
@@ -643,5 +625,12 @@ class ConfigurationsTest : MultiplatformExtensionTest() {
             project.plugins.apply("java-library")
         }
         assertEquals("Compile classpath for 'main'.", project.configurations.getByName("compileClasspath").description)
+    }
+
+    @Test
+    fun `kotlinBouncyCastleConfiguration not created when not needed`() {
+        kotlin.jvm()
+        project.evaluate()
+        assertTrue { project.configurations.none { it.name == "kotlinBouncyCastleConfiguration" } }
     }
 }

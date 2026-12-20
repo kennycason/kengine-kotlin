@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun check1(p: kotlin.reflect.KProperty1<*, *>) {}
@@ -12,3 +11,6 @@ fun box() {
     check1(CharSequence::x) // error in NI, ok in OI
     check2(CharSequence::x)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, getter, inProjection, propertyDeclaration,
+propertyWithExtensionReceiver, starProjection, thisExpression */

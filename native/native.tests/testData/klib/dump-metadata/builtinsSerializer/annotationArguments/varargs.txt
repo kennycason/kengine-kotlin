@@ -1,13 +1,10 @@
 library {
-  // module name: <varargs.kt>
+  // module name: <main>
 
   library fragment {
     // package name: test
 
     // class name: test/My
-    // class name: test/My.ALPHA
-    // class name: test/My.BETA
-    // class name: test/My.OMEGA
     // class name: test/ann
     // class name: test/annotated
 
@@ -24,15 +21,6 @@ library {
       // has Enum.entries
     }
 
-    public final enum entry test/My.ALPHA : test/My {
-    }
-
-    public final enum entry test/My.BETA : test/My {
-    }
-
-    public final enum entry test/My.OMEGA : test/My {
-    }
-
     public final annotation class test/ann : kotlin/Annotation {
 
       public constructor(vararg m: test/My /* kotlin/Array<out test/My> */)
@@ -45,6 +33,9 @@ library {
     public final annotation class test/annotated : kotlin/Annotation {
 
       public constructor()
+    }
+
+    package {
     }
   }
 }

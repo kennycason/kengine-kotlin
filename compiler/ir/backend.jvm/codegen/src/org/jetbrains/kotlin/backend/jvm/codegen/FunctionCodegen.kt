@@ -7,27 +7,33 @@ package org.jetbrains.kotlin.backend.jvm.codegen
 
 import org.jetbrains.kotlin.backend.common.ir.isReifiable
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
+import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin.SUPER_INTERFACE_METHOD_BRIDGE
 import org.jetbrains.kotlin.backend.jvm.ir.*
-import org.jetbrains.kotlin.backend.jvm.mapping.mapType
+import org.jetbrains.kotlin.backend.jvm.isJavaLangDeprecatedOnlyAddedByCompiler
 import org.jetbrains.kotlin.backend.jvm.mapping.mapTypeAsDeclaration
+import org.jetbrains.kotlin.backend.jvm.mapping.mapTypeParameter
+import org.jetbrains.kotlin.backend.jvm.originalOfSuspendForInline
+import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.codegen.AsmUtil
+import org.jetbrains.kotlin.codegen.IrFrameMap
 import org.jetbrains.kotlin.codegen.inline.*
 import org.jetbrains.kotlin.codegen.state.JvmBackendConfig
-import org.jetbrains.kotlin.codegen.visitAnnotableParameterCount
+import org.jetbrains.kotlin.config.ApiVersion
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.descriptors.toIrBasedDescriptor
-import org.jetbrains.kotlin.ir.expressions.IrClassReference
-import org.jetbrains.kotlin.ir.expressions.IrExpression
-import org.jetbrains.kotlin.ir.expressions.IrGetValue
-import org.jetbrains.kotlin.ir.expressions.IrVararg
+import org.jetbrains.kotlin.ir.expressions.*
+import org.jetbrains.kotlin.ir.types.isClassWithFqName
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
+import org.jetbrains.kotlin.load.kotlin.TypeMappingMode
+import org.jetbrains.kotlin.name.JvmStandardClassIds
 import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_SYNTHETIC_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.name.JvmStandardClassIds.STRICTFP_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.name.JvmStandardClassIds.SYNCHRONIZED_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.annotations.JVM_THROWS_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.resolve.jvm.jvmSignature.JvmMethodSignature
 import org.jetbrains.kotlin.utils.exceptions.rethrowIntellijPlatformExceptionIfNeeded
@@ -37,15 +43,23 @@ import org.jetbrains.org.objectweb.asm.tree.MethodNode
 
 class FunctionCodegen(private val irFunction: IrFunction, private val classCodegen: ClassCodegen) {
     private val context = classCodegen.context
+    private val IrFunction.parentIfClassOrNull: IrClass? get() = parent as? IrClass
+    private val IrClass?.isNotNullAndAnnotationClass: Boolean get() = this != null && this.isAnnotationClass
+    private val IrClass?.isNotNullAndJvmInterface: Boolean get() = this != null && this.isJvmInterface
+    private val IrClass?.isNotNullAndInterface: Boolean get() = this != null && this.isInterface
 
     fun generate(
-        reifiedTypeParameters: ReifiedTypeParametersUsages = classCodegen.reifiedTypeParametersUsages
+        reifiedTypeParameters: ReifiedTypeParametersUsages = classCodegen.reifiedTypeParametersUsages,
     ): SMAPAndMethodNode =
         try {
             doGenerate(reifiedTypeParameters)
         } catch (e: Throwable) {
             rethrowIntellijPlatformExceptionIfNeeded(e)
-            throw RuntimeException("Exception while generating code for:\n${irFunction.dump()}", e)
+            throw RuntimeException(
+                "Exception while generating code for ${RenderIrElementVisitor().renderSymbolReference(irFunction.symbol)}:\n" +
+                        irFunction.dump(),
+                e,
+            )
         }
 
     private fun doGenerate(reifiedTypeParameters: ReifiedTypeParametersUsages): SMAPAndMethodNode {
@@ -57,12 +71,7 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
             flags,
             signature.asmMethod.name,
             signature.asmMethod.descriptor,
-            signature.genericsSignature
-                .takeIf {
-                    (irFunction.isInline && irFunction.origin != IrDeclarationOrigin.FUNCTION_FOR_DEFAULT_PARAMETER) ||
-                            (!isSynthetic && irFunction.origin != IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA) ||
-                            (irFunction.origin == JvmLoweredDeclarationOrigin.SUSPEND_IMPL_STATIC_FUNCTION)
-                },
+            signature.genericsSignature.takeIf { irFunction.needsGenericSignature(isSynthetic) },
             getThrownExceptions(irFunction)?.toTypedArray()
         )
         val methodVisitor: MethodVisitor = wrapWithMaxLocalCalc(methodNode)
@@ -71,7 +80,8 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
             generateParameterNames(irFunction, methodVisitor, context.config)
         }
 
-        if (irFunction.isWithAnnotations) {
+        val useEnhancedBridges = context.config.languageVersionSettings.supportsFeature(LanguageFeature.JvmEnhancedBridges)
+        if (irFunction.isWithAnnotations(useEnhancedBridges)) {
             val annotationCodegen = object : AnnotationCodegen(classCodegen) {
                 override fun visitAnnotation(descr: String, visible: Boolean): AnnotationVisitor {
                     return methodVisitor.visitAnnotation(descr, visible)
@@ -84,7 +94,8 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
                 }
             }
             annotationCodegen.genAnnotations(irFunction)
-            val generateNullabilityAnnotations = flags and Opcodes.ACC_PRIVATE == 0 && flags and Opcodes.ACC_SYNTHETIC == 0
+            val generateNullabilityAnnotations = flags and Opcodes.ACC_PRIVATE == 0 && flags and Opcodes.ACC_SYNTHETIC == 0 &&
+                    irFunction.origin != IrDeclarationOrigin.BRIDGE && irFunction.origin != IrDeclarationOrigin.BRIDGE_SPECIAL
             if (!AsmUtil.isPrimitive(signature.asmMethod.returnType) && generateNullabilityAnnotations) {
                 annotationCodegen.generateNullabilityAnnotation(irFunction)
             }
@@ -107,21 +118,22 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
 
         // `$$forInline` versions of suspend functions have the same bodies as the originals, but with different
         // name/flags/annotations and with no state machine.
-        val notForInline = irFunction.suspendForInlineToOriginal()
+        val notForInline = irFunction.originalOfSuspendForInline
         val smap = if (flags.and(Opcodes.ACC_ABSTRACT) != 0 || irFunction.isExternal) {
             generateAnnotationDefaultValueIfNeeded(methodVisitor)
             SMAP(listOf())
         } else if (notForInline != null) {
-            val (originalNode, smap) = classCodegen.generateMethodNode(notForInline)
+            (val originalNode = node, val smap = classSMAP) = classCodegen.generateMethodNode(notForInline)
             originalNode.accept(MethodBodyVisitor(methodVisitor))
             smap
         } else {
             val sourceMapper = context.getSourceMapper(classCodegen.irClass)
             val frameMap = irFunction.createFrameMapWithReceivers()
-            context.state.globalInlineContext.enterDeclaration(irFunction.suspendFunctionOriginal().toIrBasedDescriptor())
+            context.state.globalInlineContext.enterDeclaration(irFunction.suspendFunctionOriginal())
             try {
                 val adapter = InstructionAdapter(methodVisitor)
                 ExpressionCodegen(irFunction, signature, frameMap, adapter, classCodegen, sourceMapper, reifiedTypeParameters).generate()
+                postReifyEvaluatorGeneratedMethod(methodNode)
             } finally {
                 context.state.globalInlineContext.exitDeclaration()
             }
@@ -130,6 +142,37 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
         }
         methodVisitor.visitEnd()
         return SMAPAndMethodNode(methodNode, smap)
+    }
+
+    private fun IrFunction.needsGenericSignature(isSynthetic: Boolean): Boolean {
+        if (irFunction.hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) &&
+            typeParameters.any { it.erasedUpperBound.isClassWithFqName(StandardNames.RESULT_FQ_NAME) }
+        ) {
+            // Starting from JDK 11, javac reports ambiguity when there are two functions with the same generic signature.
+            // Do not write generic signature for exposed function when there's a type parameter with upper bound `Result`.
+            return false
+        }
+
+        return (isInline && origin != IrDeclarationOrigin.FUNCTION_FOR_DEFAULT_PARAMETER) ||
+                (!isSynthetic && origin != IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA) ||
+                (irFunction.origin == JvmLoweredDeclarationOrigin.SUSPEND_IMPL_STATIC_FUNCTION)
+    }
+
+    private fun postReifyEvaluatorGeneratedMethod(methodNode: MethodNode) {
+        if (context.evaluatorData?.evaluatorGeneratedFunction != irFunction) return
+        val mappings = TypeParameterMappings(
+            classCodegen.typeMapper.typeSystem,
+            context.evaluatorData!!.capturedTypeParametersMapping,
+            allReified = false,
+            classCodegen.typeMapper::mapTypeParameter
+        )
+        val reifiedTypeInliner = ReifiedTypeInliner(
+            mappings,
+            IrInlineIntrinsicsSupport(classCodegen, irFunction, irFunction.fileParent),
+            context.typeSystem,
+            context.irBuiltIns,
+        )
+        reifiedTypeInliner.reifyInstructions(methodNode)
     }
 
     private fun shouldGenerateAnnotationsOnValueParameters(): Boolean =
@@ -152,10 +195,12 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
 
     private fun IrFunction.getVisibilityForDefaultArgumentStub(): Int =
         when {
+            visibility == DescriptorVisibilities.PUBLIC || visibility == DescriptorVisibilities.INTERNAL -> Opcodes.ACC_PUBLIC
             // TODO: maybe best to generate private default in interface as private
-            visibility == DescriptorVisibilities.PUBLIC || parentAsClass.isJvmInterface -> Opcodes.ACC_PUBLIC
+            parentIfClassOrNull.isNotNullAndJvmInterface -> Opcodes.ACC_PUBLIC
             visibility == JavaDescriptorVisibilities.PACKAGE_VISIBILITY -> AsmUtil.NO_FLAG_PACKAGE_PRIVATE
-            else -> throw IllegalStateException("Default argument stub should be either public or package private: ${ir2string(this)}")
+            else ->
+                throw IllegalStateException("Default argument stub should be public, internal, or package private: ${ir2string(this)}")
         }
 
     private fun IrFunction.calculateMethodFlags(): Int {
@@ -168,21 +213,21 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
                     })
         }
 
-        val isVararg = valueParameters.lastOrNull()?.varargElementType != null && !isBridge()
+        val isVararg = parameters.lastOrNull()?.varargElementType != null && !isBridge()
         val modalityFlag =
-            if (parentAsClass.isAnnotationClass) {
+            if (parentIfClassOrNull.isNotNullAndAnnotationClass) {
                 if (isStatic) 0 else Opcodes.ACC_ABSTRACT
             } else {
                 when ((this as? IrSimpleFunction)?.modality) {
                     Modality.FINAL -> when {
                         origin == JvmLoweredDeclarationOrigin.CLASS_STATIC_INITIALIZER -> 0
                         origin == IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER -> 0
-                        parentAsClass.isInterface && body != null -> 0
+                        parentIfClassOrNull.isNotNullAndInterface && body != null -> 0
                         else -> Opcodes.ACC_FINAL
                     }
                     Modality.ABSTRACT -> Opcodes.ACC_ABSTRACT
                     // TODO transform interface modality on lowering to DefaultImpls
-                    else -> if (parentAsClass.isJvmInterface && body == null) Opcodes.ACC_ABSTRACT else 0
+                    else -> if (parentIfClassOrNull.isNotNullAndJvmInterface && body == null) Opcodes.ACC_ABSTRACT else 0
                 }
             }
         val isSynthetic = origin.isSynthetic ||
@@ -198,21 +243,34 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
                 (if (isStatic) Opcodes.ACC_STATIC else 0) or
                 (if (isVararg) Opcodes.ACC_VARARGS else 0) or
                 (if (isExternal) Opcodes.ACC_NATIVE else 0) or
-                (if (isBridge()) Opcodes.ACC_BRIDGE else 0) or
+                (if (isBridge() || origin == SUPER_INTERFACE_METHOD_BRIDGE) Opcodes.ACC_BRIDGE else 0) or
                 (if (isSynthetic) Opcodes.ACC_SYNTHETIC else 0) or
                 (if (isStrict) Opcodes.ACC_STRICT else 0) or
                 (if (isSynchronized) Opcodes.ACC_SYNCHRONIZED else 0)
     }
 
     private fun IrFunction.isDeprecatedHidden(): Boolean {
-        val mightBeDeprecated = if (this is IrSimpleFunction) {
-            allOverridden(true).any {
-                it.isAnnotatedWithDeprecated || it.correspondingPropertySymbol?.owner?.isAnnotatedWithDeprecated == true
+        // see KT-80649
+        if (isAnnotatedWithJavaLangDeprecated && !isJavaLangDeprecatedOnlyAddedByCompiler) return false
+
+        val deprecated = annotations.findAnnotation(StandardNames.FqNames.deprecated)
+            ?: (this as? IrSimpleFunction)?.correspondingPropertySymbol?.owner?.annotations
+                ?.findAnnotation(StandardNames.FqNames.deprecated)
+            ?: return false
+        val deprecatedSinceKotlin = annotations.findAnnotation(StandardNames.FqNames.deprecatedSinceKotlin)
+            ?: (this as? IrSimpleFunction)?.correspondingPropertySymbol?.owner?.annotations
+                ?.findAnnotation(StandardNames.FqNames.deprecatedSinceKotlin)
+        if (deprecatedSinceKotlin != null) {
+            val hiddenSinceArgument =
+                deprecatedSinceKotlin.argumentMapping[StandardClassIds.Annotations.ParameterNames.deprecatedSinceKotlinHiddenSince]
+                    ?: return false
+            val hiddenSince = ((hiddenSinceArgument as? IrConst)?.value as? String)?.let(ApiVersion.Companion::parse)
+            if (hiddenSince != null) {
+                return context.config.languageVersionSettings.apiVersion >= hiddenSince
             }
-        } else {
-            isAnnotatedWithDeprecated
         }
-        return mightBeDeprecated && context.state.deprecationProvider.isDeprecatedHidden(toIrBasedDescriptor())
+        val level = deprecated.argumentMapping[StandardClassIds.Annotations.ParameterNames.deprecatedLevel]
+        return level is IrGetEnumValue && level.symbol.owner.name.asString() == DeprecationLevel.HIDDEN.name
     }
 
     private fun getThrownExceptions(function: IrFunction): List<String>? {
@@ -221,7 +279,7 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
         ) return null
 
         // @Throws(vararg exceptionClasses: KClass<out Throwable>)
-        val exceptionClasses = function.getAnnotation(JVM_THROWS_ANNOTATION_FQ_NAME)?.getValueArgument(0) ?: return null
+        val exceptionClasses = function.getAnnotation(JVM_THROWS_ANNOTATION_FQ_NAME)?.argumentMapping[Name.identifier("exceptionClasses")] ?: return null
         return (exceptionClasses as IrVararg).elements.map { exceptionClass ->
             classCodegen.typeMapper.mapType((exceptionClass as IrClassReference).classType).internalName
         }
@@ -257,16 +315,9 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
         receiver?.let {
             frameMap.enter(it, classCodegen.typeMapper.mapTypeAsDeclaration(it.type))
         }
-        val contextReceivers = valueParameters.subList(0, contextReceiverParametersCount)
-        for (contextReceiver in contextReceivers) {
-            frameMap.enter(contextReceiver, classCodegen.typeMapper.mapType(contextReceiver.type))
-        }
-        extensionReceiverParameter?.let {
-            frameMap.enter(it, classCodegen.typeMapper.mapType(it))
-        }
-        val regularParameters = valueParameters.subList(contextReceiverParametersCount, valueParameters.size)
-        for (parameter in regularParameters) {
-            frameMap.enter(parameter, classCodegen.typeMapper.mapType(parameter.type))
+        for (parameter in nonDispatchParameters) {
+            val type = classCodegen.typeMapper.mapType(parameter.type, wrapInlineClassesForExposedFunctions(this, parameter))
+            frameMap.enter(parameter, type)
         }
         return frameMap
     }
@@ -278,18 +329,16 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
         classCodegen: ClassCodegen,
         generateNullabilityAnnotations: Boolean,
     ) {
-        val iterator = irFunction.valueParameters.iterator()
-        val kotlinParameterTypes = jvmSignature.valueParameters
-        val syntheticParameterCount = irFunction.valueParameters.count { it.isSkippedInGenericSignature }
-        val extensionReceiverParameter = irFunction.extensionReceiverParameter
+        val nonDispatchParameters = irFunction.nonDispatchParameters
+        val kotlinParameterTypes = jvmSignature.parameters
+        val syntheticParameterCount = nonDispatchParameters.count { it.isSkippedInGenericSignature }
 
-        visitAnnotableParameterCount(mv, kotlinParameterTypes.size - syntheticParameterCount)
+        val annotableParamCount = kotlinParameterTypes.size - syntheticParameterCount
+        mv.visitAnnotableParameterCount(annotableParamCount, true)
+        mv.visitAnnotableParameterCount(annotableParamCount, false)
 
-        for ((i, parameterSignature) in kotlinParameterTypes.withIndex()) {
-            val parameter = if (extensionReceiverParameter != null && i == irFunction.contextReceiverParametersCount)
-                extensionReceiverParameter
-            else
-                iterator.next()
+        for ([i, parameterType] in kotlinParameterTypes.withIndex()) {
+            val parameter = nonDispatchParameters[i]
 
             if (i < syntheticParameterCount || parameter.isSyntheticMarkerParameter()) continue
 
@@ -306,7 +355,7 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
                 }
             }
             annotationCodegen.genAnnotations(parameter)
-            if (generateNullabilityAnnotations && !AsmUtil.isPrimitive(parameterSignature.asmType)) {
+            if (generateNullabilityAnnotations && !AsmUtil.isPrimitive(parameterType)) {
                 annotationCodegen.generateNullabilityAnnotation(parameter)
             }
             annotationCodegen.generateTypeAnnotations(parameter.type, TypeAnnotationPosition.ValueParameterType(parameter))
@@ -320,18 +369,17 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
                 // this certainly looks like a workaround for a javac bug.
                 IrDeclarationOrigin.FUNCTION_FOR_DEFAULT_PARAMETER,
                 IrDeclarationOrigin.SYNTHETIC_ACCESSOR,
-                IrDeclarationOrigin.GENERATED_SINGLE_FIELD_VALUE_CLASS_MEMBER,
-                IrDeclarationOrigin.BRIDGE,
-                IrDeclarationOrigin.BRIDGE_SPECIAL,
+                IrDeclarationOrigin.GENERATED_INLINE_CLASS_MEMBER,
                 JvmLoweredDeclarationOrigin.ABSTRACT_BRIDGE_STUB,
                 JvmLoweredDeclarationOrigin.TO_ARRAY,
                 IrDeclarationOrigin.IR_BUILTINS_STUB,
                 IrDeclarationOrigin.PROPERTY_DELEGATE,
             )
 
-        private val IrFunction.isWithAnnotations: Boolean
-            get() = when (origin) {
+        private fun IrFunction.isWithAnnotations(useEnhancedBridges: Boolean): Boolean =
+            when (origin) {
                 in methodOriginsWithoutAnnotations -> false
+                IrDeclarationOrigin.BRIDGE, IrDeclarationOrigin.BRIDGE_SPECIAL -> useEnhancedBridges
                 IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER -> name.asString() == "<get-entries>"
                 else -> true
             }
@@ -342,23 +390,35 @@ class FunctionCodegen(private val irFunction: IrFunction, private val classCodeg
 private fun IrValueParameter.isSyntheticMarkerParameter(): Boolean =
     origin == IrDeclarationOrigin.DEFAULT_CONSTRUCTOR_MARKER
 
+// `@JvmExposeBoxed` exposes boxed inline classes, so they occupy Object slot.
+internal fun isBoxedParameterOfExposedFunction(function: IrFunction, parameter: IrValueParameter): Boolean =
+    function.hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) && parameter.type.isInlineClassType()
+
+internal fun wrapInlineClassesForExposedFunctions(function: IrFunction, parameter: IrValueParameter): TypeMappingMode =
+    if (isBoxedParameterOfExposedFunction(function, parameter))
+        TypeMappingMode.DEFAULT.wrapInlineClassesMode()
+    else TypeMappingMode.DEFAULT
+
 private fun generateParameterNames(irFunction: IrFunction, mv: MethodVisitor, config: JvmBackendConfig) {
-    irFunction.extensionReceiverParameter?.let {
-        mv.visitParameter(irFunction.extensionReceiverName(config), 0)
-    }
-    for (irParameter in irFunction.valueParameters) {
-        val origin = irParameter.origin
+    for (parameter in irFunction.parameters) {
+        val name = when (parameter.kind) {
+            IrParameterKind.DispatchReceiver -> continue
+            IrParameterKind.Regular, IrParameterKind.Context -> parameter.name.asString()
+            IrParameterKind.ExtensionReceiver -> irFunction.extensionReceiverName(config)
+        }
+        val origin = parameter.origin
         // A construct emitted by a Java compiler must be marked as synthetic if it does not correspond to a construct declared
         // explicitly or implicitly in source code, unless the emitted construct is a class initialization method (JVMS §2.9).
         // A construct emitted by a Java compiler must be marked as mandated if it corresponds to a formal parameter
         // declared implicitly in source code (§8.8.1, §8.8.9, §8.9.3, §15.9.5.1).
-        val access = when {
-            origin == JvmLoweredDeclarationOrigin.FIELD_FOR_OUTER_THIS -> Opcodes.ACC_MANDATED
-            origin == IrDeclarationOrigin.MOVED_EXTENSION_RECEIVER -> Opcodes.ACC_MANDATED
-            origin == IrDeclarationOrigin.MOVED_DISPATCH_RECEIVER -> Opcodes.ACC_SYNTHETIC
-            origin.isSynthetic -> Opcodes.ACC_SYNTHETIC
+        val access = when (origin) {
+            JvmLoweredDeclarationOrigin.FIELD_FOR_OUTER_THIS -> Opcodes.ACC_MANDATED
+            IrDeclarationOrigin.MOVED_EXTENSION_RECEIVER -> Opcodes.ACC_MANDATED
+            IrDeclarationOrigin.MOVED_DISPATCH_RECEIVER -> Opcodes.ACC_SYNTHETIC
+            IrDeclarationOrigin.MOVED_CONTEXT_RECEIVER -> Opcodes.ACC_SYNTHETIC
+            else if origin.isSynthetic -> Opcodes.ACC_SYNTHETIC
             else -> 0
         }
-        mv.visitParameter(irParameter.name.asString(), access)
+        mv.visitParameter(name, access)
     }
 }

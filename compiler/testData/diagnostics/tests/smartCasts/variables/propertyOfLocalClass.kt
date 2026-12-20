@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-18055
 
 fun main() {
@@ -6,8 +7,11 @@ fun main() {
     var stat = Stat()
 
     if (stat.link != null) {
-        takeString(<!SMARTCAST_IMPOSSIBLE!>stat.link<!>)
+        takeString(stat.link)
     }
 }
 
 fun takeString(link: String) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, equalityExpression, functionDeclaration, ifExpression, localClass,
+localProperty, nullableType, primaryConstructor, propertyDeclaration, smartcast */

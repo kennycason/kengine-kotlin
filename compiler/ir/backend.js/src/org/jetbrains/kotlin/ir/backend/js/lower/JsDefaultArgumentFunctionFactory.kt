@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2020 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,10 +7,11 @@ package org.jetbrains.kotlin.ir.backend.js.lower
 
 import org.jetbrains.kotlin.backend.common.CommonBackendContext
 import org.jetbrains.kotlin.backend.common.lower.DefaultArgumentFunctionFactory
-import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
 import org.jetbrains.kotlin.ir.backend.js.JsLoweredDeclarationOrigin
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.shouldBeCompiledAsGenerator
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrFunction
+import org.jetbrains.kotlin.ir.declarations.copyAttributes
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.util.copyTypeParametersFrom
@@ -24,14 +25,16 @@ class JsDefaultArgumentFunctionFactory(context: CommonBackendContext) : DefaultA
     override fun IrType.hasNullAsUndefinedValue() = false
 
     override fun IrFunction.generateDefaultArgumentStubFrom(original: IrFunction, useConstructorMarker: Boolean) {
-        copyAttributesFrom(original)
+        copyAttributes(original)
         copyTypeParametersFrom(original)
         copyReturnTypeFrom(original)
-        copyReceiversFrom(original)
         copyValueParametersFrom(original)
 
         if (!original.isTopLevel) {
             introduceContextParam()
+            // It's required since the default member functions delegating to original functions
+            // and delegation to generator should be either done from a non-generator function or with yield* statement
+            if (original.shouldBeCompiledAsGenerator) shouldBeCompiledAsGenerator = false
         }
     }
 

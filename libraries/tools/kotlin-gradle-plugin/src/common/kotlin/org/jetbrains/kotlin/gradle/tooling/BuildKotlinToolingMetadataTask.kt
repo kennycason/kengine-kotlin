@@ -15,15 +15,11 @@ import org.gradle.work.DisableCachingByDefault
 import org.jetbrains.kotlin.gradle.dsl.*
 import org.jetbrains.kotlin.gradle.internal.properties.nativeProperties
 import org.jetbrains.kotlin.gradle.plugin.*
-import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinAndroidTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsSubTargetContainerDsl
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
-import org.jetbrains.kotlin.gradle.targets.metadata.isCompatibilityMetadataVariantEnabled
-import org.jetbrains.kotlin.gradle.targets.metadata.isKotlinGranularMetadataEnabled
 import org.jetbrains.kotlin.gradle.tasks.locateOrRegisterTask
-import org.jetbrains.kotlin.gradle.utils.lowerCamelCaseName
 import org.jetbrains.kotlin.library.KotlinAbiVersion
 import org.jetbrains.kotlin.tooling.KotlinToolingMetadata
 import org.jetbrains.kotlin.tooling.toJsonString
@@ -31,17 +27,14 @@ import java.io.File
 import javax.inject.Inject
 
 internal val RegisterBuildKotlinToolingMetadataTask = KotlinProjectSetupAction {
-    if (!project.kotlinPropertiesProvider.enableKotlinToolingMetadataArtifact) return@KotlinProjectSetupAction
     buildKotlinToolingMetadataTask
 }
 
 /**
- * The default task managed by the Kotlin Gradle plugin or `null` if the task is disabled.
- * @see [PropertiesProvider.enableKotlinToolingMetadataArtifact]
+ * The default task managed by the Kotlin Gradle plugin.
  */
-internal val Project.buildKotlinToolingMetadataTask: TaskProvider<BuildKotlinToolingMetadataTask.FromKotlinExtension>?
+internal val Project.buildKotlinToolingMetadataTask: TaskProvider<BuildKotlinToolingMetadataTask.FromKotlinExtension>
     get() {
-        if (!kotlinPropertiesProvider.enableKotlinToolingMetadataArtifact) return null
         val taskName = BuildKotlinToolingMetadataTask.defaultTaskName
         return locateOrRegisterTask(taskName) { task ->
             task.group = "build"
@@ -66,8 +59,7 @@ abstract class BuildKotlinToolingMetadataTask : DefaultTask() {
     companion object {
         /**
          * The name of the default task managed by the Kotlin Gradle plugin.
-         * If enabled, the Kotlin Gradle plugin will automatically register and manage a task with that name.
-         * @see PropertiesProvider.enableKotlinToolingMetadataArtifact
+         * The Kotlin Gradle plugin will automatically register and manage a task with that name.
          */
         const val defaultTaskName: String = "buildKotlinToolingMetadata"
     }
@@ -112,8 +104,8 @@ private fun KotlinProjectExtension.getKotlinToolingMetadata(): KotlinToolingMeta
 
 private fun KotlinProjectExtension.buildProjectSettings(): KotlinToolingMetadata.ProjectSettings {
     return KotlinToolingMetadata.ProjectSettings(
-        isHmppEnabled = project.isKotlinGranularMetadataEnabled,
-        isCompatibilityMetadataVariantEnabled = project.isCompatibilityMetadataVariantEnabled,
+        isHmppEnabled = true,
+        isCompatibilityMetadataVariantEnabled = false,
         isKPMEnabled = false
     )
 }
@@ -153,7 +145,7 @@ private fun buildTargetMetadataExtras(target: KotlinTarget): KotlinToolingMetada
 
 private fun buildJvmExtrasOrNull(target: KotlinTarget): KotlinToolingMetadata.ProjectTargetMetadata.JvmExtras? {
     if (target !is KotlinJvmTarget) return null
-    @Suppress("DEPRECATION")
+    @Suppress("DEPRECATION", "DEPRECATION_ERROR")
     return KotlinToolingMetadata.ProjectTargetMetadata.JvmExtras(
         withJavaEnabled = target.withJavaEnabled,
         jvmTarget = target.compilations.findByName(KotlinCompilation.MAIN_COMPILATION_NAME)

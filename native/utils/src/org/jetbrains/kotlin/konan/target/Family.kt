@@ -22,12 +22,6 @@ enum class Family(
     SWITCH("elf", "lib", "so", "lib", "a"),
     N64("elf", "lib", "so", "lib", "a");
 
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object WASM
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object ZEPHYR
-
     val isAppleFamily: Boolean
         get() = this == OSX || this == IOS || this == TVOS || this == WATCHOS
 }

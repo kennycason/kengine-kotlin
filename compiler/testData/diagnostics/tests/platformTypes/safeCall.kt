@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // FILE: p/J.java
 
@@ -14,3 +14,6 @@ import p.*
 fun test(j: J) {
     j.s()?.length.checkType { _<Int?>() }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, javaFunction, javaType, lambdaLiteral, nullableType, safeCall, typeParameter, typeWithExtension */

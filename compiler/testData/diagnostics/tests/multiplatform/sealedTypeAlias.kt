@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -15,3 +15,5 @@ sealed class P {
     object Online : P()
     object Offline : P()
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, nestedClass, objectDeclaration, sealed, typeAliasDeclaration */

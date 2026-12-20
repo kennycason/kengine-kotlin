@@ -7,6 +7,8 @@ package org.jetbrains.kotlin.fir.resolve.inference
 
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.SessionHolder
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.resolve.ResolutionMode
@@ -17,10 +19,12 @@ import org.jetbrains.kotlin.fir.resolve.calls.candidate.candidate
 import org.jetbrains.kotlin.fir.resolve.inference.model.ConeExpectedTypeConstraintPosition
 import org.jetbrains.kotlin.fir.resolve.inference.model.ConeSemiFixVariableConstraintPosition
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
-import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculator
+import org.jetbrains.kotlin.fir.resolve.substitution.asCone
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.BodyResolveContext
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.hasContextParameters
 import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.useArrayLiteralResolution
 import org.jetbrains.kotlin.fir.visitors.FirDefaultTransformer
 import org.jetbrains.kotlin.resolve.calls.inference.addSubtypeConstraintIfCompatible
 import org.jetbrains.kotlin.resolve.calls.inference.components.ConstraintSystemCompletionContext
@@ -28,7 +32,8 @@ import org.jetbrains.kotlin.resolve.calls.inference.components.ConstraintSystemC
 import org.jetbrains.kotlin.resolve.calls.inference.components.TypeVariableDirectionCalculator
 import org.jetbrains.kotlin.resolve.calls.inference.model.ConstraintStorage
 import org.jetbrains.kotlin.resolve.calls.inference.model.NewConstraintSystemImpl
-import org.jetbrains.kotlin.types.model.defaultType
+import org.jetbrains.kotlin.types.model.KotlinTypeMarker
+import org.jetbrains.kotlin.types.model.TypeConstructorMarker
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
 /**
@@ -37,13 +42,17 @@ import org.jetbrains.kotlin.utils.addToStdlib.runIf
 class FirPCLAInferenceSession(
     private val outerCandidate: Candidate,
     private val inferenceComponents: InferenceComponents,
-) : FirInferenceSession() {
+) : FirInferenceSession(), SessionHolder {
+    override val session: FirSession get() = inferenceComponents.session
 
     var currentCommonSystem: NewConstraintSystemImpl = prepareSharedBaseSystem(outerCandidate.system, inferenceComponents)
         private set
 
+    override val semiFixedVariables: Map<TypeConstructorMarker, KotlinTypeMarker>
+        field = mutableMapOf()
+
     override fun baseConstraintStorageForCandidate(candidate: Candidate, bodyResolveContext: BodyResolveContext): ConstraintStorage? {
-        if (candidate.mightBeAnalyzedAndCompletedIndependently(bodyResolveContext.returnTypeCalculator)) return null
+        if (candidate.mightBeAnalyzedAndCompletedIndependently(bodyResolveContext)) return null
 
         return currentCommonSystem.currentStorage()
     }
@@ -67,7 +76,7 @@ class FirPCLAInferenceSession(
 
         // Integrating back would happen at FirDelegatedPropertyInferenceSession.completeSessionOrPostponeIfNonRoot
         // after all other delegation-related calls are being analyzed
-        if (resolutionMode == ResolutionMode.Delegate) return
+        if (resolutionMode is ResolutionMode.Delegate) return
 
         currentCommonSystem.replaceContentWith(candidate.system.currentStorage())
 
@@ -93,20 +102,6 @@ class FirPCLAInferenceSession(
         return null
     }
 
-    override fun <T> runCallableReferenceResolution(candidate: Candidate, block: () -> T): T {
-        candidate.system.apply {
-            // It's necessary because otherwise when we create CS for a child, it would simplify constraints
-            // (see 3rd constructor of MutableVariableWithConstraints)
-            // and merging it back might become a problem for transaction logic because the latter literally remembers
-            // the number of constraints for each variable and then restores it back.
-            // But since the constraints are simplified in the child, their number might become even fewer, leading to incorrect behavior
-            // or runtime exceptions.
-            // See callableReferenceAsArgumentForTransaction.kt test data
-            notFixedTypeVariables.values.forEach { it.runConstraintsSimplification() }
-        }
-        return runWithSpecifiedCurrentCommonSystem(candidate.system, block)
-    }
-
     private fun <T> runWithSpecifiedCurrentCommonSystem(newSystem: NewConstraintSystemImpl, block: () -> T): T {
         val previous = currentCommonSystem
         return try {
@@ -121,13 +116,17 @@ class FirPCLAInferenceSession(
         outerCandidate.system.replaceContentWith(currentCommonSystem.currentStorage())
     }
 
+    // Currently used only from FirDelegatedPropertyInferenceSession.completeSessionOrPostponeIfNonRoot
     fun integrateChildSession(
         childCalls: Collection<ConeResolutionAtom>,
         childStorage: ConstraintStorage,
         onCompletionResultsWriting: (ConeSubstitutor) -> Unit,
     ) {
         outerCandidate.postponedPCLACalls += childCalls
-        currentCommonSystem.addOtherSystem(childStorage)
+        // When a delegated property belongs to a PCLA lambda, the delegate session is guaranteed either use
+        // - either a delegate call which is always a nested PCLA call with an outer CS
+        // - or it literally uses `currentCommonSystem` (see the definition of FirDelegatedPropertyInferenceSession.parentConstraintSystem)
+        currentCommonSystem.replaceContentWith(childStorage)
         outerCandidate.onPCLACompletionResultsWritingCallbacks += onCompletionResultsWriting
     }
 
@@ -145,7 +144,9 @@ class FirPCLAInferenceSession(
             semiFixCurrentResultIfTypeVariableAndReturnBinding(resolvedType, system)
         }
 
-        val substitutor = system.buildCurrentSubstitutor(additionalBinding) as ConeSubstitutor
+        // Here we still use additionalBinding instead of semiFixedVariables.
+        // A replacement here changes the behavior (in fact, only types inside diagnostics) of some PCLA tests
+        val substitutor = system.buildCurrentSubstitutor(additionalBinding).asCone()
         val updatedType = substitutor.substituteOrNull(resolvedType)
 
         if (updatedType != null) {
@@ -153,12 +154,27 @@ class FirPCLAInferenceSession(
         }
     }
 
-    override fun getAndSemiFixCurrentResultIfTypeVariable(type: ConeKotlinType): ConeKotlinType? =
-        semiFixCurrentResultIfTypeVariableAndReturnBinding(type, currentCommonSystem)?.second
+    override fun getAndSemiFixCurrentResultIfTypeVariable(type: ConeKotlinType): ConeKotlinType? {
+        inferenceComponents.session.inferenceLogger?.logStage(
+            "Some getAndSemiFixCurrentResultIfTypeVariable() with currentCommonSystem inside PCLA inference session",
+            currentCommonSystem,
+        )
+        return semiFixCurrentResultIfTypeVariableAndReturnBinding(type, currentCommonSystem)?.second
+    }
+
+    override fun semiFixTypeVariablesAllowingFixationToOtherOnes(
+        type: ConeKotlinType,
+        myCs: NewConstraintSystemImpl,
+    ) {
+        type.forEachType { internalType ->
+            semiFixCurrentResultIfTypeVariableAndReturnBinding(internalType, myCs, allowFixationToOtherTypeVariables = true)
+        }
+    }
 
     fun semiFixCurrentResultIfTypeVariableAndReturnBinding(
         type: ConeKotlinType,
         myCs: NewConstraintSystemImpl,
+        allowFixationToOtherTypeVariables: Boolean = false,
     ): Pair<ConeTypeVariableTypeConstructor, ConeKotlinType>? {
         val coneTypeVariableTypeConstructor = (type.unwrapToSimpleTypeUsingLowerBound() as? ConeTypeVariableType)?.typeConstructor
             ?: return null
@@ -168,50 +184,51 @@ class FirPCLAInferenceSession(
         }
 
         val variableWithConstraints = myCs.notFixedTypeVariables[coneTypeVariableTypeConstructor] ?: return null
-        val c = myCs.getBuilder()
 
-        if (coneTypeVariableTypeConstructor in myCs.outerTypeVariables.orEmpty()
-            // Since 2.1 we do not differentiate outer variables in terms of semi-fixation
-            && !is21Mode()
-        ) {
-            // For outer TV, we don't allow semi-fixing them (adding the new equality constraints),
-            // but if there's already some proper EQ constraint, it's safe & sound to use it as a representative
-            c.prepareContextForTypeVariableForSemiFixation(coneTypeVariableTypeConstructor) {
-                inferenceComponents.resultTypeResolver.findResultIfThereIsEqualsConstraint(
-                    c,
-                    variableWithConstraints,
-                    isStrictMode = true,
-                ) as ConeKotlinType?
-            }?.let { appropriateResultType ->
-                return Pair(coneTypeVariableTypeConstructor, appropriateResultType)
+        with(myCs.getBuilder()) {
+            if (coneTypeVariableTypeConstructor in myCs.outerTypeVariables.orEmpty()
+                // Since 2.1 we do not differentiate outer variables in terms of semi-fixation
+                && !is21Mode()
+            ) {
+                // For outer TV, we don't allow semi-fixing them (adding the new equality constraints),
+                // but if there's already some proper EQ constraint, it's safe & sound to use it as a representative
+                prepareContextForTypeVariableForSemiFixation(coneTypeVariableTypeConstructor, allowFixationToOtherTypeVariables) {
+                    inferenceComponents.resultTypeResolver.findResultIfThereIsEqualsConstraint(
+                        variableWithConstraints,
+                        isStrictMode = true,
+                    )?.asCone()
+                }?.let { appropriateResultType ->
+                    return Pair(coneTypeVariableTypeConstructor, appropriateResultType)
+                }
+
+                return null
             }
 
-            return null
+            val resultType = prepareContextForTypeVariableForSemiFixation(
+                coneTypeVariableTypeConstructor, allowFixationToOtherTypeVariables
+            ) {
+                inferenceComponents.resultTypeResolver.findResultType(
+                    variableWithConstraints,
+                    TypeVariableDirectionCalculator.ResolveDirection.UNKNOWN
+                ).asCone()
+            } ?: return null
+            val variable = variableWithConstraints.typeVariable
+            addEqualityConstraint(variable.defaultType(), resultType, ConeSemiFixVariableConstraintPosition(variable))
+
+            semiFixedVariables[coneTypeVariableTypeConstructor] = resultType
+            return Pair(coneTypeVariableTypeConstructor, resultType)
         }
-
-        val resultType = c.prepareContextForTypeVariableForSemiFixation(coneTypeVariableTypeConstructor) {
-            inferenceComponents.resultTypeResolver.findResultType(
-                c,
-                variableWithConstraints,
-                TypeVariableDirectionCalculator.ResolveDirection.UNKNOWN
-            ) as ConeKotlinType
-        } ?: return null
-        val variable = variableWithConstraints.typeVariable
-        c.addEqualityConstraint(variable.defaultType(c), resultType, ConeSemiFixVariableConstraintPosition(variable))
-
-        return Pair(coneTypeVariableTypeConstructor, resultType)
     }
 
     private fun ConstraintSystemCompletionContext.prepareContextForTypeVariableForSemiFixation(
         coneTypeVariableTypeConstructor: ConeTypeVariableTypeConstructor,
+        allowFixationToOtherTypeVariables: Boolean,
         resultTypeCallback: () -> ConeKotlinType?,
     ): ConeKotlinType? = withTypeVariablesThatAreCountedAsProperTypes(
-        if (is21Mode())
-            notFixedTypeVariables.keys
-        else
-            outerTypeVariables.orEmpty()
+        if (is21Mode()) notFixedTypeVariables.keys else outerTypeVariables.orEmpty(),
+        allowSemiFixationToOtherTypeVariables = allowFixationToOtherTypeVariables
     ) {
-        if (!inferenceComponents.variableFixationFinder.isTypeVariableHasProperConstraint(this, coneTypeVariableTypeConstructor)) {
+        if (!inferenceComponents.variableFixationFinder.typeVariableHasProperConstraint(coneTypeVariableTypeConstructor)) {
             return@withTypeVariablesThatAreCountedAsProperTypes null
         }
 
@@ -234,7 +251,7 @@ class FirPCLAInferenceSession(
      * TODO: Currently, making it always returning "false" leads to few test failures
      * TODO: due to some corner cases like annotations calls (KT-65465)
      */
-    private fun Candidate.mightBeAnalyzedAndCompletedIndependently(returnTypeCalculator: ReturnTypeCalculator): Boolean {
+    private fun Candidate.mightBeAnalyzedAndCompletedIndependently(bodyResolveContext: BodyResolveContext): Boolean {
         when (callInfo.resolutionMode) {
             // Currently, we handle delegates specifically, not completing them even if they are trivial function calls
             // Thus they are being resolved in the context of outer CS
@@ -242,9 +259,9 @@ class FirPCLAInferenceSession(
             is ResolutionMode.WithExpectedType -> when {
                 // For assignments like myVarContainingTV = SomeCallWithNonTrivialInference(...)
                 // We should integrate even simple calls into the PCLA tree, too
-                callInfo.resolutionMode.expectedTypeRef.coneType.containsNotFixedTypeVariables() -> return false
+                callInfo.resolutionMode.expectedType.containsNotFixedTypeVariables() -> return false
             }
-            is ResolutionMode.WithStatus, is ResolutionMode.LambdaResolution ->
+            is ResolutionMode.WithStatus, is ResolutionMode.UpdateImplicitTypeRef ->
                 error("$this call should not be analyzed in ${callInfo.resolutionMode}")
 
             is ResolutionMode.AssignmentLValue,
@@ -258,24 +275,26 @@ class FirPCLAInferenceSession(
         }
 
         val callSite = callInfo.callSite
-        // Annotation calls and collection literals (allowed only inside annotations)
-        // should be completed independently since that can't somehow affect PCLA
-        if (callSite is FirAnnotationCall || callSite is FirArrayLiteral) return true
+        if (callSite is FirAnnotationCall && useArrayLiteralResolution()) return true
+        if (callSite is FirCollectionLiteral) {
+            // It's not actually entirely correct thing to do in pre-CollectionLiterals resolve of array literals.
+            // Some usages of collection literals inside PCLA lambdas may still lead to compiler failures there.
+            return useArrayLiteralResolution()
+        }
 
-        // I'd say that this might be an assertion, but let's do an early return
         if (callSite !is FirResolvable && callSite !is FirVariableAssignment) return false
 
         // We can't analyze independently the calls which have postponed receivers
         // Even if the calls themselves are trivial
         if (dispatchReceiver?.expression?.isReceiverPostponed() == true) return false
-        if (givenExtensionReceiverOptions.any { it.expression.isReceiverPostponed() }) return false
+        if (givenExtensionReceiver?.expression?.isReceiverPostponed() == true) return false
         // At the step of candidate's system creation, there are no chosen context receiver values, yet
-        // (see org.jetbrains.kotlin.fir.resolve.calls.CheckContextReceivers)
+        // (see org.jetbrains.kotlin.fir.resolve.calls.CheckContextArguments)
         // Thus, we just postpone everything with symbols requiring some context receivers
-        if ((symbol as? FirCallableSymbol)?.resolvedContextReceivers?.isNotEmpty() == true) return false
+        if ((symbol as? FirCallableSymbol)?.hasContextParameters == true) return false
 
         // Accesses to local variables or local functions which return types contain not fixed TVs
-        val returnType = (symbol as? FirCallableSymbol)?.let(returnTypeCalculator::tryCalculateReturnType)
+        val returnType = (symbol as? FirCallableSymbol)?.let(bodyResolveContext.returnTypeCalculator::tryCalculateReturnType)
         if (returnType?.coneType?.containsNotFixedTypeVariables() == true) return false
 
         // Now, we've got some sort of call/variable access/callable reference/synthetic call (see hierarchy of FirResolvable)
@@ -290,7 +309,7 @@ class FirPCLAInferenceSession(
         when (this) {
             // Callable references might be unresolved at this stage, so obtaining `resolvedType` would lead to exceptions
             // Anyway, they should lead to integrated resolution of containing call
-            is FirCallableReferenceAccess -> false
+            is FirCallableReferenceAccess, is FirCollectionLiteral -> false
 
             is FirResolvable -> when (val candidate = candidate()) {
                 null -> !resolvedType.containsNotFixedTypeVariables()
@@ -298,7 +317,7 @@ class FirPCLAInferenceSession(
             }
 
             is FirWrappedExpression -> expression.isTrivialArgument()
-            is FirSamConversionExpression -> expression.isTrivialArgument()
+            is FirFunctionTypeConversionExpression -> expression.isTrivialArgument()
             is FirSmartCastExpression -> originalExpression.isTrivialArgument()
 
             is FirCall -> argumentList.arguments.all { it.isTrivialArgument() }
@@ -333,6 +352,7 @@ class FirPCLAInferenceSession(
         }
 
     override fun addSubtypeConstraintIfCompatible(lowerType: ConeKotlinType, upperType: ConeKotlinType, element: FirElement) {
+        inferenceComponents.session.inferenceLogger?.logStage("Some addSubtypeConstraintIfCompatible() with currentCommonSystem inside PCLA inference session", currentCommonSystem)
         currentCommonSystem.addSubtypeConstraintIfCompatible(lowerType, upperType, ConeExpectedTypeConstraintPosition)
     }
 }
@@ -349,7 +369,9 @@ class FirTypeVariablesAfterPCLATransformer(private val substitutor: ConeSubstitu
         // FirAnonymousFunctionExpression doesn't support replacing the type
         // since it delegates the getter to the underlying FirAnonymousFunction.
         // WrappedArgumentExpression delegates the type to the inner expression and doesn't need to be updated.
-        if (element is FirExpression && element !is FirAnonymousFunctionExpression && element !is FirWrappedArgumentExpression) {
+        if (element is FirExpression && element !is FirAnonymousFunctionExpression &&
+            element !is FirWrappedArgumentExpression && element !is FirErrorExpression
+        ) {
             element.resolvedType
                 .let(substitutor::substituteOrNull)
                 ?.let { element.replaceConeTypeOrNull(it) }
@@ -376,7 +398,7 @@ class FirTypeVariablesAfterPCLATransformer(private val substitutor: ConeSubstitu
         candidate.chosenExtensionReceiver = ConeResolutionAtom.createRawAtom(
             candidate.chosenExtensionReceiver?.expression?.transform(this, data = null)
         )
-        candidate.contextReceiverArguments = candidate.contextReceiverArguments?.map {
+        candidate.contextArguments = candidate.contextArguments?.map {
             ConeResolutionAtom.createRawAtom(it.expression.transform(this, data = null))
         }
     }

@@ -1,7 +1,3 @@
-/*
- * Copyright 2010-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
- * that can be found in the LICENSE file.
- */
 // WITH_STDLIB
 import kotlin.test.*
 
@@ -53,9 +49,9 @@ fun box(): String {
         array[index] = 8
     }
 
-    for ((i, v) in (0..array.size - 1 step 2).withIndex()) {
-        array[v] = 8
-        array[i] = 6
+    for ((index, value) in (0..array.size - 1 step 2).withIndex()) {
+        array[value] = 8
+        array[index] = 6
     }
     for (i in array.reversed()) {
         sum += i

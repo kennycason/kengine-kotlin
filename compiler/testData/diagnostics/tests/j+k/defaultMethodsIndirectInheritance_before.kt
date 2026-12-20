@@ -1,5 +1,5 @@
-// LANGUAGE: -AllowSuperCallToJavaInterface
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
+// LANGUAGE: -AllowSuperCallToJavaInterface -JvmDefaultEnableByDefault
 // FILE: JavaInterfaceBase.java
 
 public interface JavaInterfaceBase {
@@ -79,3 +79,6 @@ fun test() {
     KotlinClass().testOverride()
     KotlinClassIndirectInheritance().testOverride()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, interfaceDeclaration, javaFunction, javaType,
+override, stringLiteral, superExpression */

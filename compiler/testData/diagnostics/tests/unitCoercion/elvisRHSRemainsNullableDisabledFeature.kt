@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: -ElvisInferenceImprovementsIn21
 // ISSUE: KT-71751
 
@@ -8,6 +9,8 @@ fun baz() {}
 fun main() {
     launch {
         // We should not run Unit-coercion for `myRun { null }`
-        myRun { null } ?: baz()
+        myRun { null } <!USELESS_ELVIS!>?: baz()<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, functionalType, lambdaLiteral, nullableType, typeParameter */

@@ -5,6 +5,8 @@
 
 package org.jetbrains.kotlin.fir
 
+import org.jetbrains.kotlin.config.LanguageFeature
+
 /**
  * [NoMutableState] annotation means that annotated class has no mutable state
  *   and it's safe to use it concurrent environment (e.g. as session component)
@@ -36,3 +38,5 @@ annotation class PrivateSessionConstructor
 @RequiresOptIn
 annotation class SessionConfiguration
 
+@RequiresOptIn
+annotation class FirIdeOnly

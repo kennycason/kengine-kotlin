@@ -6,12 +6,15 @@
 package org.jetbrains.kotlin.asJava.classes
 
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.util.ModificationTracker
 import com.intellij.psi.*
 import com.intellij.psi.impl.light.LightElement
 import com.intellij.util.IncorrectOperationException
-import org.jetbrains.kotlin.analyzer.KotlinModificationTrackerService
-import org.jetbrains.kotlin.psi.*
+import org.jetbrains.kotlin.psi.KtIdeApi
+import org.jetbrains.kotlin.psi.KtPsiFactory
+import org.jetbrains.kotlin.psi.KtPsiMutationService
+import org.jetbrains.kotlin.psi.KtSuperTypeList
+import org.jetbrains.kotlin.psi.KtSuperTypeListEntry
+import org.jetbrains.kotlin.psi.KtUserType
 
 fun KtSuperTypeList.findEntry(fqNameToFind: String): KtSuperTypeListEntry? =
     entries.find { it.typeAsUserType?.fqName == fqNameToFind }
@@ -27,10 +30,11 @@ fun LightElement.cannotModify(): Nothing {
     throw IncorrectOperationException("Modification not implemented.")
 }
 
+@OptIn(KtIdeApi::class)
 fun PsiReferenceList.addSuperTypeEntry(
     superTypeList: KtSuperTypeList,
     entry: KtSuperTypeListEntry,
-    reference: PsiJavaCodeReferenceElement
+    reference: PsiJavaCodeReferenceElement,
 ) {
     // Only classes may be mentioned in 'extends' list, thus create super call instead simple type reference
     val entryToAdd =
@@ -39,7 +43,7 @@ fun PsiReferenceList.addSuperTypeEntry(
         } else entry
     // TODO: implement KtSuperListEntry qualification/shortening when inserting reference from another context
     if (entry.parent != superTypeList) {
-        superTypeList.addEntry(entryToAdd)
+        KtPsiMutationService.getInstance().addSuperType(superTypeList, entryToAdd)
     } else {
         // Preserve original entry order
         entry.replace(entryToAdd)

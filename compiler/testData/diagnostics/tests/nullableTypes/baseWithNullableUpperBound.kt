@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// WITH_EXTRA_CHECKERS
+// RUN_PIPELINE_TILL: CODEGEN
 fun <NN: Any, NNN: NN> nonMisleadingNullable(
         nn: NN?,
         nnn: NNN?
@@ -13,3 +12,5 @@ fun <T, N: T, INDIRECT: N> misleadingNullableSimple(
 ) {}
 
 fun <T> interactionWithRedundant(t: T?<!REDUNDANT_NULLABLE!>?<!>) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, nullableType, typeConstraint, typeParameter */

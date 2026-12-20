@@ -6,31 +6,30 @@
 package org.jetbrains.kotlin.fir.backend
 
 import org.jetbrains.kotlin.GeneratedDeclarationKey
-import org.jetbrains.kotlin.KtFakeSourceElementKind
-import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.backend.common.extensions.IrGeneratedDeclarationsRegistrar
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.descriptors.isAnnotationClass
 import org.jetbrains.kotlin.fir.*
-import org.jetbrains.kotlin.fir.backend.utils.startOffsetSkippingComments
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.builder.*
 import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.declarations.utils.classId
+import org.jetbrains.kotlin.fir.declarations.utils.compilerPluginMetadata
+import org.jetbrains.kotlin.fir.deserialization.buildEnumEntryAccessExpression
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.buildUnaryArgumentList
 import org.jetbrains.kotlin.fir.expressions.builder.*
-import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
+import org.jetbrains.kotlin.fir.lazy.AbstractFir2IrLazyDeclaration
 import org.jetbrains.kotlin.fir.resolve.defaultType
-import org.jetbrains.kotlin.fir.resolve.providers.getContainingFile
-import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
-import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.fir.scopes.kotlinScopeProvider
 import org.jetbrains.kotlin.fir.serialization.FirAdditionalMetadataProvider
 import org.jetbrains.kotlin.fir.serialization.providedDeclarationsForMetadataService
-import org.jetbrains.kotlin.fir.types.ConeClassifierLookupTag
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitTypeRefImplWithoutSource
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
@@ -38,11 +37,8 @@ import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.types.ConstantValueKind
-import org.jetbrains.kotlin.utils.addToStdlib.runIf
-import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
 // opt-in is safe, this code runs after fir2ir is over and all symbols are bound
 @OptIn(UnsafeDuringIrConstructionAPI::class)
@@ -53,92 +49,55 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
     private val implicitType: FirImplicitTypeRef
         get() = FirImplicitTypeRefImplWithoutSource
 
-    private data class CommonDescriptor(val targetKind: AnnotationTarget, val startOffset: Int, val endOffset: Int)
+    private val annotationsStorage = mutableMapOf<FirDeclaration, MutableList<IrAnnotation>>()
+    private val annotationsOnParametersStorage = mutableMapOf<FirDeclaration, MutableMap<ChildDeclarationKind, MutableList<IrAnnotation>>>()
 
-    private fun IrDeclaration.getCommonDescriptor(kind: AnnotationTarget): CommonDescriptor = CommonDescriptor(kind, startOffset, endOffset)
-    private fun KtSourceElement.getCommonDescriptor(kind: AnnotationTarget): CommonDescriptor =
-        CommonDescriptor(kind, startOffsetSkippingComments() ?: startOffset, endOffset)
-
-    private val generatedIrDeclarationsByFileByOffset = mutableMapOf<String, MutableMap<CommonDescriptor, MutableList<IrConstructorCall>>>()
-
-    private fun IrDeclaration.getAnnotationTargetKind(): AnnotationTarget? = when (this) {
-        is IrClass -> {
-            if (isAnnotationClass) AnnotationTarget.ANNOTATION_CLASS
-            else AnnotationTarget.CLASS
-        }
-        is IrTypeParameter -> AnnotationTarget.TYPE_PARAMETER
-        is IrProperty -> AnnotationTarget.PROPERTY
-        is IrField -> AnnotationTarget.FIELD
-        is IrVariable -> AnnotationTarget.LOCAL_VARIABLE
-        is IrValueParameter -> AnnotationTarget.VALUE_PARAMETER
-        is IrConstructor -> AnnotationTarget.CONSTRUCTOR
-        is IrFunction -> {
-            if (isGetter) AnnotationTarget.PROPERTY_GETTER
-            else if (isSetter) AnnotationTarget.PROPERTY_SETTER
-            else AnnotationTarget.FUNCTION
-        }
-        is IrType -> AnnotationTarget.TYPE
-        is IrExpression -> AnnotationTarget.EXPRESSION
-        is IrFile -> AnnotationTarget.FILE
-        is IrTypeAlias -> AnnotationTarget.TYPEALIAS
-        else -> null
+    private sealed class ChildDeclarationKind {
+        data class ValueParameter(val name: Name) : ChildDeclarationKind()
+        data class TypeParameter(val name: Name) : ChildDeclarationKind()
     }
 
-    private fun FirDeclaration.getAnnotationTargetKind(): AnnotationTarget? = when (this) {
-        is FirClass -> {
-            if (classKind.isAnnotationClass) AnnotationTarget.ANNOTATION_CLASS
-            else AnnotationTarget.CLASS
-        }
-        is FirTypeParameter -> AnnotationTarget.TYPE_PARAMETER
-        is FirProperty -> AnnotationTarget.PROPERTY
-        is FirField -> AnnotationTarget.FIELD
-        is FirValueParameter -> AnnotationTarget.VALUE_PARAMETER
-        is FirVariable -> AnnotationTarget.LOCAL_VARIABLE
-        is FirConstructor -> AnnotationTarget.CONSTRUCTOR
-        is FirPropertyAccessor -> {
-            if (isGetter) AnnotationTarget.PROPERTY_GETTER
-            else if (isSetter) AnnotationTarget.PROPERTY_SETTER
-            else shouldNotBeCalled("accessor should be either getter or setter")
-        }
-        is FirFunction -> AnnotationTarget.FUNCTION
-//     those are not declarations, but `FirElement` so we can not annotate types and expressions via `Provider` as it only supports `FirDeclaration`
-//    is FirTypeRef -> AnnotationTarget.TYPE
-//    is FirExpression -> AnnotationTarget.EXPRESSION
-        is FirFile -> AnnotationTarget.FILE
-        is FirTypeAlias -> AnnotationTarget.TYPEALIAS
-        else -> null
-    }
-
-    override fun addMetadataVisibleAnnotationsToElement(declaration: IrDeclaration, annotations: List<IrConstructorCall>) {
+    override fun getMetadataVisibleAnnotationsForElement(declaration: IrDeclaration): MutableList<IrAnnotation> {
         require(declaration.origin != IrDeclarationOrigin.FAKE_OVERRIDE) {
-            "FAKE_OVERRIDE declarations are not preserved in metadata and should not be marked with annotations"
+            "FAKE_OVERRIDE declarations are not preserved in metadata and should not be marked with annotations: ${declaration.render()}"
         }
-        require(declaration.startOffset >= 0 && declaration.endOffset >= 0) {
-            "Declaration's startOffset and/or endOffset should be positive in order to mark declaration with annotations (otherwise it is generated declaration and would not appear in metadata)"
+        val [firDeclaration, kind] = findFirDeclaration(declaration)
+        return when (kind) {
+            null -> annotationsStorage.getOrPut(firDeclaration) { mutableListOf() }
+            else -> {
+                val storageForDeclaration = annotationsOnParametersStorage.getOrPut(firDeclaration) { mutableMapOf() }
+                storageForDeclaration.getOrPut(kind) { mutableListOf() }
+            }
         }
-        require(annotations.all { it.typeArgumentsCount == 0 }) {
-            "Saving annotations with type arguments from IR to metadata is not supported"
+    }
+
+    override fun addMetadataVisibleAnnotationsToElement(declaration: IrDeclaration, annotations: List<IrAnnotation>) {
+        require(annotations.all { it.typeArguments.isEmpty() }) {
+            "Saving annotations with type arguments from IR to metadata is not supported: ${declaration.render()}"
         }
         annotations.forEach {
-            require(it.symbol.owner.constructedClass.isAnnotationClass) { "${it.render()} is not an annotation constructor call" }
+            require(it.classSymbol.owner.isAnnotationClass) { "${it.render()} is not an annotation constructor call" }
         }
-
-        val declarationKind = declaration.getAnnotationTargetKind()
-        require(declarationKind != null) {
-            "Declaration $declaration could not be annotated"
-        }
-
-        val fileFqName = declaration.file.nameWithPackage
-        val fileStorage = generatedIrDeclarationsByFileByOffset.getOrPut(fileFqName) { mutableMapOf() }
-        val descriptor = declaration.getCommonDescriptor(declarationKind)
-        val storage = fileStorage.getOrPut(descriptor) { mutableListOf() }
-        storage += annotations
+        getMetadataVisibleAnnotationsForElement(declaration) += annotations
         declaration.annotations += annotations
+    }
+
+    private fun findFirDeclaration(declaration: IrDeclaration): Pair<FirDeclaration, ChildDeclarationKind?> {
+        return when (declaration) {
+            is IrMetadataSourceOwner -> {
+                val firDeclaration = (declaration.metadata as? FirMetadataSource)?.fir
+                    ?: error("Fir declaration is not found for ${declaration.render()}")
+                firDeclaration to null
+            }
+            is IrValueParameter -> findFirDeclaration(declaration.parent as IrDeclaration).first to ChildDeclarationKind.ValueParameter(declaration.name)
+            is IrTypeParameter -> findFirDeclaration(declaration.parent as IrDeclaration).first to ChildDeclarationKind.TypeParameter(declaration.name)
+            else -> error("Declaration with annotations should be `IrMetadataSourceOwner`, `IrValueParameter` or `IrTypeParameter`, but got ${declaration.render()}")
+        }
     }
 
     override fun registerFunctionAsMetadataVisible(irFunction: IrSimpleFunction) {
         if (irFunction.isLocal || irFunction.parentClassOrNull?.isLocal == true) return
-        val firFunction = buildSimpleFunction {
+        val firFunction = buildNamedFunction {
             moduleData = session.moduleData
             origin = GeneratedForMetadata.origin
             status = FirResolvedDeclarationStatusImpl(
@@ -154,63 +113,25 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
                 isTailRec = irFunction.isTailrec
                 isSuspend = irFunction.isSuspend
             }
+            isLocal = false
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
             returnTypeRef = implicitType
-            dispatchReceiverType = irFunction.parent.toFirClass()?.defaultType()
+            dispatchReceiverType = irFunction.parent.toFirClassOrNull()?.defaultType()
             // contextReceivers
             // valueParameters
             name = irFunction.name
             symbol = FirNamedFunctionSymbol(irFunction.callableId)
             // annotations
-            irFunction.typeParameters.mapTo(typeParameters) {
-                buildTypeParameter {
-                    moduleData = session.moduleData
-                    origin = GeneratedForMetadata.origin
-                    name = it.name
-                    symbol = FirTypeParameterSymbol()
-                    containingDeclarationSymbol = this@buildSimpleFunction.symbol
-                    variance = it.variance
-                    isReified = it.isReified
-                    // bounds
-                    // annotations
-                }
-            }
+            convertTypeParameters(irFunction.typeParameters, typeParameters, symbol)
         }
 
-        with(TypeConverter(irFunction, firFunction)) {
-            with(firFunction) {
-                replaceReturnTypeRef(irFunction.returnType.toConeType().toFirResolvedTypeRef())
-                val valueParameters = irFunction.valueParameters.map {
-                    buildValueParameter {
-                        moduleData = session.moduleData
-                        origin = GeneratedForMetadata.origin
-                        returnTypeRef = it.type.toConeType().toFirResolvedTypeRef()
-                        name = it.name
-                        symbol = FirValueParameterSymbol(name)
-                        if (it.defaultValue != null) {
-                            defaultValue = buildExpressionStub {
-                                coneTypeOrNull = this@buildValueParameter.returnTypeRef.coneType
-                            }
-                        }
-                        containingFunctionSymbol = firFunction.symbol
-                        isCrossinline = it.isCrossinline
-                        isNoinline = it.isNoinline
-                        isVararg = it.isVararg
-                        annotations.addAll(it.convertAnnotations())
-                    }
-                }
-                replaceValueParameters(valueParameters)
+        with(TypeConverter(irFunction, firFunction.typeParameters)) {
+            updateFunctionCommon(firFunction, irFunction)
 
-                for ((firParameter, irParameter) in typeParameters.zip(irFunction.typeParameters)) {
-                    val newBounds = irParameter.superTypes.map { it.toConeType().toFirResolvedTypeRef() }
-                    firParameter.replaceBounds(newBounds)
-                    firParameter.replaceAnnotations(irParameter.convertAnnotations())
-                }
-
-                replaceAnnotations(irFunction.convertAnnotations())
-            }
+            updateBoundsAndAnnotationsForTypeParameters(irFunction.typeParameters, firFunction.typeParameters)
         }
 
-        session.providedDeclarationsForMetadataService.registerDeclaration(firFunction)
+        session.providedDeclarationsForMetadataService.registerDeclaration(firFunction, irFunction.parent.toFirContainingDeclaration())
 
         irFunction.metadata = FirMetadataSource.Function(firFunction)
     }
@@ -218,7 +139,6 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
     override fun registerConstructorAsMetadataVisible(irConstructor: IrConstructor) {
         if (irConstructor.isLocal || irConstructor.parentAsClass.isLocal) return
         val constructedClass = irConstructor.parent.toFirClass()
-            ?: error("Fir class for constructor ${irConstructor.render()} not found")
         val firConstructor = buildConstructor {
             moduleData = session.moduleData
             origin = GeneratedForMetadata.origin
@@ -230,6 +150,8 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
                 isExpect = irConstructor.isExpect
                 isActual = false
             }
+            isLocal = constructedClass.isLocal
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
             returnTypeRef = implicitType
 
             // contextReceivers
@@ -239,55 +161,376 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
             constructedClass.typeParameters.mapTo(typeParameters) { buildConstructedClassTypeParameterRef { symbol = it.symbol } }
         }
 
-        with(TypeConverter(irConstructor, firConstructor)) {
-            with(firConstructor) {
-                replaceReturnTypeRef(irConstructor.returnType.toConeType().toFirResolvedTypeRef())
-                val valueParameters = irConstructor.valueParameters.map {
+        with(TypeConverter(irConstructor, firConstructor.typeParameters)) {
+            updateFunctionCommon(firConstructor, irConstructor)
+            firConstructor.containingClassForStaticMemberAttr = constructedClass.symbol.toLookupTag()
+        }
+
+        session.providedDeclarationsForMetadataService.registerDeclaration(firConstructor, containingDeclaration = constructedClass)
+
+        irConstructor.metadata = FirMetadataSource.Function(firConstructor)
+    }
+
+    override fun registerPropertyAsMetadataVisible(irProperty: IrProperty) {
+        if (irProperty.isLocal || irProperty.parentClassOrNull?.isLocal == true) return
+        val irGetter = irProperty.getter
+            ?: error("Property without getter is not supported: ${irProperty.render()}")
+
+        val firPropertySymbol = FirRegularPropertySymbol(irProperty.callableId)
+        val irBackingField = irProperty.backingField
+        val firBackingField = irBackingField?.let { irBf ->
+            buildBackingField {
+                moduleData = session.moduleData
+                origin = GeneratedForMetadata.origin
+                returnTypeRef = implicitType
+                name = irBf.name
+                symbol = FirBackingFieldSymbol()
+                propertySymbol = firPropertySymbol
+                isVar = irProperty.isVar
+                isVal = !irProperty.isVar
+                status = FirResolvedDeclarationStatusImpl(
+                    irBf.visibility.delegate,
+                    Modality.FINAL,
+                    irBf.visibility.delegate.toEffectiveVisibility(owner = null)
+                )
+                resolvePhase = FirResolvePhase.BODY_RESOLVE
+            }
+        }
+
+        val firProperty = buildProperty {
+            moduleData = session.moduleData
+            origin = GeneratedForMetadata.origin
+            status = FirResolvedDeclarationStatusImpl(
+                irProperty.visibility.delegate,
+                irProperty.modality,
+                irProperty.visibility.delegate.toEffectiveVisibility(owner = null)
+            ).apply {
+                isExpect = irProperty.isExpect
+                isActual = false
+                isOverride = irProperty.overriddenSymbols.isNotEmpty()
+                isConst = irProperty.isConst
+                isLateInit = irProperty.isLateinit
+            }
+            isLocal = false
+            isVar = irProperty.isVar
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
+            returnTypeRef = implicitType
+            dispatchReceiverType = irProperty.parent.toFirClassOrNull()?.defaultType()
+            name = irProperty.name
+            symbol = firPropertySymbol
+            backingField = firBackingField
+            convertTypeParameters(irGetter.typeParameters, typeParameters, firPropertySymbol)
+        }
+
+        val firGetter: FirPropertyAccessor
+        val firSetter: FirPropertyAccessor?
+        with(TypeConverter(irGetter, firProperty.typeParameters)) {
+            firProperty.replaceReturnTypeRef(irGetter.returnType.toConeType().toFirResolvedTypeRef())
+
+            if (firBackingField != null) {
+                firBackingField.replaceReturnTypeRef(irBackingField.type.toConeType().toFirResolvedTypeRef())
+                firBackingField.replaceAnnotations(irBackingField.convertAnnotations())
+            }
+
+            updateBoundsAndAnnotationsForTypeParameters(irGetter.typeParameters, firProperty.typeParameters)
+
+            val contextParameters = mutableListOf<FirValueParameter>()
+            for (parameter in irGetter.parameters) {
+                when (parameter.kind) {
+                    IrParameterKind.DispatchReceiver -> {} // handled via dispatchReceiverType
+                    IrParameterKind.ExtensionReceiver -> {
+                        firProperty.replaceReceiverParameter(buildReceiverParameter {
+                            moduleData = session.moduleData
+                            origin = GeneratedForMetadata.origin
+                            symbol = FirReceiverParameterSymbol()
+                            typeRef = parameter.type.toConeType().toFirResolvedTypeRef()
+                            containingDeclarationSymbol = firProperty.symbol
+                            annotations.addAll(parameter.convertAnnotations())
+                        })
+                    }
+                    IrParameterKind.Context -> {
+                        contextParameters += buildValueParameter {
+                            moduleData = session.moduleData
+                            origin = GeneratedForMetadata.origin
+                            returnTypeRef = parameter.type.toConeType().toFirResolvedTypeRef()
+                            name = parameter.name
+                            symbol = FirValueParameterSymbol()
+                            containingDeclarationSymbol = firProperty.symbol
+                            annotations.addAll(parameter.convertAnnotations())
+                            resolvePhase = FirResolvePhase.BODY_RESOLVE
+                            valueParameterKind = FirValueParameterKind.ContextParameter
+                        }
+                    }
+                    IrParameterKind.Regular -> error(
+                        "Regular value parameter on a property getter is not supported: ${irProperty.render()}"
+                    )
+                }
+            }
+            firProperty.replaceContextParameters(contextParameters)
+            firProperty.replaceAnnotations(irProperty.convertAnnotations())
+
+            firGetter = buildPropertyAccessor {
+                moduleData = session.moduleData
+                origin = GeneratedForMetadata.origin
+                status = FirResolvedDeclarationStatusImpl(
+                    irGetter.visibility.delegate,
+                    irGetter.modality,
+                    irGetter.visibility.delegate.toEffectiveVisibility(owner = null)
+                ).apply {
+                    isExpect = irGetter.isExpect
+                    isActual = false
+                    isInline = irGetter.isInline
+                    isExternal = irGetter.isExternal
+                    isOverride = irGetter.overriddenSymbols.isNotEmpty()
+                }
+                returnTypeRef = firProperty.returnTypeRef
+                dispatchReceiverType = firProperty.dispatchReceiverType
+                propertySymbol = firProperty.symbol
+                symbol = FirPropertyAccessorSymbol()
+                isGetter = true
+                resolvePhase = FirResolvePhase.BODY_RESOLVE
+                annotations.addAll(irGetter.convertAnnotations())
+            }
+            firProperty.replaceGetter(firGetter)
+
+            val irSetter = irProperty.setter
+            firSetter = if (irSetter != null) {
+                val setterValueParameters = mutableListOf<FirValueParameter>()
+                for (parameter in irSetter.parameters) {
+                    when (parameter.kind) {
+                        IrParameterKind.DispatchReceiver,
+                        IrParameterKind.ExtensionReceiver,
+                        IrParameterKind.Context -> {} // already mirrored on the property
+                        IrParameterKind.Regular -> {
+                            setterValueParameters += buildValueParameter {
+                                moduleData = session.moduleData
+                                origin = GeneratedForMetadata.origin
+                                returnTypeRef = parameter.type.toConeType().toFirResolvedTypeRef()
+                                name = parameter.name
+                                symbol = FirValueParameterSymbol()
+                                containingDeclarationSymbol = firProperty.symbol
+                                annotations.addAll(parameter.convertAnnotations())
+                                resolvePhase = FirResolvePhase.BODY_RESOLVE
+                                valueParameterKind = FirValueParameterKind.Regular
+                            }
+                        }
+                    }
+                }
+                buildPropertyAccessor {
+                    moduleData = session.moduleData
+                    origin = GeneratedForMetadata.origin
+                    status = FirResolvedDeclarationStatusImpl(
+                        irSetter.visibility.delegate,
+                        irSetter.modality,
+                        irSetter.visibility.delegate.toEffectiveVisibility(owner = null)
+                    ).apply {
+                        isExpect = irSetter.isExpect
+                        isActual = false
+                        isInline = irSetter.isInline
+                        isExternal = irSetter.isExternal
+                        isOverride = irSetter.overriddenSymbols.isNotEmpty()
+                    }
+                    returnTypeRef = buildResolvedTypeRef { coneType = session.builtinTypes.unitType.coneType }
+                    dispatchReceiverType = firProperty.dispatchReceiverType
+                    propertySymbol = firProperty.symbol
+                    symbol = FirPropertyAccessorSymbol()
+                    isGetter = false
+                    resolvePhase = FirResolvePhase.BODY_RESOLVE
+                    valueParameters.addAll(setterValueParameters)
+                    annotations.addAll(irSetter.convertAnnotations())
+                }.also { firProperty.replaceSetter(it) }
+            } else null
+        }
+
+        session.providedDeclarationsForMetadataService.registerDeclaration(firProperty, irProperty.parent.toFirContainingDeclaration())
+
+        irProperty.metadata = FirMetadataSource.Property(firProperty)
+        irProperty.getter?.let { it.metadata = FirMetadataSource.Function(firGetter) }
+        if (firSetter != null) {
+            irProperty.setter?.let { it.metadata = FirMetadataSource.Function(firSetter) }
+        }
+        irProperty.backingField?.let { it.metadata = FirMetadataSource.Property(firProperty) }
+    }
+
+    override fun registerClassAsMetadataVisible(irClass: IrClass) {
+        if (irClass.kind == ClassKind.ENUM_CLASS) {
+            error("Enum classes are not supported for registerClassAsMetadataVisible: ${irClass.render()}")
+        }
+
+        val firClassSymbol = FirRegularClassSymbol(irClass.classIdOrFail)
+
+        // `irClass.typeParameters` holds only the class's OWN type parameters (fir2ir convention; see
+        // `Fir2IrClassifiersGenerator.setTypeParameters`, which drops `FirOuterClassTypeParameterRef`s).
+        // For an inner class we re-append the captured outer parameters as `FirOuterClassTypeParameterRef`s,
+        // gathered recursively from the whole enclosing chain, in the canonical FIR order [own…, captured…]
+        // required by serialization (`fillFromPossiblyInnerType`) and deserialization.
+        val ownFirTypeParameters = mutableListOf<FirTypeParameter>()
+        convertTypeParameters(irClass.typeParameters, ownFirTypeParameters, firClassSymbol)
+        val capturedTypeParameterRefs = capturedOuterFirTypeParameterSymbols(irClass).map { capturedSymbol ->
+            buildOuterClassTypeParameterRef { symbol = capturedSymbol }
+        }
+
+        val firClass = buildRegularClass {
+            moduleData = session.moduleData
+            // Use Library origin instead of Plugin(GeneratedForMetadata) because the FIR scope
+            // provider requires a FirDeclarationGenerationExtension owner for Plugin-origin classes,
+            // and this code path runs after fir2ir without such an owner. The class is still
+            // surfaced as plugin-generated metadata via FirProvidedDeclarationsForMetadataService;
+            // module consumers see it like any other library class.
+            origin = FirDeclarationOrigin.Library
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
+            scopeProvider = session.kotlinScopeProvider
+            classKind = irClass.kind
+            name = irClass.name
+            symbol = firClassSymbol
+            status = FirResolvedDeclarationStatusImpl(
+                irClass.visibility.delegate,
+                irClass.modality,
+                irClass.visibility.delegate.toEffectiveVisibility(owner = null),
+            ).apply {
+                isExpect = irClass.isExpect
+                isActual = false
+                isInner = irClass.isInner
+                isCompanion = irClass.isCompanion
+                isData = irClass.isData
+                isInline = irClass.isValue
+                isFun = irClass.isFun
+                isExternal = irClass.isExternal
+            }
+            // Canonical FIR order: own parameters first, then captured outer-class refs.
+            typeParameters += ownFirTypeParameters
+            typeParameters += capturedTypeParameterRefs
+        }
+
+        // Stash class metadata BEFORE recursing into members so per-member register methods
+        // (which derive dispatchReceiverType from `parent.toFirClass()`) can find this FirClass.
+        irClass.metadata = FirMetadataSource.Class(firClass)
+
+        // `irClass.typeParameters` is own-only and aligned 1:1 with `ownFirTypeParameters`, so the
+        // index-based lookups in `TypeConverter` and the bound/annotation update line up directly.
+        with(TypeConverter(irClass, ownFirTypeParameters)) {
+            updateBoundsAndAnnotationsForTypeParameters(irClass.typeParameters, ownFirTypeParameters)
+            firClass.replaceSuperTypeRefs(irClass.superTypes.map { it.toConeType().toFirResolvedTypeRef() })
+            firClass.replaceAnnotations(irClass.convertAnnotations())
+        }
+
+        if (irClass.modality == Modality.SEALED) {
+            firClass.setSealedClassInheritors(irClass.sealedSubclasses.map { it.owner.classIdOrFail })
+        }
+
+        for (irMember in irClass.declarations) {
+            if (irMember.origin == IrDeclarationOrigin.FAKE_OVERRIDE) continue
+            when (irMember) {
+                is IrConstructor -> {
+                    registerConstructorAsMetadataVisible(irMember)
+                }
+                is IrSimpleFunction -> if (irMember.correspondingPropertySymbol == null) {
+                    registerFunctionAsMetadataVisible(irMember)
+                }
+                is IrProperty -> {
+                    registerPropertyAsMetadataVisible(irMember)
+                }
+                is IrClass -> {
+                    registerClassAsMetadataVisible(irMember)
+                }
+                else -> {} // IrAnonymousInitializer, IrField (non-backing) — out of scope
+            }
+        }
+        session.providedDeclarationsForMetadataService.registerDeclaration(
+            firClass,
+            containingDeclaration = irClass.parent.toFirContainingDeclaration()
+        )
+    }
+
+    private fun TypeConverter.updateFunctionCommon(firFunction: FirFunction, irFunction: IrFunction): Unit = with(firFunction) {
+        replaceReturnTypeRef(irFunction.returnType.toConeType().toFirResolvedTypeRef())
+        val contextParameters = mutableListOf<FirValueParameter>()
+        val valueParameters = mutableListOf<FirValueParameter>()
+
+        for (parameter in irFunction.parameters) {
+            when (parameter.kind) {
+                IrParameterKind.DispatchReceiver -> {} // dispatch receiver is handled separately
+                IrParameterKind.ExtensionReceiver -> {
+                    replaceReceiverParameter(buildReceiverParameter {
+                        moduleData = session.moduleData
+                        origin = GeneratedForMetadata.origin
+                        symbol = FirReceiverParameterSymbol()
+                        typeRef = parameter.type.toConeType().toFirResolvedTypeRef()
+                        containingDeclarationSymbol = firFunction.symbol
+                        annotations.addAll(parameter.convertAnnotations())
+                    })
+                }
+                IrParameterKind.Regular, IrParameterKind.Context -> {
+                    val isContext = parameter.kind == IrParameterKind.Context
                     buildValueParameter {
                         moduleData = session.moduleData
                         origin = GeneratedForMetadata.origin
-                        returnTypeRef = it.type.toConeType().toFirResolvedTypeRef()
-                        name = it.name
-                        symbol = FirValueParameterSymbol(name)
-                        if (it.defaultValue != null) {
+                        returnTypeRef = parameter.type.toConeType().toFirResolvedTypeRef()
+                        name = parameter.name
+                        symbol = FirValueParameterSymbol()
+                        if (parameter.defaultValue != null) {
                             defaultValue = buildExpressionStub {
                                 coneTypeOrNull = this@buildValueParameter.returnTypeRef.coneType
                             }
                         }
-                        containingFunctionSymbol = firConstructor.symbol
-                        isCrossinline = it.isCrossinline
-                        isNoinline = it.isNoinline
-                        isVararg = it.isVararg
-                        annotations.addAll(it.convertAnnotations())
+                        containingDeclarationSymbol = firFunction.symbol
+                        isCrossinline = parameter.isCrossinline
+                        isNoinline = parameter.isNoinline
+                        isVararg = parameter.isVararg
+                        annotations.addAll(parameter.convertAnnotations())
+                        resolvePhase = FirResolvePhase.BODY_RESOLVE
+                        valueParameterKind = if (isContext) FirValueParameterKind.ContextParameter else FirValueParameterKind.Regular
+                    }.also {
+                        if (isContext) {
+                            contextParameters += it
+                        } else {
+                            valueParameters += it
+                        }
                     }
                 }
-                replaceValueParameters(valueParameters)
-                replaceAnnotations(irConstructor.convertAnnotations())
-                containingClassForStaticMemberAttr = constructedClass.symbol.toLookupTag()
             }
         }
 
-        session.providedDeclarationsForMetadataService.registerDeclaration(firConstructor)
-
-        irConstructor.metadata = FirMetadataSource.Function(firConstructor)
+        replaceValueParameters(valueParameters)
+        replaceContextParameters(contextParameters)
+        replaceAnnotations(irFunction.convertAnnotations())
     }
 
     fun createAdditionalMetadataProvider(): FirAdditionalMetadataProvider {
         return Provider()
     }
 
-    private fun IrDeclarationParent.toFirClass(): FirRegularClass? {
-        return (this as? IrClass)?.classIdOrFail?.toLookupTag()?.toRegularClassSymbol(session)?.fir
+    private fun IrDeclarationParent.toFirClassOrNull(): FirRegularClass? {
+        if (this !is IrClass) return null
+        return classIdOrFail.toLookupTag().toRegularClassSymbol(session)?.fir
+            // For plugin-generated classes the FirRegularClass is not published in the
+            // session's symbol provider; fall back to the metadata stashed on the IrClass.
+            ?: (this.metadata as? FirMetadataSource.Class)?.fir as? FirRegularClass
+    }
+
+    private fun IrDeclarationParent.toFirContainingDeclaration(): FirDeclaration {
+        return when (this) {
+            is IrFile -> (this.metadata as FirMetadataSource.File).fir
+            is IrClass -> this.toFirClass()
+            else -> error("Unsupported parent: ${this.render()}")
+        }
+    }
+
+    private fun IrDeclarationParent.toFirClass(errorMessage: () -> String? = { null }): FirRegularClass {
+        return toFirClassOrNull() ?: error(errorMessage() ?: "Fir class for ${this.render()} not found")
     }
 
     private fun IrAnnotationContainer.convertAnnotations(): List<FirAnnotation> {
         return this.annotations.map { it.toFirAnnotation() }
     }
 
-    private open inner class TypeConverter(val originalFunction: IrFunction?, val convertedFunction: FirFunction?) {
+    private open inner class TypeConverter(
+        val originalTypeParameterContainer: IrTypeParametersContainer?,
+        val convertedTypeParameters: List<FirTypeParameterRef>?,
+    ) {
         init {
-            if (originalFunction != null && convertedFunction == null) {
-                error("Conversion with null `convertedFunction`is unsupported")
+            if (originalTypeParameterContainer != null && convertedTypeParameters == null) {
+                error("Conversion with null `convertedTypeParameters` is unsupported")
             }
         }
 
@@ -318,10 +561,11 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
                 is IrTypeParameter -> {
                     val typeParameter = when (val parent = owner.parent) {
                         // guarded by init block, so !! is safe
-                        originalFunction -> convertedFunction!!.typeParameters[owner.index]
+                        originalTypeParameterContainer -> convertedTypeParameters!![owner.index]
                         is IrClass -> {
-                            val firClass = parent.classIdOrFail.toLookupTag().toRegularClassSymbol(session)?.fir
-                                ?: error("Fir class for ${parent.render()} not found")
+                            // A reference to an enclosing class's own type parameter. Both the IR list
+                            // (own-only) and the canonical FIR list (own first) agree on these indices.
+                            val firClass = parent.toFirClass()
                             firClass.typeParameters[owner.index]
                         }
                         else -> error("Unsupported type parameter container: ${parent.render()}")
@@ -330,6 +574,63 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
                 }
                 else -> error("Unsupported IR classifier: ${owner.render()}")
             }
+        }
+    }
+
+    /**
+     * Returns the [FirTypeParameterSymbol]s that an inner [irClass] captures from its enclosing
+     * classes, in canonical FIR order: the immediately-enclosing class's own type parameters first,
+     * then those of the next enclosing class, and so on up the chain. Recursing over the whole chain
+     * (rather than mirroring only the immediate outer) keeps this correct for inner classes nested to
+     * any depth and regardless of whether enclosing classes are plugin-generated or source/library.
+     */
+    private fun capturedOuterFirTypeParameterSymbols(irClass: IrClass): List<FirTypeParameterSymbol> {
+        if (!irClass.isInner) return emptyList()
+        val capturedSymbols = mutableListOf<FirTypeParameterSymbol>()
+        var outerIrClass = irClass
+
+        do {
+            outerIrClass = outerIrClass.parent as? IrClass ?: error("Inner class must have an IrClass parent: ${outerIrClass.render()}")
+            outerIrClass.toFirClass().typeParameters
+                .filterIsInstance<FirTypeParameter>()
+                .mapTo(capturedSymbols) { it.symbol }
+        } while (outerIrClass.isInner)
+
+        return capturedSymbols
+    }
+
+    private fun convertTypeParameters(
+        irTypeParameters: List<IrTypeParameter>,
+        firTypeParameters: MutableList<in FirTypeParameter>,
+        containingDeclarationFirSymbol: FirBasedSymbol<*>,
+    ) {
+        irTypeParameters.mapTo(firTypeParameters) {
+            buildTypeParameter {
+                moduleData = session.moduleData
+                origin = GeneratedForMetadata.origin
+                name = it.name
+                symbol = FirTypeParameterSymbol()
+                containingDeclarationSymbol = containingDeclarationFirSymbol
+                variance = it.variance
+                isReified = it.isReified
+                resolvePhase = FirResolvePhase.BODY_RESOLVE
+                // bounds and annotations should be replaced after parameter creation
+                // due to possible references to these parameters
+            }
+        }
+    }
+
+    private fun TypeConverter.updateBoundsAndAnnotationsForTypeParameters(
+        irTypeParameters: List<IrTypeParameter>,
+        firTypeParameters: List<FirTypeParameterRef>,
+    ) {
+        for ([firParameter, irParameter] in firTypeParameters.zip(irTypeParameters)) {
+            // Skip captured outer-class type parameters of inner classes — bounds/annotations
+            // are owned by the outer FirTypeParameter and must not be replaced here.
+            if (firParameter !is FirTypeParameter) continue
+            val newBounds = irParameter.superTypes.map { it.toConeType().toFirResolvedTypeRef() }
+            firParameter.replaceBounds(newBounds)
+            firParameter.replaceAnnotations(irParameter.convertAnnotations())
         }
     }
 
@@ -402,38 +703,17 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
                 }
             }
             is IrGetEnumValue -> {
-                val enumClassType: ConeKotlinType = with(emptyTypeConverter) { this@toFirExpression.type.toConeType() }
                 val enumClassId = (this.symbol.owner.parent as IrClass).classId!!
-                val enumClassLookupTag = enumClassId.toLookupTag()
                 val enumVariantName = this.symbol.owner.name
-                val enumEntrySymbol = session.symbolProvider.getClassLikeSymbolByClassId(enumClassId)?.let { classSymbol ->
-                    (classSymbol as? FirRegularClassSymbol)?.declarationSymbols
-                        ?.filterIsInstance<FirEnumEntrySymbol>()
-                        ?.find { it.name == enumVariantName }
-                } ?: error("Could not resolve FirEnumEntry for $enumVariantName")
 
-                buildPropertyAccessExpression {
-                    val receiver = buildResolvedQualifier {
-                        coneTypeOrNull = enumClassType
-                        packageFqName = enumClassId.packageFqName
-                        relativeClassFqName = enumClassId.relativeClassName
-                        symbol = enumClassLookupTag.toSymbol(session)
-                    }
-                    coneTypeOrNull = enumClassType
-                    calleeReference = buildResolvedNamedReference {
-                        name = enumVariantName
-                        resolvedSymbol = enumEntrySymbol
-                    }
-                    explicitReceiver = receiver
-                    dispatchReceiver = receiver
-                }
+                buildEnumEntryAccessExpression(enumClassId, enumVariantName, session)
             }
-            is IrConstructorCall -> this.toFirAnnotation()
+            is IrAnnotation -> this.toFirAnnotation()
             is IrVararg -> {
                 val varargElements = this.elements.map { element ->
                     when (element) {
                         is IrExpression -> element.toFirExpression()
-                        else -> error("Unsupported ir type: $element")
+                        else -> error("Unsupported ir type: ${element.render()}")
                     }
                 }
 
@@ -448,29 +728,67 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
                     }
                 }
             }
-            else -> error("Unsupported ir type: $this")
+            is IrClassReference -> {
+                buildGetClassCall {
+                    with(emptyTypeConverter) {
+                        val resolvedType = this@toFirExpression.type.toConeType()
+                        coneTypeOrNull = resolvedType
+                        argumentList = buildUnaryArgumentList(
+                            buildClassReferenceExpression {
+                                coneTypeOrNull = this@toFirExpression.classType.toConeType()
+                                classTypeRef = buildResolvedTypeRef { coneType = resolvedType }
+                            }
+                        )
+                    }
+                }
+            }
+            else -> error("Unsupported ir type: ${this.render()}")
         }
     }
 
-    private fun IrConstructorCall.toFirAnnotation(): FirAnnotation {
-        val annotationClassId = this.symbol.owner.constructedClass.classId!!
+    private fun IrAnnotation.toFirAnnotation(): FirAnnotation {
+        val annotationClassId = this.classId
         return buildAnnotation {
             annotationTypeRef = annotationClassId
                 .toLookupTag()
                 .constructClassType()
                 .toFirResolvedTypeRef()
             argumentMapping = buildAnnotationArgumentMapping {
-                for (i in 0 until this@toFirAnnotation.valueArgumentsCount) {
-                    val argName = this@toFirAnnotation.symbol.owner.valueParameters[i].name
-                    this@toFirAnnotation.getValueArgument(i)?.let { argument ->
-                        this.mapping[argName] = argument.toFirExpression()
-                    }
+                for ([argName, argument] in this@toFirAnnotation.argumentMapping) {
+                    if (argument == null) continue
+                    this.mapping[argName] = argument.toFirExpression()
                 }
             }
         }
     }
 
-    private object GeneratedForMetadata : GeneratedDeclarationKey()
+    private data object GeneratedForMetadata : GeneratedDeclarationKey()
+
+    private val metadataExtensionsForDeclarations: MutableMap<FirDeclaration, MutableMap<String, ByteArray>> = mutableMapOf()
+
+    override fun addCustomMetadataExtension(
+        irDeclaration: IrDeclaration,
+        pluginId: String,
+        data: ByteArray,
+    ) {
+        val metadataSource = (irDeclaration as? IrMetadataSourceOwner)?.metadata
+            ?: error("No metadata source found for ${irDeclaration.render()}")
+        val firDeclaration = (metadataSource as? FirMetadataSource)?.fir
+            ?: error("No FIR declaration found for ${irDeclaration.render()}")
+        val extensionsPerPlugin = metadataExtensionsForDeclarations.getOrPut(firDeclaration) { mutableMapOf() }
+        val existed = extensionsPerPlugin.put(pluginId, data)
+        require(existed == null) {
+            "There is already metadata value for plugin $pluginId and ${irDeclaration.render()}"
+        }
+    }
+
+    override fun getCustomMetadataExtension(
+        irDeclaration: IrDeclaration,
+        pluginId: String,
+    ): ByteArray? {
+        val firDeclaration = (irDeclaration as? AbstractFir2IrLazyDeclaration<*>)?.fir ?: return null
+        return firDeclaration.compilerPluginMetadata?.get(pluginId)
+    }
 
     private inner class Provider : FirAdditionalMetadataProvider() {
         override fun findGeneratedAnnotationsFor(declaration: FirDeclaration): List<FirAnnotation> {
@@ -482,49 +800,27 @@ class Fir2IrIrGeneratedDeclarationsRegistrar(private val components: Fir2IrCompo
             return extractGeneratedIrDeclarations(declaration).isNotEmpty()
         }
 
-        private fun extractGeneratedIrDeclarations(declaration: FirDeclaration): List<IrConstructorCall> {
+        private fun extractGeneratedIrDeclarations(declaration: FirDeclaration): List<IrAnnotation> {
             when (declaration.origin) {
                 is FirDeclarationOrigin.Synthetic,
                 is FirDeclarationOrigin.Delegated
                     -> return emptyList()
                 else -> {}
             }
-            val firFile = declaration.containingFile() ?: return emptyList()
-            val fileFqName = firFile.packageFqName.child(Name.identifier(firFile.name)).asString()
-            val source = declaration.source ?: return emptyList()
-            val declarationKind = declaration.getAnnotationTargetKind() ?: return emptyList()
-            val fileStorage = generatedIrDeclarationsByFileByOffset[fileFqName] ?: return emptyList()
-            val descriptor = source.getCommonDescriptor(declarationKind)
-            return fileStorage[descriptor] ?: emptyList()
+            val [keyDeclaration, kind] = when (declaration) {
+                is FirValueParameter -> declaration.containingDeclarationSymbol.fir to ChildDeclarationKind.ValueParameter(declaration.name)
+                is FirTypeParameter -> declaration.containingDeclarationSymbol.fir to ChildDeclarationKind.TypeParameter(declaration.name)
+                else -> declaration to null
+            }
+            return when (kind) {
+                null -> annotationsStorage[keyDeclaration].orEmpty()
+                else -> annotationsOnParametersStorage[keyDeclaration].orEmpty()[kind].orEmpty()
+            }
         }
 
-        private fun FirDeclaration.containingFile(): FirFile? {
-            if (this is FirFile) return this
-            // In MPP scenario containing session of declaration may differ from the main session of the module
-            //  (if this declaration came from some common module), so in order to get the proper containing file,
-            //  we need to use the original session of the declaration
-            val containingSession = moduleData.session
-            val topmostParent = topmostParent(containingSession)
-            return components.firProvider.getContainingFile(topmostParent.symbol)
+        override fun findMetadataExtensionsFor(declaration: FirDeclaration): Map<String, ByteArray> {
+            return metadataExtensionsForDeclarations[declaration].orEmpty()
         }
-
-        private fun FirDeclaration.topmostParent(session: FirSession): FirDeclaration {
-            return when (this) {
-                is FirClassLikeDeclaration -> runIf(!classId.isLocal) { classId.topmostParentClassId.toSymbol(session)?.fir }
-                is FirTypeParameter -> containingDeclarationSymbol.fir.topmostParent(session)
-                is FirValueParameter -> containingFunctionSymbol.fir.topmostParent(session)
-                is FirCallableDeclaration -> symbol.callableId.classId
-                    ?.takeIf { !it.isLocal }
-                    ?.topmostParentClassId
-                    ?.toSymbol(session)
-                    ?.fir
-                is FirScript -> this
-                else -> error("Unsupported declaration type: $this")
-            } ?: this
-        }
-
-        @Suppress("RecursivePropertyAccessor")
-        private val ClassId.topmostParentClassId: ClassId
-            get() = parentClassId?.topmostParentClassId ?: this
     }
 }
+

@@ -7,20 +7,20 @@ package org.jetbrains.kotlin.fir.resolve.substitution
 
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.resolve.symbol
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.StandardClassIds
 
 class ConeRawScopeSubstitutor(private val useSiteSession: FirSession) : AbstractConeSubstitutor(useSiteSession.typeContext) {
     override fun substituteType(type: ConeKotlinType): ConeKotlinType? {
-        return when {
-            type is ConeTypeParameterType -> {
+        return when (type) {
+            is ConeTypeParameterType -> {
                 substituteOrSelf(
                     type.lookupTag.symbol.getProjectionForRawType(useSiteSession, makeNullable = type.isMarkedNullable)
                 )
             }
-
-            type is ConeClassLikeType && type.typeArguments.isNotEmpty() -> {
+            is ConeClassLikeType if type.typeArguments.isNotEmpty() -> {
                 if (type.lookupTag.classId == StandardClassIds.Array) {
                     val argument = type.typeArguments[0]
                     val erasedType = argument.type?.let(this::substituteOrSelf)
@@ -31,7 +31,9 @@ class ConeRawScopeSubstitutor(private val useSiteSession: FirSession) : Abstract
                 }
 
                 val firClass = type.fullyExpandedType(useSiteSession).lookupTag.toRegularClassSymbol(useSiteSession) ?: return null
-                val nullabilities = BooleanArray(type.typeArguments.size) { type.typeArguments[it].type?.isMarkedNullable == true }
+                val nullabilities = BooleanArray(firClass.typeParameterSymbols.size) { index ->
+                    type.typeArguments.getOrNull(index)?.type?.isMarkedNullable == true
+                }
                 ConeRawType.create(
                     type.withArguments(
                         firClass.typeParameterSymbols.getProjectionsForRawType(useSiteSession, nullabilities = nullabilities)
@@ -39,8 +41,7 @@ class ConeRawScopeSubstitutor(private val useSiteSession: FirSession) : Abstract
                     type.replaceArgumentsWithStarProjections()
                 )
             }
-
-            type is ConeFlexibleType -> {
+            is ConeFlexibleType -> {
                 val substitutedLowerBound = substituteOrNull(type.lowerBound)
                 val substitutedUpperBound = substituteOrNull(type.upperBound)
                 if (substitutedLowerBound == null && substitutedUpperBound == null) return null
@@ -52,9 +53,8 @@ class ConeRawScopeSubstitutor(private val useSiteSession: FirSession) : Abstract
                     return ConeRawType.create(newLowerBound, newUpperBound)
                 }
 
-                ConeFlexibleType(newLowerBound, newUpperBound)
+                ConeFlexibleType(newLowerBound, newUpperBound, isTrivial = false)
             }
-
             else -> null
         }
     }

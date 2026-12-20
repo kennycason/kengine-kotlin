@@ -1,14 +1,14 @@
 description = "Compiler runner + daemon client"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
     embedded(project(":kotlin-compiler-runner-unshaded")) { isTransitive = false }
 
-    api(project(":kotlin-build-common"))
     api(project(":kotlin-daemon-client"))
     api(libs.kotlinx.coroutines.core) { isTransitive = false }
 

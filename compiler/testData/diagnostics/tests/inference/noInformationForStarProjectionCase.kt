@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-56134
 // WITH_STDLIB
 
@@ -7,6 +8,8 @@ class X {
 
 fun main() {
     val x = X().foo(
-        <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>mutableListOf<!>()
+        <!CANNOT_INFER_PARAMETER_TYPE!>mutableListOf<!>()
     )
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, localProperty, propertyDeclaration, starProjection */

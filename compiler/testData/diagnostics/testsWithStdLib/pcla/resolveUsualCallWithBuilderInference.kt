@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
-// LANGUAGE: +UnrestrictedBuilderInference
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: annotation.kt
 
@@ -36,3 +35,7 @@ val extension = build {
 val safeExtension = build {
     safeExtensionAdd("foo")
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, integerLiteral, lambdaLiteral, nullableType, propertyDeclaration, stringLiteral, typeParameter,
+typeWithExtension */

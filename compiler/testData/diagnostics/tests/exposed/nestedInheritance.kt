@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-69794
 // RENDER_DIAGNOSTICS_FULL_TEXT
 
@@ -8,5 +9,7 @@ internal class Outer {
 }
 
 class Container {
-    interface Derived : <!EXPOSED_SUPER_INTERFACE("public;  containing declaration Outer; internal")!>Base<!>
+    interface Derived : <!EXPOSED_SUPER_INTERFACE("public; Outer;  containing declaration; internal")!>Base<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, interfaceDeclaration, nestedClass */

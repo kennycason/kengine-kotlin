@@ -6,16 +6,22 @@
 package org.jetbrains.kotlin.konan.test.blackbox
 
 import com.intellij.testFramework.TestDataPath
+import org.jetbrains.kotlin.codegen.forTestCompile.ForTestCompileRuntime
+import org.jetbrains.kotlin.config.nativeBinaryOptions.GC
 import org.jetbrains.kotlin.konan.target.Architecture
 import org.jetbrains.kotlin.konan.target.Family
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import org.jetbrains.kotlin.konan.target.isSimulator
 import org.jetbrains.kotlin.konan.test.blackbox.support.*
+import org.jetbrains.kotlin.konan.test.blackbox.support.PackageName
 import org.jetbrains.kotlin.konan.test.blackbox.support.TestCase
+import org.jetbrains.kotlin.konan.test.blackbox.support.TestCaseId
 import org.jetbrains.kotlin.konan.test.blackbox.support.TestCompilerArgs
+import org.jetbrains.kotlin.konan.test.blackbox.support.TestFile
+import org.jetbrains.kotlin.konan.test.blackbox.support.TestKind
+import org.jetbrains.kotlin.konan.test.blackbox.support.TestModule
 import org.jetbrains.kotlin.konan.test.blackbox.support.compilation.*
 import org.jetbrains.kotlin.konan.test.blackbox.support.compilation.TestCompilationResult.Companion.assertSuccess
-import org.jetbrains.kotlin.konan.test.blackbox.support.group.FirPipeline
 import org.jetbrains.kotlin.konan.test.blackbox.support.runner.TestExecutable
 import org.jetbrains.kotlin.konan.test.blackbox.support.runner.TestRunCheck
 import org.jetbrains.kotlin.konan.test.blackbox.support.runner.TestRunChecks
@@ -28,22 +34,16 @@ import org.jetbrains.kotlin.native.executors.RunProcessResult
 import org.jetbrains.kotlin.native.executors.runProcess
 import org.jetbrains.kotlin.test.TestMetadata
 import org.junit.jupiter.api.Assumptions
-import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @TestDataPath("\$PROJECT_ROOT")
-class ClassicComplexCInteropTest : ComplexCInteropTestBase()
-
-@FirPipeline
-@Tag("frontend-fir")
-@TestDataPath("\$PROJECT_ROOT")
-class FirComplexCInteropTest : ComplexCInteropTestBase()
+class ComplexCInteropTest : ComplexCInteropTestBase()
 
 abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
-    private val interopDir = File("native/native.tests/testData/interop")
+    private val interopDir = ForTestCompileRuntime.transformTestDataPath("native/native.tests/testData/interop")
     private val interopObjCDir = interopDir.resolve("objc")
     private val testCompilationFactory = TestCompilationFactory()
 
@@ -69,7 +69,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
                 )
             }
         }
-        val (testCase, compilationResult) = compileDefAndKtToExecutable(
+        val [testCase, compilationResult] = compileDefAndKtToExecutable(
             testName = "embedStaticLibraries",
             defFile = defFile,
             ktFiles = listOf(embedStaticLibrariesDir.resolve("embedStaticLibraries.kt")),
@@ -91,17 +91,99 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
         runExecutableAndVerify(testCase, testExecutable)
     }
 
+    // Tests the `-native-library` compiler flag.
+    @Test
+    @TestMetadata("embedStaticLibraries.kt")
+    fun testNativeLibraries() {
+        // Reuse the test data from the previous test for simplicity.
+        val embedStaticLibrariesDir = interopDir.resolve("embedStaticLibraries")
+        val bcFiles = (1..4).map {
+            val source = embedStaticLibrariesDir.resolve("$it.c")
+            compileWithClang(
+                testRunSettings = testRunSettings,
+                clangDistribution = ClangDistribution.Llvm, // To be compatible with the K/N LLVM IR.
+                sourceFiles = listOf(source),
+                outputFile = buildDir.resolve("$it.bc"),
+                additionalClangFlags = listOf("-emit-llvm", "-c"),
+                debug = false, // K/N LLVM IR uses incompatible DWARF version 2, while Clang defaults to 4.
+            ).assertSuccess().resultingArtifact.path
+        }
+        val defFile = buildDir.resolve("nativeLibraries.def").also {
+            it.writeText("")
+        }
+
+        val cinteropKlib = cinteropToLibrary(
+            defFile = defFile,
+            outputDir = buildDir,
+            freeCompilerArgs = TestCompilerArgs(
+                compilerArgs = emptyList(),
+                cinteropArgs = listOf(
+                    "-header", embedStaticLibrariesDir.resolve("embedStaticLibraries.h").absolutePath,
+                    "-pkg", "embedStaticLibraries",
+                )
+            )
+        ).assertSuccess().resultingArtifact
+
+        val kotlinKlib = compileLibrary(
+            testRunSettings,
+            source = embedStaticLibrariesDir.resolve("embedStaticLibraries.kt"),
+            freeCompilerArgs = listOf(
+                "-opt-in=kotlinx.cinterop.ExperimentalForeignApi",
+                "-native-library", bcFiles[0],
+                "-native-library", bcFiles[1],
+            ),
+            dependencies = listOf(cinteropKlib)
+        ).assertSuccess().resultingArtifact
+
+        val testCase = TestCase(
+            id = TestCaseId.Named("nativeLibraries"),
+            kind = TestKind.STANDALONE_NO_TR,
+            modules = emptySet(),
+            freeCompilerArgs = TestCompilerArgs(
+                listOf(
+                    // Using the flag when compiling klibs to an executable doesn't seem useful.
+                    // But we better check it anyway, in case someone relies on that behavior.
+                    "-native-library", bcFiles[2],
+                    "-native-library", bcFiles[3],
+                ),
+            ),
+            nominalPackageName = PackageName("nativeLibraries"),
+            checks = TestRunChecks.Default(testRunSettings.get<Timeouts>().executionTimeout),
+            extras = TestCase.NoTestRunnerExtras("main")
+        ).apply {
+            initialize(null, null)
+        }
+
+        val executableResult = ExecutableCompilation(
+            testRunSettings,
+            freeCompilerArgs = testCase.freeCompilerArgs,
+            sourceModules = testCase.modules,
+            extras = testCase.extras,
+            dependencies = setOf(cinteropKlib.asLibraryDependency(), kotlinKlib.asLibraryDependency()),
+            expectedArtifact = TestCompilationArtifact.Executable(
+                buildDir.resolve("main." + testRunSettings.get<KotlinNativeTargets>().testTarget.family.exeSuffix)
+            ),
+        ).result.assertSuccess()
+
+        val testExecutable = TestExecutable(
+            executableResult.resultingArtifact,
+            executableResult.loggedData,
+            listOf(TestName("nativeLibraries"))
+        )
+        runExecutableAndVerify(testCase, testExecutable)
+    }
+
     @Test
     @TestMetadata("smoke.kt")
     fun testInteropObjCSmokeGC() {
-        Assumptions.assumeTrue(testRunSettings.get<GCType>() != GCType.NOOP)
+        Assumptions.assumeTrue(testRunSettings.get<GCType>().gc != GC.NOOP)
         testInteropObjCSmoke("smoke")
     }
 
     @Test
     @TestMetadata("smoke_noopgc.kt")
     fun testInteropObjCSmokeNoopGC() {
-        Assumptions.assumeTrue(testRunSettings.get<GCType>() == GCType.NOOP)
+        Assumptions.assumeTrue(testRunSettings.get<GCType>().gc == GC.NOOP)
         testInteropObjCSmoke("smoke_noopgc")
     }
 
@@ -114,7 +196,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
         val stringsdict = interopObjCDir.resolve("Localizable.stringsdict")
         stringsdict.copyTo(buildDir.resolve("$ktFilePrefix/en.lproj/Localizable.stringsdict"), overwrite = true)
 
-        val (testCase, success) = compileDefAndKtToExecutable(
+        val [testCase, success] = compileDefAndKtToExecutable(
             testName = ktFilePrefix,
             defFile = interopObjCDir.resolve("objcSmoke.def"),
             ktFiles = listOf(interopObjCDir.resolve("$ktFilePrefix.kt")),
@@ -149,14 +231,14 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
         if (testRunSettings.configurables.targetTriple.isSimulator)
             codesign(dylib.resultingArtifact.path)
 
-        val ignoredTestGTestPatterns = if (testRunSettings.get<GCType>() != GCType.NOOP) emptySet() else setOf(
+        val ignoredTestGTestPatterns = if (testRunSettings.get<GCType>().gc != GC.NOOP) emptySet() else setOf(
             "Kt41811Kt.*",
             "CustomStringKt.testCustomString",
             "Kt42482Kt.testKT42482",
             "ObjcWeakRefsKt.testObjCWeakRef",
             "WeakRefsKt.testWeakRefs",
         )
-        val (testCase, success) = compileDefAndKtToExecutable(
+        val [testCase, success] = compileDefAndKtToExecutable(
             testName = "embedStaticLibraries",
             defFile = interopObjCDir.resolve("objcTests.def"),
             ktFiles = ktFiles,
@@ -197,7 +279,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
     @Test
     @TestMetadata("kt42172")
     fun testKt42172() {
-        Assumptions.assumeFalse(testRunSettings.get<GCType>() == GCType.NOOP)
+        Assumptions.assumeFalse(testRunSettings.get<GCType>().gc == GC.NOOP)
         val execResult = testDylibCinteropExe("kt42172")
         Assumptions.assumingThat(!testRunSettings.get<ForcedNoopTestRunner>().value) {
             assertEquals("Executed finalizer", execResult.stdout)
@@ -231,7 +313,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
     fun testKt56402() {
         // Test depends on macOS-specific AppKit and some GC
         Assumptions.assumeTrue(targets.testTarget.family == Family.OSX)
-        Assumptions.assumeFalse(testRunSettings.get<GCType>() == GCType.NOOP)
+        Assumptions.assumeFalse(testRunSettings.get<GCType>().gc == GC.NOOP)
         Assumptions.assumeFalse(testRunSettings.get<CacheMode>().useStaticCacheForUserLibraries) // KT-66032: -tr is incompatible with caches
         val execResult = testDylibCinteropExe(
             "kt56402",
@@ -246,7 +328,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
     @Test
     @TestMetadata("friendly_dealloc")
     fun testFriendly_dealloc() {
-        Assumptions.assumeFalse(testRunSettings.get<GCType>() == GCType.NOOP)
+        Assumptions.assumeFalse(testRunSettings.get<GCType>().gc == GC.NOOP)
         val execResult = testDylibCinteropExe(
             "friendly_dealloc",
             extraClangOpts = listOf("-fno-objc-arc"),
@@ -355,7 +437,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
         if (testRunSettings.configurables.targetTriple.isSimulator)
             codesign(dylib.resultingArtifact.path)
 
-        val (_, success) = compileDefAndKtToExecutable(
+        val [_, success] = compileDefAndKtToExecutable(
             testName = testName,
             defFile = srcDir.resolve(defFile),
             ktFiles = listOf(srcDir.resolve(ktFile)),
@@ -399,7 +481,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
             }
         }
 
-        val (testCase, success) = compileDefAndKtToExecutable(
+        val [testCase, success] = compileDefAndKtToExecutable(
             testName = "withSpaces",
             defFile = withSpacesDef,
             ktFiles = listOf(srcDir.resolve("withSpaces.kt")),
@@ -503,7 +585,7 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
         val srcDir = interopObjCDir.resolve("safepointSignposts")
         compileDylib("cinterop", listOf(srcDir.resolve("cinterop.m")))
 
-        val (testCase, compilationResult) = compileDefAndKtToExecutable(
+        val [testCase, compilationResult] = compileDefAndKtToExecutable(
             testName = "safepointSignposts",
             defFile = srcDir.resolve("cinterop.def"),
             ktFiles = listOf(srcDir.resolve("main.kt")),
@@ -521,5 +603,33 @@ abstract class ComplexCInteropTestBase : AbstractNativeSimpleTest() {
         } finally {
             process.destroyForcibly()
         }
+    }
+
+    @Test
+    @TestMetadata("initWithExternalRCRef_leak")
+    fun testInitWithExternalRCRefLeak() {
+        Assumptions.assumeTrue(targets.testTarget.family.isAppleFamily)
+        Assumptions.assumeFalse(targets.areDifferentTargets())
+
+        val srcDir = interopDir.resolve("swift/initWithExternalRCRef_leak")
+
+        val [testCase, compilationResult] = compileDefAndKtToExecutable(
+            testName = "initWithExtgernalRCRef_leak",
+            defFile = srcDir.resolve("cinterop.def"),
+            ktFiles = listOf(srcDir.resolve("main.kt")),
+            freeCompilerArgs = TestCompilerArgs(
+                compilerArgs = listOf(
+                    "-opt-in=kotlin.native.internal.InternalForKotlinNative",
+                    "-Xbinary=swiftExport=true",
+                ),
+                cinteropArgs = listOf(
+                    "-Xcompile-source", srcDir.resolve("cinterop.m").path,
+                    "-Xccall-mode", "indirect", // Required for -Xcompile-source
+                ),
+                objcArc = false
+            ),
+            extras = TestCase.NoTestRunnerExtras(),
+        )
+        runExecutableAndVerify(testCase, TestExecutable.fromCompilationResult(testCase, compilationResult))
     }
 }

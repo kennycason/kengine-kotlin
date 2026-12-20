@@ -8,8 +8,10 @@ package org.jetbrains.kotlin.load.java
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.load.java.typeEnhancement.MutabilityQualifier
+import org.jetbrains.kotlin.load.java.typeEnhancement.MutabilityQualifierWithMigrationStatus
 import org.jetbrains.kotlin.load.java.typeEnhancement.NullabilityQualifier
 import org.jetbrains.kotlin.load.java.typeEnhancement.NullabilityQualifierWithMigrationStatus
+import org.jetbrains.kotlin.load.java.typeEnhancement.WithMigrationStatus
 import org.jetbrains.kotlin.name.FqName
 import java.util.concurrent.ConcurrentHashMap
 
@@ -46,7 +48,7 @@ abstract class AbstractAnnotationTypeQualifierResolver<TAnnotation : Any>(
         }
     }
 
-    private fun resolveQualifierBuiltInDefaultAnnotation(annotation: TAnnotation): JavaDefaultQualifiers? {
+    private fun resolveQualifierBuiltInDefaultAnnotation(annotation: TAnnotation, isForWarningOnly: Boolean): JavaDefaultQualifiers? {
         if (javaTypeEnhancementState.disabledDefaultAnnotations) {
             return null
         }
@@ -54,14 +56,17 @@ abstract class AbstractAnnotationTypeQualifierResolver<TAnnotation : Any>(
         return BUILT_IN_TYPE_QUALIFIER_DEFAULT_ANNOTATIONS[annotation.fqName]?.let { qualifierForDefaultingAnnotation ->
             val state = resolveDefaultAnnotationState(annotation).takeIf { it != ReportLevel.IGNORE } ?: return null
             qualifierForDefaultingAnnotation.copy(
-                nullabilityQualifier = qualifierForDefaultingAnnotation.nullabilityQualifier.copy(isForWarningOnly = state.isWarning)
+                nullabilityQualifier = qualifierForDefaultingAnnotation.nullabilityQualifier
+                    .copy(isForWarningOnly = isForWarningOnly || state.isWarning)
             )
         }
     }
 
     private fun resolveDefaultAnnotationState(annotation: TAnnotation): ReportLevel {
         val annotationFqname = annotation.fqName
-        if (annotationFqname != null && annotationFqname in JSPECIFY_DEFAULT_ANNOTATIONS) {
+        if (annotationFqname != null &&
+            (annotationFqname in JSPECIFY_DEFAULT_ANNOTATIONS || annotationFqname in CHROMIUM_DEFAULT_ANNOTATIONS)
+        ) {
             return javaTypeEnhancementState.getReportLevelForAnnotation(annotationFqname)
         }
         return resolveJsr305AnnotationState(annotation)
@@ -88,6 +93,22 @@ abstract class AbstractAnnotationTypeQualifierResolver<TAnnotation : Any>(
         // Expect that Java's Target was mapped to Kotlin's Target.
         val target = annotation.findAnnotation(StandardNames.FqNames.target) ?: return false
         return target.enumArguments(onlyValue = false).any { it == KotlinTarget.TYPE.name }
+    }
+
+    fun shouldPropagateNullability(annotation: TAnnotation): Boolean {
+        return when (annotation.fqName) {
+            JSPECIFY_NON_NULL_ANNOTATION_FQ_NAME, JSPECIFY_NULLABLE_ANNOTATION_FQ_NAME,
+            CHROMIUM_NON_NULL_ANNOTATION_FQ_NAME, CHROMIUM_NULLABLE_ANNOTATION_FQ_NAME -> false
+            else -> true
+        }
+    }
+
+    fun isAnnotationApplicableFromContainer(annotation: TAnnotation): Boolean {
+        val fqName = annotation.fqName ?: return true
+        return fqName != JSPECIFY_NON_NULL_ANNOTATION_FQ_NAME &&
+                fqName != JSPECIFY_NULLABLE_ANNOTATION_FQ_NAME &&
+                fqName != CHROMIUM_NON_NULL_ANNOTATION_FQ_NAME &&
+                fqName != CHROMIUM_NULLABLE_ANNOTATION_FQ_NAME
     }
 
     private fun resolveJsr305AnnotationState(annotation: TAnnotation): ReportLevel {
@@ -122,46 +143,65 @@ abstract class AbstractAnnotationTypeQualifierResolver<TAnnotation : Any>(
 
     fun extractNullability(
         annotations: Iterable<TAnnotation>, forceWarning: TAnnotation.() -> Boolean = { false }
-    ): NullabilityQualifierWithMigrationStatus? =
-        annotations.fold(null as NullabilityQualifierWithMigrationStatus?) { found, annotation ->
-            val extracted = extractNullability(annotation, forceWarning)
+    ): NullabilityQualifierWithMigrationStatus? {
+        return extractQualifier(annotations) { extractNullability(it, forceWarning) }
+    }
+
+    private fun extractMutability(annotation: TAnnotation): MutabilityQualifierWithMigrationStatus? {
+        val fqName = annotation.fqName ?: return null
+        val qualifier = when (fqName) {
+            in READ_ONLY_ANNOTATIONS -> MutabilityQualifier.READ_ONLY
+            in MUTABLE_ANNOTATIONS -> MutabilityQualifier.MUTABLE
+            else -> return null
+        }
+        val level = javaTypeEnhancementState.getReportLevelForAnnotation(fqName)
+        if (level.isIgnore) return null
+        // Mutability enhancement for warning is only supported in K2
+        if (level.isWarning && !isK2) return null
+        return MutabilityQualifierWithMigrationStatus(qualifier, level.isWarning)
+    }
+
+    fun extractMutability(annotations: Iterable<TAnnotation>): MutabilityQualifierWithMigrationStatus? {
+        return extractQualifier(annotations, this::extractMutability)
+    }
+
+    private fun <TQualifier> extractQualifier(
+        annotations: Iterable<TAnnotation>,
+        extract: (TAnnotation) -> WithMigrationStatus<TQualifier>?
+    ): WithMigrationStatus<TQualifier>? {
+        return annotations.fold(null as WithMigrationStatus<TQualifier>?) { found, annotation ->
+            val extracted = extract(annotation)
             when {
                 found == null -> extracted
                 extracted == null || extracted == found -> found
                 extracted.isForWarningOnly && !found.isForWarningOnly -> found
                 !extracted.isForWarningOnly && found.isForWarningOnly -> extracted
-                else -> return null // inconsistent
+                else -> return null
             }
         }
+    }
 
-    fun extractMutability(annotations: Iterable<TAnnotation>): MutabilityQualifier? =
-        annotations.fold(null as MutabilityQualifier?) { found, annotation ->
-            when (annotation.fqName) {
-                in READ_ONLY_ANNOTATIONS -> MutabilityQualifier.READ_ONLY
-                in MUTABLE_ANNOTATIONS -> MutabilityQualifier.MUTABLE
-                else -> return@fold found
-            }.also { if (found != null && found != it) return null /* inconsistent */ }
-        }
+    private fun extractDefaultQualifiers(annotation: TAnnotation, isForWarningOnly: Boolean): JavaDefaultQualifiers? {
+        resolveQualifierBuiltInDefaultAnnotation(annotation, isForWarningOnly)?.let { return it }
 
-    private fun extractDefaultQualifiers(annotation: TAnnotation): JavaDefaultQualifiers? {
-        resolveQualifierBuiltInDefaultAnnotation(annotation)?.let { return it }
-
-        val (typeQualifier, applicability) = resolveTypeQualifierDefaultAnnotation(annotation)
+        val [typeQualifier, applicability] = resolveTypeQualifierDefaultAnnotation(annotation)
             ?: return null
         val jsr305State = resolveJsr305CustomState(annotation) ?: resolveJsr305AnnotationState(typeQualifier)
         if (jsr305State.isIgnore) return null
         // TODO: since we override the warning status, whether we force it in `extractNullability` is irrelevant.
         //   However, this is probably not what was intended.
         val nullabilityQualifier = extractNullability(typeQualifier) { false } ?: return null
-        return JavaDefaultQualifiers(nullabilityQualifier.copy(isForWarningOnly = jsr305State.isWarning), applicability)
+        return JavaDefaultQualifiers(nullabilityQualifier.copy(isForWarningOnly = isForWarningOnly || jsr305State.isWarning), applicability)
     }
 
     fun extractAndMergeDefaultQualifiers(
-        oldQualifiers: JavaTypeQualifiersByElementType?, annotations: Iterable<TAnnotation>
+        oldQualifiers: JavaTypeQualifiersByElementType?,
+        annotations: Iterable<TAnnotation>,
+        isForWarningOnly: Boolean = false,
     ): JavaTypeQualifiersByElementType? {
         if (javaTypeEnhancementState.disabledDefaultAnnotations) return oldQualifiers
 
-        val extractedQualifiers = annotations.mapNotNull { extractDefaultQualifiers(it) }
+        val extractedQualifiers = annotations.mapNotNull { extractDefaultQualifiers(it, isForWarningOnly) }
         if (extractedQualifiers.isEmpty()) return oldQualifiers
 
         val newQualifiers = QualifierByApplicabilityType(AnnotationQualifierApplicabilityType::class.java)
@@ -194,7 +234,7 @@ abstract class AbstractAnnotationTypeQualifierResolver<TAnnotation : Any>(
                 ?: QualifierByApplicabilityType(AnnotationQualifierApplicabilityType::class.java)
 
         var wasUpdate = false
-        for ((applicabilityType, newQualifier) in newQualifiers) {
+        for ([applicabilityType, newQualifier] in newQualifiers) {
             if (newQualifier == null) continue // ignore inconsistent qualifiers
             defaultQualifiersByType[applicabilityType] = newQualifier
             wasUpdate = true

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-62138
 class HashMap<K, V>(
     private val defaultValue: V
@@ -20,3 +20,6 @@ class C {
         return map[""]
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, funWithExtensionReceiver, functionDeclaration, integerLiteral,
+nullableType, operator, primaryConstructor, propertyDeclaration, stringLiteral, typeParameter */

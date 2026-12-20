@@ -8,10 +8,11 @@ package org.jetbrains.kotlin.ir.generator.print
 import org.jetbrains.kotlin.generators.tree.AbstractFieldPrinter
 import org.jetbrains.kotlin.generators.tree.AbstractImplementationPrinter
 import org.jetbrains.kotlin.generators.tree.ClassRef
+import org.jetbrains.kotlin.generators.tree.PrintableAnnotation
 import org.jetbrains.kotlin.generators.tree.isSubclassOf
 import org.jetbrains.kotlin.generators.tree.printer.FunctionParameter
 import org.jetbrains.kotlin.generators.tree.printer.ImportCollectingPrinter
-import org.jetbrains.kotlin.generators.tree.printer.printBlock
+import org.jetbrains.kotlin.generators.util.printBlock
 import org.jetbrains.kotlin.ir.generator.IrTree
 import org.jetbrains.kotlin.ir.generator.irElementConstructorIndicatorType
 import org.jetbrains.kotlin.ir.generator.irImplementationDetailType
@@ -29,7 +30,7 @@ internal class ImplementationPrinter(
     override fun getPureAbstractElementType(implementation: Implementation): ClassRef<*> =
         org.jetbrains.kotlin.ir.generator.elementBaseType
 
-    override val implementationOptInAnnotation: ClassRef<*>
+    override val implementationOptInAnnotation: PrintableAnnotation
         get() = irImplementationDetailType
 
     override val separateFieldsWithBlankLine: Boolean
@@ -51,7 +52,7 @@ internal class ImplementationPrinter(
     }
 
     override fun additionalConstructorParameters(implementation: Implementation): List<FunctionParameter> =
-        if (implementation.element.category == Element.Category.Expression || implementation.element == IrTree.variable) {
+        if (implementation.hasConstructorIndicator) {
             listOf(FunctionParameter("constructorIndicator", irElementConstructorIndicatorType.copy(nullable = true), markAsUnused = true))
         } else {
             emptyList()

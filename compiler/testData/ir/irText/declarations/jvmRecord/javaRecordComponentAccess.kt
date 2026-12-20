@@ -1,4 +1,5 @@
-// TARGET_BACKEND: JVM_IR
+// IGNORE_BACKEND: JKLIB
+// TARGET_BACKEND: JVM
 // JDK_KIND: FULL_JDK_17
 // FILE: MyRec.java
 public record MyRec(String name) {}

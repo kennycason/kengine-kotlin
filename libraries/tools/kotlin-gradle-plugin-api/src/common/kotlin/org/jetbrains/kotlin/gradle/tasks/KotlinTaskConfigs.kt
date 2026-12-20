@@ -13,6 +13,7 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.*
 import org.gradle.api.tasks.util.PatternFilterable
+import org.gradle.process.CommandLineArgumentProvider
 import org.gradle.work.Incremental
 import org.gradle.work.NormalizeLineEndings
 import org.jetbrains.kotlin.gradle.dsl.*
@@ -44,8 +45,7 @@ interface KotlinCompileTool : PatternFilterable, Task {
     /**
      * Sets input sources for this task.
      *
-     * **Note**: due to [a bug](https://youtrack.jetbrains.com/issue/KT-59632/KotlinCompileTool.setSource-should-replace-existing-sources),
-     * the `setSource()` function does not update already added sources.
+     * New [sources] replace already added one.
      *
      * @param sources object is evaluated as per [org.gradle.api.Project.files].
      */
@@ -113,7 +113,12 @@ interface BaseKotlinCompile : KotlinCompileTool {
     /**
      * @suppress
      */
+    @get:Deprecated(
+        message = "Task.moduleName is only used in metadata compilations",
+        level = DeprecationLevel.WARNING,
+    )
     @get:Input
+    @get:Optional
     val moduleName: Property<String>
 
     /**
@@ -133,38 +138,26 @@ interface BaseKotlinCompile : KotlinCompileTool {
      */
     @get:Input
     val useModuleDetection: Property<Boolean>
+
+    /**
+     * Configures the return value checker mode.
+     *
+     * When unset, the mode depends on the Kotlin language version: it is disabled for language versions below 2.5,
+     * and it is enabled in the check mode starting from 2.5.
+     */
+    @get:Input
+    @get:Optional
+    val returnValueCheckerMode: Property<ReturnValueCheckerMode>
 }
 
 /**
  * Represents a Kotlin task compiling given Kotlin sources into JVM class files.
  */
-@Suppress("TYPEALIAS_EXPANSION_DEPRECATION")
+@Suppress("TYPEALIAS_EXPANSION_DEPRECATION_ERROR", "TYPEALIAS_EXPANSION_DEPRECATION")
 interface KotlinJvmCompile : BaseKotlinCompile,
     KotlinCompileDeprecated<KotlinJvmOptionsDeprecated>,
     KotlinCompilationTask<KotlinJvmCompilerOptions>,
     UsesKotlinJavaToolchain {
-
-    /**
-     * @suppress
-     */
-    @get:Deprecated(
-        message = "Please migrate to compilerOptions.moduleName",
-        replaceWith = ReplaceWith("compilerOptions.moduleName")
-    )
-    @get:Optional
-    @get:Input
-    override val moduleName: Property<String>
-
-    /**
-     * @suppress
-     */
-    // JVM specific
-    @get:Internal("Takes part in compiler args.")
-    @Deprecated(
-        message = "Configure compilerOptions directly",
-        replaceWith = ReplaceWith("compilerOptions")
-    )
-    val parentKotlinOptions: Property<KotlinJvmOptionsDeprecated>
 
     /**
      * Controls JVM target validation mode between this task and the Java compilation task from Gradle for the same source set.
@@ -215,16 +208,6 @@ interface KaptGenerateStubs : KotlinJvmCompile {
     @get:Internal("Not an input, just passed as kapt args. ")
     val kaptClasspath: ConfigurableFileCollection
 
-    /**
-     * @suppress
-     */
-    @get:Deprecated(
-        message = "Please migrate to compilerOptions.moduleName",
-        replaceWith = ReplaceWith("compilerOptions.moduleName")
-    )
-    @get:Optional
-    @get:Input
-    override val moduleName: Property<String>
 }
 
 /**
@@ -282,7 +265,17 @@ interface BaseKapt : Task,
      * Accepts a [List] of [org.gradle.process.CommandLineArgumentProvider]s.
      */
     @get:Nested
+    @Deprecated(
+        "Use annotationProcessorOptionsProviders instead. Scheduled for removal in Kotlin 2.4.",
+        ReplaceWith("annotationProcessorOptionsProviders"),
+    )
     val annotationProcessorOptionProviders: MutableList<Any>
+
+    /**
+     * Represents a list of annotation processor option providers.
+     */
+    @get:Nested
+    val annotationProcessorOptionsProviders: ListProperty<CommandLineArgumentProvider>
 
     /**
      * The directory where the generated related [KaptGenerateStubs] task stub can be found.

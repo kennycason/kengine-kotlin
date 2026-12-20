@@ -1,4 +1,5 @@
-// JVM_DEFAULT_MODE: all-compatibility
+// RUN_PIPELINE_TILL: CODEGEN
+// JVM_DEFAULT_MODE: enable
 // JVM_TARGET: 1.8
 // WITH_STDLIB
 
@@ -12,13 +13,13 @@ interface FooDerived: Foo<String>
 
 class Unspecialized<Y> : Foo<Y>
 
-open class <!EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE, EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE!>UnspecializedFromDerived<!> : FooDerived
+open class UnspecializedFromDerived : FooDerived
 
-abstract class <!EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE, EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE!>AbstractUnspecializedFromDerived<!> : FooDerived
+abstract class AbstractUnspecializedFromDerived : FooDerived
 
-open class <!EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE, EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE!>Specialized<!> : Foo<String>
+open class Specialized : Foo<String>
 
-abstract class <!EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE, EXPLICIT_OVERRIDE_REQUIRED_IN_COMPATIBILITY_MODE!>AbstractSpecialized<!> : Foo<String>
+abstract class AbstractSpecialized : Foo<String>
 
 
 @JvmDefaultWithoutCompatibility
@@ -57,13 +58,6 @@ fun local() {
     object : Foo<String> {}
 }
 
-fun interface F : Foo<String> {
-    fun invoke(o: String): String
-}
-
-fun test(): String {
-    if (F { o -> o + "K" }.invoke("O") != "OK") return "Fail"
-
-    val lambda: (String) -> String = { o -> o + "K" }
-    return F(lambda).invoke("O")
-}
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, enumDeclaration, enumEntry, functionDeclaration,
+getter, interfaceDeclaration, nestedClass, nullableType, objectDeclaration, propertyDeclaration,
+propertyWithExtensionReceiver, sealed, stringLiteral, typeParameter */

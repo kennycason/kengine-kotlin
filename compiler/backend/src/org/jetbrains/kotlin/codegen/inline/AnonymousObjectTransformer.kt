@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,9 +11,6 @@ import org.jetbrains.kotlin.codegen.coroutines.DEBUG_METADATA_ANNOTATION_ASM_TYP
 import org.jetbrains.kotlin.codegen.coroutines.isCoroutineSuperClass
 import org.jetbrains.kotlin.codegen.inline.coroutines.CoroutineTransformer
 import org.jetbrains.kotlin.codegen.inline.coroutines.FOR_INLINE_SUFFIX
-import org.jetbrains.kotlin.codegen.serialization.JvmCodegenStringTable
-import org.jetbrains.kotlin.codegen.state.KotlinTypeMapperBase
-import org.jetbrains.kotlin.config.JVMConfigurationKeys
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.load.java.JvmAnnotationNames
 import org.jetbrains.kotlin.load.kotlin.FileBasedKotlinClass
@@ -23,8 +20,8 @@ import org.jetbrains.kotlin.metadata.jvm.JvmProtoBuf
 import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmProtoBufUtil
 import org.jetbrains.kotlin.metadata.jvm.serialization.JvmStringTable
 import org.jetbrains.kotlin.protobuf.MessageLite
-import org.jetbrains.kotlin.resolve.jvm.diagnostics.JvmDeclarationOrigin.Companion.NO_ORIGIN
-import org.jetbrains.kotlin.utils.toMetadataVersion
+import org.jetbrains.kotlin.resolve.jvm.AsmTypes
+import org.jetbrains.kotlin.util.toMetadataVersion
 import org.jetbrains.org.objectweb.asm.*
 import org.jetbrains.org.objectweb.asm.commons.Method
 import org.jetbrains.org.objectweb.asm.tree.*
@@ -45,13 +42,11 @@ class AnonymousObjectTransformer(
     private lateinit var sourceMap: SMAP
     private lateinit var sourceMapper: SourceMapper
 
-    // TODO: use IrTypeMapper in the IR backend
-    private val typeMapper: KotlinTypeMapperBase = state.typeMapper
-
     override fun doTransform(parentRemapper: FieldRemapper): InlineResult {
         val innerClassNodes = ArrayList<InnerClassNode>()
         val classBuilder = createRemappingClassBuilderViaFactory(inliningContext)
         val methodsToTransform = ArrayList<MethodNode>()
+        val fieldsToTransform = ArrayList<FieldNode>()
         val metadataReader = ReadKotlinClassHeaderAnnotationVisitor()
         lateinit var superClassName: String
         var debugFileName: String? = null
@@ -61,7 +56,7 @@ class AnonymousObjectTransformer(
         createClassReader().accept(object : ClassVisitor(Opcodes.API_VERSION, classBuilder.visitor) {
             override fun visit(version: Int, access: Int, name: String, signature: String?, superName: String, interfaces: Array<String>) {
                 classBuilder.defineClass(
-                    null, maxOf(version, state.config.classFileVersion), access, name, signature, superName, interfaces
+                    maxOf(version, state.config.classFileVersion), access, name, signature, superName, interfaces,
                 )
                 if (superName.isCoroutineSuperClass()) {
                     inliningContext.isContinuation = true
@@ -112,11 +107,8 @@ class AnonymousObjectTransformer(
 
             override fun visitField(access: Int, name: String, desc: String, signature: String?, value: Any?): FieldVisitor? {
                 addUniqueField(name)
-                return if (isCapturedFieldName(name)) {
-                    null
-                } else {
-                    classBuilder.newField(NO_ORIGIN, access, name, desc, signature, value)
-                }
+                if (isCapturedFieldName(name)) return null
+                return FieldNode(access, name, desc, signature, value).also { fieldsToTransform.add(it) }
             }
 
             override fun visitSource(source: String, debug: String?) {
@@ -125,9 +117,9 @@ class AnonymousObjectTransformer(
             }
 
             override fun visitEnd() {}
-        }, ClassReader.SKIP_FRAMES)
-        val header = metadataReader.createHeader(inliningContext.state.languageVersionSettings.languageVersion.toMetadataVersion())
-        assert(isSameModule || (header != null && isPublicAbi(header))) {
+        }, LOADABLE_DESCRIPTORS_ATTRIBUTE_PROTOTYPES, ClassReader.SKIP_FRAMES)
+        val header = metadataReader.createHeader(inliningContext.state.config.languageVersionSettings.languageVersion.toMetadataVersion())
+        assert(isSameModule || (header != null && isPublicAbi(header)) || inliningContext.callSiteInfo.suppressNonPublicApiObjectInliningError) {
             "Trying to inline an anonymous object which is not part of the public ABI: ${oldObjectType.className}"
         }
 
@@ -142,6 +134,7 @@ class AnonymousObjectTransformer(
         extractParametersMappingAndPatchConstructor(
             constructor!!, allCapturedParamBuilder, constructorParamBuilder, transformationInfo, parentRemapper
         )
+        val capturedParams = allCapturedParamBuilder.listCaptured()
 
         val deferringMethods = ArrayList<DeferredMethodVisitor>()
 
@@ -157,6 +150,7 @@ class AnonymousObjectTransformer(
         loop@ for (next in methodsToTransform) {
             val deferringVisitor =
                 when {
+                    isAccessorOfSkippedCapturedParameter(next, capturedParams) -> continue@loop
                     coroutineTransformer.shouldSkip(next) -> continue@loop
                     coroutineTransformer.shouldGenerateStateMachine(next) -> coroutineTransformer.newMethod(next)
                     else -> {
@@ -173,17 +167,19 @@ class AnonymousObjectTransformer(
                 rewriteAssertionsDisabledFieldInitialization(next, inliningContext.root.callSiteInfo.ownerClassName)
             }
 
-            val funResult = inlineMethodAndUpdateGlobalResult(parentRemapper, deferringVisitor, next, allCapturedParamBuilder, false)
-
-            val returnType = Type.getReturnType(next.desc)
-            if (!AsmUtil.isPrimitive(returnType)) {
-                val oldFunReturnType = returnType.internalName
-                val newFunReturnType = funResult.getChangedTypes()[oldFunReturnType]
-                if (newFunReturnType != null) {
-                    inliningContext.typeRemapper.addAdditionalMappings(oldFunReturnType, newFunReturnType)
-                }
-            }
+            inlineMethodAndUpdateGlobalResult(parentRemapper, deferringVisitor, next, allCapturedParamBuilder, false)
             deferringMethods.add(deferringVisitor)
+        }
+
+        for ([oldType, newType] in transformationResult.getChangedTypes()) {
+            inliningContext.typeRemapper.addAdditionalMappings(oldType, newType)
+        }
+
+        for (field in fieldsToTransform) {
+            field.accept(object : ClassVisitor(Opcodes.API_VERSION) {
+                override fun visitField(access: Int, name: String, desc: String, signature: String?, value: Any?) =
+                    classBuilder.newField(null, access, name, desc, signature, value)
+            })
         }
 
         deferringMethods.forEach { method ->
@@ -192,16 +188,21 @@ class AnonymousObjectTransformer(
             coroutineTransformer.replaceFakesWithReals(method.intermediate)
             removeFinallyMarkers(method.intermediate)
             method.visitEnd()
-            if (continuationToRemove != null && coroutineTransformer.safeToRemoveContinuationClass(method.intermediate)) {
+            if (continuationToRemove != null && coroutineTransformer.safeToRemoveContinuationClass(method.key)) {
                 transformationResult.addClassToRemove(continuationToRemove)
                 innerClassNodes.removeIf { it.name == oldContinuationName }
             }
         }
 
         if (GENERATE_SMAP && !inliningContext.isInliningLambda) {
-            classBuilder.visitSMAP(sourceMapper, !state.languageVersionSettings.supportsFeature(LanguageFeature.CorrectSourceMappingSyntax))
+            classBuilder.visitSMAP(
+                sourceMapper,
+                !state.config.languageVersionSettings.supportsFeature(LanguageFeature.CorrectSourceMappingSyntax),
+                true,
+                state.config.shouldValidateBytecode
+            )
         } else if (debugFileName != null) {
-            classBuilder.visitSource(debugFileName!!, debugInfo)
+            classBuilder.visitSource(debugFileName, debugInfo)
         }
 
         innerClassNodes.forEach { node ->
@@ -214,15 +215,15 @@ class AnonymousObjectTransformer(
 
         // debugMetadataAnnotation can be null in LV < 1.3
         if (putDebugMetadata && debugMetadataAnnotation != null) {
-            classBuilder.newAnnotation(debugMetadataAnnotation!!.desc, true).also {
-                debugMetadataAnnotation!!.accept(it)
+            classBuilder.newAnnotation(debugMetadataAnnotation.desc, true).also {
+                debugMetadataAnnotation.accept(it)
             }
         }
 
         writeOuterInfo(classBuilder)
 
         if (inliningContext.generateAssertField && fieldNames.none { it.key == ASSERTIONS_DISABLED_FIELD_NAME }) {
-            val clInitBuilder = classBuilder.newMethod(NO_ORIGIN, Opcodes.ACC_STATIC, "<clinit>", "()V", null, null)
+            val clInitBuilder = classBuilder.newMethod(null, Opcodes.ACC_STATIC, "<clinit>", "()V", null, null)
             generateAssertionsDisabledFieldInitialization(classBuilder, clInitBuilder, inliningContext.root.callSiteInfo.ownerClassName)
             clInitBuilder.visitInsn(Opcodes.RETURN)
             clInitBuilder.visitEnd()
@@ -237,6 +238,19 @@ class AnonymousObjectTransformer(
         return transformationResult
     }
 
+    private fun isAccessorOfSkippedCapturedParameter(
+        method: MethodNode,
+        capturedParams: List<CapturedParamInfo>,
+    ): Boolean {
+        if (method.access and Opcodes.ACC_SYNTHETIC == 0) return false
+        val name = method.name
+        if (!name.isGetAccessorToCapturedField()) return false
+        val fieldName = name.extractAccessedCapturedField()
+        if (!isCapturedFieldName(fieldName)) return false
+
+        return capturedParams.firstOrNull() { it.originalFieldName == fieldName }?.isSkipped ?: false
+    }
+
     private fun writeTransformedMetadata(header: KotlinClassHeader, classBuilder: ClassBuilder) {
         // The transformed anonymous object becomes part of the public ABI if it is inside of a public inline function.
         val publicAbi = inliningContext.callSiteInfo.isInPublicInlineScope
@@ -247,7 +261,7 @@ class AnonymousObjectTransformer(
             publicAbi,
             header.extraInt and JvmAnnotationNames.METADATA_PUBLIC_ABI_FLAG.inv()
         ) action@{ av ->
-            val (newProto, newStringTable) = transformMetadata(header) ?: run {
+            val [newProto, newStringTable] = transformMetadata(header) ?: run {
                 val data = header.data
                 val strings = header.strings
                 if (data != null && strings != null) {
@@ -255,7 +269,9 @@ class AnonymousObjectTransformer(
                 }
                 return@action
             }
-            DescriptorAsmUtil.writeAnnotationData(av, newProto, newStringTable)
+            AsmUtil.writeAnnotationData(
+                av, JvmProtoBufUtil.writeData(newProto, newStringTable), ArrayUtil.toStringArray(newStringTable.strings),
+            )
         }
     }
 
@@ -270,16 +286,16 @@ class AnonymousObjectTransformer(
 
         when (header.kind) {
             KotlinClassHeader.Kind.CLASS -> {
-                val (nameResolver, classProto) = JvmProtoBufUtil.readClassDataFrom(data, strings)
-                val newStringTable = JvmCodegenStringTable(typeMapper, nameResolver)
+                val [nameResolver, classProto] = JvmProtoBufUtil.readClassDataFrom(data, strings)
+                val newStringTable = JvmStringTable(nameResolver)
                 val newProto = classProto.toBuilder().apply {
                     setExtension(JvmProtoBuf.anonymousObjectOriginName, newStringTable.getStringIndex(oldObjectType.internalName))
                 }.build()
                 return newProto to newStringTable
             }
             KotlinClassHeader.Kind.SYNTHETIC_CLASS -> {
-                val (nameResolver, functionProto) = JvmProtoBufUtil.readFunctionDataFrom(data, strings)
-                val newStringTable = JvmCodegenStringTable(typeMapper, nameResolver)
+                val [nameResolver, functionProto] = JvmProtoBufUtil.readFunctionDataFrom(data, strings)
+                val newStringTable = JvmStringTable(nameResolver)
                 val newProto = functionProto.toBuilder().apply {
                     setExtension(JvmProtoBuf.lambdaClassOriginName, newStringTable.getStringIndex(oldObjectType.internalName))
                 }.build()
@@ -303,11 +319,10 @@ class AnonymousObjectTransformer(
         next: MethodNode,
         allCapturedParamBuilder: ParametersBuilder,
         isConstructor: Boolean
-    ): InlineResult {
+    ) {
         val funResult = inlineMethod(parentRemapper, deferringVisitor, next, allCapturedParamBuilder, isConstructor)
         transformationResult.merge(funResult)
         transformationResult.reifiedTypeParametersUsages.mergeAll(funResult.reifiedTypeParametersUsages)
-        return funResult
     }
 
     private fun inlineMethod(
@@ -332,7 +347,7 @@ class AnonymousObjectTransformer(
                 null
             }
         val inlineScopesGenerator =
-            if (state.configuration.getBoolean(JVMConfigurationKeys.USE_INLINE_SCOPES_NUMBERS)) {
+            if (state.config.useInlineScopesNumbers) {
                 InlineScopesGenerator()
             } else {
                 null
@@ -351,6 +366,7 @@ class AnonymousObjectTransformer(
             InlineCallSiteInfo(
                 transformationInfo.oldClassName,
                 Method(sourceNode.name, if (isConstructor) transformationInfo.newConstructorDescriptor else sourceNode.desc),
+                inliningContext.callSiteInfo.suppressNonPublicApiObjectInliningError,
                 inliningContext.callSiteInfo.inlineScopeVisibility,
                 inliningContext.callSiteInfo.file,
                 inliningContext.callSiteInfo.lineNumber
@@ -373,7 +389,7 @@ class AnonymousObjectTransformer(
         //TODO for inline method make public class
         transformationInfo.newConstructorDescriptor = constructorDescriptor
         val constructorVisitor = classBuilder.newMethod(
-            NO_ORIGIN, constructor!!.access, "<init>", constructorDescriptor, null, ArrayUtil.EMPTY_STRING_ARRAY
+            null, constructor!!.access, "<init>", constructorDescriptor, null, ArrayUtil.EMPTY_STRING_ARRAY
         )
 
         val newBodyStartLabel = Label()
@@ -386,12 +402,12 @@ class AnonymousObjectTransformer(
             val info = param.fieldEquivalent?.also {
                 // Permit to access this capture through a field within the constructor itself, but remap to local loads.
                 constructorInlineBuilder.addCapturedParam(it, it.newFieldName).remapValue =
-                    if (offset == -1) null else StackValue.local(offset, param.type)
+                    if (offset == -1) null else StackValue.Local(offset, param.type, null)
             } ?: param
             if (!param.isSkipped && info is CapturedParamInfo && !info.isSkipInConstructor) {
                 val desc = info.type.descriptor
                 val access = AsmUtil.NO_FLAG_PACKAGE_PRIVATE or Opcodes.ACC_SYNTHETIC or Opcodes.ACC_FINAL
-                classBuilder.newField(NO_ORIGIN, access, info.newFieldName, desc, null, null)
+                classBuilder.newField(null, access, info.newFieldName, desc, null, null)
                 constructorVisitor.visitVarInsn(Opcodes.ALOAD, 0)
                 constructorVisitor.visitVarInsn(info.type.getOpcode(Opcodes.ILOAD), offset)
                 constructorVisitor.visitFieldInsn(Opcodes.PUTFIELD, transformationInfo.newClassName, info.newFieldName, desc)
@@ -441,7 +457,7 @@ class AnonymousObjectTransformer(
             )
         ) {
             builder.newMethod(
-                NO_ORIGIN, original.access, original.name, original.desc, original.signature,
+                null, original.access, original.name, original.desc, original.signature,
                 ArrayUtil.toStringArray(original.exceptions)
             )
         }
@@ -546,7 +562,10 @@ class AnonymousObjectTransformer(
                         recapturedParamInfo.functionalArgument = NonInlineArgumentForInlineSuspendParameter.INLINE_LAMBDA_AS_VARIABLE
                     }
                     capturedParamBuilder.addCapturedParam(recapturedParamInfo, recapturedParamInfo.newFieldName).remapValue =
-                        StackValue.field(desc.type, oldObjectType, recapturedParamInfo.newFieldName, false, StackValue.LOCAL_0)
+                        StackValue.Field(
+                            desc.type, oldObjectType, recapturedParamInfo.newFieldName,
+                            StackValue.Local(0, AsmTypes.OBJECT_TYPE, null),
+                        )
                     allRecapturedParameters.add(desc)
                 }
             }
@@ -560,7 +579,8 @@ class AnonymousObjectTransformer(
             val desc = CapturedParamDesc(ownerType, AsmUtil.THIS, ownerType)
             val recapturedParamInfo =
                 constructorParamBuilder.addCapturedParam(desc, AsmUtil.CAPTURED_THIS_FIELD/*outer lambda/object*/, false)
-            capturedParamBuilder.addCapturedParam(recapturedParamInfo, recapturedParamInfo.newFieldName).remapValue = StackValue.LOCAL_0
+            capturedParamBuilder.addCapturedParam(recapturedParamInfo, recapturedParamInfo.newFieldName).remapValue =
+                StackValue.Local(0, AsmTypes.OBJECT_TYPE, null)
             allRecapturedParameters.add(desc)
         }
 

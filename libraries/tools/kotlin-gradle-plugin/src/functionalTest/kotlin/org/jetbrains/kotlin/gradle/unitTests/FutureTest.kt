@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests
 
 import org.jetbrains.kotlin.gradle.idea.testFixtures.utils.deserialize
@@ -18,7 +16,7 @@ import org.jetbrains.kotlin.gradle.util.buildProject
 import org.jetbrains.kotlin.gradle.util.runLifecycleAwareTest
 import org.jetbrains.kotlin.gradle.utils.*
 import org.jetbrains.kotlin.util.assertThrows
-import org.junit.Test
+import kotlin.test.Test
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 
@@ -157,7 +155,7 @@ class FutureTest {
     }
 
     @Test
-    fun `test - future with CoroutineStart 'Default'`() = project.runLifecycleAwareTest {
+    fun `test - future with CoroutineStart Default`() = project.runLifecycleAwareTest {
         val future = project.future(CoroutineStart.Default) {}
         assertFailsWith<IllegalLifecycleException> { future.getOrThrow() }
         future.await()

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendConversion
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun useSuspendVararg(vararg sfn: suspend () -> Unit) {}
@@ -19,3 +18,5 @@ fun testSuspendConversionInVarargElementsAll(
 ) {
     useSuspendVararg(f1, f2, f3)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, suspend, vararg */

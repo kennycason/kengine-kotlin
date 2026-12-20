@@ -32,6 +32,6 @@ fun box(): String {
     result += 0.inlineVar
     0.inlineVar = 10
     result += 0.inlineVar
-    if (result != 22) return result.toString()
+    if (result != 31) return result.toString()
     return "OK"
 }

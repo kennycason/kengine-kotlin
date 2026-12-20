@@ -11,17 +11,21 @@ import org.jetbrains.kotlin.fir.backend.utils.createSafeCallConstruction
 import org.jetbrains.kotlin.fir.backend.utils.createTemporaryVariableForSafeCallConstruction
 import org.jetbrains.kotlin.fir.backend.utils.unsubstitutedScope
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.resolve.providers.getRegularClassSymbolByClassId
 import org.jetbrains.kotlin.fir.scopes.getFunctions
 import org.jetbrains.kotlin.fir.types.ConeDynamicType
+import org.jetbrains.kotlin.fir.types.classId
 import org.jetbrains.kotlin.fir.types.isMarkedNullable
 import org.jetbrains.kotlin.fir.types.resolvedType
+import org.jetbrains.kotlin.fir.types.typeContext
 import org.jetbrains.kotlin.ir.builders.primitiveOp1
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
 import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.*
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.name.Name
 
 internal class OperatorExpressionGenerator(
@@ -67,7 +71,7 @@ internal class OperatorExpressionGenerator(
         }
 
         fun fallbackToRealCall(): IrExpression {
-            val (symbol, origin) = getSymbolAndOriginForComparison(operation, builtins.intType.classifierOrFail)
+            val [symbol, origin] = getSymbolAndOriginForComparison(operation, builtins.intType.classifierOrFail)
             val irCompareToCall = comparisonExpression.compareToCall.accept(visitor, null) as IrCall
             irCompareToCall.origin = origin
             return IrCallImplWithShape(
@@ -82,8 +86,8 @@ internal class OperatorExpressionGenerator(
                 hasExtensionReceiver = false,
                 origin = origin,
             ).apply {
-                putValueArgument(0, irCompareToCall)
-                putValueArgument(1, IrConstImpl.int(startOffset, endOffset, builtins.intType, 0))
+                arguments[0] = irCompareToCall
+                arguments[1] = IrConstImpl.int(startOffset, endOffset, builtins.intType, 0)
             }
         }
 
@@ -91,11 +95,11 @@ internal class OperatorExpressionGenerator(
             return fallbackToRealCall()
         }
 
-        val comparisonInfo = comparisonExpression.inferPrimitiveNumericComparisonInfo(c) ?: return fallbackToRealCall()
+        val comparisonInfo = comparisonExpression.inferPrimitiveNumericComparisonInfo() ?: return fallbackToRealCall()
         val comparisonType = comparisonInfo.comparisonType
 
         val comparisonIrType = typeConverter.classIdToTypeMap[comparisonType.lookupTag.classId] ?: return fallbackToRealCall()
-        val (symbol, origin) = getSymbolAndOriginForComparison(operation, comparisonIrType.classifierOrFail)
+        val [symbol, origin] = getSymbolAndOriginForComparison(operation, comparisonIrType.classifierOrFail)
 
         return IrCallImplWithShape(
             startOffset = startOffset,
@@ -109,14 +113,14 @@ internal class OperatorExpressionGenerator(
             hasExtensionReceiver = false,
             origin = origin,
         ).apply {
-            putValueArgument(0, comparisonExpression.left.convertToIrExpression(comparisonInfo, isLeftType = true))
-            putValueArgument(1,  comparisonExpression.right.convertToIrExpression(comparisonInfo, isLeftType = false))
+            arguments[0] = comparisonExpression.left.convertToIrExpression(comparisonInfo, isLeftType = true)
+            arguments[1] = comparisonExpression.right.convertToIrExpression(comparisonInfo, isLeftType = false)
         }
     }
 
     private fun getSymbolAndOriginForComparison(
         operation: FirOperation,
-        classifier: IrClassifierSymbol
+        classifier: IrClassifierSymbol,
     ): Pair<IrSimpleFunctionSymbol?, IrStatementOriginImpl> {
         return when (operation) {
             FirOperation.LT -> builtins.lessFunByOperandType[classifier] to IrStatementOrigin.LT
@@ -127,7 +131,7 @@ internal class OperatorExpressionGenerator(
         }
     }
 
-    private fun FirOperation.toIrDynamicOperator() = when (this) {
+    private fun FirOperation.toIrDynamicOperator(): IrDynamicOperator? = when (this) {
         FirOperation.LT -> IrDynamicOperator.LT
         FirOperation.LT_EQ -> IrDynamicOperator.LE
         FirOperation.GT -> IrDynamicOperator.GT
@@ -143,7 +147,7 @@ internal class OperatorExpressionGenerator(
         else -> error("Unexpected operation: $operation")
     }
 
-    private fun IrStatementOrigin.toIrDynamicOperator() = when (this) {
+    private fun IrStatementOrigin.toIrDynamicOperator(): IrDynamicOperator? = when (this) {
         IrStatementOrigin.EQEQ -> IrDynamicOperator.EQEQ
         IrStatementOrigin.EXCLEQ -> IrDynamicOperator.EXCLEQ
         IrStatementOrigin.EQEQEQ -> IrDynamicOperator.EQEQEQ
@@ -157,7 +161,7 @@ internal class OperatorExpressionGenerator(
         firstArgument: IrExpression,
         secondArgument: IrExpression,
         origin: IrStatementOrigin,
-    ) = if (firstArgument.type is IrDynamicType) {
+    ): IrDynamicOperatorExpressionImpl? = if (firstArgument.type is IrDynamicType) {
         val dynamicOperator = origin.toIrDynamicOperator()
             ?: throw Exception("Couldn't convert to the corresponding IrDynamicOperator")
 
@@ -182,7 +186,7 @@ internal class OperatorExpressionGenerator(
             FirOperation.NOT_EQ -> IrStatementOrigin.EXCLEQ
             else -> error("Not an equality operation: $operation")
         }
-        val comparisonInfo = inferPrimitiveNumericComparisonInfo(arguments[0], arguments[1], c)
+        val comparisonInfo = inferPrimitiveNumericComparisonInfo(arguments[0], arguments[1])
 
         val convertedLeft = arguments[0].convertToIrExpression(comparisonInfo, isLeftType = true)
         val convertedRight = arguments[1].convertToIrExpression(comparisonInfo, isLeftType = false)
@@ -213,8 +217,8 @@ internal class OperatorExpressionGenerator(
             hasExtensionReceiver = false,
             origin = origin
         ).apply {
-            putValueArgument(0, convertedLeft)
-            putValueArgument(1, convertedRight)
+            this.arguments[0] = convertedLeft
+            this.arguments[1] = convertedRight
         }
         return if (operation == FirOperation.EQ) {
             equalsCall
@@ -254,8 +258,8 @@ internal class OperatorExpressionGenerator(
             hasExtensionReceiver = false,
             origin = origin,
         ).apply {
-            putValueArgument(0, convertedLeft)
-            putValueArgument(1, convertedRight)
+            this.arguments[0] = convertedLeft
+            this.arguments[1] = convertedRight
         }
 
         return if (operation == FirOperation.IDENTITY) {
@@ -265,7 +269,7 @@ internal class OperatorExpressionGenerator(
         }
     }
 
-    private fun IrExpression.negate(origin: IrStatementOrigin) =
+    private fun IrExpression.negate(origin: IrStatementOrigin): IrExpression =
         primitiveOp1(startOffset, endOffset, builtins.booleanNotSymbol, builtins.booleanType, origin, this)
 
     private fun FirExpression.convertToIrExpression(
@@ -311,14 +315,14 @@ internal class OperatorExpressionGenerator(
             return eraseImplicitCast()
         }
 
-        if (operandType == null) error("operandType should be non-null if targetType is non-null")
+        val operandClassId = operandType?.classId
+        if (operandClassId == null) error("operandType should be non-null if targetType is non-null: ${this.render()}")
 
-        val operandClassId = operandType.lookupTag.classId
         val targetClassId = targetType.lookupTag.classId
         if (operandClassId == targetClassId) return eraseImplicitCast()
         val operandFirClass = session.getRegularClassSymbolByClassId(operandClassId)
             ?: error("No symbol for $operandClassId")
-        val conversionFirFunction = operandFirClass.unsubstitutedScope(c)
+        val conversionFirFunction = operandFirClass.unsubstitutedScope()
             .getFunctions(Name.identifier("to${targetType.lookupTag.classId.shortClassName.asString()}"))
             .singleOrNull()
             ?: error("No conversion function for $operandType ~> $targetType")
@@ -326,17 +330,17 @@ internal class OperatorExpressionGenerator(
 
         val unsafeIrCall = IrCallImpl(
             irExpression.startOffset, irExpression.endOffset,
-            conversionFirFunction.resolvedReturnType.toIrType(c),
+            conversionFirFunction.resolvedReturnType.toIrType(),
             conversionFunctionSymbol as IrSimpleFunctionSymbol,
             typeArgumentsCount = 0
         ).also {
-            it.dispatchReceiver = irExpression
+            it.arguments[0] = irExpression
         }
-        return if (operandType.isMarkedNullable) {
-            val (receiverVariable, receiverVariableSymbol) =
+        return if (with(session.typeContext) { operandType.isNullableType() }) {
+            val [receiverVariable, receiverVariableSymbol] =
                 conversionScope.createTemporaryVariableForSafeCallConstruction(irExpression)
 
-            unsafeIrCall.dispatchReceiver = IrGetValueImpl(irExpression.startOffset, irExpression.endOffset, receiverVariableSymbol)
+            unsafeIrCall.arguments[0] = IrGetValueImpl(irExpression.startOffset, irExpression.endOffset, receiverVariableSymbol)
 
             c.createSafeCallConstruction(receiverVariable, receiverVariableSymbol, unsafeIrCall)
         } else {

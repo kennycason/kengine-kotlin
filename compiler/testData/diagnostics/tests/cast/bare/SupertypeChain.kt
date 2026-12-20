@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 abstract class Parent<K>
 abstract class DefaultParent<K, X> : Parent<K>()
 abstract class TableDerived<K : A> : DefaultParent<K, Int>() {
@@ -15,3 +14,6 @@ fun main() {
     val w = foo() as? TableDerived ?: return
     w.bar().b()
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, elvisExpression, functionDeclaration, interfaceDeclaration,
+localProperty, nullableType, outProjection, propertyDeclaration, typeConstraint, typeParameter */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun <X> select(vararg x: X): X = x[0]
 fun <E> myE(): Out<E>? =  null
@@ -16,3 +15,6 @@ fun foo(w: Out<*>) {
     // Anyway, this code should be definitely green and this test ensures it.
     select(w, myE() ?: w)
 }
+
+/* GENERATED_FIR_TAGS: capturedType, elvisExpression, functionDeclaration, integerLiteral, interfaceDeclaration,
+nullableType, out, outProjection, starProjection, typeParameter, vararg */

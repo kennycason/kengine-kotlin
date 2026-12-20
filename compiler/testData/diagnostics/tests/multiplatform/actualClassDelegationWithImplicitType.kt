@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-62024
 // MODULE: m1-common
 // FILE: common.kt
@@ -19,3 +19,6 @@ actual class Foo(i: I) : I by i
 fun test(foo: Foo) {
     foo.foo()
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, inheritanceDelegation, integerLiteral,
+interfaceDeclaration, primaryConstructor */

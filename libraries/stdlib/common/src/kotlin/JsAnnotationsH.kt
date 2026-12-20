@@ -1,19 +1,33 @@
 /*
- * Copyright 2010-2018 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package kotlin.js
 
 import kotlin.annotation.AnnotationTarget.*
+import kotlin.internal.UsedFromCompilerGeneratedCode
 import kotlin.reflect.KClass
 
 /**
  * Gives a declaration (a function, a property or a class) specific name in JavaScript.
+ *
+ * In Kotlin/Wasm, interoperability with JavaScript is experimental, and the behavior of this annotation may change in the future.
  */
 @Target(CLASS, FUNCTION, PROPERTY, CONSTRUCTOR, PROPERTY_GETTER, PROPERTY_SETTER)
 @OptionalExpectation
 public expect annotation class JsName(val name: String)
+
+/**
+ * Declare access to a declaration by a well-known Symbol in JavaScript.
+ *
+ * See [additional information about well-known Symbols](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol#well-known_symbols)
+ */
+@ExperimentalStdlibApi
+@Target(FUNCTION)
+@SinceKotlin("2.3")
+@OptionalExpectation
+public expect annotation class JsSymbol(val name: String)
 
 /**
  * Marks experimental [JsFileName] annotation.
@@ -38,7 +52,7 @@ public annotation class ExperimentalJsFileName
 @Target(FILE)
 @OptionalExpectation
 @ExperimentalJsFileName
-@Retention(AnnotationRetention.SOURCE)
+@Retention(AnnotationRetention.BINARY)
 @SinceKotlin("1.9")
 public expect annotation class JsFileName(val name: String)
 
@@ -81,21 +95,18 @@ public annotation class ExperimentalJsStatic
  *
  * It is currently prohibited to export the following kinds of declarations:
  *
- *   * `expect` declarations
  *   * inline functions with reified type parameters
- *   * suspend functions
  *   * secondary constructors without `@JsName`
  *   * extension properties
- *   * enum classes
- *   * annotation classes
  *
  * Signatures of exported declarations must only contain "exportable" types:
  *
- *   * `dynamic`, `Any`, `String`, `Boolean`, `Byte`, `Short`, `Int`, `Float`, `Double`
- *   * `BooleanArray`, `ByteArray`, `ShortArray`, `IntArray`, `FloatArray`, `DoubleArray`
- *   * `Array<exportable-type>`
+ *   * `dynamic`, `Any`, `String`, `Boolean`, `Byte`, `Short`, `Int`, `Float`, `Double`, `Long`
+ *   * `BooleanArray`, `ByteArray`, `ShortArray`, `IntArray`, `FloatArray`, `DoubleArray`, `LongArray`
+ *   * `Array<exportable-type>`,
+ *   * `(Mutable)List<exportable-type>`, `(Mutable)Map<exportable-type, exportable-type>`, `(Mutable)Set<exportable-type>`
  *   * Function types with exportable parameters and return types
- *   * `external` or `@JsExport` classes and interfaces
+ *   * `external` or `@JsExport` classes, objects, enums, interfaces
  *   * Nullable counterparts of types above
  *   * Unit return type. Must not be nullable
  *
@@ -103,20 +114,43 @@ public annotation class ExperimentalJsStatic
  */
 @ExperimentalJsExport
 @Retention(AnnotationRetention.BINARY)
-@Target(CLASS, PROPERTY, FUNCTION, FILE)
+@Target(CLASS, PROPERTY, FUNCTION, FILE, TYPEALIAS)
 @SinceKotlin("1.4")
 @OptionalExpectation
 public expect annotation class JsExport() {
-    /*
-    * The annotation prevents exporting the annotated member of an exported class.
-    * This annotation is experimental, meaning that the restrictions mentioned above are subject to change.
-    */
+    /**
+     * This annotation prevents the annotated member of an exported class from being exported.
+     * It is experimental, meaning the restrictions described above are subject to change.
+     */
     @ExperimentalJsExport
     @Retention(AnnotationRetention.BINARY)
-    @Target(CLASS, PROPERTY, FUNCTION, CONSTRUCTOR)
+    @Target(CLASS, PROPERTY, FUNCTION, CONSTRUCTOR, TYPEALIAS)
     @SinceKotlin("1.8")
     @OptionalExpectation
     public annotation class Ignore()
+
+    /**
+     * This annotation indicates that the exported declaration should be exported as `default` on the JS platform.
+     *
+     * In ES modules, the annotated declaration is available as the `default` export.
+     * In CommonJS, UMD, and plain modules, the annotated declaration is available under the name `default`.
+     *
+     * This annotation is experimental, meaning that the restrictions described above are subject to change.
+     *
+     * Note: If the annotation is applied multiple times across the project, the behavior depends on the compilation granularity.
+     * 
+     * - **Whole-program compilation**: If multiple libraries apply the annotation, it results in a runtime error.
+     * - **Per-module compilation**: Conflicts across dependencies (like in `whole-program` mode) are resolved.
+     *   However, a runtime error occurs if the annotation is applied multiple times within a single module.
+     * - **Per-file compilation**: This mode resolves the issues present in `whole-program` and `per-module` modes.
+     *   However, a new issue arises if `@JsExport.Default` is applied multiple times within the same file.
+     */
+    @ExperimentalJsExport
+    @Retention(AnnotationRetention.BINARY)
+    @Target(CLASS, PROPERTY, FUNCTION)
+    @SinceKotlin("2.3")
+    @OptionalExpectation
+    public annotation class Default()
 }
 
 
@@ -163,6 +197,22 @@ public annotation class ExperimentalJsReflectionCreateInstance
 public annotation class ExperimentalJsCollectionsApi
 
 /**
+ * The annotation is needed for annotating class declarations and type alias which are used inside exported declarations, but
+ * doesn't contain @JsExport annotation
+ * This information is used for generating special tagged types inside d.ts files, for more strict usage of implicitly exported entities
+ */
+@Target(AnnotationTarget.CLASS)
+@UsedFromCompilerGeneratedCode
+internal annotation class JsImplicitExport(val couldBeConvertedToExplicitExport: Boolean)
+
+/**
+ * Exclude the annotated interface member with a default implementation from `DefaultImpls` in the generated `.d.ts` file.
+ */
+@Retention(AnnotationRetention.BINARY)
+@Target(PROPERTY, FUNCTION)
+internal annotation class JsDontExportDefaultImplementation
+
+/**
  * Specifies that an additional static method is generated from the annotated companion object member if it's a function.
  * If the member is a property, additional static getter/setter methods are generated.
  */
@@ -173,3 +223,34 @@ public annotation class ExperimentalJsCollectionsApi
 @OptionalExpectation
 @SinceKotlin("2.0")
 public expect annotation class JsStatic()
+
+/**
+ * Marks the experimental JsNoRuntime annotation.
+ *
+ * Note that behavior of these annotations will likely be changed in the future.
+ *
+ * Usages of such annotations will be reported as warnings unless an explicit opt-in with
+ * the [OptIn] annotation, e.g. `@OptIn(ExperimentalJsNoRuntime::class)`,
+ * or with the `-opt-in=kotlin.js.ExperimentalJsNoRuntime` compiler option is given.
+ */
+@RequiresOptIn(level = RequiresOptIn.Level.WARNING)
+@MustBeDocumented
+@Retention(AnnotationRetention.BINARY)
+@SinceKotlin("2.3") // TODO(KT-84002): bump to 2.4 alongside @JsNoRuntime version change
+public annotation class ExperimentalJsNoRuntime
+
+/**
+ * Marks an interface that is not going to be used at runtime on the JS platform.
+ *
+ * Interfaces annotated with `@JsNoRuntime` cannot be used in `is` checks, `as` casts,
+ * or with class references on the JS platform. Such interfaces can be actualized on JS as `external interface`.
+ *
+ * This annotation is available in common code and is JS-specific via [OptionalExpectation].
+ */
+@ExperimentalJsNoRuntime
+@Retention(AnnotationRetention.BINARY)
+@Target(CLASS)
+@MustBeDocumented
+@OptionalExpectation
+@SinceKotlin("2.4")
+public expect annotation class JsNoRuntime()

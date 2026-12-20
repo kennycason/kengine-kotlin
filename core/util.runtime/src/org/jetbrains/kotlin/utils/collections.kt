@@ -16,7 +16,7 @@
 
 package org.jetbrains.kotlin.utils
 
-import java.util.*
+import org.jetbrains.kotlin.utils.addToStdlib.trimToSize
 
 fun <K, V> Iterable<K>.keysToMap(value: (K) -> V): Map<K, V> {
     return associateBy({ it }, value)
@@ -38,7 +38,7 @@ fun <K, V : Any> Iterable<K>.keysToMapExceptNulls(value: (K) -> V?): Map<K, V> {
 
 fun <K> Iterable<K>.mapToIndex(): Map<K, Int> {
     val map = LinkedHashMap<K, Int>()
-    for ((index, k) in this.withIndex()) {
+    for ([index, k] in this.withIndex()) {
         map[k] = index
     }
     return map
@@ -110,3 +110,21 @@ fun <T> List<T>.indexOfFirst(startFrom: Int, predicate: (T) -> Boolean): Int {
     }
     return -1
 }
+
+/**
+ * If [newSize] is less than the current size, trims the list, otherwise pads it with nulls.
+ */
+fun <E : Any> MutableList<E?>.setSize(newSize: Int) {
+    if (newSize < size) {
+        trimToSize(newSize)
+    } else {
+        if (this is ArrayList<*>) {
+            ensureCapacity(newSize)
+        }
+        repeat(newSize - size) {
+            add(null)
+        }
+    }
+}
+
+inline fun <E> buildSmartList(build: MutableList<E>.() -> Unit): List<E> = SmartList<E>().apply(build)

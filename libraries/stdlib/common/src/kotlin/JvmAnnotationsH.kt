@@ -127,8 +127,8 @@ public expect annotation class JvmWildcard()
 /**
  * Specifies that given value class is inline class.
  *
- * Adding and removing the annotation is binary incompatible change, since inline classes' methods and functions with inline classes
- * in their signature are mangled.
+ * Adding or removing the annotation is a binary-incompatible change, since methods of inline classes
+ * and functions with inline classes in their signatures are mangled.
  */
 @Target(CLASS)
 @MustBeDocumented
@@ -165,8 +165,14 @@ public expect annotation class JvmRecord()
 public expect annotation class Volatile()
 
 /**
- * Marks the JVM backing field of the annotated property as `transient`, meaning that it is not
- * part of the default serialized form of the object.
+ * Marks the backing field of the annotated property with the `transient` modifier on the JVM platform, meaning that it is not
+ * a part of the serialized form of the object when serialized with `java.io.Serializable` machinery.
+ *
+ * **Warning:** the `java.io.Serializable` is an unsound mechanism that bypasses classes' invariants.
+ * When `@Transient` annotation is applied to a property, the author must ensure that either the property has a nullable type
+ * or that an author-supplied `readResolve` is implemented, supplying a conforming value for the non-nullable transient property.
+ *
+ * See also: ["Java Object Serialization Specification"](https://docs.oracle.com/en/java/javase/21/docs/specs/serialization/index.html)
  */
 @Target(FIELD)
 @MustBeDocumented
@@ -190,6 +196,16 @@ public expect annotation class Strictfp()
  *
  * Note that for an extension function, the monitor of the facade class, where it gets compiled to a static method, is used.
  * Therefore, this annotation is recommended to be applied only to member functions and properties.
+ *
+ * If you need to annotate a common method as JVM-synchronized, introduce a new annotation marked with [OptionalExpectation] in your common code:
+ * ```kotlin
+ * @OptionalExpectation
+ * expect annotation class JvmSynchronized
+ * ```
+ * Then, in your JVM code, actualize it:
+ * ```kotlin
+ * actual typealias JvmSynchronized = kotlin.jvm.Synchronized
+ * ```
  */
 @Target(FUNCTION, PROPERTY_GETTER, PROPERTY_SETTER)
 @MustBeDocumented
@@ -216,3 +232,37 @@ internal expect annotation class JvmPackageName(val name: String)
 @SinceKotlin("1.8")
 @OptionalExpectation
 public expect annotation class JvmSerializableLambda()
+
+/**
+ * This annotation instructs the compiler to expose the API of functions with inline classes
+ * (and the classes containing them, including inline classes themselves)
+ * as their boxed variant for effective usage from Java.
+ *
+ * It performs the following transformations:
+ *
+ * - For annotated functions and constructors that take or return inline classes,
+ *   an unmangled wrapper function is created where inline classes are boxed.
+ *   The wrapper is thus visible and callable from Java.
+ *
+ * - If class is annotated, the annotation implicitly propagates to its methods, forcing
+ *   the compiler to generate wrappers for them.
+ *
+ * - A constructor is made available from Java.
+ *
+ * These changes maintain backward compatibility, allowing existing API to be safely marked.
+ *
+ * @property jvmName optional wrapper name. Only applicable to functions, getters and setters.
+ */
+@Retention(AnnotationRetention.BINARY)
+@MustBeDocumented
+@SinceKotlin("2.2")
+@ExperimentalStdlibApi
+@OptionalExpectation
+@Target(
+    // function-like
+    FUNCTION, CONSTRUCTOR,
+    PROPERTY_GETTER, PROPERTY_SETTER,
+    // containers
+    CLASS,
+)
+public expect annotation class JvmExposeBoxed(val jvmName: String = "")

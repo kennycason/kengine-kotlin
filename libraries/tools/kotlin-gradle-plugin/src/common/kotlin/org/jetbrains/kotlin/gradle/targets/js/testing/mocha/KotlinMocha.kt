@@ -8,31 +8,55 @@ package org.jetbrains.kotlin.gradle.targets.js.testing.mocha
 import org.gradle.api.Project
 import org.gradle.api.file.Directory
 import org.gradle.api.provider.Provider
-import org.gradle.process.ProcessForkOptions
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesClientSettings
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesTestExecutionSpec
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.targets.js.RequiredKotlinJsDependency
+import org.jetbrains.kotlin.gradle.targets.js.internal.jsToolingProject
 import org.jetbrains.kotlin.gradle.targets.js.internal.parseNodeJsStackTraceAsJvm
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrCompilation
+import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsPlugin.Companion.kotlinNodeJsEnvSpec
 import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
+import org.jetbrains.kotlin.gradle.targets.js.npm.NpmProjectModules
 import org.jetbrains.kotlin.gradle.targets.js.npm.npmProject
 import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinJsTest
 import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinJsTestFramework
 import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinTestRunnerCliArgs
+import org.jetbrains.kotlin.gradle.targets.js.webTargetVariant
 import org.jetbrains.kotlin.gradle.utils.getFile
 import org.jetbrains.kotlin.gradle.utils.getValue
+import org.jetbrains.kotlin.gradle.utils.processes.ProcessLaunchOptions
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin.Companion.kotlinNodeJsRootExtension as wasmKotlinNodeJsRootExtension
 
-class KotlinMocha(@Transient override val compilation: KotlinJsIrCompilation, private val basePath: String) :
-    KotlinJsTestFramework {
+class KotlinMocha internal constructor(
+    @Transient
+    override val compilation: KotlinJsIrCompilation,
+    private val basePath: String,
+) : KotlinJsTestFramework {
+
     @Transient
     private val project: Project = compilation.target.project
     private val npmProject = compilation.npmProject
-    private val versions = project.rootProject.kotlinNodeJsRootExtension.versions
+
+    @Transient
+    private val nodeJsRoot = compilation.webTargetVariant(
+        { project.jsToolingProject().kotlinNodeJsRootExtension },
+        { project.jsToolingProject().wasmKotlinNodeJsRootExtension },
+    )
+
+    private val versions by lazy {
+        nodeJsRoot.versions
+    }
+
     private val npmProjectDir by project.provider { npmProject.dir }
+
+    @Transient
+    private val nodeJs = project.kotlinNodeJsEnvSpec
 
     override val workingDir: Provider<Directory>
         get() = npmProjectDir
+
+    override val executable: Provider<String> = nodeJs.executable
 
     override val settingsState: String
         get() = "mocha"
@@ -44,6 +68,7 @@ class KotlinMocha(@Transient override val compilation: KotlinJsIrCompilation, pr
             versions.kotlinWebHelpers,
         )
 
+    @Deprecated("No longer used. Scheduled for removal in Kotlin 2.7.")
     override fun getPath() = "$basePath:kotlinMocha"
 
     // https://mochajs.org/#-timeout-ms-t-ms
@@ -53,9 +78,9 @@ class KotlinMocha(@Transient override val compilation: KotlinJsIrCompilation, pr
 
     override fun createTestExecutionSpec(
         task: KotlinJsTest,
-        forkOptions: ProcessForkOptions,
+        launchOpts: ProcessLaunchOptions,
         nodeJsArgs: MutableList<String>,
-        debug: Boolean
+        debug: Boolean,
     ): TCServiceMessagesTestExecutionSpec {
         val clientSettings = TCServiceMessagesClientSettings(
             task.name,
@@ -70,13 +95,15 @@ class KotlinMocha(@Transient override val compilation: KotlinJsIrCompilation, pr
             exclude = task.excludePatterns
         )
 
-        val mocha = npmProject.require("mocha/bin/mocha")
+        val modules = NpmProjectModules(npmProjectDir.getFile())
+
+        val mocha = modules.require("mocha/bin/mocha")
 
         val file = task.inputFileProperty.getFile().toString()
 
         val args = nodeJsArgs + mutableListOf(
             "--require",
-            npmProject.require("source-map-support/register.js")
+            modules.require("source-map-support/register.js")
         ).apply {
             if (debug) {
                 add("--inspect-brk")
@@ -84,8 +111,8 @@ class KotlinMocha(@Transient override val compilation: KotlinJsIrCompilation, pr
             add(mocha)
             add(file)
             addAll(cliArgs.toList())
-            addAll(cliArg("--reporter", "kotlin-web-helpers/dist/mocha-kotlin-reporter.js"))
-            addAll(cliArg("--require", npmProject.require("kotlin-web-helpers/dist/kotlin-test-nodejs-runner.js")))
+            addAll(cliArg("--reporter", modules.require("kotlin-web-helpers/dist/mocha-kotlin-reporter.js")))
+            addAll(cliArg("--require", modules.require("kotlin-web-helpers/dist/kotlin-test-nodejs-runner.js")))
             if (debug) {
                 add(NO_TIMEOUT_ARG)
             } else {
@@ -98,21 +125,21 @@ class KotlinMocha(@Transient override val compilation: KotlinJsIrCompilation, pr
         else {
             nodeJsArgs + mutableListOf(
                 "--require",
-                npmProject.require("source-map-support/register.js")
+                modules.require("source-map-support/register.js")
             ).apply {
                 add(mocha)
                 add(file)
                 addAll(cliArgs.toList())
-                addAll(cliArg("--require", npmProject.require("kotlin-web-helpers/dist/kotlin-test-nodejs-empty-runner.js")))
+                addAll(cliArg("--require", modules.require("kotlin-web-helpers/dist/kotlin-test-nodejs-empty-runner.js")))
             }
         }
 
         return TCServiceMessagesTestExecutionSpec(
-            forkOptions,
-            args,
-            false,
-            clientSettings,
-            dryRunArgs
+            processLaunchOptions = launchOpts,
+            processArgs = args,
+            checkExitCode = false,
+            clientSettings = clientSettings,
+            dryRunArgs = dryRunArgs,
         )
     }
 

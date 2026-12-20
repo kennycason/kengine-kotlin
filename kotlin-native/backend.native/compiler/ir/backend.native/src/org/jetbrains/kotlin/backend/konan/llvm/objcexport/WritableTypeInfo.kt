@@ -5,27 +5,21 @@
 
 package org.jetbrains.kotlin.backend.konan.llvm.objcexport
 
-import kotlinx.cinterop.toKString
 import llvm.LLVMLinkage
-import llvm.LLVMPrintTypeToString
 import org.jetbrains.kotlin.backend.konan.llvm.CodeGenerator
 import org.jetbrains.kotlin.backend.konan.llvm.ConstPointer
 import org.jetbrains.kotlin.backend.konan.llvm.ConstValue
 import org.jetbrains.kotlin.backend.konan.llvm.ContextUtils
 import org.jetbrains.kotlin.backend.konan.llvm.StaticData
 import org.jetbrains.kotlin.backend.konan.llvm.Struct
-import org.jetbrains.kotlin.backend.konan.llvm.bitcast
-import org.jetbrains.kotlin.backend.konan.llvm.functionType
 import org.jetbrains.kotlin.backend.konan.llvm.isExported
-import org.jetbrains.kotlin.backend.konan.llvm.kObjHeaderPtr
 import org.jetbrains.kotlin.backend.konan.llvm.llvmType
-import org.jetbrains.kotlin.backend.konan.llvm.pointerType
 import org.jetbrains.kotlin.backend.konan.llvm.replaceExternalWeakOrCommonGlobal
+import org.jetbrains.kotlin.backend.konan.llvm.toTypeString
 import org.jetbrains.kotlin.backend.konan.llvm.writableTypeInfoSymbolName
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.util.isInterface
 import org.jetbrains.kotlin.ir.util.kotlinFqName
-import java.lang.IllegalStateException
 
 internal sealed interface WritableTypeInfoPointer : ConstPointer
 
@@ -61,7 +55,7 @@ internal fun ContextUtils.generateWritableTypeInfoForSyntheticInterface(irClass:
  * If [irClass] is exported, its [WritableTypeInfoPointer] can later be overridden once.
  */
 internal fun ContextUtils.generateWritableTypeInfoForClass(irClass: IrClass): WritableTypeInfoPointer? = runtime.writableTypeInfoType?.let { type ->
-    if (!irClass.isExported()) {
+    if (!irClass.isExported) {
         // If the class not exported, its WritableTypeInfo cannot be replaced
         FixedWritableTypeInfo(staticData.createGlobal(type, "").apply {
             setZeroInitializer()
@@ -136,20 +130,22 @@ private fun CodeGenerator.setWritableTypeInfo(
 private fun CodeGenerator.buildWritableTypeInfoValue(
         convertToRetained: ConstPointer?,
         objCClass: ConstPointer?,
+        swiftClass: ConstPointer? = null,
         typeAdapter: ConstPointer?
 ): Struct {
     if (convertToRetained != null) {
-        val expectedType = pointerType(functionType(llvm.int8PtrType, false, kObjHeaderPtr))
+        val expectedType = llvm.pointerType
         assert(convertToRetained.llvmType == expectedType) {
-            "Expected: ${LLVMPrintTypeToString(expectedType)!!.toKString()} " +
-                    "found: ${LLVMPrintTypeToString(convertToRetained.llvmType)!!.toKString()}"
+            "Expected: ${expectedType.toTypeString()} " +
+                    "found: ${convertToRetained.llvmType.toTypeString()}"
         }
     }
 
     val objCExportAddition = Struct(
             runtime.typeInfoObjCExportAddition,
-            convertToRetained?.bitcast(llvm.int8PtrType),
+            convertToRetained,
             objCClass,
+            swiftClass,
             typeAdapter
     )
 

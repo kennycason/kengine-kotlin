@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun test() {
@@ -7,3 +7,5 @@ fun test() {
 
 fun <T> nullable(): T? = TODO()
 fun take(x: Any) {}
+
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, nullableType, stringLiteral, typeParameter */

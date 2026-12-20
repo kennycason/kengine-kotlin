@@ -5,25 +5,32 @@
 
 package org.jetbrains.kotlin.gradle.plugin.ide.dependencyResolvers
 
-import org.gradle.api.Project
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.jetbrains.kotlin.gradle.idea.tcs.*
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.checkers.isPartiallyResolvedDependenciesCheckerEnabled
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.checkers.partiallyUnresolvedPlatformDependencies
 import org.jetbrains.kotlin.gradle.plugin.ide.IdeDependencyResolver
 import org.jetbrains.kotlin.gradle.plugin.mpp.MetadataDependencyResolution.ChooseVisibleSourceSets
 import org.jetbrains.kotlin.gradle.plugin.mpp.MetadataDependencyResolution.ChooseVisibleSourceSets.MetadataProvider.ArtifactMetadataProvider
-import org.jetbrains.kotlin.gradle.plugin.mpp.internal.resolvableMetadataConfigurationForEachSourSet
 import org.jetbrains.kotlin.gradle.plugin.mpp.kotlinTransformedMetadataLibraryDirectoryForIde
 import org.jetbrains.kotlin.gradle.plugin.mpp.read
 import org.jetbrains.kotlin.gradle.plugin.sources.internal
+import org.jetbrains.kotlin.gradle.plugin.sources.metadataTransformation
+import org.jetbrains.kotlin.gradle.utils.resolveInside
 import org.jetbrains.kotlin.tooling.core.mutableExtrasOf
 
-internal object IdeTransformedMetadataDependencyResolver : IdeDependencyResolver, IdeDependencyResolver.WithBuildDependencies {
-    override fun resolve(sourceSet: KotlinSourceSet): Set<IdeaKotlinDependency> =
-        sourceSet.resolveMetadata<ChooseVisibleSourceSets>()
+internal object IdeTransformedMetadataDependencyResolver : IdeDependencyResolver {
+    override fun resolve(sourceSet: KotlinSourceSet): Set<IdeaKotlinDependency> {
+        val visibleSourceSets = sourceSet.resolveMetadata<ChooseVisibleSourceSets>()
             .filter { resolution -> resolution.dependency.id !is ProjectComponentIdentifier }
             .flatMap { resolution -> resolve(sourceSet, resolution) }
             .toSet()
+
+        return visibleSourceSets + partiallyUnresolvedDependencies(sourceSet)
+    }
 
     private fun resolve(sourceSet: KotlinSourceSet, resolution: ChooseVisibleSourceSets): Iterable<IdeaKotlinDependency> {
         val metadataProvider = resolution.metadataProvider as? ArtifactMetadataProvider ?: return emptySet()
@@ -33,7 +40,7 @@ internal object IdeTransformedMetadataDependencyResolver : IdeDependencyResolver
                 val sourceSetMetadataBinary = sourceSetContent.metadataBinary ?: return@mapNotNull null
 
                 val metadataLibraryOutputFile = sourceSet.internal.project.kotlinTransformedMetadataLibraryDirectoryForIde
-                    .resolve(sourceSetMetadataBinary.relativeFile)
+                    .resolveInside(sourceSetMetadataBinary.relativeFile)
 
                 metadataLibraryOutputFile.parentFile.mkdirs()
                 if (!metadataLibraryOutputFile.exists()) {
@@ -56,7 +63,32 @@ internal object IdeTransformedMetadataDependencyResolver : IdeDependencyResolver
         }
     }
 
-    override fun dependencies(project: Project): Iterable<Any> {
-        return resolvableMetadataConfigurationForEachSourSet(project)
+    private fun partiallyUnresolvedDependencies(sourceSet: KotlinSourceSet): List<IdeaKotlinDependency> {
+        if (!sourceSet.project.isPartiallyResolvedDependenciesCheckerEnabled) return emptyList()
+        return sourceSet.internal.metadataTransformation?.params?.let { transformationParameters ->
+            partiallyUnresolvedPlatformDependencies(
+                dependingPlatformCompilations = transformationParameters.dependingPlatformCompilations,
+                metadataConfiguration = transformationParameters.resolvedMetadataConfiguration.resolvedComponent,
+            ).map { partiallyUnresolvedDependency ->
+                IdeaKotlinUnresolvedBinaryDependency(
+                    cause = KotlinToolingDiagnostics.PartiallyResolvedKmpDependencies.failureMessage(
+                        sourceSetName = sourceSet.name,
+                        unresolvedDependency = partiallyUnresolvedDependency,
+                        isInfoLoggingEnabled = sourceSet.project.logger.isInfoEnabled,
+                        emitAdditionalInformationInEachFailure = true,
+                    ),
+                    coordinates = when (val id = partiallyUnresolvedDependency.resolvedMetadataComponentIdentifier) {
+                        is ModuleComponentIdentifier ->
+                            IdeaKotlinBinaryCoordinates(
+                                group = id.group,
+                                module = id.module,
+                                version = id.version,
+                                attributes = IdeaKotlinBinaryAttributes(),
+                            )
+                        else -> null
+                    }
+                )
+            }
+        } ?: emptyList()
     }
 }

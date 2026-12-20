@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-45043, KT-51229
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // LANGUAGE: +DataClassCopyRespectsConstructorVisibility
@@ -24,3 +24,6 @@ internal sealed class A {
         constructor() : this(null)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, nestedClass, nullableType, override, primaryConstructor,
+propertyDeclaration, sealed, secondaryConstructor */

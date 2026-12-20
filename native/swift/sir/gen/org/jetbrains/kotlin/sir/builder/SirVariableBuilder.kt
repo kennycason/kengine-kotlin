@@ -19,13 +19,15 @@ class SirVariableBuilder {
     var origin: SirOrigin = SirOrigin.Unknown
     var visibility: SirVisibility = SirVisibility.PUBLIC
     var documentation: String? = null
-    val attributes: MutableList<SirAttribute> = mutableListOf()
+    val attributes: MutableList<SirAttribute> = []
     var isOverride: Boolean = false
     var isInstance: Boolean = true
     var modality: SirModality = SirModality.UNSPECIFIED
+    val bridges: MutableList<SirBridge> = []
+    var isConstant: Boolean = false
     lateinit var name: String
     lateinit var type: SirType
-    lateinit var getter: SirGetter
+    var getter: SirGetter? = null
     var setter: SirSetter? = null
 
     fun build(): SirVariable {
@@ -37,6 +39,8 @@ class SirVariableBuilder {
             isOverride,
             isInstance,
             modality,
+            bridges,
+            isConstant,
             name,
             type,
             getter,
@@ -67,6 +71,8 @@ inline fun buildVariableCopy(original: SirVariable, init: SirVariableBuilder.() 
     copyBuilder.isOverride = original.isOverride
     copyBuilder.isInstance = original.isInstance
     copyBuilder.modality = original.modality
+    copyBuilder.bridges.addAll(original.bridges)
+    copyBuilder.isConstant = original.isConstant
     copyBuilder.name = original.name
     copyBuilder.type = original.type
     copyBuilder.getter = original.getter

@@ -7,14 +7,14 @@ package org.jetbrains.kotlin.gradle
 
 import org.gradle.api.JavaVersion
 import org.gradle.api.logging.LogLevel
-import org.gradle.internal.jvm.JavaInfo
-import org.gradle.internal.jvm.Jvm
+import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.UsesKotlinJavaToolchain
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.util.replaceText
 import org.junit.jupiter.api.DisplayName
-import java.io.File
 import kotlin.io.path.appendText
 
 @DisplayName("Kotlin Java Toolchain support")
@@ -29,7 +29,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             gradleVersion = gradleVersion
         ) {
             build("assemble") {
-                assertJdkHomeIsUsingJdk(getUserJdk().javaHomeRealPath)
+                assertJdkHomeIsUsingJdk(getUserJdk().jdkRealPath)
             }
         }
     }
@@ -45,12 +45,12 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             setJavaCompilationCompatibility(JavaVersion.VERSION_11)
 
             useJdkToCompile(
-                getJdk11Path(),
+                jdk11Info.jdkPath,
                 JavaVersion.VERSION_11
             )
 
             build("assemble") {
-                assertJdkHomeIsUsingJdk(getJdk11().javaHomeRealPath)
+                assertJdkHomeIsUsingJdk(jdk11Info.jdkRealPath)
             }
         }
     }
@@ -97,7 +97,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             gradleVersion = gradleVersion,
             projectPathAdditionalSuffix = "1/cache-test",
             buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true),
-            buildJdk = getJdk17().javaHome!!
+            buildJdk = jdk17Info.javaHome
         ) {
             enableLocalBuildCache(buildCache)
             useToolchainExtension(11)
@@ -110,7 +110,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             gradleVersion = gradleVersion,
             projectPathAdditionalSuffix = "2/cache-test",
             buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true),
-            buildJdk = getJdk17().javaHome!!
+            buildJdk = jdk17Info.javaHome
         ) {
             enableLocalBuildCache(buildCache)
             useToolchainExtension(11)
@@ -158,7 +158,6 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
         project(
             projectName = "simpleWithKapt".fullProjectName,
             gradleVersion = gradleVersion,
-            buildOptions = defaultBuildOptions.copy(languageVersion = "1.9"),
         ) {
             useToolchainExtension(11)
 
@@ -182,7 +181,6 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
         project(
             projectName = "simpleWithKapt".fullProjectName,
             gradleVersion = gradleVersion,
-            buildOptions = defaultBuildOptions.copy(languageVersion = "1.9"),
         ) {
             build("assemble") {
                 assertOutputContains("Using workers NONE isolation mode to run kapt")
@@ -200,7 +198,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             projectName = "simpleWithKapt".fullProjectName,
             gradleVersion = gradleVersion,
             projectPathAdditionalSuffix = "1/cache-test",
-            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true, languageVersion = "1.9")
+            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true)
         ) {
             enableLocalBuildCache(buildCache)
             useToolchainExtension(11)
@@ -212,7 +210,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             projectName = "simpleWithKapt".fullProjectName,
             gradleVersion = gradleVersion,
             projectPathAdditionalSuffix = "2/cache-test",
-            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true, languageVersion = "1.9"),
+            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true),
         ) {
             enableLocalBuildCache(buildCache)
             useToolchainExtension(11)
@@ -236,7 +234,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             projectName = "simpleWithKapt".fullProjectName,
             gradleVersion = gradleVersion,
             projectPathAdditionalSuffix = "1/cache-test",
-            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true, languageVersion = "1.9")
+            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true)
         ) {
             enableLocalBuildCache(buildCache)
 
@@ -247,7 +245,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             projectName = "simpleWithKapt".fullProjectName,
             gradleVersion = gradleVersion,
             projectPathAdditionalSuffix = "2/cache-test",
-            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true, languageVersion = "1.9"),
+            buildOptions = defaultBuildOptions.copy(buildCacheEnabled = true),
         ) {
             enableLocalBuildCache(buildCache)
             gradleProperties.append(
@@ -295,7 +293,23 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
     }
 
     @JvmGradlePluginTests
-    @DisplayName("Toolchain should be correctly supported in multiplatform plugin jvm targets")
+    @DisplayName("Toolchain should be correctly supported in multiplatform plugin jvm with 'withJava()' targets")
+    @GradleTest
+    internal fun toolchainCorrectlySupportedInMPPluginWithJava(gradleVersion: GradleVersion) {
+        project(
+            projectName = "mppJvmWithJava".fullProjectName,
+            gradleVersion = gradleVersion
+        ) {
+            useToolchainToCompile(11)
+
+            build("assemble") {
+                assertJdkHomeIsUsingJdk(getToolchainExecPathFromLogs())
+            }
+        }
+    }
+
+    @JvmGradlePluginTests
+    @DisplayName("Toolchain should be correctly supported in multiplatform plugin jvm with 'withJava()' targets")
     @GradleTest
     internal fun toolchainCorrectlySupportedInMPPlugin(gradleVersion: GradleVersion) {
         project(
@@ -320,7 +334,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)
         ) {
             useJdkToCompile(
-                getJdk11Path(),
+                jdk11Info.jdkPath,
                 JavaVersion.VERSION_11
             )
 
@@ -351,7 +365,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             setJvmTarget("17")
 
             useJdkToCompile(
-                getJdk11Path(),
+                jdk11Info.jdkPath,
                 JavaVersion.VERSION_11
             )
 
@@ -429,7 +443,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             )
 
             build("build") {
-                assertOutputContains("[KOTLIN] Kotlin compilation 'jdkHome' argument: ${getJdk11Path().replace("\\\\", "\\")}")
+                assertOutputContains("[KOTLIN] Kotlin compilation 'jdkHome' argument: ${jdk11Info.jdkPath.replace("\\\\", "\\")}")
             }
         }
     }
@@ -456,9 +470,9 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
                 """.trimIndent()
             )
 
-            build("build", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)) {
+            build("build", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG), forwardBuildOutput = true) {
                 val compilerArgs = output.lineSequence()
-                    .filter { it.contains(":compileKotlin Kotlin compiler args:") }
+                    .filter { it.contains("Kotlin compiler args:") }
                     .first()
                 assert(compilerArgs.contains("-jvm-target 11")) {
                     "Kotlin compilation jvm-target argument is ${output.substringAfter("-jvm-target ").substringBefore(" ")}"
@@ -526,51 +540,10 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
         project(
             projectName = "simple".fullProjectName,
             gradleVersion = gradleVersion,
-            buildJdk = getJdk17().javaHome
+            buildJdk = jdk17Info.javaHome
         ) {
             useToolchainExtension(8)
 
-            build("assemble")
-        }
-    }
-
-    @JvmGradlePluginTests
-    @DisplayName("JVM target shouldn't be changed when toolchain is not configured")
-    // Starting Gradle 8.0 toolchain is always configured by default
-    @GradleTestVersions(maxVersion = TestVersions.Gradle.G_7_6)
-    @GradleTest
-    internal fun shouldNotChangeJvmTargetWithNoToolchain(gradleVersion: GradleVersion) {
-        project(
-            projectName = "simple".fullProjectName,
-            gradleVersion = gradleVersion,
-            buildJdk = getJdk11().javaHome
-        ) {
-            //language=properties
-            gradleProperties.append(
-                """
-                # suppress inspection "UnusedProperty"
-                kotlin.jvm.target.validation.mode = warning
-                """.trimIndent()
-            )
-
-            val defaultJvmTargetName = JvmTarget.DEFAULT.let {
-                "${it.declaringJavaClass.canonicalName}.${it.name}"
-            }
-
-            //language=Groovy
-            buildGradle.append(
-                """
-                tasks.named("compileKotlin") {
-                    doLast {
-                        def actualJvmTarget = compilerOptions.jvmTarget.orNull
-                        if (actualJvmTarget != $defaultJvmTargetName) {
-                            //noinspection GroovyAssignabilityCheck
-                            throw new GradleException("Expected `jvmTarget` value is 'JvmTarget.DEFAULT' but the actual value was ${'$'}actualJvmTarget")
-                        }
-                    }
-                }
-                """.trimIndent()
-            )
             build("assemble")
         }
     }
@@ -614,7 +587,7 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
         project(
             projectName = "simple".fullProjectName,
             gradleVersion = gradleVersion,
-            buildJdk = getJdk17().javaHome
+            buildJdk = jdk17Info.javaHome
         ) {
             //language=Groovy
             buildGradle.append(
@@ -651,32 +624,18 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
             gradleVersion = gradleVersion,
             buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)
         ) {
-            //language=Groovy
-            subProject("lib").buildGradle.appendText(
-                """
-                |
-                |tasks.named("compileJava", JavaCompile) {
-                |    targetCompatibility = JavaVersion.VERSION_11
-                |    sourceCompatibility = JavaVersion.VERSION_11
-                |}
-                """.trimMargin()
-            )
-
-            //language=Groovy
-            buildGradle.appendText(
-                """
-                |
-                |allprojects {
-                |    tasks.withType(org.jetbrains.kotlin.gradle.tasks.UsesKotlinJavaToolchain.class)
-                |         .configureEach {
-                |              kotlinJavaToolchain.jdk.use(
-                |                  "${getJdk11Path()}",
-                |                  JavaVersion.VERSION_11
-                |              )
-                |         }
-                |}
-                """.trimMargin()
-            )
+            subProject("lib").buildScriptInjection {
+                project.tasks.named("compileJava", JavaCompile::class.java).configure { task ->
+                    task.targetCompatibility = JavaVersion.VERSION_11.toString()
+                    task.sourceCompatibility = JavaVersion.VERSION_11.toString()
+                }
+                project.tasks.withType(UsesKotlinJavaToolchain::class.java).configureEach { task ->
+                    task.kotlinJavaToolchain.jdk.use(
+                        jdk11Info.jdkPath,
+                        JavaVersion.VERSION_11
+                    )
+                }
+            }
 
             build(":lib:compileKotlin") {
                 assertOutputDoesNotContain("-jvm-target 17")
@@ -729,7 +688,8 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
         project(
             "android".fullProjectName,
             gradleVersion,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion, logLevel = LogLevel.DEBUG),
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion, logLevel = LogLevel.DEBUG),
             buildJdk = providedJdk.location
         ) {
             buildGradle.appendText(
@@ -759,19 +719,6 @@ class KotlinJavaToolchainTest : KGPBaseTest() {
     private fun BuildResult.assertJdkHomeIsUsingJdk(
         javaexecPath: String
     ) = assertOutputContains("[KOTLIN] Kotlin compilation 'jdkHome' argument: $javaexecPath")
-
-    private fun getUserJdk(): JavaInfo = Jvm.forHome(File(System.getProperty("java.home")))
-    private fun getJdk11(): JavaInfo = Jvm.forHome(File(System.getProperty("jdk11Home")))
-    private fun getJdk17(): JavaInfo = Jvm.forHome(File(System.getProperty("jdk17Home")))
-    // replace required for windows paths so Groovy will not complain about unexpected char '\'
-    private fun getJdk11Path(): String = getJdk11().javaHome.absolutePath.replace("\\", "\\\\")
-    private fun getJdk17Path(): String = getJdk17().javaHome.absolutePath.replace("\\", "\\\\")
-    private val JavaInfo.javaHomeRealPath
-        get() = javaHome
-            .toPath()
-            .toRealPath()
-            .toAbsolutePath()
-            .toString()
 
     private val String.fullProjectName get() = "kotlin-java-toolchain/$this"
 

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class In<in T>
 class Out<out T>
 class Inv<T>
@@ -19,3 +19,6 @@ fun f8(p: Inv<out X>) {}
 fun f9(p: In<*>) {}
 fun f10(p: Out<*>) {}
 fun f11(p: Inv<*>) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, in, inProjection, nullableType, out, outProjection,
+starProjection, typeParameter */

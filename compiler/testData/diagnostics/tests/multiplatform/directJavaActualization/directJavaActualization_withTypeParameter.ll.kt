@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // MODULE: m1-common
@@ -68,3 +69,6 @@ public class Case6 {
     @kotlin.annotations.jvm.KotlinActual
     public <S extends Comparable<S>> List<S> baz() { return null; }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, in, nullableType, out, typeConstraint,
+typeParameter */

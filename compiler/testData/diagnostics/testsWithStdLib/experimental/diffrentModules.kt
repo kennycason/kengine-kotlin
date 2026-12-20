@@ -1,6 +1,5 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.RequiresOptIn
-// FILE: api.kt
-
 
 // MODULE: A
 package main
@@ -14,6 +13,9 @@ data class DataClass(@property:Marker val x: Int)
 package main
 
 fun test(d: DataClass) {
-    val (x) = d
-    val c = d.component1()
+    val (<!OPT_IN_USAGE_ERROR!>x<!>) = d
+    val c = d.<!OPT_IN_USAGE_ERROR!>component1<!>()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetProperty, classDeclaration, data,
+destructuringDeclaration, functionDeclaration, localProperty, primaryConstructor, propertyDeclaration */

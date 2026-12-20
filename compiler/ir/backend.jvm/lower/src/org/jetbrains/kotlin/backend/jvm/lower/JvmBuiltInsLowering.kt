@@ -7,25 +7,26 @@ package org.jetbrains.kotlin.backend.jvm.lower
 
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.ir.createJvmIrBuilder
 import org.jetbrains.kotlin.backend.jvm.ir.irArrayOf
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.*
+import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.dump
 import org.jetbrains.kotlin.ir.util.fqNameForIrSerialization
+import org.jetbrains.kotlin.ir.util.functions
+import org.jetbrains.kotlin.ir.util.isVararg
 import org.jetbrains.kotlin.ir.util.render
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 
-@PhaseDescription(
-    name = "JvmBuiltInsLowering",
-    description = "JVM-specific implementations of some built-ins"
-)
 internal class JvmBuiltInsLowering(val context: JvmBackendContext) : FileLoweringPass {
     override fun lower(irFile: IrFile) {
         val transformer = object : IrElementTransformerVoidWithContext() {
@@ -36,10 +37,10 @@ internal class JvmBuiltInsLowering(val context: JvmBackendContext) : FileLowerin
                 val parentClassName = callee.parent.fqNameForIrSerialization.asString()
                 val functionName = callee.name.asString()
                 if (parentClassName == "kotlin.CompareToKt" && functionName == "compareTo") {
-                    val operandType = expression.getValueArgument(0)!!.type
+                    val operandType = expression.arguments[0]!!.type
                     when {
-                        operandType.isUInt() -> return expression.replaceWithCallTo(context.ir.symbols.compareUnsignedInt)
-                        operandType.isULong() -> return expression.replaceWithCallTo(context.ir.symbols.compareUnsignedLong)
+                        operandType.isUInt() -> return expression.replaceWithCallTo(context.symbols.compareUnsignedInt)
+                        operandType.isULong() -> return expression.replaceWithCallTo(context.symbols.compareUnsignedLong)
                     }
                 }
                 val jvm8Replacement = jvm8builtInReplacements[parentClassName to functionName]
@@ -47,9 +48,11 @@ internal class JvmBuiltInsLowering(val context: JvmBackendContext) : FileLowerin
                     return expression.replaceWithCallTo(jvm8Replacement)
                 }
 
+                expression.replaceCollectionOfWithCollectionStaticMembersOfOrNull()?.let { return it }
+
                 return when {
-                    callee.isArrayOf() ->
-                        expression.getValueArgument(0)
+                    callee.isArrayOfOrArrayDotOf() ->
+                        expression.arguments[0]
                             ?: throw AssertionError("Argument #0 expected: ${expression.dump()}")
 
                     callee.isEmptyArray() ->
@@ -65,15 +68,31 @@ internal class JvmBuiltInsLowering(val context: JvmBackendContext) : FileLowerin
     }
 
     private val jvm8builtInReplacements = mapOf(
-        ("kotlin.UInt" to "compareTo") to context.ir.symbols.compareUnsignedInt,
-        ("kotlin.UInt" to "div") to context.ir.symbols.divideUnsignedInt,
-        ("kotlin.UInt" to "rem") to context.ir.symbols.remainderUnsignedInt,
-        ("kotlin.UInt" to "toString") to context.ir.symbols.toUnsignedStringInt,
-        ("kotlin.ULong" to "compareTo") to context.ir.symbols.compareUnsignedLong,
-        ("kotlin.ULong" to "div") to context.ir.symbols.divideUnsignedLong,
-        ("kotlin.ULong" to "rem") to context.ir.symbols.remainderUnsignedLong,
-        ("kotlin.ULong" to "toString") to context.ir.symbols.toUnsignedStringLong
+        ("kotlin.UInt" to "compareTo") to context.symbols.compareUnsignedInt,
+        ("kotlin.UInt" to "div") to context.symbols.divideUnsignedInt,
+        ("kotlin.UInt" to "rem") to context.symbols.remainderUnsignedInt,
+        ("kotlin.UInt" to "toString") to context.symbols.toUnsignedStringInt,
+        ("kotlin.ULong" to "compareTo") to context.symbols.compareUnsignedLong,
+        ("kotlin.ULong" to "div") to context.symbols.divideUnsignedLong,
+        ("kotlin.ULong" to "rem") to context.symbols.remainderUnsignedLong,
+        ("kotlin.ULong" to "toString") to context.symbols.toUnsignedStringLong
     )
+
+    private fun IrCall.replaceCollectionOfWithCollectionStaticMembersOfOrNull(): IrExpression? {
+        val callee = symbol.owner
+        if (callee.dispatchReceiverParameter != null) return null
+        val collectionClassId = (callee.parent as? IrClass)?.classId ?: return null
+        val staticMembersClass = context.symbols.mappedCollectionStaticMembers[collectionClassId] ?: return null
+        val replacement = staticMembersClass.owner.functions.singleOrNull { it.hasSameStaticMemberShapeAs(callee) } ?: return null
+        return IrCallImpl.fromSymbolOwner(startOffset, endOffset, type, replacement.symbol).also { newCall ->
+            newCall.typeArguments.assignFrom(typeArguments)
+            newCall.arguments.assignFrom(arguments)
+        }
+    }
+
+    private fun IrSimpleFunction.hasSameStaticMemberShapeAs(other: IrSimpleFunction): Boolean =
+        name == other.name && dispatchReceiverParameter == null && parameters.size == other.parameters.size &&
+                parameters.zip(other.parameters).all { [parameter, otherParameter] -> parameter.isVararg == otherParameter.isVararg }
 
     // Originals are so far only instance methods and extensions, while the replacements are
     // statics, so we copy dispatch and extension receivers to a value argument if needed.
@@ -88,19 +107,8 @@ internal class JvmBuiltInsLowering(val context: JvmBackendContext) : FileLowerin
             intrinsicCallType,
             replacement
         ).also { newCall ->
-            var valueArgumentOffset = 0
-
-            fun tryToAddCoercedArgument(expr: IrExpression): Boolean {
-                val coercedExpr = expr.coerceIfPossible(replacement.owner.valueParameters[valueArgumentOffset].type)
-                    ?: return false
-                newCall.putValueArgument(valueArgumentOffset++, coercedExpr)
-                return true
-            }
-
-            this.extensionReceiver?.let { if (!tryToAddCoercedArgument(it)) return this@replaceWithCallTo }
-            this.dispatchReceiver?.let { if (!tryToAddCoercedArgument(it)) return this@replaceWithCallTo }
-            for (index in 0 until valueArgumentsCount) {
-                if (!tryToAddCoercedArgument(getValueArgument(index)!!)) return this@replaceWithCallTo
+            newCall.arguments.assignFrom(replacement.owner.parameters zip arguments) { [parameter, argument] ->
+                argument!!.coerceIfPossible(parameter.type) ?: return this@replaceWithCallTo
             }
         }
 
@@ -121,10 +129,10 @@ internal class JvmBuiltInsLowering(val context: JvmBackendContext) : FileLowerin
         return if (fromJvmType != toJvmType)
             null
         else
-            IrCallImpl.fromSymbolOwner(startOffset, endOffset, toType, context.ir.symbols.unsafeCoerceIntrinsic).also { call ->
-                call.putTypeArgument(0, type)
-                call.putTypeArgument(1, toType)
-                call.putValueArgument(0, this)
+            IrCallImpl.fromSymbolOwner(startOffset, endOffset, toType, context.symbols.unsafeCoerceIntrinsic).also { call ->
+                call.typeArguments[0] = type
+                call.typeArguments[1] = toType
+                call.arguments[0] = this
             }
     }
 }

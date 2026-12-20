@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 //KT-559 Forbid abstract method call through super
 
 package kt559
@@ -29,3 +29,6 @@ abstract class D(): A() {
         return super.<!ABSTRACT_SUPER_CALL!>foo<!>()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, override, primaryConstructor,
+propertyDeclaration, superExpression */

@@ -30,6 +30,7 @@
 #endif
 
 #include <chrono>
+#include <vector>
 
 #include "CallsChecker.hpp"
 #include "Common.h"
@@ -85,9 +86,9 @@ int getLastErrorMessage(char* message, uint32_t size) {
   if (errCode) {
     auto flags = FORMAT_MESSAGE_FROM_SYSTEM;
     auto errMsgBufSize = size / 4;
-    wchar_t errMsgBuffer[errMsgBufSize];
-    ::FormatMessageW(flags, NULL, errCode, 0, errMsgBuffer, errMsgBufSize, NULL);
-    ::WideCharToMultiByte(CP_UTF8, 0, errMsgBuffer, -1, message, size, NULL, NULL);
+    std::vector<wchar_t> errMsgBuffer(errMsgBufSize);
+    ::FormatMessageW(flags, NULL, errCode, 0, errMsgBuffer.data(), errMsgBufSize, NULL);
+    ::WideCharToMultiByte(CP_UTF8, 0, errMsgBuffer.data(), -1, message, size, NULL, NULL);
   }
   return errCode;
 }
@@ -101,9 +102,9 @@ int32_t consoleReadUtf8(void* utf8, uint32_t maxSizeBytes) {
     unsigned long bufferRead;
     // In UTF-16 there are surrogate pairs that a 2 * 16-bit long (4 bytes).
     auto bufferLength = maxSizeBytes / 4 - 1;
-    wchar_t buffer[bufferLength];
-    if (::ReadConsoleW(stdInHandle, buffer, bufferLength, &bufferRead, NULL)) {
-      length = ::WideCharToMultiByte(CP_UTF8, 0, buffer, bufferRead, (char*) utf8,
+    std::vector<wchar_t> buffer(bufferLength);
+    if (::ReadConsoleW(stdInHandle, buffer.data(), bufferLength, &bufferRead, NULL)) {
+      length = ::WideCharToMultiByte(CP_UTF8, 0, buffer.data(), bufferRead, (char*) utf8,
                                      maxSizeBytes - 1, NULL, NULL);
       if (!length && kotlin::compiler::shouldContainDebugInfo()) {
         char msg[512];
@@ -124,6 +125,7 @@ int32_t consoleReadUtf8(void* utf8, uint32_t maxSizeBytes) {
 #endif
   if (length <= 0) return -1;
   char* start = reinterpret_cast<char*>(utf8);
+  start[length] = 0;
   char* current = start + length - 1;
   bool isTrimming = true;
   while (current >= start && isTrimming) {
@@ -248,8 +250,7 @@ NO_EXTERNAL_CALLS_CHECK uintptr_t currentThreadId() {
     return gettid();
 #elif KONAN_LINUX
     return gettid();
-#elif KONAN_SWITCH
-#elif KONAN_N64
+#elif KONAN_SWITCH || KONAN_N64
     return reinterpret_cast<uintptr_t>(pthread_self());
 #elif KONAN_WINDOWS
   return GetCurrentThreadId();
@@ -274,6 +275,10 @@ uint64_t getTimeNanos() {
 
 uint64_t getTimeMicros() {
   return duration_cast<microseconds>(steady_time_clock::now().time_since_epoch()).count();
+}
+
+uint64_t getSystemTimeNanos() {
+  return duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
 }
 
 bool isLittleEndian() {

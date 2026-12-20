@@ -5,11 +5,15 @@
 
 package org.jetbrains.kotlin.fir.backend
 
+import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.backend.utils.ConversionTypeOrigin
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.isExtension
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.expressions.FirReturnExpression
+import org.jetbrains.kotlin.fir.extensions.containingReplSnippet
+import org.jetbrains.kotlin.fir.resolve.typeParameterSymbol
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirReplSnippetSymbol
 import org.jetbrains.kotlin.fir.types.ConeTypeParameterType
 import org.jetbrains.kotlin.ir.builders.Scope
 import org.jetbrains.kotlin.ir.declarations.*
@@ -41,6 +45,10 @@ class Fir2IrConversionScope(val configuration: Fir2IrConfiguration) {
     @PrivateForInline
     internal val currentlyGeneratedDelegatedConstructors: MutableMap<IrClassSymbol, IrConstructor> = mutableMapOf()
 
+    @PublishedApi
+    @PrivateForInline
+    internal val replSnippetStack: MutableList<FirReplSnippetSymbol> = mutableListOf()
+
     inline fun <T : IrDeclarationParent, R> withParent(parent: T, f: T.() -> R): R {
         _parentStack += parent
         if (parent is IrDeclaration) {
@@ -54,6 +62,20 @@ class Fir2IrConversionScope(val configuration: Fir2IrConfiguration) {
             }
             _parentStack.removeAt(_parentStack.size - 1)
         }
+    }
+
+    inline fun <R> withCurrentReplSnippet(snippet: FirReplSnippetSymbol, f: () -> R): R {
+        replSnippetStack += snippet
+        try {
+            return f()
+        } finally {
+            replSnippetStack.removeAt(replSnippetStack.size - 1)
+        }
+    }
+
+    fun isFromAnotherReplSnippet(symbol: FirBasedSymbol<*>, session: FirSession): Boolean {
+        val container = session.containingReplSnippet(symbol) ?: return false
+        return container != replSnippetStack.lastOrNull()
     }
 
     internal fun <T> forDelegatingConstructorCall(constructor: IrConstructor, irClass: IrClass, f: () -> T): T {
@@ -83,10 +105,22 @@ class Fir2IrConversionScope(val configuration: Fir2IrConfiguration) {
 
     fun scope(): Scope = scopeStack.last()
 
-    fun parentAccessorOfPropertyFromStack(propertySymbol: IrPropertySymbol): IrSimpleFunction {
+    fun parentAccessorOfPropertyFromStack(propertySymbol: IrPropertySymbol): IrSimpleFunction? {
         // It is safe to access an owner of property symbol here, because this function may be called
         // only from property accessor of corresponding property
         // We inside accessor -> accessor is built -> property is built
+        @OptIn(UnsafeDuringIrConstructionAPI::class)
+        val property = propertySymbol.owner
+        for (parent in _parentStack.asReversed()) {
+            when (parent) {
+                property.getter -> return parent as IrSimpleFunction
+                property.setter -> return parent as IrSimpleFunction
+            }
+        }
+        return null
+    }
+
+    fun parentAccessorOfDelegatedPropertyFromStack(propertySymbol: IrLocalDelegatedPropertySymbol): IrSimpleFunction {
         @OptIn(UnsafeDuringIrConstructionAPI::class)
         val property = propertySymbol.owner
         for (parent in _parentStack.asReversed()) {
@@ -199,7 +233,7 @@ class Fir2IrConversionScope(val configuration: Fir2IrConfiguration) {
             is FirConstructor -> declarationStorage.getCachedIrConstructorSymbol(firTarget)
             is FirPropertyAccessor -> {
                 var answer: IrFunctionSymbol? = null
-                for ((property, firProperty) in propertyStack.asReversed()) {
+                for ([property, firProperty] in propertyStack.asReversed()) {
                     if (firProperty?.getter === firTarget) {
                         answer = property.getter?.symbol
                     } else if (firProperty?.setter === firTarget) {

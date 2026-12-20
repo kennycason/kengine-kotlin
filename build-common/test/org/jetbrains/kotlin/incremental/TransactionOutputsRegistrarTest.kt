@@ -27,6 +27,11 @@ class TransactionOutputsRegistrarTest {
         override fun add(sourceFiles: Collection<File>, outputFile: File) {
             addedOutputItems.add(sourceFiles to outputFile)
         }
+
+        override fun addSourceReferencedByCompilerPlugin(sourceFile: File) {}
+
+        override fun addOutputFileGeneratedForPlugin(outputFile: File) {}
+        override fun addSourceFileGeneratedForPlugin(sourceFile: File) {}
     }
 
     @Test

@@ -1,7 +1,12 @@
 element: e
-implicit receivers:
-  type: JavaClass
-  owner symbol: KaFirNamedFunctionSymbol
+implicit values:
+  KaImplicitReceiver:
+    scopeIndexInTower = 1
+    type = JavaClass
+    ownerSymbol = KaNamedFunctionSymbol:
+      /test(<extension receiver>: JavaClass): kotlin.Unit
+    label = test
+
 
 scopes:
   LocalScope, index = 0
@@ -43,7 +48,8 @@ scopes:
       kotlin
       org
       sun
-    classifiers: 0
+    classifiers: 1
+      class JavaClass
     callables: 1
       fun JavaClass.test()
     constructors: 0
@@ -59,4 +65,3 @@ scopes:
     constructors: 0
 
   DefaultStarImportingScope, index = 8
-

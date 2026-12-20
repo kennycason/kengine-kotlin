@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-258 Support equality constraints in type inference
 
 import java.util.*
@@ -9,3 +9,6 @@ fun test() {
 }
 
 operator fun <K, V> MutableMap<K, V>.set(key : K, value : V) {}//= this.put(key, value)
+
+/* GENERATED_FIR_TAGS: assignment, funWithExtensionReceiver, functionDeclaration, javaFunction, localProperty,
+nullableType, operator, propertyDeclaration, stringLiteral, typeParameter */

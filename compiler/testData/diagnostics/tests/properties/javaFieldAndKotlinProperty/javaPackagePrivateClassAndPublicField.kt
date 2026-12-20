@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: -ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty
 // ISSUE: KT-56386
 
@@ -24,8 +25,11 @@ class Intermediate extends a.Base {
 package b
 
 private class Final : Intermediate() {
-    private val foo = "FAIL"
+    private val <!PROPERTY_HIDES_JAVA_FIELD!>foo<!> = "FAIL"
 }
 
 fun box(): String =
-    Final().foo
+    Final().<!JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY!>foo<!>
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, javaProperty, javaType, propertyDeclaration,
+stringLiteral */

@@ -11,27 +11,26 @@ import org.jetbrains.kotlin.backend.jvm.functionByName
 import org.jetbrains.kotlin.builtins.PrimitiveType
 import org.jetbrains.kotlin.codegen.CompilationException
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.ValueClassBackendAgnosticApi
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
-import org.jetbrains.kotlin.ir.expressions.impl.IrBranchImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrDelegatingConstructorCallImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
-import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
+import org.jetbrains.kotlin.ir.expressions.impl.*
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
+import org.jetbrains.kotlin.ir.symbols.IrValueParameterSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.platform.jvm.isJvm
 import org.jetbrains.kotlin.util.OperatorNameConventions
-import org.jetbrains.kotlinx.serialization.compiler.extensions.SerializationDescriptorSerializerPlugin
+import org.jetbrains.kotlin.utils.memoryOptimizedMap
 import org.jetbrains.kotlinx.serialization.compiler.extensions.SerializationPluginContext
 import org.jetbrains.kotlinx.serialization.compiler.resolve.CallingConventions
 import org.jetbrains.kotlinx.serialization.compiler.resolve.SerialEntityNames
@@ -54,18 +53,17 @@ internal typealias FunctionWithArgs = Pair<IrFunctionSymbol, List<IrExpression>>
 open class SerializerIrGenerator(
     val irClass: IrClass,
     compilerContext: SerializationPluginContext,
-    metadataPlugin: SerializationDescriptorSerializerPlugin?,
 ) : BaseIrGenerator(irClass, compilerContext) {
-    protected val serializableIrClass = compilerContext.getSerializableClassDescriptorBySerializer(irClass)!!
+    protected val serializableIrClass = getSerializableClassDescriptorBySerializer(irClass)!!
 
     protected val serialName: String = serializableIrClass.serialName()
-    protected val properties = serializablePropertiesForIrBackend(serializableIrClass, metadataPlugin)
+    protected val properties = serializablePropertiesForIrBackend(serializableIrClass)
     protected val serializableProperties = properties.serializableProperties
     protected val isGeneratedSerializer = irClass.superTypes.any(IrType::isGeneratedKSerializer)
 
     protected val generatedSerialDescPropertyDescriptor = getProperty(
         SerialEntityNames.SERIAL_DESC_FIELD
-    ) { true }?.takeIf { it.isFromPlugin(compilerContext.afterK2) }
+    ) { true }?.takeIf { it.isFromPlugin() }
 
     protected val irAnySerialDescProperty = getProperty(
         SerialEntityNames.SERIAL_DESC_FIELD,
@@ -159,7 +157,7 @@ open class SerializerIrGenerator(
 //        val classConstructors = compilerContext.referenceConstructors(serialDescImplClass.fqNameSafe)
         val serialClassDescImplCtor = serialDescImplClass.constructors.single { it.owner.isPrimary }
         return irInvoke(
-            null, serialClassDescImplCtor,
+            serialClassDescImplCtor,
             irString(serialName), if (isGeneratedSerializer) correctThis else irNull(), irInt(serializableProperties.size)
         )
     }
@@ -170,11 +168,11 @@ open class SerializerIrGenerator(
         addFunction: IrFunctionSymbol
     ) {
         fun addFieldCall(prop: IrSerializableProperty) = irInvoke(
-            irGet(localDescriptor),
             addFunction,
+            irGet(localDescriptor),
             irString(prop.name),
             irBoolean(prop.optional),
-            typeHint = compilerContext.irBuiltIns.unitType
+            returnTypeHint = compilerContext.irBuiltIns.unitType
         )
 
         for (classProp in serializableProperties) {
@@ -191,12 +189,12 @@ open class SerializerIrGenerator(
     }
 
     protected fun IrBlockBodyBuilder.copySerialInfoAnnotationsToDescriptor(
-        annotations: List<IrConstructorCall>,
+        annotations: List<IrAnnotation>,
         receiver: IrVariable,
         method: IrFunctionSymbol
     ) {
         copyAnnotationsFrom(annotations).forEach {
-            +irInvoke(irGet(receiver), method, it)
+            +irInvoke(method, irGet(receiver), it)
         }
     }
 
@@ -211,13 +209,13 @@ open class SerializerIrGenerator(
                 primaryCtor.symbol
             ).apply {
                 irClass.typeParameters.forEachIndexed { index, irTypeParameter ->
-                    putTypeArgument(index, irTypeParameter.defaultType)
+                    typeArguments[index] = irTypeParameter.defaultType
                 }
             }
 
             // store type arguments serializers in fields
             val thisAsReceiverParameter = irClass.thisReceiver!!
-            ctor.valueParameters.forEachIndexed { index, param ->
+            ctor.parameters.forEachIndexed { index, param ->
                 val localSerial = localSerializersFieldsDescriptors[index].backingField!!
                 +irSetField(
                     IrGetValueImpl(startOffset, endOffset, thisAsReceiverParameter.symbol), localSerial, irGet(param)
@@ -237,7 +235,8 @@ open class SerializerIrGenerator(
                     this@SerializerIrGenerator,
                     irFun.dispatchReceiverParameter!!,
                     property,
-                    cachedChildSerializerByIndex(index)
+                    cachedChildSerializerByIndex(index),
+                    property.getTypeInScope()
                 )
             ) { "Property ${property.name} must have a serializer" }
         }
@@ -277,10 +276,10 @@ open class SerializerIrGenerator(
 
         //  public fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder
         val beginFunc =
-            encoderClass.functions.single { it.owner.name.asString() == CallingConventions.begin && it.owner.valueParameters.size == 1 }
+            encoderClass.functions.single { it.owner.name.asString() == CallingConventions.begin && it.owner.hasShape(dispatchReceiver = true, regularParameters = 1) }
 
-        val call = irInvoke(irGet(saveFunc.valueParameters[0]), beginFunc, irGet(localSerialDesc), typeHint = kOutputClass.defaultType)
-        val objectToSerialize = saveFunc.valueParameters[1]
+        val call = irInvoke(beginFunc, irGet(saveFunc.parameters[1]), irGet(localSerialDesc), returnTypeHint = kOutputClass.defaultType)
+        val objectToSerialize = saveFunc.parameters[2]
         val localOutput = irTemporary(call, "output")
 
         val writeSelfFunction = serializableIrClass.findWriteSelfMethod()
@@ -296,9 +295,9 @@ open class SerializerIrGenerator(
                     ir.backingField!!
                 )
             })
-            +irInvoke(null, writeSelfFunction.symbol, typeArgs, args)
+            +irInvoke(writeSelfFunction.symbol, args, typeArgs)
         } else {
-            val propertyByParamReplacer: (ValueParameterDescriptor) -> IrExpression? =
+            val propertyByParamReplacer: (IrValueParameterSymbol) -> IrExpression? =
                 createPropertyByParamReplacer(serializableIrClass, serializableProperties, objectToSerialize)
 
             val thisSymbol = serializableIrClass.thisReceiver!!.symbol
@@ -321,7 +320,7 @@ open class SerializerIrGenerator(
 
         // output.writeEnd(serialClassDesc)
         val wEndFunc = kOutputClass.functionByName(CallingConventions.end)
-        +irInvoke(irGet(localOutput), wEndFunc, irGet(localSerialDesc))
+        +irInvoke(wEndFunc, irGet(localOutput), irGet(localSerialDesc))
     }
 
     protected fun IrBlockBodyBuilder.formEncodeDecodePropertyCall(
@@ -342,12 +341,16 @@ open class SerializerIrGenerator(
             val ir = localSerializersFieldsDescriptors[it]
             irGetField(irGet(dispatchReceiver), ir.backingField!!)
         },
-        returnTypeHint
+        returnTypeHint,
+        substitutedPropertyType = property.getTypeInScope(),
     )
 
     // returns null: Any? for boxed types and 0: <number type> for primitives
-    private fun IrBuilderWithScope.defaultValueAndType(descriptor: IrProperty): Pair<IrExpression, IrType> {
-        val T = descriptor.getter!!.returnType
+    private fun IrBuilderWithScope.defaultValueAndType(
+        property: IrProperty,
+        expectedPropertyType: IrType? = null,
+    ): Pair<IrExpression, IrType> {
+        val T = expectedPropertyType ?: property.getter!!.returnType
         val defaultPrimitive: IrExpression? =
             if (T.isMarkedNullable()) null
             else when (T.getPrimitiveType()) {
@@ -392,34 +395,35 @@ open class SerializerIrGenerator(
 
         val serialPropertiesIndexes = serializableProperties
             .mapIndexed { i, property -> property to i }
-            .associate { (p, i) -> p.ir to i }
+            .associate { [p, i] -> p.ir to i }
 
         val transients = serializableIrClass.declarations.asSequence()
             .filterIsInstance<IrProperty>()
             .filter { !serialPropertiesIndexes.contains(it) }
-            .filter { it.backingField != null }
+            .filter { it.isNonStaticWithField }
 
         // var bitMask0 = 0, bitMask1 = 0...
         val bitMasks = (0 until blocksCnt).map { irTemporary(irInt(0), "bitMask$it", isMutable = true) }
         // var local0 = null, local1 = null ...
-        val serialPropertiesMap = serializableProperties.mapIndexed { i, prop -> i to prop.ir }.associate { (i, descriptor) ->
-            val (expr, type) = defaultValueAndType(descriptor)
-            descriptor to irTemporary(expr, "local$i", type, isMutable = true)
+        val serialPropertiesMap = serializableProperties.mapIndexed { i, prop -> i to prop }.associate { [i, serializableProp] ->
+            val ir = serializableProp.ir
+            val [expr, type] = defaultValueAndType(ir, serializableProp.getTypeInScope())
+            ir to irTemporary(expr, "local$i", type, isMutable = true)
         }
-        // var transient0 = null, transient0 = null ...
-        val transientsPropertiesMap = transients.mapIndexed { i, prop -> i to prop }.associate { (i, descriptor) ->
-            val (expr, type) = defaultValueAndType(descriptor)
-            descriptor to irTemporary(expr, "transient$i", type, isMutable = true)
+        // var transient0 = null, transient1 = null ...
+        val transientsPropertiesMap = transients.mapIndexed { i, prop -> i to prop }.associate { [i, irProperty] ->
+            val [expr, type] = defaultValueAndType(irProperty)
+            irProperty to irTemporary(expr, "transient$i", type, isMutable = true)
         }
 
         //input = input.beginStructure(...)
         val beginFunc =
-            decoderClass.functions.single { it.owner.name.asString() == CallingConventions.begin && it.owner.valueParameters.size == 1 }
+            decoderClass.functions.single { it.owner.name.asString() == CallingConventions.begin && it.owner.hasShape(dispatchReceiver = true, regularParameters = 1) }
         val call = irInvoke(
-            irGet(loadFunc.valueParameters[0]),
             beginFunc,
+            irGet(loadFunc.parameters[1]),
             irGet(localSerialDesc),
-            typeHint = inputClass.defaultType
+            returnTypeHint = inputClass.defaultType
         )
         val localInput = irTemporary(call, "input")
 
@@ -436,16 +440,16 @@ open class SerializerIrGenerator(
                         formEncodeDecodePropertyCall(localInput.get(), loadFunc.dispatchReceiverParameter!!, property, { innerSerial, sti ->
                             inputClass.functions.single {
                                 it.owner.name.asString() == "${CallingConventions.decode}${sti.elementMethodPrefix}Serializable${CallingConventions.elementPostfix}" &&
-                                        it.owner.valueParameters.size == 4
+                                        it.owner.hasShape(dispatchReceiver = true, regularParameters = 4)
                             } to listOf(
                                 localSerialDesc.get(), irInt(index), innerSerial, serialPropertiesMap.getValue(property.ir).get()
                             )
                         }, { sti ->
                                                          inputClass.functions.single {
                                                              it.owner.name.asString() == "${CallingConventions.decode}${sti.elementMethodPrefix}${CallingConventions.elementPostfix}" &&
-                                                                     it.owner.valueParameters.size == 2
+                                                                     it.owner.hasShape(dispatchReceiver = true, regularParameters = 2)
                                                          } to listOf(localSerialDesc.get(), irInt(index))
-                                                     }, cachedChildSerializerByIndex(index), returnTypeHint = property.type)
+                                                     }, cachedChildSerializerByIndex(index), returnTypeHint = property.getTypeInScope())
                     // local$i = localInput.decode...(...)
                     +irSet(
                         serialPropertiesMap.getValue(property.ir).symbol,
@@ -460,36 +464,34 @@ open class SerializerIrGenerator(
             }
 
         // if (decoder.decodeSequentially())
-        val decodeSequentiallyCall = irInvoke(localInput.get(), inputClass.functionByName(CallingConventions.decodeSequentially))
+        val decodeSequentiallyCall = irInvoke(inputClass.functionByName(CallingConventions.decodeSequentially), localInput.get())
 
         val sequentialPart = irBlock {
-            decoderCalls.forEach { (_, expr) -> +expr.deepCopyWithoutPatchingParents() }
+            decoderCalls.forEach { [_, expr] -> +expr.deepCopyWithoutPatchingParents() }
         }
 
         val byIndexPart: IrExpression = irWhile().also { loop ->
             loop.condition = flagVar.get()
             loop.body = irBlock {
                 val readElementF = inputClass.functionByName(CallingConventions.decodeElementIndex)
-                +irSet(indexVar.symbol, irInvoke(localInput.get(), readElementF, localSerialDesc.get()))
+                +irSet(indexVar.symbol, irInvoke(readElementF, localInput.get(), localSerialDesc.get()))
                 +irWhen {
                     // if index == -1 (READ_DONE) break loop
                     +IrBranchImpl(irEquals(indexVar.get(), irInt(-1)), irSet(flagVar.symbol, irBoolean(false)))
 
-                    decoderCalls.forEach { (i, e) -> +IrBranchImpl(irEquals(indexVar.get(), irInt(i)), e) }
+                    decoderCalls.forEach { [i, e] -> +IrBranchImpl(irEquals(indexVar.get(), irInt(i)), e) }
 
                     // throw exception on unknown field
-
-                    val excClassRef = compilerContext.referenceConstructors(
+                    val excClassRef = compilerContext.finderForBuiltins().findConstructors(
                         ClassId(
                             SerializationPackages.packageFqName,
                             Name.identifier(UNKNOWN_FIELD_EXC)
                         )
                     )
-                        .single { it.owner.valueParameters.singleOrNull()?.type?.isInt() == true }
+                        .single { it.owner.hasShape(regularParameters = 1, parameterTypes = listOf(context.irBuiltIns.intType)) }
                     +elseBranch(
                         irThrow(
                             irInvoke(
-                                null,
                                 excClassRef,
                                 indexVar.get()
                             )
@@ -504,8 +506,8 @@ open class SerializerIrGenerator(
         //input.endStructure(...)
         val endFunc = inputClass.functionByName(CallingConventions.end)
         +irInvoke(
-            localInput.get(),
             endFunc,
+            localInput.get(),
             irGet(localSerialDesc)
         )
 
@@ -514,7 +516,7 @@ open class SerializerIrGenerator(
         if (serializableIrClass.shouldHaveGeneratedMethods() && deserCtor != null) {
             var args: List<IrExpression> = serializableProperties.map { serialPropertiesMap.getValue(it.ir).get() }
             args = bitMasks.map { irGet(it) } + args + irNull()
-            +irReturn(irInvoke(null, deserCtor, typeArgs, args))
+            +irReturn(irInvoke(deserCtor, args, typeArgs, loadFunc.returnType))
         } else {
             if (irClass.isLocal) {
                 // if the serializer is local, then the serializable class too, since they must be in the same scope
@@ -527,11 +529,11 @@ open class SerializerIrGenerator(
 
             generateGoldenMaskCheck(bitMasks, properties, localSerialDesc.get())
 
-            val ctor: IrConstructorSymbol = serializableIrClass.primaryConstructorOrFail.symbol
-            val params = ctor.owner.valueParameters
+            val ctorDeclaration = serializableIrClass.primaryConstructorOrFail
+            val ctor: IrConstructorSymbol = ctorDeclaration.symbol
 
-            val variableByParamReplacer: (ValueParameterDescriptor) -> IrExpression? = { vpd ->
-                val propertyDescriptor = serializableIrClass.properties.find { it.name == vpd.name }
+            val variableByParamReplacer: (IrValueParameterSymbol) -> IrExpression? = { vpd ->
+                val propertyDescriptor = serializableIrClass.properties.find { it.name == vpd.owner.name }
                 if (propertyDescriptor != null) {
                     val serializable = serialPropertiesMap[propertyDescriptor]
                     (serializable ?: transientsPropertiesMap[propertyDescriptor])?.get()
@@ -543,7 +545,7 @@ open class SerializerIrGenerator(
                 createInitializerAdapter(serializableIrClass, variableByParamReplacer)
 
             // constructor args:
-            val ctorArgs = params.map { parameter ->
+            val ctorArgs = ctor.owner.parameters.map { parameter ->
                 val propertyDescriptor = serializableIrClass.properties.find { it.name == parameter.name }!!
                 val serialProperty = serialPropertiesMap[propertyDescriptor]
 
@@ -578,7 +580,7 @@ open class SerializerIrGenerator(
                 }
             }
 
-            val serializerVar = irTemporary(irInvoke(null, ctor, typeArgs, ctorArgs), "serializable")
+            val serializerVar = irTemporary(irInvoke(ctor, ctorArgs, typeArgs), "serializable")
             generateSetStandaloneProperties(serializerVar, serialPropertiesMap::getValue, serialPropertiesIndexes::getValue, bitMasks)
             +irReturn(irGet(serializerVar))
         }
@@ -614,45 +616,60 @@ open class SerializerIrGenerator(
         val prop = generatedSerialDescPropertyDescriptor?.let { generateSerializableClassProperty(it); true } ?: false
         if (prop)
             generateSerialDesc()
-        val withFir = compilerContext.afterK2
-        val save = irClass.findPluginGeneratedMethod(SAVE, withFir)?.let { generateSave(it); true } ?: false
-        val load = irClass.findPluginGeneratedMethod(LOAD, withFir)?.let { generateLoad(it); true } ?: false
-        irClass.findPluginGeneratedMethod(SerialEntityNames.CHILD_SERIALIZERS_GETTER.identifier, withFir)
+        val save = irClass.findPluginGeneratedMethod(SAVE)?.let { generateSave(it); true } ?: false
+        val load = irClass.findPluginGeneratedMethod(LOAD)?.let { generateLoad(it); true } ?: false
+        irClass.findPluginGeneratedMethod(SerialEntityNames.CHILD_SERIALIZERS_GETTER.identifier)
             ?.let { generateChildSerializersGetter(it) }
-        irClass.findPluginGeneratedMethod(SerialEntityNames.TYPE_PARAMS_SERIALIZERS_GETTER.identifier, withFir)
+        irClass.findPluginGeneratedMethod(SerialEntityNames.TYPE_PARAMS_SERIALIZERS_GETTER.identifier)
             ?.let { generateTypeParamsSerializersGetter(it) }
         if (!prop && (save || load))
             generateSerialDesc()
         if (serializableIrClass.typeParameters.isNotEmpty()) {
-            findSerializerConstructorForTypeArgumentsSerializers(irClass)?.takeIf { it.owner.isFromPlugin(withFir) }?.let {
+            findSerializerConstructorForTypeArgumentsSerializers(irClass)?.takeIf { it.owner.isFromPlugin() }?.let {
                 generateGenericFieldsAndConstructor(it.owner)
             }
         }
     }
 
+    protected fun IrSerializableProperty.getTypeInScope() =
+        getSubstitutedType(serializableIrClass, irClass)
 
     companion object {
+        @OptIn(ValueClassBackendAgnosticApi::class)
         fun generate(
             irClass: IrClass,
             context: SerializationPluginContext,
-            metadataPlugin: SerializationDescriptorSerializerPlugin?,
         ) {
-            val serializableDesc = context.getSerializableClassDescriptorBySerializer(irClass) ?: return
+            val serializableDesc = getSerializableClassDescriptorBySerializer(irClass) ?: return
+            if (irClass.isFromPlugin()) {
+                irClass.copyTypeParameterBoundsFrom(serializableDesc)
+            }
             val generator = when {
-                serializableDesc.isEnumWithLegacyGeneratedSerializer() -> SerializerForEnumsGenerator(
-                    irClass,
-                    context
-                )
-                serializableDesc.isSingleFieldValueClass -> SerializerForInlineClassGenerator(irClass, context)
-                else -> SerializerIrGenerator(irClass, context, metadataPlugin)
+                serializableDesc.isEnumWithLegacyGeneratedSerializer() -> SerializerForEnumsGenerator(irClass, context)
+                serializableDesc.isInlineClass(treatCompatibleFullValueClassesAsInline = !context.platform.isJvm()) ->
+                    SerializerForInlineClassGenerator(irClass, context)
+                else -> SerializerIrGenerator(irClass, context)
             }
             generator.generate()
-            if (irClass.isFromPlugin(context.afterK2)) {
+            if (irClass.isFromPlugin()) {
                 // replace origin only for plugin generated serializers
                 irClass.origin = SERIALIZATION_PLUGIN_ORIGIN
             }
             irClass.addDefaultConstructorBodyIfAbsent(context)
             irClass.patchDeclarationParents(irClass.parent)
+        }
+
+        /**
+         * The frontend can't copy the bounds when it generates the serializer class, because they are not
+         * resolved yet at that point. Wasm erases type parameters to their bounds, so without them it emits
+         * an invalid call to the serializable class's constructor (KT-89275).
+         */
+        private fun IrClass.copyTypeParameterBoundsFrom(serializableIrClass: IrClass) {
+            for ([typeParameter, serializableTypeParameter] in typeParameters.zip(serializableIrClass.typeParameters)) {
+                typeParameter.superTypes = serializableTypeParameter.superTypes.memoryOptimizedMap {
+                    it.remapTypeParameters(serializableIrClass, this)
+                }
+            }
         }
     }
 }

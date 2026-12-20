@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: WithCompactCtor.java
 public record WithCompactCtor(String s) {
@@ -17,3 +17,5 @@ fun test() {
     WithCompactCtor("")
     WithExplicitCanonicalCtor("")
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, stringLiteral */

@@ -5,15 +5,20 @@
 
 package org.jetbrains.kotlin.backend.konan.cexport
 
-import org.jetbrains.kotlin.backend.common.descriptors.allParameters
 import org.jetbrains.kotlin.backend.common.pop
 import org.jetbrains.kotlin.backend.common.push
 import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.descriptors.getPackageFragments
-import org.jetbrains.kotlin.backend.konan.driver.phases.PsiToIrContext
-import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationDescriptor
+import org.jetbrains.kotlin.descriptors.konan.allParameters
+import org.jetbrains.kotlin.K1Deprecation
+import org.jetbrains.kotlin.library.KotlinLibrary
+import org.jetbrains.kotlin.library.metadata.CurrentKlibModuleOrigin
+import org.jetbrains.kotlin.library.metadata.DeserializedKlibModuleOrigin
+import org.jetbrains.kotlin.library.metadata.SyntheticModulesOrigin
+import org.jetbrains.kotlin.library.metadata.klibModuleOrigin
+import org.jetbrains.kotlin.backend.konan.descriptors.isDeserializedAndHasCompanionExtensionReceiver
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.util.referenceFunction
 import org.jetbrains.kotlin.name.FqName
@@ -51,12 +56,19 @@ private enum class Direction {
     C_TO_KOTLIN
 }
 
+@OptIn(K1Deprecation::class)
 private fun isExportedFunction(descriptor: FunctionDescriptor): Boolean {
     if (!descriptor.isEffectivelyPublicApi || !descriptor.kind.isReal || descriptor.isExpect)
         return false
     if (descriptor.isSuspend)
         return false
-    return !descriptor.typeParameters.any()
+    if (descriptor.contextReceiverParameters.any())
+        return false
+    if (descriptor.typeParameters.any())
+        return false
+    if (descriptor.isDeserializedAndHasCompanionExtensionReceiver)
+        return false
+    return true
 }
 
 private fun isExportedClass(descriptor: ClassDescriptor): Boolean {
@@ -179,7 +191,11 @@ internal class ExportedElement(
             else ->
                 SignatureElement(uniqueName(original, shortName), original.returnType!!)
         }
+
+        @OptIn(K1Deprecation::class)
         val uniqueNames = owner.paramsToUniqueNames(original.explicitParameters)
+
+        @OptIn(K1Deprecation::class)
         val params = ArrayList(original.explicitParameters
                 .filter { it.type.includeToSignature() }
                 .map { SignatureElement(uniqueNames[it]!!, it.type) })
@@ -192,10 +208,14 @@ internal class ExportedElement(
         }
         val descriptor = declaration
         val original = descriptor.original as FunctionDescriptor
+
+        @OptIn(K1Deprecation::class)
         val returnedType = when {
             original is ConstructorDescriptor -> typeTranslator.builtIns.unitType
             else -> original.returnType!!
         }
+
+        @OptIn(K1Deprecation::class)
         val params = ArrayList(original.allParameters
                 .filter { it.type.includeToSignature() }
                 .map {
@@ -362,6 +382,7 @@ internal class ExportedElement(
         when (descriptor) {
             is FunctionDescriptor -> {
                 val original = descriptor.original
+                @OptIn(K1Deprecation::class)
                 original.allParameters.forEach { addUsedType(it.type, set) }
                 original.returnType?.let { addUsedType(it, set) }
             }
@@ -380,8 +401,7 @@ internal class ExportedElement(
  * First phase of C export: walk given declaration descriptors and create [CAdapterExportedElements] from them.
  */
 internal class CAdapterGenerator(
-        private val context: PsiToIrContext,
-        private val configuration: CompilerConfiguration,
+        private val context: LinkKlibsContext,
         private val typeTranslator: CAdapterTypeTranslator,
 ) : DeclarationDescriptorVisitor<Boolean, Void?> {
     private val scopes = mutableListOf<ExportedElementScope>()
@@ -466,8 +486,11 @@ internal class CAdapterGenerator(
 
     override fun visitPackageViewDescriptor(descriptor: PackageViewDescriptor, ignored: Void?): Boolean {
         if (descriptor.module !in moduleDescriptors) return true
-        val fragments = descriptor.module.getPackage(FqName.ROOT).fragments.filter {
-            it.module in moduleDescriptors }
+        // Sort fragments by their owning library's reverse-topological rank so declarations are emitted in a stable
+        // dependency-first order regardless of the order the libraries happened to be passed on the command line.
+        val fragments = descriptor.module.getPackage(FqName.ROOT).fragments
+                .filter { it.module in moduleDescriptors }
+                .sortedBy { it.module.reverseTopoRank() }
         visitChildren(fragments)
 
         // K2 does not serialize empty package fragments, thus breaking the scope chain.
@@ -475,9 +498,9 @@ internal class CAdapterGenerator(
         scopes.push(getPackageScope(FqName.ROOT))
         val subfragments = descriptor.module.getSubPackagesOf(FqName.ROOT) { true }
                 .flatMap {
-                    descriptor.module.getPackage(it).fragments.filter {
-                        it.module in moduleDescriptors
-                    }
+                    descriptor.module.getPackage(it).fragments
+                            .filter { it.module in moduleDescriptors }
+                            .sortedBy { it.module.reverseTopoRank() }
                 }
         visitChildren(subfragments)
         scopes.pop()
@@ -534,15 +557,27 @@ internal class CAdapterGenerator(
 
     private val moduleDescriptors = mutableSetOf<ModuleDescriptor>()
 
+    private val libraryReverseTopoRank: Map<KotlinLibrary, Int> =
+            context.config.cacheSupport.klibDag.librariesReverseTopoSorted
+                    .mapIndexed { index, library -> library to index }
+                    .toMap()
+
+    private fun ModuleDescriptor.reverseTopoRank(): Int =
+            when (val origin = klibModuleOrigin) {
+                is DeserializedKlibModuleOrigin -> libraryReverseTopoRank[origin.library] ?: Int.MAX_VALUE
+                CurrentKlibModuleOrigin, SyntheticModulesOrigin -> Int.MAX_VALUE
+            }
+
     fun buildExports(moduleDescriptor: ModuleDescriptor): CAdapterExportedElements {
         scopes.push(ExportedElementScope(ScopeKind.TOP, "kotlin"))
         moduleDescriptors += moduleDescriptor
         moduleDescriptors += moduleDescriptor.getExportedDependencies(context.config)
 
-        currentPackageFragments = moduleDescriptors.flatMap { it.getPackageFragments() }.toSet().sortedWith(
-                Comparator { o1, o2 ->
-                    o1.fqName.toString().compareTo(o2.fqName.toString())
-                })
+        currentPackageFragments = moduleDescriptors.flatMap { it.getPackageFragments() }.toSet()
+                .sortedWith(
+                        compareBy<PackageFragmentDescriptor> { it.fqName.toString() }
+                                .thenBy { it.module.reverseTopoRank() }
+                )
 
         moduleDescriptor.getPackage(FqName.ROOT).accept(this, null)
         return CAdapterExportedElements(typeTranslator, scopes)

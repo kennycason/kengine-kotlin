@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 
 
 /**
@@ -47,20 +48,11 @@ abstract class AbstractValueUsageTransformer(
 
     protected open fun IrExpression.useAsValue(value: IrValueDeclaration): IrExpression = this.useAs(value.type)
 
-    protected open fun IrExpression.useAsArgument(parameter: IrValueParameter): IrExpression =
-        this.useAsValue(parameter)
-
-    protected open fun IrExpression.useAsDispatchReceiver(expression: IrFunctionAccessExpression): IrExpression =
-        this.useAsArgument(expression.symbol.owner.dispatchReceiverParameter!!)
-
-    protected open fun IrExpression.useAsExtensionReceiver(expression: IrFunctionAccessExpression): IrExpression =
-        this.useAsArgument(expression.symbol.owner.extensionReceiverParameter!!)
-
     protected open fun IrExpression.useAsValueArgument(
         expression: IrFunctionAccessExpression,
         parameter: IrValueParameter
     ): IrExpression =
-        this.useAsArgument(parameter)
+        this.useAsValue(parameter)
 
     private fun IrExpression.useForVariable(variable: IrVariable): IrExpression =
         this.useAsValue(variable)
@@ -80,28 +72,13 @@ abstract class AbstractValueUsageTransformer(
 
     protected open fun useAsVarargElement(element: IrExpression, expression: IrVararg): IrExpression = element
 
-    override fun visitPropertyReference(expression: IrPropertyReference): IrExpression {
-        TODO()
-    }
-
-    override fun visitLocalDelegatedPropertyReference(expression: IrLocalDelegatedPropertyReference): IrExpression {
-        TODO()
-    }
-
-  //  override fun visitFunctionReference(expression: IrFunctionReference): IrExpression {
-  //      TODO()
-  //  }
 
     override fun visitFunctionAccess(expression: IrFunctionAccessExpression): IrExpression {
         expression.transformChildrenVoid(this)
 
         with(expression) {
-            dispatchReceiver = dispatchReceiver?.useAsDispatchReceiver(expression)
-            extensionReceiver = extensionReceiver?.useAsExtensionReceiver(expression)
-            for (index in 0 until valueArgumentsCount) {
-                val argument = getValueArgument(index) ?: continue
-                val parameter = symbol.owner.valueParameters[index]
-                putValueArgument(index, argument.useAsValueArgument(expression, parameter))
+            for (index in 0 until minOf(arguments.size, symbol.owner.parameters.size)) {
+                arguments[index] = arguments[index]?.useAsValueArgument(expression, symbol.owner.parameters[index])
             }
         }
 
@@ -261,10 +238,10 @@ abstract class AbstractValueUsageTransformer(
     override fun visitFunction(declaration: IrFunction): IrStatement {
         declaration.transformChildrenVoid(this)
 
-        declaration.valueParameters.forEach { parameter ->
+        declaration.parameters.forEach { parameter ->
             val defaultValue = parameter.defaultValue
             if (defaultValue is IrExpressionBody) {
-                defaultValue.expression = defaultValue.expression.useAsArgument(parameter)
+                defaultValue.expression = defaultValue.expression.useAsValue(parameter)
             }
         }
 
@@ -280,7 +257,7 @@ abstract class AbstractValueUsageTransformer(
     override fun visitStringConcatenation(expression: IrStringConcatenation): IrExpression {
         expression.transformChildrenVoid()
         if (expression is IrStringConcatenationImpl) {
-            for ((i, arg) in expression.arguments.withIndex()) {
+            for ([i, arg] in expression.arguments.withIndex()) {
                 expression.arguments[i] = arg.useAs(irBuiltIns.anyNType)
             }
         }

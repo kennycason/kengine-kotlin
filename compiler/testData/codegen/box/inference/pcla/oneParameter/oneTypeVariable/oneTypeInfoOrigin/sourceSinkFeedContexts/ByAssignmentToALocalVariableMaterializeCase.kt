@@ -1,3 +1,5 @@
+// ISSUE: KT-84107
+
 fun box(): String {
     testMaterialize()
     return "OK"

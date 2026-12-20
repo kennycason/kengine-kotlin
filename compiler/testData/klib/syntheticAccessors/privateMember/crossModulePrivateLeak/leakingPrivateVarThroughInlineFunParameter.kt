@@ -1,3 +1,4 @@
+// NO_CHECK_LAMBDA_INLINING
 // MODULE: lib
 // FILE: A.kt
 class A {

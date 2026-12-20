@@ -21,49 +21,52 @@ import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.coneType
 
 object FirWhenConditionChecker : FirWhenExpressionChecker(MppCheckerKind.Common) {
-    override fun check(expression: FirWhenExpression, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirWhenExpression) {
         for (branch in expression.branches) {
             val condition = branch.condition
             if (condition is FirElseIfTrueCondition) continue
-            checkCondition(condition, context, reporter)
+            checkCondition(condition)
         }
-        if (expression.subject != null) {
-            checkDuplicatedLabels(expression, context, reporter)
+        if (expression.subjectVariable != null) {
+            checkDuplicatedLabels(expression)
         }
     }
 
-    private fun checkDuplicatedLabels(expression: FirWhenExpression, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkDuplicatedLabels(expression: FirWhenExpression) {
         // The second part of each pair indicates whether the `is` check is positive or negated.
         val checkedTypes = hashSetOf<Pair<ConeKotlinType, FirOperation>>()
         val checkedConstants = hashSetOf<Any?>()
         for (branch in expression.branches) {
             when (val condition = branch.condition) {
-                is FirEqualityOperatorCall -> {
-                    val arguments = condition.arguments
-                    if (arguments.size == 2 && arguments[0].unwrapSmartcastExpression() is FirWhenSubjectExpression) {
-                        val value = when (val targetExpression = arguments[1].unwrapSmartcastExpression()) {
-                            is FirLiteralExpression -> targetExpression.value
-                            is FirQualifiedAccessExpression -> targetExpression.calleeReference.toResolvedCallableSymbol() as? FirEnumEntrySymbol
-                                ?: continue
-                            is FirResolvedQualifier -> {
-                                val classSymbol = targetExpression.symbol ?: continue
-                                if (classSymbol.classKind != ClassKind.OBJECT) continue
-                                classSymbol.classId
-                            }
-                            else -> continue
+                is FirEqualityOperatorCall if condition.isArgumentWhenSubject() -> {
+                    val value = when (val targetExpression = condition.arguments[1].unwrapSmartcastExpression()) {
+                        is FirLiteralExpression -> targetExpression.value
+                        is FirQualifiedAccessExpression -> targetExpression.calleeReference.toResolvedCallableSymbol() as? FirEnumEntrySymbol
+                            ?: continue
+                        is FirResolvedQualifier -> {
+                            val classSymbol = targetExpression.qualifierSymbol ?: continue
+                            if (classSymbol.classKind != ClassKind.OBJECT) continue
+                            classSymbol.classId
                         }
-                        if (!checkedConstants.add(value)) {
-                            reporter.reportOn(condition.source, FirErrors.DUPLICATE_BRANCH_CONDITION_IN_WHEN, context)
-                        }
+                        else -> continue
+                    }
+                    if (!checkedConstants.add(value)) {
+                        reporter.reportOn(condition.source, FirErrors.DUPLICATE_BRANCH_CONDITION_IN_WHEN)
                     }
                 }
-                is FirTypeOperatorCall -> {
+                is FirTypeOperatorCall if condition.isArgumentWhenSubject() -> {
                     val coneType = condition.conversionTypeRef.coneType
                     if (!checkedTypes.add(coneType to condition.operation)) {
-                        reporter.reportOn(condition.conversionTypeRef.source, FirErrors.DUPLICATE_BRANCH_CONDITION_IN_WHEN, context)
+                        reporter.reportOn(condition.conversionTypeRef.source, FirErrors.DUPLICATE_BRANCH_CONDITION_IN_WHEN)
                     }
                 }
             }
         }
+    }
+
+    private fun FirCall.isArgumentWhenSubject(): Boolean {
+        return argument.unwrapSmartcastExpression() is FirWhenSubjectExpression
     }
 }

@@ -82,11 +82,6 @@ object ArrayOps : TemplateGroupBase() {
         }
     }
 
-    private fun MemberBuilder.deprecatedNonNullArrayFunction() {
-        deprecate("Use Kotlin compiler 1.4 to avoid deprecation warning.")
-        annotation("""@DeprecatedSinceKotlin(hiddenSince = "1.4")""")
-    }
-
     private fun MemberBuilder.contentEqualsDoc(nullabilityNote: String = "") {
         doc {
             """
@@ -132,18 +127,6 @@ object ArrayOps : TemplateGroupBase() {
             else -> "intArrayContentEquals"
         }
         sample("samples.collections.Arrays.ContentOperations.$sampleMethod")
-    }
-
-    val f_contentEquals = fn("contentEquals(other: SELF)") {
-        platforms(Platform.Native)
-        include(ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned)
-    } builder {
-        since("1.1")
-        deprecatedNonNullArrayFunction()
-        infix(true)
-        returns("Boolean")
-        contentEqualsDoc()
-        body { "return this.contentEquals(other)" }
     }
 
     val f_contentEquals_nullable = fn("contentEquals(other: SELF?)") {
@@ -244,40 +227,8 @@ object ArrayOps : TemplateGroupBase() {
         on(Platform.JVM) {
             inlineOnly()
             annotation("""@JvmName("contentDeepEqualsNullable")""")
-            body {
-                """
-                if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0))
-                    return contentDeepEqualsImpl(other)
-                else
-                    return java.util.Arrays.deepEquals(this, other)
-                """
-            }
         }
-        on(Platform.JS) {
-            body { "return contentDeepEqualsImpl(other)" }
-        }
-        on(Platform.Native) {
-            body { "return contentDeepEqualsImpl(other)" }
-        }
-    }
-
-    val f_contentToString = fn("contentToString()") {
-        platforms(Platform.Native)
-        include(ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned)
-    } builder {
-        since("1.1")
-        deprecatedNonNullArrayFunction()
-        doc {
-            """
-            Returns a string representation of the contents of the specified array as if it is [List].
-            """
-        }
-        sample("samples.collections.Arrays.ContentOperations.contentToString")
-        returns("String")
-        body { "return this.contentToString()" }
-        if (f == ArraysOfUnsigned) {
-            return@builder
-        }
+        body { "return contentDeepEqualsImpl(other)" }
     }
 
     val f_contentToString_nullable = fn("contentToString()") {
@@ -351,37 +302,8 @@ object ArrayOps : TemplateGroupBase() {
         on(Platform.JVM) {
             inlineOnly()
             annotation("""@JvmName("contentDeepToStringNullable")""")
-            body {
-                """
-                if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0))
-                    return contentDeepToStringImpl()
-                else
-                    return java.util.Arrays.deepToString(this)
-                """
-            }
         }
-        on(Platform.JS) {
-            body { "return contentDeepToStringImpl()" }
-        }
-        on(Platform.Native) {
-            body { "return contentDeepToStringImpl()" }
-        }
-    }
-
-    val f_contentHashCode = fn("contentHashCode()") {
-        platforms(Platform.Native)
-        include(ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned)
-    } builder {
-        since("1.1")
-        deprecatedNonNullArrayFunction()
-        doc {
-            "Returns a hash code based on the contents of this array as if it is [List]."
-        }
-        returns("Int")
-        body { "return this.contentHashCode()" }
-        if (f == ArraysOfUnsigned) {
-            return@builder
-        }
+        body { "return contentDeepToStringImpl()" }
     }
 
     val f_contentHashCode_nullable = fn("contentHashCode()") {
@@ -456,20 +378,11 @@ object ArrayOps : TemplateGroupBase() {
         on(Platform.JVM) {
             inlineOnly()
             annotation("""@JvmName("contentDeepHashCodeNullable")""")
-            body {
-                """
-                if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0))
-                    return contentDeepHashCodeImpl()
-                else
-                    return java.util.Arrays.deepHashCode(this)
-                """
-            }
         }
+
+        body { "return contentDeepHashCodeImpl()" }
         on(Platform.JS) {
             body { "return contentDeepHashCodeInternal()" }
-        }
-        on(Platform.Native) {
-            body { "return contentDeepHashCodeImpl()" }
         }
     }
 
@@ -739,24 +652,18 @@ object ArrayOps : TemplateGroupBase() {
                 }
                 on(Platform.JS) {
                     // TODO: inline arrayPlusCollection when @PublishedAPI is available
-//                        inline(Platform.JS, Inline.Yes)
-//                        annotations(Platform.JS, """@Suppress("NOTHING_TO_INLINE")""")
-                    when (primitive) {
-                        null, PrimitiveType.Boolean, PrimitiveType.Long ->
-                            body { "return arrayPlusCollection(this, elements)" }
-                        else -> {
-                            // Don't use fillFromCollection because it treats arrays
-                            // as `dynamic` but we need to concrete types to perform
-                            // unboxing of collections elements
-                            body {
-                                """
-                                var index = size
-                                val result = this.copyOf(size + elements.size)
-                                for (element in elements) result[index++] = element
-                                return result
-                                """
-                            }
-                        }
+                    // inline(Platform.JS, Inline.Yes)
+                    // annotations(Platform.JS, """@Suppress("NOTHING_TO_INLINE")""")
+                    // Don't use fillFromCollection because it treats arrays
+                    // as `dynamic` but we need to concrete types to perform
+                    // unboxing of collections elements
+                    body {
+                        """
+                        var index = size
+                        val result = this.copyOf(size + elements.size)
+                        for (element in elements) result[index++] = element
+                        return result
+                        """
                     }
                     specialFor(InvariantArraysOfObjects) {
                         inlineOnly()
@@ -851,6 +758,7 @@ object ArrayOps : TemplateGroupBase() {
     } builder {
         since("1.3")
         returns("SELF")
+        annotation("@IgnorableReturnValue")
 
         doc {
             """
@@ -988,8 +896,12 @@ object ArrayOps : TemplateGroupBase() {
             specialFor(InvariantArraysOfObjects, ArraysOfPrimitives) {
                 on(Platform.JS) {
                     when (primitive) {
-                        PrimitiveType.Char, PrimitiveType.Boolean, PrimitiveType.Long ->
+                        PrimitiveType.Char, PrimitiveType.Boolean ->
                             body { "return withType(\"${primitive}Array\", this.asDynamic().slice(fromIndex, toIndex))" }
+                        PrimitiveType.Long -> {
+                            annotation("@OptIn(JsIntrinsic::class)")
+                            body { "return longCopyOfRange(this, fromIndex, toIndex)" }
+                        }
                         null -> {
                             inlineOnly()
                             deprecate(Deprecation("Provided for expect-actual matching", level = DeprecationLevel.HIDDEN))
@@ -1005,16 +917,7 @@ object ArrayOps : TemplateGroupBase() {
                 on(Platform.JVM) {
                     annotation("""@JvmName("copyOfRangeInline")""")
                     inlineOnly()
-                    body {
-                        """
-                        return if (kotlin.internal.apiVersionIsAtLeast(1, 3, 0)) {
-                            copyOfRangeImpl(fromIndex, toIndex)
-                        } else {
-                            if (toIndex > size) throw IndexOutOfBoundsException("toIndex: ${'$'}toIndex, size: ${'$'}size")
-                            java.util.Arrays.copyOfRange(this, fromIndex, toIndex)
-                        }
-                        """
-                    }
+                    body { "return copyOfRangeImpl(fromIndex, toIndex)" }
                 }
                 on(Platform.Native) {
                     body {
@@ -1114,7 +1017,11 @@ object ArrayOps : TemplateGroupBase() {
                             deprecate(Deprecation("Provided for expect-actual matching", level = DeprecationLevel.HIDDEN))
                             body { "return this.copyOf()" }
                         }
-                        PrimitiveType.Char, PrimitiveType.Boolean, PrimitiveType.Long ->
+                        PrimitiveType.Long -> {
+                            annotation("@OptIn(JsIntrinsic::class)")
+                            body { "return longCopyOfRange(this, VOID, VOID)" }
+                        }
+                        PrimitiveType.Char, PrimitiveType.Boolean ->
                             body { "return withType(\"${primitive}Array\", this.asDynamic().slice())" }
                         else -> {
                             inline(suppressWarning = true)
@@ -1171,15 +1078,57 @@ object ArrayOps : TemplateGroupBase() {
                 sample("samples.collections.Arrays.CopyOfOperations.resizedPrimitiveCopyOf")
                 returns("SELF")
                 on(Platform.JS) {
+                    /**
+                     * Benchmarking showed that when copying a small number of elements (typically < 20),
+                     * a simple loop is consistently faster than calling `TypedArray.set` or `TypedArray.slice`
+                     * across JS engines. We chose OPTIMAL_LOOP_COPY_THRESHOLD as an arbitrary threshold based on those results.
+                     **/
                     when (primitive!!) {
-                        PrimitiveType.Boolean ->
-                            body { "return withType(\"BooleanArray\", arrayCopyResize(this, newSize, false))" }
-                        PrimitiveType.Char ->
-                            body { "return withType(\"CharArray\", fillFrom(this, ${primitive}Array(newSize)))" }
-                        PrimitiveType.Long ->
-                            body { "return withType(\"LongArray\", arrayCopyResize(this, newSize, ${primitive!!.zero()}))" }
-                        else ->
-                            body { "return fillFrom(this, ${primitive}Array(newSize))" }
+                        PrimitiveType.Boolean -> body {
+                            "return withType(\"BooleanArray\", arrayCopyResize(this, newSize, false))"
+                        }
+                        PrimitiveType.Long -> {
+                            annotation("@OptIn(JsIntrinsic::class)")
+                            body {
+                                """
+                                if (!isLongCompiledToBigInt()) return fillFrom(this, LongArray(newSize))
+                                val size = this.size
+                                return when {
+                                    newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, ${primitive}Array(newSize))
+                                    newSize > size -> LongArray(newSize).also { copy ->
+                                        copy.asDynamic().set(this)
+                                    }
+                                    else -> this.asDynamic().slice(0, newSize)
+                                }
+                            """.trimIndent()
+                            }
+                        }
+                        PrimitiveType.Char -> body {
+                            """
+                            val size = this.size
+                            val copy = when {
+                                newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, CharArray(newSize))
+                                newSize > size -> CharArray(newSize).also { copy ->
+                                    copy.asDynamic().set(this)
+                                }
+                                else -> this.asDynamic().slice(0, newSize)
+                            }
+                            
+                            return withType("CharArray", copy)
+                            """.trimIndent()
+                        }
+                        else -> body {
+                            """
+                            val size = this.size
+                            return when {
+                                newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, ${primitive}Array(newSize))
+                                newSize > size -> ${primitive}Array(newSize).also { copy ->
+                                    copy.asDynamic().set(this)
+                                }
+                                else -> this.asDynamic().slice(0, newSize)
+                            }
+                            """.trimIndent()
+                        }
                     }
                     body { newSizeCheck + "\n" + body }
                 }
@@ -1207,6 +1156,64 @@ object ArrayOps : TemplateGroupBase() {
                     }
                 }
             }
+        }
+    }
+
+
+    val f_copyOfWithInitializer = fn("copyOf(newSize: Int, init: (Int) -> T)") {
+        include(InvariantArraysOfObjects)
+        include(ArraysOfPrimitives, PrimitiveType.defaultPrimitives)
+        include(ArraysOfUnsigned)
+    } builder {
+        doc {
+            """
+                Returns new array which is a copy of the original array, resized to the given [newSize].
+                The copy is either truncated or padded at the end with values calculated by calling the specified [init] function.
+
+                - If [newSize] is less than the size of the original array, the copy array is truncated to the [newSize].
+                - If [newSize] is greater than the size of the original array,
+                the extra elements in the copy array are filled with values calculated by calling the specified [init] function.
+
+                The function [init] is called sequentially for each array element in range starting from the index corresponding to the source
+                array size until [newSize].
+                It should return the value for an array element given its index.              
+                """
+        }
+        specialFor(ArraysOfPrimitives) {
+            sample("samples.collections.Arrays.CopyOfOperations.copyOf${primitive!!.name}ArrayWithInitializer")
+        }
+        specialFor(ArraysOfUnsigned) {
+            sample("samples.collections.Arrays.CopyOfOperations.copyOf${primitive!!.name}ArrayWithInitializer")
+        }
+        specialFor(InvariantArraysOfObjects) {
+            sample("samples.collections.Arrays.CopyOfOperations.copyOfArrayWithInitializer")
+        }
+
+        sinceAtLeast("2.2")
+        annotation("@ExperimentalStdlibApi")
+        specialFor(ArraysOfUnsigned) {
+            annotation("@ExperimentalUnsignedTypes")
+        }
+
+        val newSizeCheck = """require(newSize >= 0) { "Invalid new array size: ${'$'}newSize." }"""
+
+        inlineOnly()
+        returns("SELF")
+        body {
+            val returnStmt = if (f == InvariantArraysOfObjects) {
+                "@Suppress(\"UNCHECKED_CAST\") return copy as Array<T>"
+            } else {
+                "return copy"
+            }
+            """
+                $newSizeCheck
+                val oldSize = size
+                val copy = copyOf(newSize)
+                for (idx in oldSize until newSize) {
+                    copy[idx] = init(idx)
+                }
+                $returnStmt
+                """
         }
     }
 
@@ -1517,6 +1524,18 @@ object ArrayOps : TemplateGroupBase() {
             body { """return ArrayList<T>(this.unsafeCast<Array<Any?>>())""" }
         }
 
+        val iteratorWithSizeField = if (target == KotlinTarget.Native || target == KotlinTarget.WASM) """
+                override fun iterator(): Iterator<T> = object : Iterator<T> {
+                    val size_ = size
+                    var index = 0
+                    override fun next(): T {
+                        if (index >= size_) throw NoSuchElementException()
+                        return this@asList[index++]
+                    }
+                    override fun hasNext(): Boolean = index < size_
+                }
+        """ else ""
+
         val objectLiteralImpl = if (primitive in PrimitiveType.floatingPointPrimitives) """
             return object : AbstractList<T>(), RandomAccess {
                 override val size: Int get() = this@asList.size
@@ -1525,6 +1544,7 @@ object ArrayOps : TemplateGroupBase() {
                 override fun get(index: Int): T = this@asList[index]
                 override fun indexOf(element: T): Int = this@asList.indexOfFirst { it.toBits() == element.toBits() }
                 override fun lastIndexOf(element: T): Int = this@asList.indexOfLast { it.toBits() == element.toBits() }
+                $iteratorWithSizeField
             }
             """
         else """
@@ -1535,6 +1555,7 @@ object ArrayOps : TemplateGroupBase() {
                 override fun get(index: Int): T = this@asList[index]
                 override fun indexOf(element: T): Int = this@asList.indexOf(element)
                 override fun lastIndexOf(element: T): Int = this@asList.lastIndexOf(element)
+                $iteratorWithSizeField
             }
             """
         specialFor(ArraysOfPrimitives, ArraysOfUnsigned) {
@@ -1804,4 +1825,3 @@ object ArrayOps : TemplateGroupBase() {
         }
     }
 }
-

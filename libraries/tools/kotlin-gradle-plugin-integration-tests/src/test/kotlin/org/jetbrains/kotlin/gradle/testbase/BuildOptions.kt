@@ -3,24 +3,29 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
+@file:Suppress("TYPEALIAS_EXPANSION_DEPRECATION")
+
 package org.jetbrains.kotlin.gradle.testbase
 
+import org.gradle.api.JavaVersion
 import org.gradle.api.logging.LogLevel
 import org.gradle.api.logging.configuration.WarningMode
 import org.gradle.internal.logging.LoggingConfigurationBuildOptions.StacktraceOption
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
-import org.jetbrains.kotlin.gradle.dsl.NativeCacheKind
-import org.jetbrains.kotlin.gradle.plugin.mpp.KmpIsolatedProjectsSupport
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy
 import org.jetbrains.kotlin.gradle.report.BuildReportType
+import org.jetbrains.kotlin.gradle.targets.wasm.WasmCompilationMode
+import org.jetbrains.kotlin.gradle.targets.wasm.WasmCompilationMode.Companion.toArgument
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy
 import org.jetbrains.kotlin.gradle.testbase.BuildOptions.IsolatedProjectsMode
 import org.jetbrains.kotlin.konan.target.HostManager
-import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 import org.junit.jupiter.api.condition.OS
+import java.io.File
 import java.nio.file.Path
 import java.util.*
+import kotlin.io.path.absolute
 import kotlin.io.path.absolutePathString
+import kotlin.io.path.invariantSeparatorsPathString
 
 val DEFAULT_LOG_LEVEL = LogLevel.INFO
 
@@ -28,30 +33,41 @@ data class BuildOptions(
     val logLevel: LogLevel = DEFAULT_LOG_LEVEL,
     val stacktraceMode: String? = StacktraceOption.FULL_STACKTRACE_LONG_OPTION,
     val kotlinVersion: String = TestVersions.Kotlin.CURRENT,
-    val warningMode: WarningMode = WarningMode.Fail,
-    val configurationCache: ConfigurationCacheValue = ConfigurationCacheValue.AUTO,
-    val isolatedProjects: IsolatedProjectsMode = IsolatedProjectsMode.DISABLED,
+    val warningMode: WarningMode = WarningMode.All,
+    val ignoreWarningModeSeverityOverride: Boolean? = null, // Do not change ToolingDiagnostic severity when warningMode is defined as Fail
+    val configurationCache: ConfigurationCacheValue = ConfigurationCacheValue.ENABLED,
+    val isolatedProjects: IsolatedProjectsMode = IsolatedProjectsMode.ENABLED,
     val configurationCacheProblems: ConfigurationCacheProblems = ConfigurationCacheProblems.FAIL,
     val parallel: Boolean = true,
     val incremental: Boolean? = null,
-    val useGradleClasspathSnapshot: Boolean? = null,
-    val useICClasspathSnapshot: Boolean? = null,
     val maxWorkers: Int = (Runtime.getRuntime().availableProcessors() / 4 - 1).coerceAtLeast(2),
-    // On Windows OS enabling watch-fs prevents deleting temp directory, which fails the tests
+    /**
+     * Enable File System Watching
+     *
+     * Disabled by default on Windows OS because  enabling watch-fs prevents deleting temp directory, which fails the tests.
+     *
+     * See https://docs.gradle.org/current/userguide/file_system_watching.html
+     */
     val fileSystemWatchEnabled: Boolean = !OS.WINDOWS.isCurrentOs,
     val buildCacheEnabled: Boolean = false,
     val kaptOptions: KaptOptions? = null,
     val androidVersion: String? = null,
+    /** Sets `android.newDsl=false` + `android.builtInKotlin=false` so AGP 9+ keeps the legacy DSL KGP integrates with. */
+    val enableLegacyAgpDsl: Boolean = true,
     val jsOptions: JsOptions? = JsOptions(),
+    val wasmOptions: WasmOptions? = WasmOptions(),
     val buildReport: List<BuildReportType> = emptyList(),
     val usePreciseJavaTracking: Boolean? = null,
+    val useFirJvmRunner: Boolean? = null,
     val languageVersion: String? = null,
     val languageApiVersion: String? = null,
+    val suppressedGradlePluginErrors: Set<String> = setOf("DeprecatedKotlinNativeTargetsDiagnostic"),
     val freeArgs: List<String> = emptyList(),
     val statisticsForceValidation: Boolean = true,
-    val usePreciseOutputsBackup: Boolean? = null,
-    val keepIncrementalCompilationCachesInMemory: Boolean? = null,
-    val enableUnsafeIncrementalCompilationForMultiplatform: Boolean? = null,
+    val enableJvmIncrementalCompilationOfCommonSources: Boolean? = null,
+    val enableJsUnsafeIncrementalCompilationForMultiplatform: Boolean? = null,
+    val enableWasmUnsafeIncrementalCompilationForMultiplatform: Boolean? = null,
+    val enableMonotonousIncrementalCompileSetExpansion: Boolean? = null,
     val useDaemonFallbackStrategy: Boolean = false,
     val useParsableDiagnosticsFormatting: Boolean = true,
     val showDiagnosticsStacktrace: Boolean? = false, // false by default to not clutter the testdata + stacktraces change often
@@ -61,7 +77,36 @@ data class BuildOptions(
     val konanDataDir: Path? = konanDir, // null can be used only if you are using custom 'kotlin.native.home' or 'org.jetbrains.kotlin.native.home' property instead of konanDir
     val kotlinUserHome: Path? = testKitDir.resolve(".kotlin"),
     val compilerArgumentsLogLevel: String? = "info",
-    val kmpIsolatedProjectsSupport: KmpIsolatedProjectsSupport? = null,
+    /**
+     * Enable file-leak-detector if not-null. A trace report will be written to the specified file.
+     */
+    val fileLeaksReportFile: Path? = null,
+    val continueAfterFailure: Boolean = false,
+    /**
+     * Override the directory to store flag files indicating "daemon process is alive" controlled by Kotlin Daemon.
+     *
+     * @see [KGPDaemonsBaseTest]
+     */
+    val customKotlinDaemonRunFilesDirectory: File? = null,
+    /**
+     * Enable verbose VFS logging to view information about Virtual File System (VFS) changes at the beginning and end of a build.
+     *
+     * https://docs.gradle.org/current/userguide/file_system_watching.html#logging
+     */
+    val verboseVfsLogging: Boolean? = null,
+    /**
+     * Enable `--continuous` build.
+     *
+     * Note that `--continuous` *disables* `--no-daemon`.
+     */
+    val continuousBuild: Boolean? = null,
+    val generateCompilerRefIndex: Boolean? = null,
+    val jvmClasspathMetadata: Boolean? = null,
+    val separateCompilation: Boolean? = null,
+    val expandTypeAliasesInClasspathSnapshots: Boolean? = null,
+    val fusReportDirectory: () -> Path? = { null },
+    val gradleDaemonMemoryLimitInMb: Int? = null,
+    val kotlinDaemonMemoryLimitInMb: Int? = null,
 ) {
     enum class ConfigurationCacheValue {
 
@@ -71,7 +116,7 @@ data class BuildOptions(
         /** Explicitly/forcefully enable Configuration Cache */
         ENABLED,
 
-        /** AUTO means unspecified by default, but enabled on macOS with Gradle >= 8.0 */
+        /** AUTO means unspecified by default but enabled on macOS */
         AUTO,
 
         /** Gradle, depending on its version, will decide whether to enable Configuration Cache */
@@ -80,15 +125,12 @@ data class BuildOptions(
         fun toBooleanFlag(gradleVersion: GradleVersion): Boolean? = when (this) {
             DISABLED -> false
             ENABLED -> true
-            AUTO -> if (HostManager.hostIsMac && gradleVersion >= GradleVersion.version("8.0")) true else null
+            AUTO -> if (HostManager.hostIsMac) true else null
             UNSPECIFIED -> null
         }
     }
 
     enum class IsolatedProjectsMode {
-
-        /** Enable Gradle Isolated Projects For [TestVersions.Gradle.MAX_SUPPORTED]; Disabled in other cases */
-        AUTO,
 
         /** Always disable Isolated Projects */
         DISABLED,
@@ -97,7 +139,6 @@ data class BuildOptions(
         ENABLED;
 
         fun toBooleanFlag(gradleVersion: GradleVersion) = when (this) {
-            AUTO -> gradleVersion >= GradleVersion.version(TestVersions.Gradle.MAX_SUPPORTED)
             DISABLED -> false
             ENABLED -> true
         }
@@ -129,21 +170,24 @@ data class BuildOptions(
         val yarn: Boolean? = null,
     )
 
+    @Suppress("EXPOSED_PARAMETER_TYPE")
+    data class WasmOptions(
+        val compilationMode: WasmCompilationMode? = null,
+    )
+
     data class NativeOptions(
-        val cacheKind: NativeCacheKind? = NativeCacheKind.NONE,
         val cocoapodsGenerateWrapper: Boolean? = null,
         val cocoapodsPlatform: String? = null,
         val cocoapodsConfiguration: String? = null,
         val cocoapodsArchs: String? = null,
-        val swiftExportEnabled: Boolean? = null,
         val distributionType: String? = null,
         val distributionDownloadFromMaven: Boolean? = true,
         val reinstall: Boolean? = null,
         val restrictedDistribution: Boolean? = null,
         val useXcodeMessageStyle: Boolean? = null,
         val version: String? = System.getProperty("kotlinNativeVersion"),
-        val cacheOrchestration: String? = null,
         val incremental: Boolean? = null,
+        val enableKlibsCrossCompilation: Boolean? = null,
     )
 
     fun toArguments(
@@ -169,12 +213,25 @@ data class BuildOptions(
         if (configurationCacheFlag != null) {
             arguments.add("-Dorg.gradle.unsafe.configuration-cache=$configurationCacheFlag")
             arguments.add("-Dorg.gradle.unsafe.configuration-cache-problems=${configurationCacheProblems.name.lowercase(Locale.getDefault())}")
+            arguments.add("-Dorg.gradle.configuration-cache.parallel=true")
         }
 
-        if (gradleVersion >= GradleVersion.version("7.1")) {
-            val isolatedProjectsFlag = isolatedProjects.toBooleanFlag(gradleVersion)
-            arguments.add("-Dorg.gradle.unsafe.isolated-projects=$isolatedProjectsFlag")
+        // If isolated projects _explicitly_ enabled, but the configuration cache is disabled, emit the error
+        if (isolatedProjects == IsolatedProjectsMode.ENABLED && configurationCacheFlag != true) {
+            throw IllegalArgumentException("Isolated projects can't be enabled, if the configuration cache is disabled!")
         }
+        // Isolated projects can't be enabled, if the configuration cache is disabled
+        val isolatedProjectsFlag = isolatedProjects.toBooleanFlag(gradleVersion) && configurationCacheFlag == true
+        if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_7)) {
+            arguments.add("-Dorg.gradle.unsafe.isolated-projects=$isolatedProjectsFlag")
+        } else {
+            if (isolatedProjectsFlag) {
+                arguments.add("--isolated-projects")
+            } else {
+                arguments.add("--no-isolated-projects")
+            }
+        }
+
         if (parallel) {
             arguments.add("--parallel")
             arguments.add("--max-workers=$maxWorkers")
@@ -182,17 +239,26 @@ data class BuildOptions(
             arguments.add("--no-parallel")
         }
 
+        if (continueAfterFailure) {
+            arguments.add("--continue")
+        }
+
         if (incremental != null) {
             arguments.add("-Pkotlin.incremental=$incremental")
         }
-
-        useGradleClasspathSnapshot?.let { arguments.add("-Pkotlin.incremental.useClasspathSnapshot=$it") }
-        useICClasspathSnapshot?.let { arguments.add("-Pkotlin.incremental.classpath.snapshot.enabled=$it") }
 
         if (fileSystemWatchEnabled) {
             arguments.add("--watch-fs")
         } else {
             arguments.add("--no-watch-fs")
+        }
+
+        if (verboseVfsLogging != null) {
+            arguments.add("-Dorg.gradle.vfs.verbose=$verboseVfsLogging")
+        }
+
+        if (continuousBuild == true) {
+            arguments.add("--continuous")
         }
 
         arguments.add(if (buildCacheEnabled) "--build-cache" else "--no-build-cache")
@@ -215,8 +281,15 @@ data class BuildOptions(
             jsOptions.yarn?.let { arguments.add("-Pkotlin.js.yarn=$it") }
         }
 
+        wasmOptions?.compilationMode?.let { arguments.add("-Pkotlin.wasm.compilationMode=${it.toArgument()}") }
+
         if (androidVersion != null) {
+            arguments.add("-Dandroid_tools_version=${androidVersion}")
             arguments.add("-Pandroid_tools_version=${androidVersion}")
+        }
+        if (enableLegacyAgpDsl) {
+            arguments.add("-Pandroid.newDsl=false")
+            arguments.add("-Pandroid.builtInKotlin=false")
         }
         arguments.add("-Ptest_fixes_version=${TestVersions.Kotlin.CURRENT}")
 
@@ -228,13 +301,14 @@ data class BuildOptions(
             arguments.add("-Pkotlin.incremental.usePreciseJavaTracking=$usePreciseJavaTracking")
         }
 
+        if (useFirJvmRunner != null) {
+            arguments.add("-Pkotlin.incremental.jvm.fir=$useFirJvmRunner")
+        }
+
         if (statisticsForceValidation) {
             arguments.add("-Pkotlin_performance_profile_force_validation=true")
         }
 
-        if (usePreciseOutputsBackup != null) {
-            arguments.add("-Pkotlin.compiler.preciseCompilationResultsBackup=$usePreciseOutputsBackup")
-        }
         if (languageApiVersion != null) {
             arguments.add("-Pkotlin.test.apiVersion=$languageApiVersion")
         }
@@ -242,12 +316,34 @@ data class BuildOptions(
             arguments.add("-Pkotlin.test.languageVersion=$languageVersion")
         }
 
-        if (keepIncrementalCompilationCachesInMemory != null) {
-            arguments.add("-Pkotlin.compiler.keepIncrementalCompilationCachesInMemory=$keepIncrementalCompilationCachesInMemory")
+        if (enableJvmIncrementalCompilationOfCommonSources != null) {
+            arguments.add("-Pkotlin.jvm.enableIncrementalCompilationOfCommonSources=$enableJvmIncrementalCompilationOfCommonSources")
         }
 
-        if (enableUnsafeIncrementalCompilationForMultiplatform != null) {
-            arguments.add("-Pkotlin.internal.incremental.enableUnsafeOptimizationsForMultiplatform=$enableUnsafeIncrementalCompilationForMultiplatform")
+        if (enableJsUnsafeIncrementalCompilationForMultiplatform != null) {
+            arguments.add("-Pkotlin.internal.js.enableUnsafeOptimizationsForMultiplatform=$enableJsUnsafeIncrementalCompilationForMultiplatform")
+        }
+
+        if (enableWasmUnsafeIncrementalCompilationForMultiplatform != null) {
+            arguments.add("-Pkotlin.internal.wasm.enableUnsafeOptimizationsForMultiplatform=$enableWasmUnsafeIncrementalCompilationForMultiplatform")
+        }
+
+        if (enableMonotonousIncrementalCompileSetExpansion != null) {
+            arguments.add("-Pkotlin.internal.incremental.enableMonotonousCompileSetExpansion=$enableMonotonousIncrementalCompileSetExpansion")
+        }
+
+        if (jvmClasspathMetadata != null) {
+            arguments.add("-Pkotlin.internal.jvm.enableKmpClasspathMetadataForIncrementalCompilation=$jvmClasspathMetadata")
+        }
+
+        if (separateCompilation != null) {
+            arguments.add("-Pkotlin.kmp.separateCompilation=$separateCompilation")
+        }
+
+        if (expandTypeAliasesInClasspathSnapshots != null) {
+            arguments.add(
+                "-Pkotlin.internal.jvm.expandTypeAliasesInClasspathSnapshots=$expandTypeAliasesInClasspathSnapshots"
+            )
         }
 
         arguments.add("-Pkotlin.daemon.useFallbackStrategy=$useDaemonFallbackStrategy")
@@ -261,11 +357,17 @@ data class BuildOptions(
         }
 
         if (runViaBuildToolsApi != null) {
-            arguments.add("-Pkotlin.compiler.runViaBuildToolsApi=$runViaBuildToolsApi")
+            arguments.add("-Pkotlin.js.runViaBuildToolsApi=$runViaBuildToolsApi")
+            arguments.add("-Pkotlin.wasm.runViaBuildToolsApi=$runViaBuildToolsApi")
+            arguments.add("-Pkotlin.metadata.runViaBuildToolsApi=$runViaBuildToolsApi")
         }
 
         if (showDiagnosticsStacktrace != null) {
             arguments.add("-Pkotlin.internal.diagnostics.showStacktrace=$showDiagnosticsStacktrace")
+        }
+
+        if (ignoreWarningModeSeverityOverride != null) {
+            arguments.add("-Pkotlin.internal.diagnostics.ignoreWarningMode=$ignoreWarningModeSeverityOverride")
         }
 
         if (stacktraceMode != null) {
@@ -273,19 +375,28 @@ data class BuildOptions(
         }
 
         konanDataDir?.let {
-            arguments.add("-Pkonan.data.dir=${konanDataDir.toAbsolutePath().normalize()}")
+            arguments.add("-Pkonan.data.dir=${konanDataDir.normalize().absolute().invariantSeparatorsPathString}")
         }
 
         if (kotlinUserHome != null) {
-            arguments.add("-Pkotlin.user.home=${kotlinUserHome.absolutePathString()}")
+            arguments.add("-Pkotlin.user.home=${kotlinUserHome.normalize().absolute().invariantSeparatorsPathString}")
         }
 
         if (compilerArgumentsLogLevel != null) {
             arguments.add("-Pkotlin.internal.compiler.arguments.log.level=$compilerArgumentsLogLevel")
         }
 
-        if (kmpIsolatedProjectsSupport != null) {
-            arguments.add("-Pkotlin.kmp.isolated-projects.support=${kmpIsolatedProjectsSupport.name.toLowerCaseAsciiOnly()}")
+
+        if (generateCompilerRefIndex != null) {
+            arguments.add("-Pkotlin.compiler.generateCompilerRefIndex=$generateCompilerRefIndex")
+        }
+
+        fusReportDirectory()?.let {
+            arguments.add("-Pkotlin.session.logger.root.path=${it.absolutePathString()}")
+        }
+
+        if (suppressedGradlePluginErrors.isNotEmpty()) {
+            arguments.add("-Pkotlin.internal.suppressGradlePluginErrors=${suppressedGradlePluginErrors.joinToString(",")}")
         }
 
         arguments.addAll(freeArgs)
@@ -296,11 +407,6 @@ data class BuildOptions(
     private fun addNativeOptionsToArguments(
         arguments: MutableList<String>,
     ) {
-
-        nativeOptions.cacheKind?.let {
-            arguments.add("-Pkotlin.native.cacheKind=${nativeOptions.cacheKind.name.lowercase()}")
-        }
-
         nativeOptions.cocoapodsGenerateWrapper?.let {
             arguments.add("-Pkotlin.native.cocoapods.generate.wrapper=${it}")
         }
@@ -312,9 +418,6 @@ data class BuildOptions(
         }
         nativeOptions.cocoapodsConfiguration?.let {
             arguments.add("-Pkotlin.native.cocoapods.configuration=${it}")
-        }
-        nativeOptions.swiftExportEnabled?.let {
-            arguments.add("-Pkotlin.experimental.swift-export.enabled=${it}")
         }
         nativeOptions.distributionDownloadFromMaven?.let {
             arguments.add("-Pkotlin.native.distribution.downloadFromMaven=${it}")
@@ -334,11 +437,11 @@ data class BuildOptions(
         nativeOptions.version?.let {
             arguments.add("-Pkotlin.native.version=${it}")
         }
-        nativeOptions.cacheOrchestration?.let {
-            arguments.add("-Pkotlin.native.cacheOrchestration=${it}")
-        }
         nativeOptions.incremental?.let {
             arguments.add("-Pkotlin.incremental.native=${it}")
+        }
+        nativeOptions.enableKlibsCrossCompilation?.let {
+            arguments.add("-Pkotlin.native.enableKlibsCrossCompilation=${it}")
         }
     }
 
@@ -378,22 +481,39 @@ fun BuildOptions.withBundledKotlinNative() = copy(
     )
 )
 
-// TODO: KT-70416 :resolveIdeDependencies doesn't support Configuration Cache & Project Isolation
-fun BuildOptions.disableConfigurationCache_KT70416() = copy(configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED)
+fun BuildOptions.disableKlibsCrossCompilation() = copy(
+    nativeOptions = nativeOptions.copy(enableKlibsCrossCompilation = false)
+)
 
-fun BuildOptions.disableKmpIsolatedProjectSupport() = copy(kmpIsolatedProjectsSupport = KmpIsolatedProjectsSupport.DISABLE)
-fun BuildOptions.enableKmpIsolatedProjectSupport() = copy(kmpIsolatedProjectsSupport = KmpIsolatedProjectsSupport.ENABLE)
 
-// TODO: KT-71130 flip projectIsolation by default to AUTO, as soon as KT-71130 is completely fixed
-fun BuildOptions.autoIsolatedProjects() = copy(isolatedProjects = IsolatedProjectsMode.AUTO)
-fun BuildOptions.disableIsolatedProjects() = copy(isolatedProjects = IsolatedProjectsMode.DISABLED)
 fun BuildOptions.enableIsolatedProjects() = copy(isolatedProjects = IsolatedProjectsMode.ENABLED)
+fun BuildOptions.disableIsolatedProjects() = copy(isolatedProjects = IsolatedProjectsMode.DISABLED)
 
-/** Should be used when test data doesn't support isolated projects completely,
- *  but tests can be run to verify KMP Isolated Projects support feature flag */
-fun BuildOptions.disableIsolatedProjectsButEnableKmpSupportForMaxGradle(gradleVersion: GradleVersion) =
-    if (gradleVersion >= GradleVersion.version(TestVersions.Gradle.MAX_SUPPORTED)) {
-        disableIsolatedProjects().enableKmpIsolatedProjectSupport()
-    } else {
-        disableIsolatedProjects().disableKmpIsolatedProjectSupport()
-    }
+fun BuildOptions.suppressingGradlePluginErrors(vararg diagnosticIds: String) =
+    copy(suppressedGradlePluginErrors = suppressedGradlePluginErrors + diagnosticIds)
+
+// KT-75899: Support Gradle Project Isolation in KGP JS & Wasm
+fun BuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899() = disableIsolatedProjects()
+
+fun BuildOptions.suppressWarningForOldKotlinVersion(
+    currentGradleVersion: GradleVersion,
+) = suppressDeprecationWarningsSinceGradleVersion(
+    gradleVersion = TestVersions.Gradle.G_8_14,
+    currentGradleVersion = currentGradleVersion,
+    reason =
+        """
+        Old Kotlin versions produces deprecation warnings with latest Gradle release.
+        """.trimIndent()
+)
+
+fun BuildOptions.suppressDeprecatedJdkWarningWithGradle814(
+    currentGradleVersion: GradleVersion,
+    jdk: JdkVersions.ProvidedJdk
+): BuildOptions = if (currentGradleVersion == GradleVersion.version(TestVersions.Gradle.G_8_14) &&
+    jdk.version < JavaVersion.VERSION_17
+) {
+    // Gradle does not produce runtime warning in 'summary' mode, which still fails the build
+    copy(warningMode = WarningMode.None)
+} else this
+
+fun rerunTask(taskName: String) = arrayOf(taskName, "--rerun")

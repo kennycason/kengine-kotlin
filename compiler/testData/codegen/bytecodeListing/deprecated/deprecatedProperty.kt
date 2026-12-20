@@ -1,4 +1,4 @@
-// JVM_ABI_K1_K2_DIFF: KT-63850, KT-63854
+// JVM_DEFAULT_MODE: enable
 
 @Deprecated("")
 val testVal = 1

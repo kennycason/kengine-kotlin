@@ -1,11 +1,14 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface Your
 
 class My {
     internal val x = object : Your {}
 
-    internal fun <!EXPOSED_FUNCTION_RETURN_TYPE!>foo<!>() = {
+    internal fun foo() = {
         class Local
         Local()
     }()
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, interfaceDeclaration,
+lambdaLiteral, localClass, propertyDeclaration */

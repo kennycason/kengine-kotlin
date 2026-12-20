@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -9,9 +9,8 @@ import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.extensions.extensionService
 import org.jetbrains.kotlin.fir.extensions.firScriptResolutionConfigurators
-import org.jetbrains.kotlin.fir.importTracker
+import org.jetbrains.kotlin.fir.extensions.replSnippetResolveExtension
 import org.jetbrains.kotlin.fir.packageFqName
-import org.jetbrains.kotlin.fir.reportImportDirectives
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
 import org.jetbrains.kotlin.fir.resolve.scopeSessionKey
 import org.jetbrains.kotlin.fir.resolve.transformers.FirImportResolveTransformer
@@ -59,23 +58,7 @@ internal fun computeImportingScopes(
             if (it.parent() == file.packageFqName) it.shortName() else null
         }
 
-    session.importTracker?.let { tracker ->
-        file.imports.map { import ->
-            tracker.reportImportDirectives(file.sourceFile?.path, import.importedFqName?.asString())
-        }
-    }
-
-    val script = file.declarations.firstOrNull() as? FirScript
-    val scriptDefaultImports by lazy(LazyThreadSafetyMode.NONE) {
-        script?.let {
-            val importResolveTransformer = FirImportResolveTransformer(session)
-            session.extensionService.firScriptResolutionConfigurators.flatMap {
-                it.getScriptDefaultImports(script).map { firImport ->
-                    (importResolveTransformer.transformImport(firImport, null) as? FirResolvedImport) ?: firImport
-                }
-            }
-        }?.partition { it.isAllUnder }
-    }
+    val scriptingDefaultImports = getDefaultImportsForScripting(session, file)
 
     return buildList {
         if (includeDefaultImports) {
@@ -87,9 +70,9 @@ internal fun computeImportingScopes(
                     FirSingleLevelDefaultStarImportingScope(session, scopeSession, DefaultImportPriority.LOW, excludedImportNames)
                 },
             )
-            if (script != null) {
+            if (scriptingDefaultImports != null) {
                 this += scopeSession.getOrBuild(file, DEFAULT_SCRIPT_STAR_IMPORT) {
-                    FirExplicitStarImportingScope(scriptDefaultImports?.first.orEmpty(), session, scopeSession, excludedImportNames)
+                    FirExplicitStarImportingScope(scriptingDefaultImports.first, session, scopeSession, excludedImportNames)
                 }
             }
         }
@@ -103,9 +86,9 @@ internal fun computeImportingScopes(
             this += scopeSession.getOrBuild(DefaultSimpleImportKey(DefaultImportPriority.HIGH, excludedImportNames), DEFAULT_SIMPLE_IMPORT) {
                 FirDefaultSimpleImportingScope(session, scopeSession, priority = DefaultImportPriority.HIGH, excludedImportNames)
             }
-            if (script != null) {
+            if (scriptingDefaultImports != null) {
                 this += scopeSession.getOrBuild(file, DEFAULT_SCRIPT_SIMPLE_IMPORT) {
-                    FirExplicitSimpleImportingScope(scriptDefaultImports?.second.orEmpty(), session, scopeSession)
+                    FirExplicitSimpleImportingScope(scriptingDefaultImports.second, session, scopeSession)
                 }
             }
         }
@@ -123,6 +106,28 @@ internal fun computeImportingScopes(
         }
         // TODO: explicit simple importing scope should have highest priority (higher than inner scopes added in process)
         this += FirExplicitSimpleImportingScope(file.imports, session, scopeSession)
+    }
+}
+
+private fun getDefaultImportsForScripting(session: FirSession, file: FirFile): Pair<List<FirImport>, List<FirImport>>? {
+
+    fun List<FirImport>.transformImports(): Pair<List<FirImport>, List<FirImport>> =
+        with(FirImportResolveTransformer(session)) {
+            map { firImport ->
+                (transformImport(firImport, data = null) as? FirResolvedImport) ?: firImport
+            }.partition { it.isAllUnder }
+        }
+
+    return when (val scriptOrSnippet = file.declarations.firstOrNull()) {
+        is FirScript ->
+            session.extensionService.firScriptResolutionConfigurators.flatMap {
+                it.getScriptDefaultImports(scriptOrSnippet).orEmpty()
+            }.transformImports()
+        is FirReplSnippet ->
+            (session.extensionService.firScriptResolutionConfigurators.flatMap {
+                it.getSnippetDefaultImports(scriptOrSnippet).orEmpty()
+            } + session.replSnippetResolveExtension?.getSnippetHistoryImports(scriptOrSnippet).orEmpty()).transformImports()
+        else -> null
     }
 }
 

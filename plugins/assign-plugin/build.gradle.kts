@@ -1,44 +1,39 @@
 description = "Kotlin Assignment Compiler Plugin"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
     embedded(project(":kotlin-assignment-compiler-plugin.common")) { isTransitive = false }
-    embedded(project(":kotlin-assignment-compiler-plugin.k1")) { isTransitive = false }
     embedded(project(":kotlin-assignment-compiler-plugin.k2")) { isTransitive = false }
     embedded(project(":kotlin-assignment-compiler-plugin.cli")) { isTransitive = false }
 
-    testApi(project(":compiler:backend"))
-    testApi(project(":compiler:cli"))
-    testApi(project(":kotlin-assignment-compiler-plugin.cli"))
-    testImplementation(project(":kotlin-scripting-jvm-host-unshaded"))
+    testFixturesApi(project(":kotlin-assignment-compiler-plugin.cli"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":analysis:analysis-api-fir")))
+    testFixturesApi(testFixtures(project(":analysis:analysis-api-impl-base")))
+    testFixturesApi(testFixtures(project(":analysis:low-level-api-fir")))
 
-    testApi(projectTests(":compiler:tests-common-new"))
+    testFixturesImplementation(testFixtures(project(":compiler:tests-common")))
+    testFixturesImplementation(libs.junit.jupiter.api)
+    testFixturesImplementation(testFixtures(project(":generators:test-generator")))
+    testFixturesImplementation(kotlinTest("junit5"))
 
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(libs.junit.jupiter.api)
-
-    testCompileOnly(project(":kotlin-reflect-api"))
-    testRuntimeOnly(project(":kotlin-reflect"))
-    testRuntimeOnly(project(":core:descriptors.runtime"))
-    testRuntimeOnly(project(":compiler:fir:fir-serialization"))
     testRuntimeOnly(libs.junit.jupiter.engine)
     testRuntimeOnly(toolsJar())
-
-    testApi(intellijCore())
 }
 
 optInToExperimentalCompilerApi()
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
-    }
+    "testFixtures" { projectDefault() }
+    "test" { projectDefault() }
 }
 
 publish()
@@ -46,10 +41,16 @@ publish()
 runtimeJar()
 sourcesJar()
 javadocJar()
-testsJar()
 
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    useJUnitPlatform()
+projectTests {
+    testData(project.isolated, "testData")
+
+    testGenerator("org.jetbrains.kotlin.assignment.plugin.TestGeneratorKt", generateTestsInBuildDirectory = true)
+
+    withJvmStdlibAndReflect()
+    withMockJdkRuntime()
+    withMockJdkAnnotationsJar()
+    withTestJar()
+
+    testTask()
 }

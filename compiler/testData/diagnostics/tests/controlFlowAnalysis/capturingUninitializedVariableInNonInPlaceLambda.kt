@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // WITH_STDLIB
 
@@ -20,10 +21,10 @@ class A {
     val a = capture { consume(x) }
 
     val b = inPlace {
-        consume(x) // error
+        consume(<!UNINITIALIZED_VARIABLE!>x<!>) // error
         capture { consume(x) } // ok
         inPlace {
-            consume(x) // error
+            consume(<!UNINITIALIZED_VARIABLE!>x<!>) // error
             capture { consume(x) } // ok
         }
     }
@@ -42,16 +43,16 @@ class A {
             consume(<!UNINITIALIZED_VARIABLE!>x<!>) // error
             capture { consume(x) } // ok
             inPlace {
-                consume(x) // error
+                consume(<!UNINITIALIZED_VARIABLE!>x<!>) // error
                 capture { consume(x) } // ok
             }
         }
 
         val objectProp = inPlace {
-            consume(x) // error
+            consume(<!UNINITIALIZED_VARIABLE!>x<!>) // error
             capture { consume(x) } // ok
             inPlace {
-                consume(x) // error
+                consume(<!UNINITIALIZED_VARIABLE!>x<!>) // error
                 capture { consume(x) } // ok
             }
         }
@@ -69,3 +70,7 @@ class A {
 
     val x = 10
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, classReference, contractCallsEffect, contracts,
+functionDeclaration, functionalType, init, inline, integerLiteral, lambdaLiteral, localFunction, nullableType,
+propertyDeclaration, stringLiteral */

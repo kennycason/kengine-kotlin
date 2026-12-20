@@ -1,5 +1,8 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
+    id("test-inputs-check")
 }
 
 dependencies {
@@ -7,7 +10,7 @@ dependencies {
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
 
-    testImplementation(projectTests(":native:native.tests"))
+    testImplementation(testFixtures(project(":native:native.tests")))
 }
 
 sourceSets {
@@ -18,10 +21,11 @@ sourceSets {
     }
 }
 
-testsJar {}
+projectTests {
+    testData(isolated, "testData")
 
-nativeTest(
-    "test",
-    null,
-    allowParallelExecution = false, // Driver tests run Native compiler from CLI. This is resource-intensive and should be done isolated.
-)
+    nativeTestTask(
+        "test",
+        allowParallelExecution = false, // Driver tests run Native compiler from CLI. This is resource-intensive and should be done isolated.
+    )
+}

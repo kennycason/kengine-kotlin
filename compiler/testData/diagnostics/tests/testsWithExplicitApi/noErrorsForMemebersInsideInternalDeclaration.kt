@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51758
 
 @PublishedApi
@@ -21,3 +20,5 @@ internal class Outer {
         fun foo() = "789"
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nestedClass, propertyDeclaration, stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a/Test.java
 package a;
 
@@ -12,3 +12,5 @@ fun foo() {
   // If this fails, it means that we have broken the rule that Java returns are always nullable
   a.Test<Int>().t() + 1
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, flexibleType, functionDeclaration, integerLiteral, javaFunction, javaType */

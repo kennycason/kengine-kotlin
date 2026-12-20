@@ -1,10 +1,11 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 @file:kotlin.jvm.JvmMultifileClass
 @file:kotlin.jvm.JvmName("UComparisonsKt")
+@file:Suppress("REDUNDANT_CALL_OF_CONVERSION_METHOD")
 
 package kotlin.comparisons
 
@@ -20,7 +21,6 @@ import kotlin.random.*
  * Returns the greater of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun maxOf(a: UInt, b: UInt): UInt {
     return if (a >= b) a else b
 }
@@ -29,7 +29,6 @@ public fun maxOf(a: UInt, b: UInt): UInt {
  * Returns the greater of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun maxOf(a: ULong, b: ULong): ULong {
     return if (a >= b) a else b
 }
@@ -38,7 +37,6 @@ public fun maxOf(a: ULong, b: ULong): ULong {
  * Returns the greater of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun maxOf(a: UByte, b: UByte): UByte {
     return if (a >= b) a else b
 }
@@ -47,7 +45,6 @@ public fun maxOf(a: UByte, b: UByte): UByte {
  * Returns the greater of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun maxOf(a: UShort, b: UShort): UShort {
     return if (a >= b) a else b
 }
@@ -56,7 +53,6 @@ public fun maxOf(a: UShort, b: UShort): UShort {
  * Returns the greater of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun maxOf(a: UInt, b: UInt, c: UInt): UInt {
     return maxOf(a, maxOf(b, c))
@@ -66,7 +62,6 @@ public inline fun maxOf(a: UInt, b: UInt, c: UInt): UInt {
  * Returns the greater of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun maxOf(a: ULong, b: ULong, c: ULong): ULong {
     return maxOf(a, maxOf(b, c))
@@ -76,7 +71,6 @@ public inline fun maxOf(a: ULong, b: ULong, c: ULong): ULong {
  * Returns the greater of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun maxOf(a: UByte, b: UByte, c: UByte): UByte {
     return maxOf(a, maxOf(b, c))
@@ -86,7 +80,6 @@ public inline fun maxOf(a: UByte, b: UByte, c: UByte): UByte {
  * Returns the greater of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun maxOf(a: UShort, b: UShort, c: UShort): UShort {
     return maxOf(a, maxOf(b, c))
@@ -140,7 +133,6 @@ public fun maxOf(a: UShort, vararg other: UShort): UShort {
  * Returns the smaller of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun minOf(a: UInt, b: UInt): UInt {
     return if (a <= b) a else b
 }
@@ -149,7 +141,6 @@ public fun minOf(a: UInt, b: UInt): UInt {
  * Returns the smaller of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun minOf(a: ULong, b: ULong): ULong {
     return if (a <= b) a else b
 }
@@ -158,7 +149,6 @@ public fun minOf(a: ULong, b: ULong): ULong {
  * Returns the smaller of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun minOf(a: UByte, b: UByte): UByte {
     return if (a <= b) a else b
 }
@@ -167,7 +157,6 @@ public fun minOf(a: UByte, b: UByte): UByte {
  * Returns the smaller of two values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 public fun minOf(a: UShort, b: UShort): UShort {
     return if (a <= b) a else b
 }
@@ -176,7 +165,6 @@ public fun minOf(a: UShort, b: UShort): UShort {
  * Returns the smaller of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun minOf(a: UInt, b: UInt, c: UInt): UInt {
     return minOf(a, minOf(b, c))
@@ -186,7 +174,6 @@ public inline fun minOf(a: UInt, b: UInt, c: UInt): UInt {
  * Returns the smaller of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun minOf(a: ULong, b: ULong, c: ULong): ULong {
     return minOf(a, minOf(b, c))
@@ -196,7 +183,6 @@ public inline fun minOf(a: ULong, b: ULong, c: ULong): ULong {
  * Returns the smaller of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun minOf(a: UByte, b: UByte, c: UByte): UByte {
     return minOf(a, minOf(b, c))
@@ -206,7 +192,6 @@ public inline fun minOf(a: UByte, b: UByte, c: UByte): UByte {
  * Returns the smaller of three values.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalUnsignedTypes::class)
 @kotlin.internal.InlineOnly
 public inline fun minOf(a: UShort, b: UShort, c: UShort): UShort {
     return minOf(a, minOf(b, c))

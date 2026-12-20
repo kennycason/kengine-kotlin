@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KProperty
@@ -14,13 +15,13 @@ fun consume(x: Any?) {}
 class A {
     init {
         consume(<!UNINITIALIZED_VARIABLE!>x<!>)
-        <!VAL_REASSIGNMENT!>x<!> = 10
+        <!INITIALIZATION_BEFORE_DECLARATION!>x<!> = 10
     }
 
     val x: Int by delegate()
 
     init {
-        x = 10
+        <!VAL_REASSIGNMENT!>x<!> = 10
         consume(x)
     }
 }
@@ -38,3 +39,7 @@ class B {
         consume(x)
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, checkNotNullCall, classDeclaration, functionDeclaration, init, integerLiteral,
+interfaceDeclaration, nullableType, operator, propertyDeclaration, propertyDelegate, setter, starProjection,
+typeParameter */

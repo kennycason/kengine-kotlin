@@ -5,11 +5,13 @@
 
 package org.jetbrains.kotlin.ir.descriptors
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.builtins.StandardNames.KOTLIN_REFLECT_FQ_NAME
 import org.jetbrains.kotlin.builtins.functions.FunctionClassDescriptor
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
+import org.jetbrains.kotlin.ir.IrAbstractFunctionFactory
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
@@ -28,6 +30,7 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.psi2ir.descriptors.IrBuiltInsOverDescriptors
+import org.jetbrains.kotlin.psi2ir.generators.TypeTranslator
 import org.jetbrains.kotlin.resolve.descriptorUtil.isEffectivelyExternal
 import org.jetbrains.kotlin.resolve.scopes.DescriptorKindFilter
 import org.jetbrains.kotlin.types.KotlinType
@@ -36,51 +39,11 @@ import org.jetbrains.kotlin.utils.filterIsInstanceAnd
 import org.jetbrains.kotlin.utils.memoryOptimizedMap
 
 @OptIn(ObsoleteDescriptorBasedAPI::class)
-abstract class IrAbstractDescriptorBasedFunctionFactory {
-
-    abstract fun functionClassDescriptor(arity: Int): FunctionClassDescriptor
-    abstract fun kFunctionClassDescriptor(arity: Int): FunctionClassDescriptor
-    abstract fun suspendFunctionClassDescriptor(arity: Int): FunctionClassDescriptor
-    abstract fun kSuspendFunctionClassDescriptor(arity: Int): FunctionClassDescriptor
-
-    abstract fun functionN(arity: Int, declarator: SymbolTable.((IrClassSymbol) -> IrClass) -> IrClass): IrClass
-    abstract fun kFunctionN(arity: Int, declarator: SymbolTable.((IrClassSymbol) -> IrClass) -> IrClass): IrClass
-    abstract fun suspendFunctionN(arity: Int, declarator: SymbolTable.((IrClassSymbol) -> IrClass) -> IrClass): IrClass
-    abstract fun kSuspendFunctionN(arity: Int, declarator: SymbolTable.((IrClassSymbol) -> IrClass) -> IrClass): IrClass
-
-    fun functionN(n: Int) = functionN(n) { callback ->
-        val descriptor = functionClassDescriptor(n)
-        descriptorExtension.declareClass(descriptor) { symbol ->
-            callback(symbol)
-        }
-    }
-
-    fun kFunctionN(n: Int): IrClass {
-        return kFunctionN(n) { callback ->
-            val descriptor = kFunctionClassDescriptor(n)
-            descriptorExtension.declareClass(descriptor) { symbol ->
-                callback(symbol)
-            }
-        }
-    }
-
-    fun suspendFunctionN(n: Int): IrClass = suspendFunctionN(n) { callback ->
-        val descriptor = suspendFunctionClassDescriptor(n)
-        descriptorExtension.declareClass(descriptor) { symbol ->
-            callback(symbol)
-        }
-    }
-
-    fun kSuspendFunctionN(n: Int): IrClass = kSuspendFunctionN(n) { callback ->
-        val descriptor = kSuspendFunctionClassDescriptor(n)
-        descriptorExtension.declareClass(descriptor) { symbol ->
-            callback(symbol)
-        }
-    }
-
+@K1Deprecation
+abstract class IrAbstractDescriptorBasedFunctionFactory : IrAbstractFunctionFactory() {
     companion object {
         val classOrigin = IrDeclarationOriginImpl("FUNCTION_INTERFACE_CLASS")
-        val memberOrigin = IrDeclarationOriginImpl("FUNCTION_INTERFACE_MEMBER")
+        val memberOrigin = IrDeclarationOrigin.FUNCTION_INTERFACE_MEMBER
         const val offset = SYNTHETIC_OFFSET
 
         internal fun functionClassName(isK: Boolean, isSuspend: Boolean, arity: Int): String =
@@ -89,6 +52,7 @@ abstract class IrAbstractDescriptorBasedFunctionFactory {
 }
 
 @OptIn(ObsoleteDescriptorBasedAPI::class)
+@K1Deprecation
 class IrDescriptorBasedFunctionFactory(
     private val irBuiltIns: IrBuiltInsOverDescriptors,
     private val symbolTable: SymbolTable,
@@ -143,7 +107,7 @@ class IrDescriptorBasedFunctionFactory(
     override fun suspendFunctionN(arity: Int, declarator: SymbolTable.((IrClassSymbol) -> IrClass) -> IrClass): IrClass {
         return suspendFunctionNMap.getOrPut(arity) {
             symbolTable.declarator { symbol ->
-                val descriptor = symbol.descriptor as FunctionClassDescriptor
+                val descriptor = symbol.descriptor
                 val descriptorFactory = FunctionDescriptorFactory.RealDescriptorFactory(descriptor, symbolTable)
                 createFunctionClass(symbol, false, true, arity, irBuiltIns.functionClass, kotlinCoroutinesPackageFragment, descriptorFactory)
             }
@@ -156,7 +120,7 @@ class IrDescriptorBasedFunctionFactory(
 
         return kFunctionNMap.getOrPut(arity) {
             symbolTable.declarator { symbol ->
-                val descriptor = symbol.descriptor as FunctionClassDescriptor
+                val descriptor = symbol.descriptor
                 val descriptorFactory = FunctionDescriptorFactory.RealDescriptorFactory(descriptor, symbolTable)
                 createFunctionClass(symbol, true, false, arity, irBuiltIns.kFunctionClass, kotlinReflectPackageFragment, descriptorFactory)
             }
@@ -169,7 +133,7 @@ class IrDescriptorBasedFunctionFactory(
 
         return kSuspendFunctionNMap.getOrPut(arity) {
             symbolTable.declarator { symbol ->
-                val descriptor = symbol.descriptor as FunctionClassDescriptor
+                val descriptor = symbol.descriptor
                 val descriptorFactory = FunctionDescriptorFactory.RealDescriptorFactory(descriptor, symbolTable)
                 createFunctionClass(symbol, true, true, arity, irBuiltIns.kFunctionClass, kotlinReflectPackageFragment, descriptorFactory)
             }
@@ -287,6 +251,7 @@ class IrDescriptorBasedFunctionFactory(
             startOffset = offset,
             endOffset = offset,
             origin = classOrigin,
+            kind = IrParameterKind.DispatchReceiver,
             name = SpecialNames.THIS,
             type = typeTranslator.translateType(descriptor.type),
             isAssignable = false,
@@ -328,7 +293,7 @@ class IrDescriptorBasedFunctionFactory(
 
             val fDeclaration = invokeSymbol.owner
 
-            fDeclaration.dispatchReceiverParameter = createThisReceiver(descriptorFactory).also { it.parent = fDeclaration }
+            fDeclaration.parameters += createThisReceiver(descriptorFactory).also { it.parent = fDeclaration }
 
             val typeBuilder = IrSimpleTypeBuilder()
             for (i in 1 until typeParameters.size) {
@@ -343,6 +308,7 @@ class IrDescriptorBasedFunctionFactory(
                     startOffset = offset,
                     endOffset = offset,
                     origin = memberOrigin,
+                    kind = IrParameterKind.Regular,
                     name = Name.identifier("p$i"),
                     type = vType,
                     isAssignable = false,
@@ -353,7 +319,7 @@ class IrDescriptorBasedFunctionFactory(
                     isHidden = false,
                 )
                 vDeclaration.parent = fDeclaration
-                fDeclaration.valueParameters += vDeclaration
+                fDeclaration.parameters += vDeclaration
             }
 
             fDeclaration.parent = this
@@ -378,11 +344,12 @@ class IrDescriptorBasedFunctionFactory(
         }
     }
 
-    private fun IrFunction.createValueParameter(descriptor: ParameterDescriptor): IrValueParameter = with(descriptor) {
+    private fun IrFunction.createValueParameter(descriptor: ParameterDescriptor, kind: IrParameterKind): IrValueParameter = with(descriptor) {
         irFactory.createValueParameter(
             startOffset = offset,
             endOffset = offset,
             origin = memberOrigin,
+            kind = kind,
             name = name,
             type = toIrType(type),
             isAssignable = false,
@@ -433,13 +400,20 @@ class IrDescriptorBasedFunctionFactory(
             newFunction.parent = this
             newFunction.overriddenSymbols =
                 descriptor.overriddenDescriptors.memoryOptimizedMap { symbolTable.descriptorExtension.referenceSimpleFunction(it.original) }
-            newFunction.dispatchReceiverParameter = descriptor.dispatchReceiverParameter?.let { newFunction.createValueParameter(it) }
-            newFunction.extensionReceiverParameter = descriptor.extensionReceiverParameter?.let { newFunction.createValueParameter(it) }
-            newFunction.contextReceiverParametersCount = descriptor.contextReceiverParameters.size
-            newFunction.valueParameters = descriptor.valueParameters.memoryOptimizedMap { newFunction.createValueParameter(it) }
+
+            descriptor.dispatchReceiverParameter?.let {
+                newFunction.parameters += newFunction.createValueParameter(it, IrParameterKind.DispatchReceiver)
+            }
+            descriptor.extensionReceiverParameter?.let {
+                newFunction.parameters += newFunction.createValueParameter(it, IrParameterKind.ExtensionReceiver)
+            }
+            newFunction.parameters += descriptor.valueParameters.memoryOptimizedMap {
+                val kind = if (it.index < descriptor.contextReceiverParameters.size) IrParameterKind.Context else IrParameterKind.Regular
+                newFunction.createValueParameter(it, kind)
+            }
             newFunction.correspondingPropertySymbol = property
             newFunction.annotations = descriptor.annotations.mapNotNull(
-                typeTranslator.constantValueGenerator::generateAnnotationConstructorCall
+                typeTranslator.constantValueGenerator::generateAnnotationCall
             )
 
             return newFunction
@@ -466,7 +440,7 @@ class IrDescriptorBasedFunctionFactory(
                     getter = descriptor.getter?.let { g -> createFakeOverrideFunction(g, symbol) }
                     setter = descriptor.setter?.let { s -> createFakeOverrideFunction(s, symbol) }
                     annotations = descriptor.annotations.mapNotNull(
-                        typeTranslator.constantValueGenerator::generateAnnotationConstructorCall
+                        typeTranslator.constantValueGenerator::generateAnnotationCall
                     )
                 }
             }
@@ -534,17 +508,21 @@ private fun reflectFunctionClassFqn(shortName: Name): FqName = KOTLIN_REFLECT_FQ
 private fun reflectionFunctionClassName(isSuspend: Boolean, arity: Int): Name =
     Name.identifier("K${if (isSuspend) "Suspend" else ""}Function$arity")
 
+@K1Deprecation
 fun KotlinBuiltIns.functionClassDescriptor(arity: Int): FunctionClassDescriptor =
     getFunction(arity) as FunctionClassDescriptor
 
+@K1Deprecation
 fun KotlinBuiltIns.suspendFunctionClassDescriptor(arity: Int): FunctionClassDescriptor =
     getSuspendFunction(arity) as FunctionClassDescriptor
 
+@K1Deprecation
 fun KotlinBuiltIns.kFunctionClassDescriptor(arity: Int): FunctionClassDescriptor {
     val kFunctionFqn = reflectFunctionClassFqn(reflectionFunctionClassName(false, arity))
     return getBuiltInClassByFqName(kFunctionFqn) as FunctionClassDescriptor
 }
 
+@K1Deprecation
 fun KotlinBuiltIns.kSuspendFunctionClassDescriptor(arity: Int): FunctionClassDescriptor {
     val kFunctionFqn =
         reflectFunctionClassFqn(reflectionFunctionClassName(true, arity))

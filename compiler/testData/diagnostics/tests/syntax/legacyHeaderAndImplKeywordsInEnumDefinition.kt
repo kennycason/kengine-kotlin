@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-52315
 
 enum class Foo(val id: Int) {
@@ -12,3 +12,5 @@ enum class Bar(val id: Int) {
 fun testHeader(): Int = Foo.header.id
 
 fun testImpl(): Int = Bar.impl.id
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, functionDeclaration, primaryConstructor, propertyDeclaration */

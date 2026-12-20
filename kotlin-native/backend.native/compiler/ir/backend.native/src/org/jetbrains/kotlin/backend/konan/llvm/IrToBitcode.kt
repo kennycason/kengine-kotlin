@@ -1,35 +1,38 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.backend.konan.llvm
 
-import kotlinx.cinterop.*
+import kotlinx.cinterop.cValuesOf
 import llvm.*
 import org.jetbrains.kotlin.backend.common.compilationException
-import org.jetbrains.kotlin.backend.common.ir.isTmpForInline
 import org.jetbrains.kotlin.backend.common.ir.isUnconditional
 import org.jetbrains.kotlin.backend.common.lower.coroutines.getOrCreateFunctionWithContinuationStub
+import org.jetbrains.kotlin.backend.common.serialization.kotlinLibrary
 import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.cexport.CAdapterCodegen
 import org.jetbrains.kotlin.backend.konan.cexport.CAdapterExportedElements
 import org.jetbrains.kotlin.backend.konan.cgen.CBridgeOrigin
-import org.jetbrains.kotlin.backend.konan.descriptors.*
 import org.jetbrains.kotlin.backend.konan.ir.*
+import org.jetbrains.kotlin.backend.konan.llvm.objc.emitBindClassToObjCNameAdaptersFromCaches
 import org.jetbrains.kotlin.backend.konan.llvm.objc.processBindClassToObjCNameAnnotations
 import org.jetbrains.kotlin.backend.konan.lower.*
+import org.jetbrains.kotlin.backend.konan.lower.ReifiedFunctionLowering.Companion.isReifiedInline
 import org.jetbrains.kotlin.builtins.UnsignedType
+import org.jetbrains.kotlin.config.nativeBinaryOptions.AndroidProgramType
+import org.jetbrains.kotlin.config.nativeBinaryOptions.BinaryOptions
+import org.jetbrains.kotlin.config.nativeBinaryOptions.SourceInfoType
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.*
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.objcinterop.*
-import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
-import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.util.isNullable
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.konan.ForeignExceptionMode
@@ -38,6 +41,7 @@ import org.jetbrains.kotlin.konan.target.Family
 import org.jetbrains.kotlin.library.KotlinLibrary
 import org.jetbrains.kotlin.library.uniqueName
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.utils.addToStdlib.ifTrue
 
 internal class NativeCodeGeneratorException(val declarations: List<IrElement>, cause: Throwable?): IllegalStateException(cause) {
     override val message: String
@@ -83,15 +87,10 @@ internal val IrField.storageKind: FieldStorageKind
         }
     }
 
-internal val IrField.needsGCRegistration
-    get() = type.binaryTypeIsReference() && // only for references
-                (hasNonConstInitializer || // which are initialized from heap object
-                        !isFinal) // or are not final
-
 
 internal fun IrSimpleFunction.shouldGenerateBody(): Boolean = modality != Modality.ABSTRACT && !isExternal
 
-internal class RTTIGeneratorVisitor(generationState: NativeGenerationState, referencedFunctions: Set<IrSimpleFunction>?) : IrElementVisitorVoid {
+internal class RTTIGeneratorVisitor(generationState: NativeGenerationState, referencedFunctions: Set<IrSimpleFunction>?) : IrVisitorVoid() {
     val generator = RTTIGenerator(generationState, referencedFunctions)
 
     val kotlinObjCClassInfoGenerator = KotlinObjCClassInfoGenerator(generationState)
@@ -218,7 +217,7 @@ internal class CodeGeneratorVisitor(
         val generationState: NativeGenerationState,
         val irBuiltins: IrBuiltIns,
         val lifetimes: Map<IrElement, Lifetime>
-) : IrElementVisitorVoid {
+) : IrVisitorVoid() {
     private val context = generationState.context
     private val llvm = generationState.llvm
     private val debugInfo: DebugInfo
@@ -330,71 +329,13 @@ internal class CodeGeneratorVisitor(
         CAdapterCodegen(codegen, generationState).buildAllAdaptersRecursively(elements)
     }
 
-    private fun FunctionGenerationContext.initThreadLocalField(irField: IrField) {
-        val initializer = irField.initializer ?: return
-        val address = staticFieldPtr(irField, this)
-        storeAny(evaluateExpression(initializer.expression), address, irField.type.binaryTypeIsReference(), false)
-    }
-
-    private fun FunctionGenerationContext.initGlobalField(irField: IrField) {
-        val address = staticFieldPtr(irField, this)
-        val initialValue = if (irField.hasNonConstInitializer) {
-            evaluateExpression(irField.initializer!!.expression)
-        } else {
-            null
-        }
-        if (irField.needsGCRegistration) {
-            call(llvm.initAndRegisterGlobalFunction, listOf(address, initialValue
-                    ?: kNullObjHeaderPtr))
-        } else if (initialValue != null) {
-            storeAny(initialValue, address, irField.type.binaryTypeIsReference(), false)
-        }
-    }
-
-    private fun buildInitializerFunctions(scopeState: ScopeInitializersGenerationState) {
-        scopeState.globalInitFunction?.let { fileInitFunction ->
-            generateFunction(codegen, fileInitFunction, fileInitFunction.location(start = true), fileInitFunction.location(start = false)) {
-                using(FunctionScope(fileInitFunction, this)) {
-                    val parameterScope = ParameterScope(fileInitFunction, functionGenerationContext)
-                    using(parameterScope) usingParameterScope@{
-                        using(VariableScope()) usingVariableScope@{
-                            scopeState.topLevelFields
-                                    .filter { it.storageKind != FieldStorageKind.THREAD_LOCAL }
-                                    .filterNot { context.shouldBeInitializedEagerly(it) }
-                                    .forEach { initGlobalField(it) }
-                            ret(null)
-                        }
-                    }
-                }
-            }
-        }
-
-        scopeState.threadLocalInitFunction?.let { fileInitFunction ->
-            generateFunction(codegen, fileInitFunction, fileInitFunction.location(start = true), fileInitFunction.location(start = false)) {
-                using(FunctionScope(fileInitFunction, this)) {
-                    val parameterScope = ParameterScope(fileInitFunction, functionGenerationContext)
-                    using(parameterScope) usingParameterScope@{
-                        using(VariableScope()) usingVariableScope@{
-                            scopeState.topLevelFields
-                                    .filter { it.storageKind == FieldStorageKind.THREAD_LOCAL }
-                                    .filterNot { context.shouldBeInitializedEagerly(it) }
-                                    .forEach { initThreadLocalField(it) }
-                            ret(null)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private fun runAndProcessInitializers(konanLibrary: KotlinLibrary?, f: () -> Unit) {
         val oldScopeState = llvm.initializersGenerationState.reset(ScopeInitializersGenerationState())
         f()
         val scopeState = llvm.initializersGenerationState.reset(oldScopeState)
         scopeState.takeIf { !it.isEmpty() }?.let {
-            buildInitializerFunctions(it)
-            val initNode = createInitNode(createInitBody(it))
-            llvm.irStaticInitializers.add(IrStaticInitializer(konanLibrary, createInitCtor(initNode)))
+            val runtimeInitializer = createInitBody(it)
+            llvm.irStaticInitializers.add(IrStaticInitializer(konanLibrary, runtimeInitializer))
         }
     }
 
@@ -412,6 +353,10 @@ internal class CodeGeneratorVisitor(
         declaration.acceptChildrenVoid(this)
 
         runAndProcessInitializers(null) {
+            // Note: has to be before `objCExport.generate` below, which is what emits the adapter tables,
+            // and after all the files were visited, so that the bindings of this binary take precedence.
+            codegen.emitBindClassToObjCNameAdaptersFromCaches()
+
             // Note: it is here because it also generates some bitcode.
             generationState.objCExport.generate(codegen)
 
@@ -432,8 +377,7 @@ internal class CodeGeneratorVisitor(
 
     val ctorFunctionSignature = LlvmFunctionSignature(LlvmRetType(llvm.voidType, isObjectType = false))
     val kNodeInitType = llvm.runtime.initNodeType
-    val kMemoryStateType = llvm.runtime.memoryStateType
-    val kInitFuncType = LlvmFunctionSignature(LlvmRetType(llvm.voidType, isObjectType = false), listOf(LlvmParamType(llvm.int32Type), LlvmParamType(pointerType(kMemoryStateType))))
+    val kInitFuncType = LlvmFunctionSignature(LlvmRetType(llvm.voidType, isObjectType = false), listOf(LlvmParamType(llvm.int32Type), LlvmParamType(llvm.pointerType)))
 
     //-------------------------------------------------------------------------//
 
@@ -441,44 +385,36 @@ internal class CodeGeneratorVisitor(
     val ALLOC_THREAD_LOCAL_GLOBALS = 0
     val INIT_GLOBALS = 1
     val INIT_THREAD_LOCAL_GLOBALS = 2
-    val DEINIT_GLOBALS = 3
 
     val FILE_NOT_INITIALIZED = 0
     val FILE_INITIALIZED = 2
 
-    private fun createInitBody(state: ScopeInitializersGenerationState): LlvmCallable {
-        val initFunctionProto = kInitFuncType.toProto("", null, LLVMLinkage.LLVMPrivateLinkage)
-        return generateFunction(codegen, initFunctionProto) {
+    private fun createInitBody(state: ScopeInitializersGenerationState): RuntimeInitializer {
+        return generateRuntimeInitializer {
             using(FunctionScope(function, this)) {
                 val bbInit = basicBlock("init", null)
                 val bbLocalInit = basicBlock("local_init", null)
                 val bbLocalAlloc = basicBlock("local_alloc", null)
-                val bbGlobalDeinit = basicBlock("global_deinit", null)
                 val bbDefault = basicBlock("default", null) {
                     unreachable()
                 }
 
                 switch(function.param(0),
-                        listOf(llvm.int32(INIT_GLOBALS) to bbInit,
+                        listOf(
+                                llvm.int32(INIT_GLOBALS) to bbInit,
                                 llvm.int32(INIT_THREAD_LOCAL_GLOBALS) to bbLocalInit,
-                                llvm.int32(ALLOC_THREAD_LOCAL_GLOBALS) to bbLocalAlloc,
-                                llvm.int32(DEINIT_GLOBALS) to bbGlobalDeinit),
+                                llvm.int32(ALLOC_THREAD_LOCAL_GLOBALS) to bbLocalAlloc
+                        ),
                         bbDefault)
 
                 // Globals initializers may contain accesses to objects, so visit them first.
                 appendingTo(bbInit) {
-                    state.topLevelFields
-                            .filter { context.shouldBeInitializedEagerly(it) }
-                            .filterNot { it.storageKind == FieldStorageKind.THREAD_LOCAL }
-                            .forEach { initGlobalField(it) }
+                    state.globalEagerInitFunction?.let { call(it, listOf(), exceptionHandler = ExceptionHandler.Caller) }
                     ret(null)
                 }
 
                 appendingTo(bbLocalInit) {
-                    state.topLevelFields
-                            .filter { context.shouldBeInitializedEagerly(it) }
-                            .filter { it.storageKind == FieldStorageKind.THREAD_LOCAL }
-                            .forEach { initThreadLocalField(it) }
+                    state.threadLocalEagerInitFunction?.let { call(it, listOf(), exceptionHandler = ExceptionHandler.Caller) }
                     ret(null)
                 }
 
@@ -489,33 +425,42 @@ internal class CodeGeneratorVisitor(
                     }
                     ret(null)
                 }
-
-                appendingTo(bbGlobalDeinit) {
-                    state.topLevelFields
-                            // Only if a subject for memory management.
-                            .forEach { irField ->
-                                if (irField.type.binaryTypeIsReference() && irField.storageKind != FieldStorageKind.THREAD_LOCAL) {
-                                    val address = staticFieldPtr(irField, functionGenerationContext)
-                                    storeHeapRef(codegen.kNullObjHeaderPtr, address)
-                                }
-                            }
-                    state.globalSharedObjects.forEach { address ->
-                        storeHeapRef(codegen.kNullObjHeaderPtr, address)
-                    }
-                    state.globalInitState?.let {
-                        store(llvm.intptr(FILE_NOT_INITIALIZED), it)
-                    }
-                    ret(null)
-                }
             }
         }
+    }
+
+    private fun mergeRuntimeInitializers(runtimeInitializers: List<RuntimeInitializer>): RuntimeInitializer? {
+        if (runtimeInitializers.size <= 1) return runtimeInitializers.singleOrNull()
+
+        // It would be natural to generate a single runtime initializer function
+        // and call all the initializers from it.
+        // However, right now we can have quite many initializers (see e.g. KT-74774).
+        // So, this natural solution can lead to generating huge LLVM functions triggering slow compilation.
+        // Apply a cheap trick -- merge them by chunks recursively.
+
+        val chunkInitializers = runtimeInitializers.chunked(100) { chunk ->
+            generateRuntimeInitializer {
+                chunk.forEach {
+                    this.call(it.llvmCallable, listOf(param(0), param(1)), exceptionHandler = ExceptionHandler.Caller)
+                }
+                ret(null)
+            }
+        }
+
+        return mergeRuntimeInitializers(chunkInitializers)
+    }
+
+    private fun generateRuntimeInitializer(block: FunctionGenerationContext.() -> Unit): RuntimeInitializer {
+        val initFunctionProto = kInitFuncType.toProto("", null, LLVMLinkage.LLVMPrivateLinkage)
+        return RuntimeInitializer(generateFunction(codegen, initFunctionProto, code = block))
     }
 
     //-------------------------------------------------------------------------//
     // Creates static struct InitNode $nodeName = {$initName, NULL};
 
-    private fun createInitNode(initFunction: LlvmCallable): LLVMValueRef {
-        val nextInitNode = LLVMConstNull(pointerType(kNodeInitType))
+    private fun createInitNode(runtimeInitializer: RuntimeInitializer): LLVMValueRef {
+        val initFunction = runtimeInitializer.llvmCallable
+        val nextInitNode = llvm.kNull
         val argList = cValuesOf(initFunction.toConstPointer().llvm, nextInitNode)
         // Create static object of class InitNode.
         val initNode = LLVMConstNamedStruct(kNodeInitType, argList, 2)!!
@@ -539,7 +484,7 @@ internal class CodeGeneratorVisitor(
     override fun visitFile(declaration: IrFile) {
         @Suppress("UNCHECKED_CAST")
         using(FileScope(declaration, declaration.fileEntry)) {
-            runAndProcessInitializers(declaration.konanLibrary) {
+            runAndProcessInitializers(declaration.module.kotlinLibrary) {
                 declaration.acceptChildrenVoid(this)
                 codegen.processBindClassToObjCNameAnnotations(declaration)
             }
@@ -663,12 +608,12 @@ internal class CodeGeneratorVisitor(
     private inner class FunctionScope private constructor(
             val functionGenerationContext: FunctionGenerationContext,
             val declaration: IrSimpleFunction?,
-            val llvmFunction: LlvmCallable) : InnerScopeImpl() {
+            val llvmFunction: LlvmFunction) : InnerScopeImpl() {
 
         constructor(declaration: IrSimpleFunction, functionGenerationContext: FunctionGenerationContext) :
-                this(functionGenerationContext, declaration, codegen.llvmFunction(declaration))
+                this(functionGenerationContext, declaration, codegen.getLlvmFunctionFrom(declaration))
 
-        constructor(llvmFunction: LlvmCallable, functionGenerationContext: FunctionGenerationContext) :
+        constructor(llvmFunction: LlvmFunction, functionGenerationContext: FunctionGenerationContext) :
                 this(functionGenerationContext, null, llvmFunction)
 
         override fun genReturn(target: IrSymbolOwner, value: LLVMValueRef?) {
@@ -698,14 +643,16 @@ internal class CodeGeneratorVisitor(
 
 
         private val scope by lazy {
-            if (!context.shouldContainLocationDebugInfo() || declaration == null)
-                return@lazy null
-            declaration.scope() ?: llvmFunction.scope(0, debugInfo.subroutineType(codegen.llvmTargetData, listOf(context.irBuiltIns.intType)), false)
+            if (context.shouldContainLocationDebugInfo()) {
+                declaration?.scope()
+            } else {
+                null
+            }
         }
 
         private val fileEntry = fileEntry()
         override fun location(offset: Int) = scope?.let { scope ->
-            val (line, column) = fileEntry.lineAndColumn(offset)
+            val [line, column] = fileEntry.lineAndColumn(offset)
             LocationInfo(scope, line, column)
         }
 
@@ -721,7 +668,7 @@ internal class CodeGeneratorVisitor(
      */
     private fun bindParameters(function: IrSimpleFunction?): Map<IrValueParameter, LLVMValueRef> {
         if (function == null) return emptyMap()
-        return function.allParameters.mapIndexed { i, irParameter ->
+        return function.parameters.mapIndexed { i, irParameter ->
             val parameter = codegen.param(function, i)
             assert(irParameter.type.toLLVMType(llvm) == parameter.type)
             irParameter to parameter
@@ -758,30 +705,71 @@ internal class CodeGeneratorVisitor(
         return
     }
 
-    override fun visitSimpleFunction(declaration: IrSimpleFunction) {
-        context.log{"visitFunction                  : ${ir2string(declaration)}"}
-
-        if (declaration.isOverridable && declaration.origin !is DECLARATION_ORIGIN_BRIDGE_METHOD)
-            buildVirtualFunctionTrampoline(declaration)
-
+    private fun handleStaticInitializer(declaration: IrSimpleFunction) {
         val scopeState = llvm.initializersGenerationState.scopeState
-        if (declaration.origin == DECLARATION_ORIGIN_STATIC_GLOBAL_INITIALIZER) {
-            require(scopeState.globalInitFunction == null) { "There can only be at most one global file initializer" }
-            require(declaration.body == null) { "The body of file initializer should be null" }
-            require(declaration.valueParameters.isEmpty()) { "File initializer must be parameterless" }
-            require(declaration.returnsUnit()) { "File initializer must return Unit" }
-            scopeState.globalInitFunction = declaration
-            scopeState.globalInitState = getGlobalInitStateFor(declaration.parent as IrDeclarationContainer)
+        when (declaration.origin) {
+            StaticInitializersOrigins.STATIC_GLOBAL_INITIALIZER -> {
+                require(scopeState.globalInitState == null) { "There can only be at most one global file initializer" }
+                scopeState.globalInitState = getGlobalInitStateFor(declaration.parent as IrDeclarationContainer)
+            }
+            StaticInitializersOrigins.STATIC_THREAD_LOCAL_INITIALIZER, StaticInitializersOrigins.STATIC_STANDALONE_THREAD_LOCAL_INITIALIZER -> {
+                require(scopeState.threadLocalInitState == null) { "There can only be at most one thread local file initializer" }
+                scopeState.threadLocalInitState = getThreadLocalInitStateFor(declaration.parent as IrDeclarationContainer)
+            }
+            StaticInitializersOrigins.EAGER_STATIC_GLOBAL_INITIALIZER -> {
+                require(scopeState.globalEagerInitFunction == null) { "There can only be at most one global eager file initializer" }
+                scopeState.globalEagerInitFunction = codegen.getLlvmFunctionFrom(declaration)
+            }
+            StaticInitializersOrigins.EAGER_STATIC_THREAD_LOCAL_INITIALIZER -> {
+                require(scopeState.threadLocalEagerInitFunction == null) { "There can only be at most one thread local eager file initializer" }
+                scopeState.threadLocalEagerInitFunction = codegen.getLlvmFunctionFrom(declaration)
+            }
+            else -> return
         }
-        if (declaration.origin == DECLARATION_ORIGIN_STATIC_THREAD_LOCAL_INITIALIZER
-                || declaration.origin == DECLARATION_ORIGIN_STATIC_STANDALONE_THREAD_LOCAL_INITIALIZER) {
-            require(scopeState.threadLocalInitFunction == null) { "There can only be at most one thread local file initializer" }
-            require(declaration.body == null) { "The body of file initializer should be null" }
-            require(declaration.valueParameters.isEmpty()) { "File initializer must be parameterless" }
-            require(declaration.returnsUnit()) { "File initializer must return Unit" }
-            scopeState.threadLocalInitFunction = declaration
-            scopeState.threadLocalInitState = getThreadLocalInitStateFor(declaration.parent as IrDeclarationContainer)
+        require(declaration.hasShape()) { "Static initializer must be parameterless" }
+        require(declaration.returnsUnit()) { "Static initializer must return Unit" }
+    }
+
+    private fun FunctionGenerationContext.handleStaticInitializerBody(declaration: IrSimpleFunction) {
+        val initializedGlobals = declaration.initializedGlobals ?: return
+        val allowedOrigins = listOf(
+                StaticInitializersOrigins.STATIC_GLOBAL_INITIALIZER,
+                StaticInitializersOrigins.STATIC_THREAD_LOCAL_INITIALIZER,
+                StaticInitializersOrigins.STATIC_STANDALONE_THREAD_LOCAL_INITIALIZER,
+                StaticInitializersOrigins.EAGER_STATIC_GLOBAL_INITIALIZER,
+                StaticInitializersOrigins.EAGER_STATIC_THREAD_LOCAL_INITIALIZER,
+        )
+        require(declaration.origin in allowedOrigins) {
+            "initializedGlobals may only be set on static initializers. Origin is ${declaration.origin}, expected $allowedOrigins"
         }
+        // Currently, thread-local objects are registered completely separately.
+        when (declaration.origin) {
+            StaticInitializersOrigins.STATIC_THREAD_LOCAL_INITIALIZER,
+            StaticInitializersOrigins.STATIC_STANDALONE_THREAD_LOCAL_INITIALIZER,
+            StaticInitializersOrigins.EAGER_STATIC_THREAD_LOCAL_INITIALIZER -> return
+        }
+        initializedGlobals.forEach {
+            val field = it.owner
+            require(field.type.binaryTypeIsReference())
+            require(field.isStatic)
+            call(llvm.registerGlobalFunction, listOf(staticFieldPtr(field, functionGenerationContext)))
+        }
+    }
+
+    override fun visitSimpleFunction(declaration: IrSimpleFunction) {
+        context.log { "visitFunction                  : ${ir2string(declaration)}" }
+
+        // KT-87777: Cached callers may still reference the trampoline of an inherited method that has become final.
+        // The solution is still building the "trampoline", but its body will directly call the parent's method.
+        val needCacheEntryPoint = context(context.config) {
+            declaration.needsCacheEntryPointForFinalFakeOverride
+        }
+
+        if (declaration.needsVirtualTrampoline || needCacheEntryPoint) {
+            buildVirtualFunctionTrampoline(declaration)
+        }
+
+        handleStaticInitializer(declaration)
 
         if (!declaration.shouldGenerateBody())
             return
@@ -789,20 +777,7 @@ internal class CodeGeneratorVisitor(
         // Some special functions may have empty body, they are handled separately.
         val body = declaration.body ?: return
 
-        val file = run {
-            val originalFunction = when (val original = declaration.attributeOwnerId) {
-                is IrFunctionExpression -> original.function
-                is IrFunction -> original
-                else -> return@run null
-            }
-            context.irLinker.getFileOf(originalFunction)
-        }
-        val scope = if (file != null && file.fileEntry != fileEntry()) {
-            FileScope(file, file.fileEntry)
-        } else {
-            null
-        }
-        using(scope) {
+        usingFileScope(declaration.sourceFileWhenInlined) {
             generateFunction(codegen, declaration,
                     declaration.location(start = true),
                     declaration.location(start = false)) {
@@ -810,13 +785,7 @@ internal class CodeGeneratorVisitor(
                     val parameterScope = ParameterScope(declaration, functionGenerationContext)
                     using(parameterScope) usingParameterScope@{
                         using(VariableScope()) usingVariableScope@{
-                            if (declaration.isReifiedInline) {
-                                callDirect(context.ir.symbols.throwIllegalStateExceptionWithMessage.owner,
-                                        listOf(codegen.staticData.kotlinStringLiteral(
-                                                "unsupported call of reified inlined function `${declaration.fqNameForIrSerialization}`").llvm),
-                                        Lifetime.IRRELEVANT, null)
-                                return@usingVariableScope
-                            }
+                            handleStaticInitializerBody(declaration)
                             when (body) {
                                 is IrBlockBody -> body.statements.forEach { generateStatement(it) }
                                 is IrExpressionBody -> compilationException("IrExpressionBody should've been lowered", declaration)
@@ -830,7 +799,7 @@ internal class CodeGeneratorVisitor(
 
 
         if (declaration.retainAnnotation(context.config.target)) {
-            llvm.usedFunctions.add(codegen.llvmFunction(declaration))
+            llvm.usedFunctions.add(codegen.getLlvmFunctionFrom(declaration))
         }
 
         if (context.shouldVerifyBitCode())
@@ -840,7 +809,7 @@ internal class CodeGeneratorVisitor(
     private fun IrSimpleFunction.location(start: Boolean): LocationInfo? {
         if (!context.shouldContainLocationDebugInfo() || startOffset == UNDEFINED_OFFSET) return null
 
-        val (line, column) = if (start) startLineAndColumn() else endLineAndColumn()
+        val [line, column] = if (start) startLineAndColumn() else endLineAndColumn()
         return LocationInfo(scope = scope()!!, line = line, column = column)
     }
 
@@ -849,17 +818,20 @@ internal class CodeGeneratorVisitor(
     override fun visitClass(declaration: IrClass) {
         context.log{"visitClass                     : ${ir2string(declaration)}"}
 
-        if (!declaration.requiresCodeGeneration()) {
-            // For non-generated annotation classes generate only nested classes.
-            declaration.declarations
-                    .filterIsInstance<IrClass>()
-                    .forEach { it.acceptVoid(this) }
-            return
-        }
-        using(ClassScope(declaration)) {
-            runAndProcessInitializers(declaration.konanLibrary) {
-                declaration.declarations.forEach {
-                    it.acceptVoid(this)
+        usingFileScope(declaration.sourceFileWhenInlined) {
+            if (!declaration.requiresCodeGeneration()) {
+                // For non-generated annotation classes generate only nested classes.
+                declaration.declarations
+                        .filterIsInstance<IrClass>()
+                        .forEach { it.acceptVoid(this) }
+                return
+            }
+
+            using(ClassScope(declaration)) {
+                runAndProcessInitializers(declaration.moduleFragment.kotlinLibrary) {
+                    declaration.declarations.forEach {
+                        it.acceptVoid(this)
+                    }
                 }
             }
         }
@@ -871,30 +843,19 @@ internal class CodeGeneratorVisitor(
         declaration.backingField?.acceptVoid(this)
     }
 
-    private fun needGlobalInit(field: IrField): Boolean {
-        if (field.parent !is IrPackageFragment) return field.isStatic
-        // TODO: add some smartness here. Maybe if package of the field is in never accessed
-        // assume its global init can be actually omitted.
-        return true
-    }
-
     override fun visitField(declaration: IrField) {
         context.log{"visitField                     : ${ir2string(declaration)}"}
         debugFieldDeclaration(declaration)
-        if (needGlobalInit(declaration)) {
+        if (declaration.isStatic) {
             val type = declaration.type.toLLVMType(llvm)
             val globalPropertyAccess = generationState.llvmDeclarations.forStaticField(declaration).storageAddressAccess
             val initializer = declaration.initializer?.expression
             val globalProperty = (globalPropertyAccess as? GlobalAddressAccess)?.getAddress(null)
             if (globalProperty != null) {
-                LLVMSetInitializer(globalProperty, when {
-                    initializer == null || declaration.hasNonConstInitializer -> LLVMConstNull(type)
-                    else -> evaluateExpression(initializer)
-                })
+                LLVMSetInitializer(globalProperty, initializer?.let { evaluateExpression(it) } ?: LLVMConstNull(type))
                 // (Cannot do this before the global is initialized).
                 LLVMSetLinkage(globalProperty, LLVMLinkage.LLVMInternalLinkage)
             }
-            llvm.initializersGenerationState.scopeState.topLevelFields.add(declaration)
         }
     }
 
@@ -902,40 +863,33 @@ internal class CodeGeneratorVisitor(
 
     private fun evaluateExpression(value: IrExpression, resultSlot: LLVMValueRef? = null): LLVMValueRef {
         updateBuilderDebugLocation(value)
-        when (value) {
-            is IrTypeOperatorCall    -> return evaluateTypeOperator           (value, resultSlot)
-            is IrCall                -> return evaluateCall                   (value, resultSlot)
-            is IrConstructorCall, is IrDelegatingConstructorCall ->
-                                        error("Should've been lowered: ${value.render()}")
-            is IrInstanceInitializerCall ->
-                                        return evaluateInstanceInitializerCall(value)
-            is IrGetValue            -> return evaluateGetValue               (value, resultSlot)
-            is IrSetValue            -> return evaluateSetValue               (value)
-            is IrGetField            -> return evaluateGetField               (value, resultSlot)
-            is IrSetField            -> return evaluateSetField               (value)
-            is IrConst               -> return evaluateConst                  (value).llvm
-            is IrReturn              -> return evaluateReturn                 (value)
-            is IrWhen                -> return evaluateWhen                   (value, resultSlot)
-            is IrThrow               -> return evaluateThrow                  (value)
-            is IrTry                 -> return evaluateTry                    (value)
-            is IrReturnableBlock     -> return evaluateReturnableBlock        (value, resultSlot)
-            is IrInlinedFunctionBlock-> return evaluateInlinedBlock           (value, resultSlot)
-            is IrContainerExpression -> return evaluateContainerExpression    (value, resultSlot)
-            is IrWhileLoop           -> return evaluateWhileLoop              (value)
-            is IrDoWhileLoop         -> return evaluateDoWhileLoop            (value)
-            is IrVararg              -> return evaluateVararg                 (value)
-            is IrBreak               -> return evaluateBreak                  (value)
-            is IrContinue            -> return evaluateContinue               (value)
-            is IrGetObjectValue      -> return evaluateGetObjectValue         (value)
-            is IrFunctionReference   -> return evaluateFunctionReference      (value)
-            is IrSuspendableExpression ->
-                                        return evaluateSuspendableExpression  (value, resultSlot)
-            is IrSuspensionPoint     -> return evaluateSuspensionPoint        (value)
-            is IrClassReference ->      return evaluateClassReference         (value)
-            is IrConstantValue ->       return evaluateConstantValue          (value).llvm
-            else                     -> {
-                TODO(ir2string(value))
-            }
+        return when (value) {
+            is IrTypeOperatorCall -> evaluateTypeOperator(value, resultSlot)
+            is IrCall -> evaluateCall(value, resultSlot)
+            is IrInstanceInitializerCall -> evaluateInstanceInitializerCall(value)
+            is IrGetValue -> evaluateGetValue(value, resultSlot)
+            is IrSetValue -> evaluateSetValue(value)
+            is IrGetField -> evaluateGetField(value, resultSlot)
+            is IrSetField -> evaluateSetField(value)
+            is IrConst -> evaluateConst(value).llvm
+            is IrReturn -> evaluateReturn(value)
+            is IrWhen -> evaluateWhen(value, resultSlot)
+            is IrThrow -> evaluateThrow(value)
+            is IrTry -> evaluateTry(value)
+            is IrReturnableBlock -> evaluateReturnableBlock(value, resultSlot)
+            is IrInlinedFunctionBlock -> evaluateInlinedBlock(value, resultSlot)
+            is IrContainerExpression -> evaluateContainerExpression(value, resultSlot)
+            is IrWhileLoop -> evaluateWhileLoop(value)
+            is IrDoWhileLoop -> evaluateDoWhileLoop(value)
+            is IrVararg -> evaluateVararg(value)
+            is IrBreak -> evaluateBreak(value)
+            is IrContinue -> evaluateContinue(value)
+            is IrRawFunctionReference -> evaluateRawFunctionReference(value)
+            is IrSuspendableExpression -> evaluateSuspendableExpression(value, resultSlot)
+            is IrSuspensionPoint -> evaluateSuspensionPoint(value)
+            is IrClassReference -> evaluateClassReference(value)
+            is IrConstantValue -> evaluateConstantValue(value).llvm
+            else -> error("The node must be lowered before code generation: ${value.render()}")
         }
     }
 
@@ -948,13 +902,6 @@ internal class CodeGeneratorVisitor(
     }
 
     private fun IrStatement.generate() = generateStatement(this)
-
-    //-------------------------------------------------------------------------//
-
-    private fun evaluateGetObjectValue(value: IrGetObjectValue): LLVMValueRef {
-        error("Should be lowered out: ${value.symbol.owner.render()}")
-    }
-
 
     //-------------------------------------------------------------------------//
 
@@ -1073,7 +1020,7 @@ internal class CodeGeneratorVisitor(
          */
         private val handler by lazy {
             using(outerContext) {
-                continuationBlock(context.ir.symbols.throwable.owner.defaultType, endLocationInfoFromScope()) {
+                continuationBlock(context.irBuiltIns.throwableClass.owner.defaultType, endLocationInfoFromScope()) {
                     genHandler(it.value)
                 }
             }
@@ -1378,7 +1325,7 @@ internal class CodeGeneratorVisitor(
                     functionScope = locationInfo.scope,
                     diType        = with(debugInfo) { element.type.diType(codegen.llvmTargetData) },
                     name          = element.debugNameConversion(),
-                    argNo         = function.allParameters.indexOf(element) + 1,
+                    argNo         = function.parameters.indexOf(element) + 1,
                     file          = file,
                     line          = locationInfo.line,
                     location      = location)
@@ -1486,10 +1433,10 @@ internal class CodeGeneratorVisitor(
                 },
                 onNull = {
                     if (value.typeOperand.isNullable()) {
-                        codegen.kNullObjHeaderPtr
+                        llvm.kNull
                     } else {
                         callDirect(
-                                context.ir.symbols.throwNullPointerException.owner,
+                                context.symbols.throwNullPointerException.owner,
                                 listOf(),
                                 Lifetime.GLOBAL,
                                 null
@@ -1503,15 +1450,15 @@ internal class CodeGeneratorVisitor(
                                 if (dstClass.defaultType.isObjCObjectType()) {
                                     val dstFullClassName = dstClass.fqNameWhenAvailable?.toString() ?: dstClass.name.toString()
                                     callDirect(
-                                            context.ir.symbols.throwTypeCastException.owner,
+                                            context.symbols.throwTypeCastException.owner,
                                             listOf(argument, codegen.staticData.kotlinStringLiteral(dstFullClassName).llvm),
                                             Lifetime.GLOBAL,
                                             null
                                     )
                                 } else {
-                                    val dstTypeInfo = functionGenerationContext.bitcast(llvm.int8PtrType, codegen.typeInfoValue(dstClass))
+                                    val dstTypeInfo = codegen.typeInfoValue(dstClass)
                                     callDirect(
-                                            context.ir.symbols.throwClassCastException.owner,
+                                            context.symbols.throwClassCastException.owner,
                                             listOf(argument, dstTypeInfo),
                                             Lifetime.GLOBAL,
                                             null
@@ -1532,13 +1479,13 @@ internal class CodeGeneratorVisitor(
         val type     = value.typeOperand
         return genInstanceOf(
                 value,
-                type.getClass() ?: context.ir.symbols.any.owner,
+                type.getClass() ?: context.irBuiltIns.anyClass.owner,
                 resultSlot = null,
                 onSuperClassCast = { arg ->
                     if (type.isNullable())
                         kTrue
                     else
-                        functionGenerationContext.icmpNe(arg, codegen.kNullObjHeaderPtr)
+                        functionGenerationContext.icmpNe(arg, llvm.kNull)
                 },
                 onNull = { if (type.isNullable()) kTrue else kFalse },
                 onCheck = { _, checkResult -> checkResult }
@@ -1556,10 +1503,9 @@ internal class CodeGeneratorVisitor(
             onCheck: (argument: LLVMValueRef, checkResult: LLVMValueRef) -> LLVMValueRef,
     ) : LLVMValueRef {
         val srcArg = evaluateExpression(value.argument, resultSlot)
-        require(srcArg.type == codegen.kObjHeaderPtr) { "Expected ObjHeader but was ${llvmtype2string(srcArg.type)} for ${value.argument.dump()}" }
+        require(srcArg.type == llvm.pointerType) { "Expected ObjHeader but was ${srcArg.type.toTypeString()} for ${value.argument.dump()}" }
         val srcType = value.argument.type
-        val isSuperClassCast = srcType.classifierOrNull !is IrTypeParameterSymbol // Due to unsafe casts, see unchecked_cast8.kt as an example.
-                && srcType.isSubtypeOfClass(dstClass.symbol)
+        val isSuperClassCast = srcType.isSuperClassCastTo(dstClass)
 
         if (isSuperClassCast) {
             onSuperClassCast(srcArg)?.let { return it }
@@ -1569,7 +1515,7 @@ internal class CodeGeneratorVisitor(
             val bbNull = basicBlock("instance_of_null", value.startLocation)
 
 
-            val condition = icmpEq(srcArg, codegen.kNullObjHeaderPtr)
+            val condition = icmpEq(srcArg, llvm.kNull)
             condBr(condition, bbNull, bbInstanceOf)
 
             positionAtEnd(bbNull)
@@ -1601,7 +1547,7 @@ internal class CodeGeneratorVisitor(
             genInstanceOfObjC(obj, dstClass)
         } else with(VirtualTablesLookup) {
             checkIsSubtype(
-                    objTypeInfo = loadTypeInfo(bitcast(codegen.kObjHeaderPtr, obj)),
+                    objTypeInfo = loadTypeInfo(obj),
                     dstClass
             )
         }
@@ -1609,7 +1555,7 @@ internal class CodeGeneratorVisitor(
 
     private fun genInstanceOfObjC(obj: LLVMValueRef, dstClass: IrClass): LLVMValueRef {
         val objCObject = callDirect(
-                context.ir.symbols.interopObjCObjectRawValueGetter.owner,
+                context.symbols.interopObjCObjectRawValueGetter.owner,
                 listOf(obj),
                 Lifetime.IRRELEVANT,
                 null
@@ -1619,15 +1565,7 @@ internal class CodeGeneratorVisitor(
             functionGenerationContext.icmpEq(objCObject, genGetObjCClass(dstClass.parentAsClass))
         } else if (dstClass.isObjCClass()) {
             if (dstClass.isInterface) {
-                val isMeta = if (dstClass.isObjCMetaClass()) kTrue else kFalse
-                call(
-                        llvm.Kotlin_Interop_DoesObjectConformToProtocol,
-                        listOf(
-                                objCObject,
-                                genGetObjCProtocol(dstClass),
-                                isMeta
-                        )
-                )
+                genInstanceOfObjCProtocol(obj, objCObject, dstClass)
             } else {
                 call(
                         llvm.Kotlin_Interop_IsObjectKindOfClass,
@@ -1644,7 +1582,7 @@ internal class CodeGeneratorVisitor(
                 val isClass = llvm.externalNativeRuntimeFunction(
                         "object_isClass",
                         LlvmRetType(llvm.int8Type, isObjectType = false),
-                        listOf(LlvmParamType(llvm.int8PtrType))
+                        listOf(LlvmParamType(llvm.pointerType))
                 )
                 call(isClass, listOf(objCObject)).let {
                     functionGenerationContext.icmpNe(it, llvm.int8(0))
@@ -1662,6 +1600,65 @@ internal class CodeGeneratorVisitor(
             }
         }
     }
+
+    /**
+     * This function generates a type check for a Kotlin object against an Objective-C protocol.
+     *
+     * The compiler supports two methods for generating protocol type checks, using the information provided by cinterop:
+     * [genInstanceOfProtocolViaProtocolGetter] and [genInstanceOfObjCProtocolByName].
+     *
+     * `cinterop` generates information necessary for both, based on the `-Xccall-mode`:
+     * - if `indirect` mode is allowed, it generates a `protocolGetter`.
+     * - if `direct` mode is allowed, it generates a `binaryName`.
+     *
+     * This function decides which to use the same way as for other `-Xccall-mode`-dependant entities:
+     * it selects one of the available methods based on the `cCallMode` passed to the compiler.
+     */
+    private fun genInstanceOfObjCProtocol(
+            kotlinObject: LLVMValueRef,
+            objCObject: LLVMValueRef,
+            dstClass: IrClass
+    ): LLVMValueRef = context.config.cCallMode.select(
+            indirect = { genInstanceOfProtocolViaProtocolGetter(objCObject, dstClass) },
+            direct = { genInstanceOfObjCProtocolByName(kotlinObject, objCObject, dstClass) }
+    ) ?: error("can't generate a type check for an Objective-C protocol ${dstClass.name}")
+
+    private fun genInstanceOfProtocolViaProtocolGetter(objCObject: LLVMValueRef, dstClass: IrClass): LLVMValueRef? {
+        val protocol = genGetObjCProtocol(dstClass) ?: return null
+        val isMeta = if (dstClass.isObjCMetaClass()) kTrue else kFalse
+        return call(
+                llvm.Kotlin_Interop_DoesObjectConformToProtocol,
+                listOf(
+                        objCObject,
+                        protocol,
+                        isMeta
+                )
+        )
+    }
+
+    private fun genInstanceOfObjCProtocolByName(
+            kotlinObject: LLVMValueRef,
+            objCObject: LLVMValueRef,
+            dstClass: IrClass
+    ): LLVMValueRef? {
+        val protocolName = dstClass.getExternalObjCProtocolBinaryName() ?: return null
+
+        val isMeta = if (dstClass.isObjCMetaClass()) kTrue else kFalse
+        val protocolCache = codegen.staticData.objCProtocolCache(protocolName).llvm
+        val protocolNameLiteral = codegen.staticData.cStringLiteral(protocolName).llvm
+
+        return call(
+                llvm.Kotlin_Interop_DoesObjectConformToProtocolByName,
+                listOf(
+                        kotlinObject,
+                        objCObject,
+                        protocolNameLiteral,
+                        protocolCache,
+                        isMeta
+                )
+        )
+    }
+
 
     //-------------------------------------------------------------------------//
 
@@ -1727,9 +1724,13 @@ internal class CodeGeneratorVisitor(
 
     private fun evaluateSetField(value: IrSetField): LLVMValueRef {
         context.log{"evaluateSetField               : ${ir2string(value)}"}
+        val field = value.symbol.owner
         if (value.origin == IrStatementOrigin.INITIALIZE_FIELD
                 && isZeroConstValue(value.value)) {
-            check(value.receiver is IrGetValue) { "Only IrGetValue expected for receiver of a field initializer" }
+            var receiver = value.receiver
+            while (receiver is IrTypeOperatorCall && receiver.operator == IrTypeOperator.IMPLICIT_CAST)
+                receiver = receiver.argument
+            check(receiver is IrGetValue) { "Only IrGetValue expected for receiver of a field initializer" }
             // All newly allocated objects are zeroed out, so it is redundant to initialize their
             // fields with the default values. This is also aligned with the Kotlin/JVM behavior.
             // See https://youtrack.jetbrains.com/issue/KT-39100 for details.
@@ -1741,20 +1742,20 @@ internal class CodeGeneratorVisitor(
         val address: LLVMValueRef
         val alignment: Int
         if (thisPtr != null) {
-            require(!value.symbol.owner.isStatic) { "Unexpected receiver for a static field: ${value.render()}" }
-            require(thisPtr.type == codegen.kObjHeaderPtr) {
-                LLVMPrintTypeToString(thisPtr.type)?.toKString().toString()
+            require(!field.isStatic) { "Unexpected receiver for a static field: ${value.render()}" }
+            require(thisPtr.type == llvm.pointerType) {
+                thisPtr.type.toTypeString()
             }
-            address = fieldPtrOfClass(thisPtr, value.symbol.owner)
-            alignment = generationState.llvmDeclarations.forField(value.symbol.owner).alignment
+            address = fieldPtrOfClass(thisPtr, field)
+            alignment = generationState.llvmDeclarations.forField(field).alignment
         } else {
-            require(value.symbol.owner.isStatic) { "A receiver expected for a non-static field: ${value.render()}" }
-            address = staticFieldPtr(value.symbol.owner, functionGenerationContext)
-            alignment = generationState.llvmDeclarations.forStaticField(value.symbol.owner).alignment
+            require(field.isStatic) { "A receiver expected for a non-static field: ${value.render()}" }
+            address = staticFieldPtr(field, functionGenerationContext)
+            alignment = generationState.llvmDeclarations.forStaticField(field).alignment
         }
         functionGenerationContext.storeAny(
-                valueToAssign, address, value.symbol.owner.type.binaryTypeIsReference(), false,
-                isVolatile = value.symbol.owner.hasAnnotation(KonanFqNames.volatile),
+                valueToAssign, address, field.type.binaryTypeIsReference(), false,
+                isVolatile = field.hasAnnotation(KonanFqNames.volatile),
                 alignment = alignment,
         )
 
@@ -1766,8 +1767,7 @@ internal class CodeGeneratorVisitor(
     private fun fieldPtrOfClass(thisPtr: LLVMValueRef, value: IrField): LLVMValueRef {
         val fieldInfo = generationState.llvmDeclarations.forField(value)
         val classBodyType = fieldInfo.classBodyType
-        val typedBodyPtr = functionGenerationContext.bitcast(pointerType(classBodyType), thisPtr)
-        val fieldPtr = LLVMBuildStructGEP2(functionGenerationContext.builder, classBodyType, typedBodyPtr, fieldInfo.index, "")
+        val fieldPtr = LLVMBuildStructGEP2(functionGenerationContext.builder, classBodyType, thisPtr, fieldInfo.index, "")
         return fieldPtr!!
     }
 
@@ -1803,7 +1803,7 @@ internal class CodeGeneratorVisitor(
     private fun evaluateConst(value: IrConst): ConstValue {
         context.log{"evaluateConst                  : ${ir2string(value)}"}
         return when (value.kind) {
-            IrConstKind.Null -> constPointer(codegen.kNullObjHeaderPtr)
+            IrConstKind.Null -> llvm.nullPointer
             IrConstKind.Boolean -> llvm.constInt1(value.value as Boolean)
             IrConstKind.Char -> llvm.constChar16(value.value as Char)
             IrConstKind.Byte -> llvm.constInt8(value.value as Byte)
@@ -1837,7 +1837,6 @@ internal class CodeGeneratorVisitor(
             }
 
     private fun evaluateConstantValueImpl(value: IrConstantValue): ConstValue {
-        val symbols = context.ir.symbols
         return when (value) {
             is IrConstantPrimitive -> {
                 val constructedType = value.value.type
@@ -1845,7 +1844,7 @@ internal class CodeGeneratorVisitor(
                     if (value.value.kind == IrConstKind.Null) {
                         Zero(value.type.toLLVMType(llvm))
                     } else {
-                        require(value.type.toLLVMType(llvm) == codegen.kObjHeaderPtr) {
+                        require(value.type.toLLVMType(llvm) == llvm.pointerType) {
                             "Can't wrap ${value.value.kind.asString} constant to type ${value.type.render()}"
                         }
                         value.toBoxCacheValue(generationState) ?: codegen.staticData.createConstKotlinObject(
@@ -1859,7 +1858,7 @@ internal class CodeGeneratorVisitor(
             }
             is IrConstantArray -> {
                 val clazz = value.type.getClass()!!
-                require(clazz.symbol == symbols.array || clazz.symbol in symbols.primitiveTypesToPrimitiveArrays.values) {
+                require(clazz.symbol == context.irBuiltIns.arrayClass || clazz.symbol in context.irBuiltIns.primitiveTypesToPrimitiveArrays.values) {
                     "Statically initialized array should have array type"
                 }
                 codegen.staticData.createConstKotlinArray(
@@ -1882,28 +1881,35 @@ internal class CodeGeneratorVisitor(
                 } else {
                     val fields = context.getLayoutBuilder(constructedClass).getFields(llvm)
                     val constructor = value.constructor.owner
-                    val valueParameters = constructor.valueParameters.associateBy { it.name.toString() }
+                    val parameters = constructor.parameters.associateBy { it.name.toString() }
                     // support of initilaization of object in following case:
                     // open class Base(val field: ...)
                     // Child(val otherField: ...) : Base(constantValue)
                     //
                     //  Child(constantValue) could be initialized constantly. This is required for function references.
                     val delegatedCallConstants = constructor.loweredConstructorFunction?.body?.statements
-                            ?.filterIsInstance<IrCall>()
-                            ?.singleOrNull { it.origin == LOWERED_DELEGATING_CONSTRUCTOR_CALL }
+                            ?.flatMap {
+                                when (it) {
+                                    is IrCall -> [it]
+                                    // TODO(KT-89893): Avoid just ignoring other calls in the block
+                                    //  ($init_global of KSuspendFunctionImpl).
+                                    is IrBlock -> it.statements.filterIsInstance<IrCall>()
+                                    else -> []
+                                }
+                            }?.singleOrNull { it.origin == LOWERED_DELEGATING_CONSTRUCTOR_CALL }
                             ?.getArgumentsWithIr()
                             ?.filter { it.second is IrConstantValue }
-                            ?.associate { it.first.name.toString() to it.second }
+                            ?.associate { [parameter, constant] -> parameter.name.toString() to constant }
                             .orEmpty()
                     fields.map { field ->
                         val init = if (field.isConst) {
                             field.irField!!.initializer?.expression.also {
-                                require(field.name !in valueParameters) {
+                                require(field.name !in parameters) {
                                     "Constant field ${field.name} of class ${constructedClass.name} shouldn't be a constructor parameter"
                                 }
                             }
                         } else {
-                            val index = valueParameters[field.name]?.index
+                            val index = parameters[field.name]?.indexInParameters
                             if (index != null)
                                 value.valueArguments[index]
                             else
@@ -1922,7 +1928,7 @@ internal class CodeGeneratorVisitor(
                     }
                 }
 
-                require(value.type.toLLVMType(llvm) == codegen.kObjHeaderPtr) { "Constant object is not an object, but ${value.type.render()}" }
+                require(value.type.toLLVMType(llvm) == llvm.pointerType) { "Constant object is not an object, but ${value.type.render()}" }
                 codegen.staticData.createConstKotlinObject(
                         constructedClass,
                         *fields.toTypedArray()
@@ -1945,37 +1951,40 @@ internal class CodeGeneratorVisitor(
 
     //-------------------------------------------------------------------------//
 
-    private inner class InlinedBlockScope(val inlinedBlock: IrInlinedFunctionBlock) : FileScope(file = null, inlinedBlock.fileEntry) {
+    private inner class InlinedBlockScope(val inlinedBlock: IrInlinedFunctionBlock) : FileScope(file = null, inlinedBlock.inlinedFunctionFileEntry) {
 
-        private val inlineFunctionScope by lazy {
-            inlinedBlock.inlineFunctionSymbol?.owner.let {
-                require(it is IrSimpleFunction) { "Inline constructors should've been lowered: ${it?.render()}" }
-                it.scope(fileEntry().line(it.startOffset))
+        private val inlineFunctionScope: DIScopeOpaqueRef? by lazy {
+            val owner = inlinedBlock.inlinedFunctionSymbol?.owner
+            require(owner == null || owner is IrSimpleFunction) { "Inline constructors should've been lowered: ${owner?.render()}" }
+            if (owner != null && owner.startOffset != UNDEFINED_OFFSET) {
+                owner.scope(fileEntry().line(inlinedBlock.inlinedFunctionStartOffset))
+            } else {
+                @Suppress("UNCHECKED_CAST")
+                debugInfo.diFunctionScope(
+                        inlinedBlock.inlinedFunctionFileEntry,
+                        name = "<inlined-lambda>",
+                        linkageName = "<inlined-lambda>",
+                        inlinedBlock.inlinedFunctionFileEntry.line(inlinedBlock.inlinedFunctionStartOffset),
+                        debugInfo.subroutineType(debugInfo.llvmTargetData, listOf(inlinedBlock.type)),
+                        nodebug = false,
+                        isTransparentStepping = false
+                ) as DIScopeOpaqueRef
             }
         }
 
         override fun location(offset: Int): LocationInfo? {
             val diScope = inlineFunctionScope ?: return null
             val inlinedAt = outerContext.location(inlinedBlock.startOffset) ?: return null
-            val (line, column) = fileEntry.lineAndColumn(offset)
+            val [line, column] = fileEntry.lineAndColumn(offset)
             return LocationInfo(diScope, line, column, inlinedAt)
         }
 
-        /**
-         * Note: DILexicalBlocks aren't nested, they should be scoped with the parent function.
-         */
-        private val scope by lazy {
-            if (!context.shouldContainLocationDebugInfo() || inlinedBlock.startOffset == UNDEFINED_OFFSET)
-                return@lazy null
-            val lexicalBlockFile = DICreateLexicalBlockFile(debugInfo.builder, functionScope()!!.scope(), super.fileEntry.diFileScope())
-            val (line, column) = inlinedBlock.startLineAndColumn()
-            DICreateLexicalBlock(debugInfo.builder, lexicalBlockFile, super.fileEntry.diFileScope(), line, column)!!
+        override fun scope(): DIScopeOpaqueRef? {
+            return inlineFunctionScope.takeIf { context.shouldContainLocationDebugInfo() && inlinedBlock.startOffset != UNDEFINED_OFFSET }
         }
 
-        override fun scope() = scope
-
         override fun wrapException(e: Exception): NativeCodeGeneratorException {
-            return NativeCodeGeneratorException.wrap(e, inlinedBlock.inlineFunctionSymbol?.owner)
+            return NativeCodeGeneratorException.wrap(e, inlinedBlock.inlinedFunctionSymbol?.owner)
         }
     }
 
@@ -2029,11 +2038,20 @@ internal class CodeGeneratorVisitor(
 
     //-------------------------------------------------------------------------//
 
+    private inline fun <R> usingFileScope(fileEntry: IrFileEntry?, block: () -> R): R {
+        val fileScope = if (fileEntry != null && fileEntry != fileEntry()) {
+            FileScope(null, fileEntry)
+        } else {
+            null
+        }
+        return using(fileScope, block)
+    }
+
     private open inner class FileScope(private val file: IrFile?, val fileEntry: IrFileEntry) : InnerScopeImpl() {
         override fun fileScope(): CodeContext? = this
 
         override fun location(offset: Int) = scope()?.let {
-            val (line, column) = fileEntry.lineAndColumn(offset)
+            val [line, column] = fileEntry.lineAndColumn(offset)
             LocationInfo(it, line, column)
         }
 
@@ -2053,7 +2071,7 @@ internal class CodeGeneratorVisitor(
 
     private inner class ClassScope(val clazz:IrClass) : InnerScopeImpl() {
         val isExported
-            get() = clazz.isExported()
+            get() = clazz.isExported
         var offsetInBits = 0L
         val members = mutableListOf<DIDerivedTypeRef>()
         @Suppress("UNCHECKED_CAST")
@@ -2100,6 +2118,8 @@ internal class CodeGeneratorVisitor(
         val inlinedBlockScope = InlinedBlockScope(value)
         generateDebugTrambolineIf("inline", value)
 
+        // Even though the function was inlined, the edge [caller -> callee] still needs to be recorded (generally).
+        value.inlinedFunctionSymbol?.let { generationState.dependenciesTracker.add(it.owner) }
         return using(inlinedBlockScope) {
             evaluateContainerExpression(value, resultSlot)
         }
@@ -2128,7 +2148,7 @@ internal class CodeGeneratorVisitor(
                 }
             }
 
-            assert(value.type.isUnit())
+            require(value is IrInlinedFunctionBlock || value.type.isUnit())
             return codegen.theUnitInstanceRef.llvm
         }
     }
@@ -2214,11 +2234,8 @@ internal class CodeGeneratorVisitor(
                 this.scope(startLine()).also { irFunctionSavedScope = Pair(this, it) }
             ) else null
 
-    private val IrSimpleFunction.isReifiedInline:Boolean
-        get() = isInline && typeParameters.any { it.isReified }
-
     @Suppress("UNCHECKED_CAST")
-    private fun IrSimpleFunction.scope(startLine:Int): DIScopeOpaqueRef? {
+    private fun IrSimpleFunction.scope(startLine: Int): DIScopeOpaqueRef? {
         if (!context.shouldContainLocationDebugInfo())
             return null
 
@@ -2226,16 +2243,20 @@ internal class CodeGeneratorVisitor(
             isReifiedInline -> null
             // TODO: May be tie up inline lambdas to their outer function?
             codegen.isExternal(this) && !KonanBinaryInterface.isExported(this) -> null
-            isSuspend -> this.getOrCreateFunctionWithContinuationStub(context).let { codegen.llvmFunctionOrNull(it) }
-            else -> codegen.llvmFunctionOrNull(this)
+            isSuspend -> this.getOrCreateFunctionWithContinuationStub(context).let { codegen.getLlvmFunctionOrNullFrom(it) }
+            else -> codegen.getLlvmFunctionOrNullFrom(this)
         }
         return with(debugInfo) {
             val f = this@scope
             val nodebug = f.originalConstructor != null && f.parentAsClass.isSubclassOf(context.irBuiltIns.throwableClass.owner)
             if (functionLlvmValue != null) {
                 subprograms.getOrPut(functionLlvmValue) {
-                    diFunctionScope(fileEntry(), functionLlvmValue.name!!, startLine, nodebug).also {
-                        if (!this@scope.isInline)
+                    // Also enable transparent stepping if this function marked with @TransparentForDebugger:
+                    val isTransparentStepping = generationState.config.enableDebugTransparentStepping
+                            && f.hasAnnotation(KonanFqNames.transparentForDebugger)
+
+                    diFunctionScope(fileEntry(), functionLlvmValue.name!!, startLine, nodebug, isTransparentStepping).also {
+                        if (!this@scope.isInline && functionLlvmValue is LlvmFunction.Definition)
                             functionLlvmValue.addDebugInfoSubprogram(it)
                     }
                 } as DIScopeOpaqueRef
@@ -2248,16 +2269,6 @@ internal class CodeGeneratorVisitor(
 
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun LlvmCallable.scope(startLine: Int, subroutineType: DISubroutineTypeRef, nodebug: Boolean) =
-            with(debugInfo) {
-                subprograms.getOrPut(this@scope) {
-                    diFunctionScope(fileEntry(), name!!, name!!, startLine, subroutineType, nodebug).also {
-                        this@scope.addDebugInfoSubprogram(it)
-                    }
-                } as DIScopeOpaqueRef
-            }
-
     private fun IrSimpleFunction.returnsUnit() = returnType.isUnit().also {
         require(!isSuspend) { "Suspend functions should be lowered out at this point"}
     }
@@ -2268,10 +2279,10 @@ internal class CodeGeneratorVisitor(
      * exactly correspond to a tail of LLVM parameters.
      */
     private fun evaluateExplicitArgs(expression: IrFunctionAccessExpression): List<LLVMValueRef> {
-        val result = expression.getArgumentsWithIr().map { (_, argExpr) ->
+        val result = expression.getArgumentsWithIr().map { [_, argExpr] ->
             evaluateExpression(argExpr)
         }
-        val explicitParametersCount = expression.symbol.owner.explicitParametersCount
+        val explicitParametersCount = expression.symbol.owner.parameters.size
         if (result.size != explicitParametersCount) {
             error("Number of arguments explicitly represented in the IR ${result.size} differs from expected " +
                     "$explicitParametersCount in ${ir2string(expression)}")
@@ -2281,18 +2292,17 @@ internal class CodeGeneratorVisitor(
 
     //-------------------------------------------------------------------------//
 
-    private fun evaluateFunctionReference(expression: IrFunctionReference): LLVMValueRef {
-        // TODO: consider creating separate IR element for pointer to function.
-        assert (expression.type.getClass()?.symbol?.hasEqualFqName(InteropFqNames.cPointer.toSafe()) == true) {
-            "assert: should be ${InteropFqNames.cPointer}, ${expression.type.render()} found"
+    private fun evaluateRawFunctionReference(expression: IrRawFunctionReference): LLVMValueRef {
+        require(expression.type.getClass()?.symbol?.hasEqualFqName(InteropFqNames.cPointer.toSafe()) == true) {
+            "Raw reference should be ${InteropFqNames.cPointer}, ${expression.type.render()} found"
         }
-
-        assert (expression.getArgumentsWithIr().isEmpty())
-
         val function = expression.symbol.owner
-        require(function is IrSimpleFunction) { "References to constructors should've been lowered: ${expression.render()}" }
-        assert (function.dispatchReceiverParameter == null)
-
+        require(function is IrSimpleFunction) {
+            "Raw reference can't be for constructor: ${expression.render()}"
+        }
+        require(function.dispatchReceiverParameter == null) {
+            "Raw reference can't be for member function: ${expression.render()}"
+        }
         return codegen.functionEntryPointAddress(function)
     }
 
@@ -2313,7 +2323,7 @@ internal class CodeGeneratorVisitor(
 
         val resumePoints = mutableListOf<LLVMBasicBlockRef>()
         using (SuspendableExpressionScope(resumePoints)) {
-            functionGenerationContext.condBr(functionGenerationContext.icmpEq(suspensionPointId, llvm.kNullInt8Ptr), bbStart, bbDispatch)
+            functionGenerationContext.condBr(functionGenerationContext.icmpEq(suspensionPointId, llvm.kNull), bbStart, bbDispatch)
 
             functionGenerationContext.positionAtEnd(bbStart)
             val result = evaluateExpression(expression.result, resultSlot)
@@ -2357,10 +2367,8 @@ internal class CodeGeneratorVisitor(
 
     //-------------------------------------------------------------------------//
 
-    private fun evaluateClassReference(classReference: IrClassReference): LLVMValueRef {
-        val typeInfoPtr = codegen.typeInfoValue(classReference.symbol.owner as IrClass)
-        return functionGenerationContext.bitcast(llvm.int8PtrType, typeInfoPtr)
-    }
+    private fun evaluateClassReference(classReference: IrClassReference): LLVMValueRef =
+            codegen.typeInfoValue(classReference.symbol.owner as IrClass)
 
     //-------------------------------------------------------------------------//
 
@@ -2372,12 +2380,15 @@ internal class CodeGeneratorVisitor(
         return when {
             function.isTypedIntrinsic -> intrinsicGenerator.evaluateCall(callee, args, resultSlot)
             function.isBuiltInOperator -> evaluateOperatorCall(callee, args)
-            function.origin == DECLARATION_ORIGIN_STATIC_GLOBAL_INITIALIZER -> evaluateFileGlobalInitializerCall(function)
-            function.origin == DECLARATION_ORIGIN_STATIC_THREAD_LOCAL_INITIALIZER -> evaluateFileThreadLocalInitializerCall(function)
-            function.origin == DECLARATION_ORIGIN_STATIC_STANDALONE_THREAD_LOCAL_INITIALIZER -> evaluateFileStandaloneThreadLocalInitializerCall(function)
+            function.origin == StaticInitializersOrigins.STATIC_GLOBAL_INITIALIZER -> evaluateFileGlobalInitializerCall(function)
+            function.origin == StaticInitializersOrigins.STATIC_THREAD_LOCAL_INITIALIZER -> evaluateFileThreadLocalInitializerCall(function)
+            function.origin == StaticInitializersOrigins.STATIC_STANDALONE_THREAD_LOCAL_INITIALIZER -> evaluateFileStandaloneThreadLocalInitializerCall(function)
             else -> evaluateSimpleFunctionCall(function, args, resultLifetime, callee.superQualifierSymbol?.owner, resultSlot)
         }
     }
+
+    private val IrSimpleFunction.staticInitializerTypeInfo: LLVMValueRef
+        get() = (parent as? IrClass)?.let(codegen::typeInfoValue) ?: llvm.kNull
 
     private fun evaluateFileGlobalInitializerCall(fileInitializer: IrSimpleFunction) = with(functionGenerationContext) {
         val statePtr = getGlobalInitStateFor(fileInitializer.parent as IrDeclarationContainer)
@@ -2390,7 +2401,7 @@ internal class CodeGeneratorVisitor(
         val state = load(llvm.intptrType, statePtr, memoryOrder = LLVMAtomicOrdering.LLVMAtomicOrderingAcquire)
         condBr(icmpEq(state, llvm.intptr(FILE_INITIALIZED)), bbExit, bbInit)
         positionAtEnd(bbInit)
-        call(llvm.callInitGlobalPossiblyLock, listOf(statePtr, initializerPtr),
+        call(llvm.callInitGlobalPossiblyLock, listOf(statePtr, initializerPtr, fileInitializer.staticInitializerTypeInfo),
                 exceptionHandler = currentCodeContext.exceptionHandler)
         br(bbExit)
         positionAtEnd(bbExit)
@@ -2417,7 +2428,7 @@ internal class CodeGeneratorVisitor(
         positionAtEnd(bbCheckLocalState)
         condBr(icmpNe(load(llvm.intptrType, localStatePtr), llvm.intptr(FILE_INITIALIZED)), bbInit, bbExit)
         positionAtEnd(bbInit)
-        call(llvm.callInitThreadLocal, listOf(globalStatePtr, localStatePtr, initializerPtr),
+        call(llvm.callInitThreadLocal, listOf(globalStatePtr, localStatePtr, initializerPtr, fileInitializer.staticInitializerTypeInfo),
                 exceptionHandler = currentCodeContext.exceptionHandler)
         br(bbExit)
         positionAtEnd(bbExit)
@@ -2435,7 +2446,7 @@ internal class CodeGeneratorVisitor(
         moveBlockAfterEntry(bbInit)
         condBr(icmpEq(load(llvm.intptrType, statePtr), llvm.intptr(FILE_INITIALIZED)), bbExit, bbInit)
         positionAtEnd(bbInit)
-        call(llvm.callInitThreadLocal, listOf(llvm.kNullIntptrPtr, statePtr, initializerPtr),
+        call(llvm.callInitThreadLocal, listOf(llvm.kNull, statePtr, initializerPtr, fileInitializer.staticInitializerTypeInfo),
                 exceptionHandler = currentCodeContext.exceptionHandler)
         br(bbExit)
         positionAtEnd(bbExit)
@@ -2463,24 +2474,28 @@ internal class CodeGeneratorVisitor(
         return functionGenerationContext.getObjCClass(irClass, currentCodeContext.exceptionHandler)
     }
 
-    private fun genGetObjCProtocol(irClass: IrClass): LLVMValueRef {
+    private fun genGetObjCProtocol(irClass: IrClass): LLVMValueRef? {
         // Note: this function will return the same result for Obj-C protocol and corresponding meta-class.
 
         assert(irClass.isInterface)
         assert(irClass.isExternalObjCClass())
 
         val annotation = irClass.annotations.findAnnotation(externalObjCClassFqName)!!
-        val protocolGetterName = annotation.getAnnotationStringValue("protocolGetter")
+        val protocolGetterName = annotation.getConstArgument<String>("protocolGetter") ?: return null
         val protocolGetterProto = LlvmFunctionProto(
                 protocolGetterName,
-                LlvmFunctionSignature(LlvmRetType(llvm.int8PtrType, isObjectType = false)),
+                LlvmFunctionSignature(LlvmRetType(llvm.pointerType, isObjectType = false)),
                 origin = FunctionOrigin.OwnedBy(irClass),
                 linkage = LLVMLinkage.LLVMExternalLinkage,
                 independent = true // Protocol is header-only declaration.
         )
         val protocolGetter = llvm.externalFunction(protocolGetterProto)
 
-        return call(protocolGetter, emptyList())
+        // a protocol getter can call objc_retain, which takes a global objc lock see KT-80770
+        functionGenerationContext.switchThreadState(ThreadState.Native)
+        val result = call(protocolGetter, emptyList())
+        functionGenerationContext.switchThreadState(ThreadState.Runnable)
+        return result
     }
 
     //-------------------------------------------------------------------------//
@@ -2502,7 +2517,7 @@ internal class CodeGeneratorVisitor(
                     val isFloatingPoint = args[0].type.isFloatingPoint()
                     // LLVM does not distinguish between signed/unsigned integers, so we must check
                     // the parameter type.
-                    val shouldUseUnsignedComparison = function.valueParameters[0].type.isChar()
+                    val shouldUseUnsignedComparison = function.parameters[0].type.isChar()
                     when {
                         functionSymbol.isComparisonFunction(ib.greaterFunByOperandType) -> {
                             when {
@@ -2534,7 +2549,7 @@ internal class CodeGeneratorVisitor(
                         }
                         functionSymbol == context.irBuiltIns.illegalArgumentExceptionSymbol -> {
                             callDirect(
-                                    context.ir.symbols.throwIllegalArgumentExceptionWithMessage.owner,
+                                    context.symbols.throwIllegalArgumentExceptionWithMessage.owner,
                                     args,
                                     Lifetime.GLOBAL,
                                     null
@@ -2550,7 +2565,7 @@ internal class CodeGeneratorVisitor(
     //-------------------------------------------------------------------------//
 
     fun callDirect(function: IrSimpleFunction, args: List<LLVMValueRef>, resultLifetime: Lifetime, resultSlot: LLVMValueRef?): LLVMValueRef {
-        val functionDeclarations = codegen.llvmFunction(function.target)
+        val functionDeclarations = codegen.getLlvmFunctionFrom(function.target)
         return call(function, functionDeclarations, args, resultLifetime, resultSlot)
     }
 
@@ -2566,28 +2581,63 @@ internal class CodeGeneratorVisitor(
     private val IrSimpleFunction.needsNativeThreadState: Boolean
         get() {
             // We assume that call site thread state switching is required for interop calls only.
-            val result = origin == CBridgeOrigin.KOTLIN_TO_C_BRIDGE
-            if (result) {
+            if (origin == CBridgeOrigin.KOTLIN_TO_C_BRIDGE) {
                 check(isExternal)
                 check(!annotations.hasAnnotation(KonanFqNames.gcUnsafeCall))
                 check(annotations.hasAnnotation(RuntimeNames.filterExceptions))
+                return true
             }
-            return result
+            if (annotations.hasAnnotation(RuntimeNames.importedBridge)) {
+                check(isExternal)
+                return true
+            }
+            return false
         }
 
     private fun call(function: IrSimpleFunction, llvmCallable: LlvmCallable, args: List<LLVMValueRef>,
                      resultLifetime: Lifetime, resultSlot: LLVMValueRef?): LLVMValueRef {
         check(!function.isTypedIntrinsic)
 
-        val needsNativeThreadState = function.needsNativeThreadState
-        val exceptionHandler = function.annotations.findAnnotation(RuntimeNames.filterExceptions)?.let {
-            val foreignExceptionMode = ForeignExceptionMode.byValue(it.getAnnotationValueOrNull<String>("mode"))
+        val foreignExceptionModeFromAnnotation = function.annotations.findAnnotation(RuntimeNames.filterExceptions)?.let {
+            ForeignExceptionMode.byValue(it.getConstArgument("mode"))
+        }
+
+        val needsNativeThreadState: Boolean
+        val filterExceptionWith: ForeignExceptionMode.Mode?
+
+        val forceNativeThreadState = llvmCallable.name in context.config.forceNativeThreadStateForFunctions
+                || function.annotations.hasAnnotation(RuntimeNames.forceNativeThreadStateAnnotation)
+
+        if (forceNativeThreadState) {
+            // This is a quick hack for functions that break the contract of `SymbolName` by being blocking,
+            // and therefore need the native thread state.
+            // See e.g., KT-75895 and KT-79384.
+            needsNativeThreadState = true
+
+            // Switching to the native thread state requires a filteringExceptionHandler,
+            // so we enforce one here.
+            // Otherwise, nothing will switch the state back to runnable in case of exception.
+            // A more flexible approach can be implemented but is not necessary for this quick hack.
+            filterExceptionWith = foreignExceptionModeFromAnnotation ?: ForeignExceptionMode.Mode.TERMINATE
+        } else {
+            needsNativeThreadState = function.needsNativeThreadState
+            filterExceptionWith = foreignExceptionModeFromAnnotation
+                    ?: (needsNativeThreadState && function.annotations.hasAnnotation(RuntimeNames.importedBridge))
+                            .ifTrue { ForeignExceptionMode.Mode.TERMINATE }
+        }
+
+        val exceptionHandler = if (filterExceptionWith != null) {
             functionGenerationContext.filteringExceptionHandler(
                     currentCodeContext.exceptionHandler,
-                    foreignExceptionMode,
+                    filterExceptionWith,
                     needsNativeThreadState
             )
-        } ?: currentCodeContext.exceptionHandler
+        } else {
+            check(!needsNativeThreadState) {
+                "${llvmCallable.name} needs native thread state, but doesn't have a filtering exception handler"
+            }
+            currentCodeContext.exceptionHandler
+        }
 
         if (needsNativeThreadState) {
             functionGenerationContext.switchThreadState(ThreadState.Native)
@@ -2621,8 +2671,7 @@ internal class CodeGeneratorVisitor(
     private fun appendLlvmUsed(name: String, args: List<LLVMValueRef>) {
         if (args.isEmpty()) return
 
-        val argsCasted = args.map { constPointer(it).bitcast(llvm.int8PtrType) }
-        val llvmUsedGlobal = codegen.staticData.placeGlobalArray(name, llvm.int8PtrType, argsCasted)
+        val llvmUsedGlobal = codegen.staticData.placeGlobalArray(name, llvm.pointerType, args.map { constPointer(it) })
 
         LLVMSetLinkage(llvmUsedGlobal.llvmGlobal, LLVMLinkage.LLVMAppendingLinkage)
         LLVMSetSection(llvmUsedGlobal.llvmGlobal, "llvm.metadata")
@@ -2636,40 +2685,52 @@ internal class CodeGeneratorVisitor(
         if (!context.config.isFinalBinary)
             return
 
-        overrideRuntimeGlobal("Kotlin_gcMutatorsCooperate", llvm.constInt32(if (context.config.gcMutatorsCooperate) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_auxGCThreads", llvm.constInt32(context.config.auxGCThreads.toInt()))
-        overrideRuntimeGlobal("Kotlin_concurrentMarkMaxIterations", llvm.constInt32(context.config.concurrentMarkMaxIterations.toInt()))
-        overrideRuntimeGlobal("Kotlin_suspendFunctionsFromAnyThreadFromObjC", llvm.constInt32(if (context.config.suspendFunctionsFromAnyThreadFromObjC) 1 else 0))
-        val getSourceInfoFunctionName = when (context.config.sourceInfoType) {
-            SourceInfoType.NOOP -> null
-            SourceInfoType.LIBBACKTRACE -> "Kotlin_getSourceInfo_libbacktrace"
-            SourceInfoType.CORESYMBOLICATION -> "Kotlin_getSourceInfo_core_symbolication"
+        context(llvm) {
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.GC_MUTATORS_COOPERATE, context.config.gcMutatorsCooperate.toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.AUX_GC_THREADS, context.config.auxGCThreads.toInt().toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.CONCURRENT_MARK_MAX_ITERATIONS, context.config.concurrentMarkMaxIterations.toInt().toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.SUSPEND_FUNCTIONS_FROM_ANY_THREAD_FROM_OBJC, context.config.suspendFunctionsFromAnyThreadFromObjC.toLlvmConstInt32())
+
+            val getSourceInfoFunctionName = when (context.config.sourceInfoType) {
+                SourceInfoType.NOOP -> null
+                SourceInfoType.LIBBACKTRACE -> NativeRuntimeOverridableConstants.GET_SOURCE_INFO_LIB_BACKTRACE
+                SourceInfoType.CORESYMBOLICATION -> NativeRuntimeOverridableConstants.GET_SOURCE_INFO_CORE_SYMBOLICATION
+            }
+            if (getSourceInfoFunctionName != null) {
+                val getSourceInfoFunction = LLVMGetNamedFunction(llvm.module, getSourceInfoFunctionName)
+                        ?: LLVMAddFunction(llvm.module, getSourceInfoFunctionName,
+                                functionType(llvm.int32Type, false, llvm.pointerType, llvm.pointerType, llvm.int32Type))
+                overrideRuntimeGlobal(NativeRuntimeOverridableConstants.GET_SOURCE_INFO_FUNCTION, constValue(getSourceInfoFunction!!))
+            }
+
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.CORE_SYMBOLICATION_USE_ONLY_KOTLIN_IMAGE, context.config.coreSymbolicationUseOnlyKotlinImage.toLlvmConstInt32())
+
+            if (context.config.target.family == Family.ANDROID && context.config.produce == CompilerOutputKind.PROGRAM) {
+                val configuration = context.config.configuration
+                val programType = configuration[BinaryOptions.androidProgramType] ?: AndroidProgramType.Default
+                overrideRuntimeGlobal(NativeRuntimeOverridableConstants.PRINT_TO_ANDROID_LOGCAT, programType.consolePrintsToLogcat.toLlvmConstInt32())
+            }
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.APP_STATE_TRACKING, context.config.appStateTracking.value.toLlvmConstInt32())
+
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.OBJC_DISPOSE_ON_MAIN, context.config.objcDisposeOnMain.toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.OBJC_DSIPOSE_WITH_RUN_LOOP, context.config.objcDisposeWithRunLoop.toLlvmConstInt32())
+
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.ENABLE_SAFEPOINT_SIGNPOSTS, context.config.enableSafepointSignposts.toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.SWIFT_EXPORT, context.config.swiftExport.toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.LATIN1_STRINGS, context.config.latin1Strings.toLlvmConstInt32())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.MMAP_TAG, context.config.mmapTag.toLlvmConstUInt8())
+
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.MINIDUMP_LOCATION, context.config.minidumpLocation.toCStringLiteral())
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.MINIDUMP_ON_SIGTERM, context.config.minidumpOnSIGTERM.toLlvmConstInt32())
+
+            overrideRuntimeGlobal(NativeRuntimeOverridableConstants.RUNTIME_LOGS, context.config.runtimeLogs.toLLVMConstArray())
         }
-        if (getSourceInfoFunctionName != null) {
-            val getSourceInfoFunction = LLVMGetNamedFunction(llvm.module, getSourceInfoFunctionName)
-                    ?: LLVMAddFunction(llvm.module, getSourceInfoFunctionName,
-                            functionType(llvm.int32Type, false, llvm.int8PtrType, llvm.int8PtrType, llvm.int32Type))
-            overrideRuntimeGlobal("Kotlin_getSourceInfo_Function", constValue(getSourceInfoFunction!!))
-        }
-        if (context.config.target.family == Family.ANDROID && context.config.produce == CompilerOutputKind.PROGRAM) {
-            val configuration = context.config.configuration
-            val programType = configuration.get(BinaryOptions.androidProgramType) ?: AndroidProgramType.Default
-            overrideRuntimeGlobal("Kotlin_printToAndroidLogcat", llvm.constInt32(if (programType.consolePrintsToLogcat) 1 else 0))
-        }
-        overrideRuntimeGlobal("Kotlin_appStateTracking", llvm.constInt32(context.config.appStateTracking.value))
-        overrideRuntimeGlobal("Kotlin_mimallocUseDefaultOptions", llvm.constInt32(if (context.config.mimallocUseDefaultOptions) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_mimallocUseCompaction", llvm.constInt32(if (context.config.mimallocUseCompaction) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_objcDisposeOnMain", llvm.constInt32(if (context.config.objcDisposeOnMain) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_objcDisposeWithRunLoop", llvm.constInt32(if (context.config.objcDisposeWithRunLoop) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_enableSafepointSignposts", llvm.constInt32(if (context.config.enableSafepointSignposts) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_globalDataLazyInit", llvm.constInt32(if (context.config.globalDataLazyInit) 1 else 0))
-        overrideRuntimeGlobal("Kotlin_swiftExport", llvm.constInt32(if (context.config.swiftExport) 1 else 0))
     }
 
     //-------------------------------------------------------------------------//
     // Create type { i32, void ()*, i8* }
 
-    val kCtorType = llvm.structType(llvm.int32Type, pointerType(ctorFunctionSignature.llvmFunctionType), llvm.int8PtrType)
+    val kCtorType = llvm.structType(llvm.int32Type, llvm.pointerType, llvm.pointerType)
 
     //-------------------------------------------------------------------------//
     // Create object { i32, void ()*, i8* } { i32 1, void ()* @ctorFunction, i8* null }
@@ -2687,7 +2748,7 @@ internal class CodeGeneratorVisitor(
         } else {
             llvm.kImmInt32One
         }
-        val data = llvm.kNullInt8Ptr
+        val data = llvm.kNull
         val argList = cValuesOf(priority, ctorFunction.toConstPointer().llvm, data)
         val ctorItem = LLVMConstNamedStruct(kCtorType, argList, 3)!!
         return constPointer(ctorItem)
@@ -2698,14 +2759,14 @@ internal class CodeGeneratorVisitor(
         // Note: the list of libraries is topologically sorted (in order for initializers to be called correctly).
         val dependencies = (generationState.dependenciesTracker.allBitcodeDependencies + listOf(null)/* Null for "current" non-library module */)
 
-        val libraryToInitializers = dependencies.associate { it?.library to mutableListOf<LlvmCallable>() }
+        val libraryToInitializers = dependencies.associate { it?.library to mutableListOf<RuntimeInitializer>() }
 
         llvm.irStaticInitializers.forEach {
             val library = it.konanLibrary
             val initializers = libraryToInitializers[library]
-                    ?: error("initializer for not included library ${library?.libraryFile}")
+                    ?: error("initializer for not included library ${library?.path}")
 
-            initializers.add(it.initializer)
+            initializers.add(it.runtimeInitializer)
         }
 
         fun fileCtorName(libraryName: String, fileName: String) = "$libraryName:$fileName".moduleConstructorName
@@ -2716,12 +2777,18 @@ internal class CodeGeneratorVisitor(
 
         val ctorFunctions = dependencies.flatMap { dependency ->
             val library = dependency?.library
-            val initializers = libraryToInitializers.getValue(library)
+            val initializer = mergeRuntimeInitializers(libraryToInitializers.getValue(library))
+                    ?.let { createInitCtor(createInitNode(it)) }
 
             val ctorName = when {
                 // TODO: Try to not use moduleId.
-                library == null -> (if (context.config.produce.isCache) generationState.outputFiles.cacheFileName else context.config.moduleId).moduleConstructorName
-                library == context.config.libraryToCache?.klib
+                library == null -> when {
+                    !context.config.produce.isCache -> context.config.moduleId.moduleConstructorName
+                    context.config.producePerFileCache && generationState.cacheInfo != null ->
+                        fileCtorName(generationState.cacheInfo.klib.uniqueName, generationState.outputFiles.cacheFileName)
+                    else -> generationState.outputFiles.cacheFileName.moduleConstructorName
+                }
+                library == generationState.cacheInfo?.klib
                         && context.config.producePerFileCache ->
                     fileCtorName(library.uniqueName, generationState.outputFiles.perFileCacheFileName)
                 else -> library.moduleConstructorName
@@ -2731,30 +2798,34 @@ internal class CodeGeneratorVisitor(
                 val otherInitializers = llvm.otherStaticInitializers.takeIf { library == null }.orEmpty()
 
                 listOf(
-                    appendStaticInitializers(ctorProto(ctorName), initializers + otherInitializers)
+                    appendStaticInitializers(ctorProto(ctorName), listOfNotNull(initializer) + otherInitializers)
                 )
             } else {
                 // A cached library.
-                check(initializers.isEmpty()) {
-                    "found initializer from ${library.libraryFile}, which is not included into compilation"
+                check(initializer == null) {
+                    "found initializer from ${library.path}, which is not included into compilation"
                 }
 
                 val cache = context.config.cachedLibraries.getLibraryCache(library)
-                        ?: error("Library ${library.libraryFile} is expected to be cached")
+                        ?: error("Library ${library.path} is expected to be cached")
 
                 when (cache) {
                     is CachedLibraries.Cache.Monolithic -> listOf(ctorProto(ctorName))
                     is CachedLibraries.Cache.PerFile -> {
                         val files = when (dependency.kind) {
-                            is DependenciesTracker.DependencyKind.WholeModule ->
-                                context.irLinker.klibToModuleDeserializerMap[library]!!.sortedFileIds
+                            is DependenciesTracker.DependencyKind.WholeModule -> {
+                                val fileIdProvider: FileIdProvider = context.moduleDeserializerProvider.getDeserializerOrNull(library)
+                                        ?.let { FileIdProvider(it) }
+                                        ?: error("Can't find deserializer for ${library.path}")
+                                fileIdProvider.sortedFileIds
+                            }
                             is DependenciesTracker.DependencyKind.CertainFiles ->
-                                dependency.kind.files
+                                dependency.kind.files.map { it.name }
                         }
                         files.map { ctorProto(fileCtorName(library.uniqueName, it)) }
                     }
                 }.map {
-                    codegen.addFunction(it)
+                    codegen.addFunctionDefinition(it)
                 }
             }
         }
@@ -2812,11 +2883,6 @@ internal class CodeGeneratorVisitor(
             val globalCtors = codegen.staticData.placeGlobalArray("llvm.global_ctors", kCtorType,
                     listOf(createGlobalCtor(globalCtorCallable)))
             LLVMSetLinkage(globalCtors.llvmGlobal, LLVMLinkage.LLVMAppendingLinkage)
-            if (context.config.produce == CompilerOutputKind.PROGRAM) {
-                // Provide an optional handle for calling .ctors, if standard constructors mechanism
-                // is not available on the platform (i.e. WASM, embedded).
-                appendLlvmUsed("llvm.used", listOf(globalCtorCallable.toConstPointer().llvm))
-            }
         }
     }
 
@@ -2855,27 +2921,37 @@ internal class LocationInfo(val scope: DIScopeOpaqueRef,
                             val column: Int,
                             val inlinedAt: LocationInfo? = null)
 
-internal fun NativeGenerationState.generateRuntimeConstantsModule() : LLVMModuleRef {
+context(static: StaticData)
+private fun setRuntimeConstGlobal(name: String, value: ConstValue) {
+    static.placeGlobal(name, value).also {
+        it.setConstant(true)
+        it.setLinkage(LLVMLinkage.LLVMExternalLinkage)
+    }
+}
+
+context(llvm: CodegenLlvmHelpers)
+private fun Map<LoggingTag, LoggingLevel>.toLLVMConstArray() = ConstArray(
+        llvm.int32Type,
+        LoggingTag.entries.sortedBy { it.ord }.map {
+            this[it]!!.ord.toLlvmConstInt32()
+        }
+)
+
+internal fun NativeGenerationState.generateRuntimeConstantsModule(): LLVMModuleRef {
     val llvmModule = LLVMModuleCreateWithNameInContext("constants", llvmContext)!!
     LLVMSetDataLayout(llvmModule, runtime.dataLayout)
+
     val static = StaticData(llvmModule, llvm)
-
-    fun setRuntimeConstGlobal(name: String, value: ConstValue) {
-        val global = static.placeGlobal(name, value)
-        global.setConstant(true)
-        global.setLinkage(LLVMLinkage.LLVMExternalLinkage)
+    context(llvm, static) {
+        setRuntimeConstGlobal(NativeRuntimeConstants.NEED_DEBUG_INFO, shouldContainDebugInfo().toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.RUNTIME_ASSERTS_MODE, config.runtimeAssertsMode.value.toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.DISABLE_MMAP, config.disableMmap.toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.RUNTIME_LOGS_ENABLED, config.runtimeLogsEnabled.toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.CONCURRENT_WEAK_SWEEP, context.config.concurrentWeakSweep.toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.GC_MARK_SINGLE_THREADED, config.gcMarkSingleThreaded.toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.FIXED_BLOCK_PAGE_SIZE, config.fixedBlockPageSize.toInt().toLlvmConstInt32())
+        setRuntimeConstGlobal(NativeRuntimeConstants.PAGED_ALLOCATOR, config.pagedAllocator.toLlvmConstInt32())
     }
-
-    setRuntimeConstGlobal("Kotlin_needDebugInfo", llvm.constInt32(if (shouldContainDebugInfo()) 1 else 0))
-    setRuntimeConstGlobal("Kotlin_runtimeAssertsMode", llvm.constInt32(config.runtimeAssertsMode.value))
-    setRuntimeConstGlobal("Kotlin_disableMmap", llvm.constInt32(if (config.disableMmap) 1 else 0))
-
-    val runtimeLogs = ConstArray(llvm.int32Type, LoggingTag.entries.sortedBy { it.ord }.map {
-        config.runtimeLogs[it]!!.ord.let { llvm.constInt32(it) }
-    })
-    setRuntimeConstGlobal("Kotlin_runtimeLogs", runtimeLogs)
-    setRuntimeConstGlobal("Kotlin_concurrentWeakSweep", llvm.constInt32(if (context.config.concurrentWeakSweep) 1 else 0))
-    setRuntimeConstGlobal("Kotlin_gcMarkSingleThreaded", llvm.constInt32(if (config.gcMarkSingleThreaded) 1 else 0))
 
     return llvmModule
 }

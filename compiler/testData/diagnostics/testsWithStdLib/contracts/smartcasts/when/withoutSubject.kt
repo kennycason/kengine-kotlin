@@ -1,4 +1,4 @@
-// LANGUAGE: +AllowContractsForCustomFunctions +UseReturnsEffect
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 // DIAGNOSTICS: -INVISIBLE_REFERENCE -INVISIBLE_MEMBER
 
@@ -13,19 +13,22 @@ fun isString(x: Any?): Boolean {
 
 fun exhaustive(x: Any?) {
     when {
-        isString(x) -> <!DEBUG_INFO_SMARTCAST!>x<!>.length
+        isString(x) -> x.length
         !isString(x) -> x.<!UNRESOLVED_REFERENCE!>length<!>
     }
 
     when {
         !isString(x) -> x.<!UNRESOLVED_REFERENCE!>length<!>
-        isString(x) -> <!DEBUG_INFO_SMARTCAST!>x<!>.length
+        isString(x) -> x.length
     }
 }
 
 fun smartcastInElse(x: Any?) {
     when {
         !isString(x) -> x.<!UNRESOLVED_REFERENCE!>length<!>
-        else -> <!DEBUG_INFO_SMARTCAST!>x<!>.length
+        else -> x.length
     }
 }
+
+/* GENERATED_FIR_TAGS: contractConditionalEffect, contracts, functionDeclaration, isExpression, lambdaLiteral,
+nullableType, smartcast, whenExpression */

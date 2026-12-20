@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-66046
 
 abstract class I1 {
@@ -21,3 +21,5 @@ interface I4 {
 }
 
 abstract class B : I3(), I4
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, propertyDeclaration */

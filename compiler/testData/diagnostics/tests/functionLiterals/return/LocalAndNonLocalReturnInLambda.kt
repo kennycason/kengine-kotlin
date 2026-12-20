@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 fun test2(a: Int) {
@@ -10,3 +10,7 @@ fun test2(a: Int) {
 }
 
 fun <T> run(f: () -> T): T { return f() }
+
+/* GENERATED_FIR_TAGS: classDeclaration, comparisonExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, ifExpression, infix, integerLiteral, lambdaLiteral, localProperty, nullableType, propertyDeclaration,
+typeParameter, typeWithExtension */

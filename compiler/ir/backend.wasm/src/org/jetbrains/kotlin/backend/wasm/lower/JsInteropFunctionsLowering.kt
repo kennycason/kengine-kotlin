@@ -5,38 +5,37 @@
 
 package org.jetbrains.kotlin.backend.wasm.lower
 
-import org.jetbrains.kotlin.backend.common.BodyLoweringPass
 import org.jetbrains.kotlin.backend.common.DeclarationTransformer
-import org.jetbrains.kotlin.backend.common.ir.addDispatchReceiver
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.backend.wasm.WasmBackendContext
 import org.jetbrains.kotlin.backend.wasm.ir2wasm.isBuiltInWasmRefType
 import org.jetbrains.kotlin.backend.wasm.ir2wasm.isExternalType
-import org.jetbrains.kotlin.backend.wasm.ir2wasm.toJsStringLiteral
+import org.jetbrains.kotlin.backend.wasm.jsFunctionForExternalAdapterFunction
+import org.jetbrains.kotlin.backend.wasm.topLevelFunctionForNestedExternal
+import org.jetbrains.kotlin.backend.wasm.utils.getJsBuiltinDescriptor
 import org.jetbrains.kotlin.backend.wasm.utils.getJsFunAnnotation
 import org.jetbrains.kotlin.backend.wasm.utils.getWasmImportDescriptor
-import org.jetbrains.kotlin.cli.common.arguments.parseCommandLineArgumentsFromEnvironment
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.backend.js.utils.getJsNameOrKotlinName
-import org.jetbrains.kotlin.ir.backend.js.utils.isJsExport
+import org.jetbrains.kotlin.ir.backend.js.utils.isExplicitlyExported
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrBody
-import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.impl.IrInstanceInitializerCallImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrRawFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.util.OperatorNameConventions
 
-val KOTLIN_TO_JS_CLOSURE_ORIGIN by IrDeclarationOriginImpl
+val JS_EXPORT_ADAPTER by IrDeclarationOriginImpl.Regular
+val KOTLIN_TO_JS_CLOSURE_ORIGIN by IrDeclarationOriginImpl.Regular
 
 /**
  * Create wrappers for external and @JsExport functions when type adaptation is needed
@@ -56,19 +55,26 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
 
         if (declaration.isFakeOverride) return null
         if (declaration !is IrSimpleFunction) return null
-        val isExported = declaration.isJsExport()
+        val isExported = declaration.isExplicitlyExported()
         val isExternal = declaration.isExternal || declaration.getJsFunAnnotation() != null
         if (declaration.isPropertyAccessor) return null
         if (declaration.parent !is IrPackageFragment) return null
         if (!isExported && !isExternal) return null
-        if (declaration.getWasmImportDescriptor() != null) return null
+        if (declaration.getWasmImportDescriptor() != null || declaration.getJsBuiltinDescriptor() != null) return null
         check(!(isExported && isExternal)) { "Exported external declarations are not supported: ${declaration.fqNameWhenAvailable}" }
         check(declaration.parent !is IrClass) { "Interop members are not supported:  ${declaration.fqNameWhenAvailable}" }
-        if (context.mapping.wasmNestedExternalToNewTopLevelFunction[declaration] != null) return null
+        if (declaration.topLevelFunctionForNestedExternal != null) return null
 
         additionalDeclarations.clear()
         currentParent = declaration.parent
         currentFile = declaration.file
+
+        val declarationName = declaration.name
+        val jsInteropAdapters = jsRelatedSymbols.jsInteropAdapters
+
+        if (declarationName == jsInteropAdapters.getCachedJsObject.owner.name) {
+            return null
+        }
 
         val newDeclarations = context.irFactory.stageController.restrictTo(declaration) {
             if (isExternal)
@@ -98,13 +104,13 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
     fun transformExternalFunction(function: IrSimpleFunction): List<IrDeclaration>? {
         // External functions with default parameter values are already processed by
         // [ComplexExternalDeclarationsToTopLevelFunctionsLowering]
-        if (function.valueParameters.any { it.defaultValue != null })
+        if (function.parameters.any { it.defaultValue != null })
             return null
 
         // Patch function types for Number parameters as double
         function.returnType = doubleIfNumber(function.returnType)
 
-        val valueParametersAdapters = function.valueParameters.map { parameter ->
+        val valueParametersAdapters = function.parameters.map { parameter ->
             val varargElementType = parameter.varargElementType
             if (varargElementType != null) {
                 CopyToJsArrayAdapter(parameter.type, varargElementType)
@@ -118,29 +124,40 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
         if (resultAdapter == null && valueParametersAdapters.all { it == null })
             return null
 
-        val newFun = context.irFactory.createStaticFunctionWithReceivers(
-            function.parent,
-            name = Name.identifier(function.name.asStringStripSpecialMarkers() + "__externalAdapter"),
-            function,
-            remapMultiFieldValueClassStructure = context::remapMultiFieldValueClassStructure
-        )
+        val jsFunction = context.irFactory.buildFun {
+            origin = JS_CALL_INTEROP_FUNCTION
+            name = function.name
+            visibility = DescriptorVisibilities.PUBLIC
+            returnType = resultAdapter?.fromType ?: function.returnType
+            modality = Modality.FINAL
+            isExternal = true
+        }
+        function.jsFunctionForExternalAdapterFunction = jsFunction
 
-        function.valueParameters.forEachIndexed { index, newParameter ->
+        jsFunction.parent = function.parent
+        function.isExternal = false
+        function.name = Name.identifier(function.name.asStringStripSpecialMarkers() + "__externalAdapter")
+
+        val jsFunAnnotation = function.getAnnotation(FqName("kotlin.JsFun"))
+        if (jsFunAnnotation != null) {
+            function.annotations = function.annotations.filter { it.classSymbol != jsFunAnnotation.classSymbol }
+            jsFunction.annotations = listOf(jsFunAnnotation)
+        }
+
+        function.parameters.forEachIndexed { index, functionParameter ->
             val adapter = valueParametersAdapters[index]
-            if (adapter != null) {
-                newParameter.type = adapter.toType
+            jsFunction.addValueParameter {
+                origin = JS_CALL_INTEROP_FUNCTION
+                kind = functionParameter.kind
+                name = functionParameter.name
+                type = adapter?.toType ?: functionParameter.type
             }
         }
-        resultAdapter?.let {
-            function.returnType = resultAdapter.fromType
-        }
 
-        val builder = context.createIrBuilder(newFun.symbol)
-        newFun.body = createAdapterFunctionBody(builder, newFun, function, valueParametersAdapters, resultAdapter)
-        newFun.annotations = emptyList()
+        val builder = context.createIrBuilder(function.symbol)
+        function.body = createAdapterFunctionBody(builder, function, jsFunction, valueParametersAdapters, resultAdapter)
 
-        context.mapping.wasmJsInteropFunctionToWrapper[function] = newFun
-        return listOf(function, newFun)
+        return listOf(function, jsFunction)
     }
 
     /**
@@ -157,7 +174,7 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
      *  fun foo(x: KotlinType): KotlinType { <original-body> }
      */
     fun transformExportFunction(function: IrSimpleFunction): List<IrDeclaration>? {
-        val valueParametersAdapters = function.valueParameters.map {
+        val valueParametersAdapters = function.parameters.map {
             it.type.jsToKotlinAdapterIfNeeded(isReturn = false)
         }
         val resultAdapter =
@@ -170,10 +187,11 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             function.parent,
             name = Name.identifier(function.name.asStringStripSpecialMarkers() + "__JsExportAdapter"),
             function,
-            remapMultiFieldValueClassStructure = context::remapMultiFieldValueClassStructure
+            origin = JS_EXPORT_ADAPTER,
         )
 
-        newFun.valueParameters.forEachIndexed { index, newParameter ->
+        newFun.parameters.forEachIndexed { index, newParameter ->
+            newParameter.defaultValue = null
             val adapter = valueParametersAdapters[index]
             if (adapter != null) {
                 newParameter.type = adapter.fromType
@@ -187,10 +205,12 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
         val builder: DeclarationIrBuilder = context.createIrBuilder(newFun.symbol)
         newFun.body = createAdapterFunctionBody(builder, newFun, function, valueParametersAdapters, resultAdapter)
 
-        newFun.annotations += builder.irCallConstructor(jsRelatedSymbols.jsNameConstructor, typeArguments = emptyList()).also {
-            it.putValueArgument(0, builder.irString(function.getJsNameOrKotlinName().identifier))
+        newFun.annotations += builder.irAnnotation(jsRelatedSymbols.jsNameConstructor, typeArguments = emptyList()).also {
+            it.arguments[0] = builder.irString(function.getJsNameOrKotlinName().identifier)
         }
-        function.annotations = function.annotations.filter { it.symbol != jsRelatedSymbols.jsExportConstructor }
+        function.annotations = function.annotations.filter {
+            it.classSymbol != jsRelatedSymbols.jsExport && it.classSymbol != jsRelatedSymbols.jsExportDefault
+        }
 
         return listOf(function, newFun)
     }
@@ -204,9 +224,9 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
     ) = builder.irBlockBody {
         +irReturn(
             irCall(functionToCall).let { call ->
-                for ((index, valueParameter) in function.valueParameters.withIndex()) {
+                for ([index, valueParameter] in function.parameters.withIndex()) {
                     val get = irGet(valueParameter)
-                    call.putValueArgument(index, valueParametersAdapters[index].adaptIfNeeded(get, builder))
+                    call.arguments[index] = valueParametersAdapters[index].adaptIfNeeded(get, builder)
                 }
                 resultAdapter.adaptIfNeeded(call, builder)
             }
@@ -216,14 +236,14 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
     val primitivesToExternRefAdapters: Map<IrType, InteropTypeAdapter> by lazy {
         mapOf(
             builtIns.byteType to adapters.kotlinByteToExternRefAdapter,
-            symbols.uByteType to adapters.kotlinUByteToJsNumber,
+            builtIns.ubyteType to adapters.kotlinUByteToJsNumber,
             builtIns.shortType to adapters.kotlinShortToExternRefAdapter,
-            symbols.uShortType to adapters.kotlinUShortToJsNumber,
+            builtIns.ushortType to adapters.kotlinUShortToJsNumber,
             builtIns.charType to adapters.kotlinCharToExternRefAdapter,
             builtIns.intType to adapters.kotlinIntToExternRefAdapter,
-            symbols.uIntType to adapters.kotlinUIntToJsNumber,
+            builtIns.uintType to adapters.kotlinUIntToJsNumber,
             builtIns.longType to adapters.kotlinLongToExternRefAdapter,
-            symbols.uLongType to adapters.kotlinULongToJsBigInt,
+            builtIns.ulongType to adapters.kotlinULongToJsBigInt,
             builtIns.floatType to adapters.kotlinFloatToExternRefAdapter,
             builtIns.doubleType to adapters.kotlinDoubleToExternRefAdapter,
         ).mapValues {
@@ -275,10 +295,10 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             builtIns.anyType -> return FunctionBasedAdapter(adapters.kotlinToJsAnyAdapter.owner)
             builtIns.numberType -> return FunctionBasedAdapter(adapters.numberToDoubleAdapter.owner)
 
-            symbols.uByteType -> return FunctionBasedAdapter(adapters.kotlinUByteToJsNumber.owner)
-            symbols.uShortType -> return FunctionBasedAdapter(adapters.kotlinUShortToJsNumber.owner)
-            symbols.uIntType -> return FunctionBasedAdapter(adapters.kotlinUIntToJsNumber.owner)
-            symbols.uLongType -> return FunctionBasedAdapter(adapters.kotlinULongToJsBigInt.owner)
+            builtIns.ubyteType -> return FunctionBasedAdapter(adapters.kotlinUByteToJsNumber.owner)
+            builtIns.ushortType -> return FunctionBasedAdapter(adapters.kotlinUShortToJsNumber.owner)
+            builtIns.uintType -> return FunctionBasedAdapter(adapters.kotlinUIntToJsNumber.owner)
+            builtIns.ulongType -> return FunctionBasedAdapter(adapters.kotlinULongToJsBigInt.owner)
 
             builtIns.byteType,
             builtIns.shortType,
@@ -303,9 +323,8 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
 
             // Kotlin's closures are objects that implement FunctionN interface.
             // JavaScript can receive opaque reference to them but cannot call them directly.
-            // Thus, we export helper "caller" method that JavaScript will use to call kotlin closures:
+            // Thus, we define trampolines that JavaScript will use to call kotlin closures for each closure signature:
             //
-            //     @JsExport
             //     fun __callFunction_<signatureString>(f: structref, p1: JsType1, p2: JsType2, ...): JsTypeRes {
             //          return adapt(
             //              cast<FunctionN>(f).invoke(
@@ -317,25 +336,36 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             //     }
             //
 
-            context.getFileContext(currentFile).closureCallExports.getOrPut(functionTypeInfo.signatureString) {
+            val trampolineFunction = context.getFileContext(currentFile).closureCallTrampolines.getOrPut(functionTypeInfo.signatureString) {
                 createKotlinClosureCaller(functionTypeInfo)
             }
 
-            // Converter functions creates new JavaScript closures that delegate to Kotlin closures
-            // using above-mentioned "caller" export:
-            //
-            //     @JsFun("""(f) => {
-            //        (p1, p2, ...) => <wasm-exports>.__callFunction_<signatureString>(f, p1, p2, ...)
-            //     }""")
-            //     external fun __convertKotlinClosureToJsClosure_<signatureString>(f: structref): ExternalRef
-            //
-            val kotlinToJsClosureConvertor =
-                context.getFileContext(currentFile).kotlinClosureToJsConverters.getOrPut(functionTypeInfo.signatureString) {
-                    createKotlinToJsClosureConvertor(functionTypeInfo)
-                }
-            return FunctionBasedAdapter(kotlinToJsClosureConvertor)
-        }
+            val trampolineReference = trampolineFunction.run {
+                IrRawFunctionReferenceImpl(
+                    startOffset, endOffset,
+                    type,
+                    symbol
+                )
+            }
 
+            // Converter functions will create new JavaScript closures that delegate to Kotlin closures,
+            // using the above-mentioned trampolines, which are passed in as an argument from the WebAssembly side.
+            // Only one converter function needs to be created per arity, as the type adaptation code has
+            // all been factored out into the trampoline.
+            // For each f, we can additionally cache the created Javascript closure.
+            //
+            //     @JsFun("""(f, trampoline) => {
+            //        (p1, p2, ...) => <cache_lookup>(trampoline(f, p1, p2, ...))
+            //     }""")
+            //     external fun __convertKotlinClosureToJsClosure_<arity>(f: structref, trampoline: funcref): ExternalRef
+            val arity = functionTypeInfo.parametersAdapters.size
+            val kotlinToJsClosureConvertor =
+                context.getFileContext(currentFile).kotlinClosureToJsConverters.getOrPut(arity) {
+                    createKotlinToJsClosureConvertor(arity)
+                }
+
+            return TrampolineBasedAdapter(kotlinToJsClosureConvertor, trampolineReference)
+        }
         return SendKotlinObjectToJsAdapter(this)
     }
 
@@ -351,10 +381,10 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
                 builtIns.longType -> adapters.externRefToKotlinLongAdapter.owner
                 builtIns.booleanType -> adapters.externRefToKotlinBooleanAdapter.owner
 
-                symbols.uByteType -> adapters.externRefToKotlinUByteAdapter.owner
-                symbols.uShortType -> adapters.externRefToKotlinUShortAdapter.owner
-                symbols.uIntType -> adapters.externRefToKotlinUIntAdapter.owner
-                symbols.uLongType -> adapters.externRefToKotlinULongAdapter.owner
+                builtIns.ubyteType -> adapters.externRefToKotlinUByteAdapter.owner
+                builtIns.ushortType -> adapters.externRefToKotlinUShortAdapter.owner
+                builtIns.uintType -> adapters.externRefToKotlinUIntAdapter.owner
+                builtIns.ulongType -> adapters.externRefToKotlinULongAdapter.owner
 
                 else -> adapters.externRefToKotlinIntAdapter.owner
             }
@@ -421,10 +451,10 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             builtIns.shortType -> return FunctionBasedAdapter(adapters.jsToKotlinShortAdapter.owner)
             builtIns.charType -> return FunctionBasedAdapter(adapters.jsToKotlinCharAdapter.owner)
 
-            symbols.uByteType,
-            symbols.uShortType,
-            symbols.uIntType,
-            symbols.uLongType,
+            builtIns.ubyteType,
+            builtIns.ushortType,
+            builtIns.uintType,
+            builtIns.ulongType,
             builtIns.booleanType,
             builtIns.intType,
             builtIns.longType,
@@ -496,24 +526,23 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             val callInvoke = irCall(invokeFun.symbol, info.originalResultType).also { call ->
                 call.dispatchReceiver =
                     ReceivingKotlinObjectFromJsAdapter(invokeFun.dispatchReceiverParameter!!.type)
-                        .adapt(irGet(result.valueParameters[0]), builder)
+                        .adapt(irGet(result.parameters[0]), builder)
 
                 for (i in info.adaptedParameterTypes.indices) {
-                    call.putValueArgument(i, info.parametersAdapters[i].adaptIfNeeded(irGet(result.valueParameters[i + 1]), builder))
+                    call.arguments[i + 1] = info.parametersAdapters[i].adaptIfNeeded(irGet(result.parameters[i + 1]), builder)
                 }
             }
             +irReturn(info.resultAdapter.adaptIfNeeded(callInvoke, builder))
         }
 
-        // TODO find out a better way to export the such declarations only when it's required. Also, fix building roots for DCE, then.
-        result.annotations += builder.irCallConstructor(jsRelatedSymbols.jsExportConstructor, typeArguments = emptyList())
         additionalDeclarations += result
+        context.jsCalledFunctions.add(result.symbol)
         return result
     }
 
-    private fun createKotlinToJsClosureConvertor(info: FunctionTypeInfo): IrSimpleFunction {
+    private fun createKotlinToJsClosureConvertor(arity: Int): IrSimpleFunction {
         val result = context.irFactory.buildFun {
-            name = Name.identifier("__convertKotlinClosureToJsClosure_${info.signatureString}")
+            name = Name.identifier("__convertKotlinClosureToJsClosure_${arity}")
             returnType = jsRelatedSymbols.jsAnyType
             isExternal = true
         }
@@ -522,24 +551,24 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             name = Name.identifier("f")
             type = context.wasmSymbols.wasmStructRefType
         }
+        result.addValueParameter {
+            name = Name.identifier("trampoline")
+            type = context.wasmSymbols.wasmFuncRefType
+        }
         val builder = context.createIrBuilder(result.symbol)
-        // TODO: Cache created JS closures
-        val arity = info.parametersAdapters.size
         val jsCode = buildString {
-            append("(f) => ")
+            append("(f, trampoline) => ")
             append("getCachedJsObject(f, ")
             append("(")
             appendParameterList(arity)
-            append(") => wasmExports[")
-            append("$CALL_FUNCTION${info.signatureString}".toJsStringLiteral())
-            append("](f, ")
+            append(") => trampoline(f, ")
             appendParameterList(arity)
             append(")")
             append(")")
         }
 
-        result.annotations += builder.irCallConstructor(jsRelatedSymbols.jsFunConstructor, typeArguments = emptyList()).also {
-            it.putValueArgument(0, builder.irString(jsCode))
+        result.annotations += builder.irAnnotation(jsRelatedSymbols.jsFunConstructor, typeArguments = emptyList()).also {
+            it.arguments[0] = builder.irString(jsCode)
         }
 
         additionalDeclarations += result
@@ -564,7 +593,7 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
         val closureClass = context.irFactory.buildClass {
             name = Name.identifier("__JsClosureToKotlinClosure_${info.signatureString}")
         }.apply {
-            createImplicitParameterDeclarationWithWrappedDescriptor()
+            createThisReceiverParameter()
             superTypes = listOf(functionType)
             parent = currentParent
         }
@@ -594,7 +623,9 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             name = Name.identifier("invoke")
             returnType = info.originalResultType
         }.apply {
-            addDispatchReceiver { type = closureClass.defaultType }
+            parameters += buildReceiverParameter {
+                type = closureClass.defaultType
+            }
             info.originalParameterTypes.forEachIndexed { index, irType ->
                 addValueParameter {
                     name = Name.identifier("p$index")
@@ -604,15 +635,13 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             val lambdaBuilder = context.createIrBuilder(symbol)
             body = lambdaBuilder.irBlockBody {
                 val jsClosureCallerCall = irCall(jsClosureCaller)
-                jsClosureCallerCall.putValueArgument(0, irGetField(irGet(dispatchReceiverParameter!!), closureClassField))
-                for ((adapterIndex, paramAdapter) in info.parametersAdapters.withIndex()) {
-                    jsClosureCallerCall.putValueArgument(
-                        adapterIndex + 1,
+                jsClosureCallerCall.arguments[0] = irGetField(irGet(dispatchReceiverParameter!!), closureClassField)
+                for ([adapterIndex, paramAdapter] in info.parametersAdapters.withIndex()) {
+                    jsClosureCallerCall.arguments[adapterIndex + 1] =
                         paramAdapter.adaptIfNeeded(
-                            irGet(valueParameters[adapterIndex]),
+                            irGet(parameters[adapterIndex + 1]),
                             lambdaBuilder
                         )
-                    )
                 }
                 +irReturn(info.resultAdapter.adaptIfNeeded(jsClosureCallerCall, lambdaBuilder))
             }
@@ -623,7 +652,7 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
 
         val builder = context.createIrBuilder(result.symbol)
         result.body = builder.irBlockBody {
-            +irReturn(irCall(closureClassConstructor).also { it.putValueArgument(0, irGet(result.valueParameters[0])) })
+            +irReturn(irCall(closureClassConstructor).also { it.arguments[0] = irGet(result.parameters[0]) })
         }
 
         additionalDeclarations += closureClass
@@ -658,8 +687,8 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
             append(")")
         }
 
-        result.annotations += builder.irCallConstructor(jsRelatedSymbols.jsFunConstructor, typeArguments = emptyList()).also {
-            it.putValueArgument(0, builder.irString(jsFun))
+        result.annotations += builder.irAnnotation(jsRelatedSymbols.jsFunConstructor, typeArguments = emptyList()).also {
+            it.arguments[0] = builder.irString(jsFun)
         }
 
         additionalDeclarations += result
@@ -694,7 +723,7 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
                 originalResultType.jsToKotlinAdapterIfNeeded(isReturn = true)
 
         val adaptedParameterTypes: List<IrType> =
-            originalParameterTypes.zip(parametersAdapters).map { (parameterType, adapter) ->
+            originalParameterTypes.zip(parametersAdapters).map { [parameterType, adapter] ->
                 (if (toJs) adapter?.fromType else adapter?.toType) ?: parameterType
             }
 
@@ -712,7 +741,13 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
 
     private fun jsInteropNotNullTypeSignature(type: IrType): String {
         if (isExternalType(type)) {
-            return "Js"
+            val klass = type.classOrNull?.owner
+            // External interfaces have no runtime type checks.
+            if (klass != null && klass.isInterface) {
+                return "Js"
+            }
+            // External classes retain distinct names to prevent type check collisions.
+            return klass?.fqNameWhenAvailable?.asString() ?: "Js"
         }
         require(type is IrSimpleType)
         if (type.isFunction()) {
@@ -748,11 +783,28 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
     class FunctionBasedAdapter(
         private val function: IrSimpleFunction,
     ) : InteropTypeAdapter {
-        override val fromType = function.valueParameters[0].type
+        override val fromType = function.parameters[0].type
         override val toType = function.returnType
         override fun adapt(expression: IrExpression, builder: IrBuilderWithScope): IrExpression {
             val call = builder.irCall(function)
-            call.putValueArgument(0, expression)
+            call.arguments[0] = expression
+            return call
+        }
+    }
+
+    /**
+     * Adapter implemented with a trampoline
+     */
+    class TrampolineBasedAdapter(
+        private val function: IrSimpleFunction,
+        private val trampoline: IrExpression
+    ) : InteropTypeAdapter {
+        override val fromType = function.parameters[0].type
+        override val toType = function.returnType
+        override fun adapt(expression: IrExpression, builder: IrBuilderWithScope): IrExpression {
+            val call = builder.irCall(function)
+            call.arguments[0] = expression
+            call.arguments[1] = trampoline
             return call
         }
     }
@@ -789,8 +841,8 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
         override val fromType: IrType = context.wasmSymbols.wasmStructRefType
         override fun adapt(expression: IrExpression, builder: IrBuilderWithScope): IrExpression {
             val call = builder.irCall(context.wasmSymbols.refCastNull)
-            call.putValueArgument(0, expression)
-            call.putTypeArgument(0, toType)
+            call.arguments[0] = expression
+            call.typeArguments[0] = toType
             return call
         }
     }
@@ -899,15 +951,15 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
                             irImplicitCast(
                                 irCall(getMethod).apply {
                                     dispatchReceiver = irGet(originalArrayVar)
-                                    putValueArgument(0, irGet(indexVar))
+                                    arguments[1] = irGet(indexVar)
                                 },
                                 fromElementType
                             ),
                             this@irBlock
                         )
                         +irCall(jsRelatedSymbols.jsArrayPush).apply {
-                            putValueArgument(0, irGet(newJsArrayVar))
-                            putValueArgument(1, adaptedValue)
+                            arguments[0] = irGet(newJsArrayVar)
+                            arguments[1] = adaptedValue
                         }
                         val inc = indexVar.type.getClass()!!.functions.single { it.name == OperatorNameConventions.INC }
                         +irSet(
@@ -924,6 +976,7 @@ class JsInteropFunctionsLowering(val context: WasmBackendContext) : DeclarationT
 
     companion object {
         const val CALL_FUNCTION = "__callFunction_"
+        val JS_CALL_INTEROP_FUNCTION by IrDeclarationOriginImpl.Synthetic
     }
 }
 
@@ -934,23 +987,3 @@ internal fun StringBuilder.appendParameterList(size: Int, name: String = "p", is
         if (!isEnd || it + 1 < size)
             append(", ")
     }
-
-/**
- * Redirect calls to external and @JsExport functions to created wrappers
- */
-class JsInteropFunctionCallsLowering(val context: WasmBackendContext) : BodyLoweringPass {
-    override fun lower(irBody: IrBody, container: IrDeclaration) {
-        if (!context.isWasmJsTarget) return
-        irBody.transformChildrenVoid(object : IrElementTransformerVoid() {
-            override fun visitCall(expression: IrCall): IrExpression {
-                expression.transformChildrenVoid()
-                val newFun: IrSimpleFunction? = context.mapping.wasmJsInteropFunctionToWrapper[expression.symbol.owner]
-                return if (newFun != null && container != newFun) {
-                    irCall(expression, newFun)
-                } else {
-                    expression
-                }
-            }
-        })
-    }
-}

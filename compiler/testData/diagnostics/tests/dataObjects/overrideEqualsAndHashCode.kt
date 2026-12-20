@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +DataObjects
+// RUN_PIPELINE_TILL: FRONTEND
 
 data object Override {
     <!DATA_OBJECT_CUSTOM_EQUALS_OR_HASH_CODE!>override<!> fun equals(other: Any?): Boolean {
@@ -42,3 +41,14 @@ data object OverridenInSuper: Super() {
         return super.equals(other)
     }
 }
+
+data object TypeAliasOverride {
+    typealias NullableAny = Any?
+
+    <!DATA_OBJECT_CUSTOM_EQUALS_OR_HASH_CODE!>override<!> fun equals(other: NullableAny): Boolean {
+        return true
+    }
+}
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, data, functionDeclaration, integerLiteral, nullableType,
+objectDeclaration, operator, override, superExpression */

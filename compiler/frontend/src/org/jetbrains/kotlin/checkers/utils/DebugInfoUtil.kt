@@ -8,6 +8,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.tree.TokenSet
 import com.intellij.psi.util.PsiTreeUtil
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
@@ -25,12 +26,13 @@ import org.jetbrains.kotlin.types.error.ErrorUtils
 import org.jetbrains.kotlin.util.slicedMap.WritableSlice
 import java.util.HashMap
 
+@K1Deprecation
 object DebugInfoUtil {
     private val MAY_BE_UNRESOLVED = TokenSet.create(KtTokens.IN_KEYWORD, KtTokens.NOT_IN)
     private val EXCLUDED = TokenSet.create(
         KtTokens.COLON,
         KtTokens.AS_KEYWORD,
-        KtTokens.`AS_SAFE`,
+        KtTokens.AS_SAFE,
         KtTokens.IS_KEYWORD,
         KtTokens.NOT_IS,
         KtTokens.OROR,
@@ -172,7 +174,7 @@ object DebugInfoUtil {
                 }
                 if (resolved && markedWithError) {
                     if (Errors.UNRESOLVED_REFERENCE_DIAGNOSTICS.contains(factory)) {
-                        debugInfoReporter.reportUnresolvedWithTarget(expression, target!!)
+                        debugInfoReporter.reportUnresolvedWithTarget(expression, target)
                     }
                 } else if (!resolved && !markedWithError) {
                     debugInfoReporter.reportMissingUnresolved(expression)

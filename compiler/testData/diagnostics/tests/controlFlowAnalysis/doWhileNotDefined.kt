@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-64872, KT-65911
 
 fun test1(cond1: Boolean) {
@@ -57,3 +56,7 @@ fun test4() {
         e.let {}
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, assignment, comparisonExpression, continue, doWhileLoop, forLoop,
+functionDeclaration, ifExpression, incrementDecrementExpression, integerLiteral, lambdaLiteral, localProperty,
+nullableType, propertyDeclaration, rangeExpression, safeCall, tryExpression */

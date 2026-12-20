@@ -10,39 +10,49 @@ import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
 import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.declarations.isJavaOrEnhancement
+import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
 import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.calls.*
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.*
-import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculator
+import org.jetbrains.kotlin.fir.resolve.inference.csBuilder
 import org.jetbrains.kotlin.fir.resolve.transformers.ensureResolvedTypeDeclaration
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.types.AbstractTypeChecker
+import org.jetbrains.kotlin.resolve.calls.inference.isSubtypeConstraintCompatible
+import org.jetbrains.kotlin.types.model.anySuperTypeConstructor
 import org.jetbrains.kotlin.types.model.typeConstructor
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
 
 internal object CheckArguments : ResolutionStage() {
-    override suspend fun check(candidate: Candidate, callInfo: CallInfo, sink: CheckerSink, context: ResolutionContext) {
+    context(sink: CheckerSink, context: ResolutionContext)
+    override suspend fun check(candidate: Candidate) {
         candidate.symbol.lazyResolveToPhase(FirResolvePhase.STATUS)
         val argumentMapping = candidate.argumentMapping
         val isInvokeFromExtensionFunctionType = candidate.isInvokeFromExtensionFunctionType
 
-        for ((index, argument) in candidate.arguments.withIndex()) {
+        val contextArgumentsOfInvoke = candidate.expectedContextParameterCountForInvoke ?: 0
+        for ([index, argument] in candidate.arguments.withIndex()) {
+            if (index < contextArgumentsOfInvoke) continue
+
+            val expression = argument.expression
+            if (expression.isInaccessibleAndInapplicable()) {
+                sink.reportDiagnostic(expression.toInaccessibleReceiverDiagnostic())
+            }
+
             val parameter = argumentMapping[argument]
             candidate.resolveArgument(
-                callInfo,
+                candidate.callInfo,
                 argument,
                 parameter,
-                isReceiver = index == 0 && isInvokeFromExtensionFunctionType,
-                sink = sink,
-                context = context
+                isReceiver = index == 0 && isInvokeFromExtensionFunctionType
             )
         }
 
         when {
-            candidate.system.hasContradiction && callInfo.arguments.isNotEmpty() -> {
+            candidate.system.hasContradiction && candidate.callInfo.arguments.isNotEmpty() -> {
                 sink.yieldDiagnostic(InapplicableCandidate)
             }
 
@@ -52,58 +62,62 @@ internal object CheckArguments : ResolutionStage() {
                         val coneType = it.returnTypeRef.coneType
                         context.bodyResolveComponents.samResolver.isSamType(coneType) &&
                                 // Candidate is not from Java, so no flexible types are possible here
-                                coneType.toRegularClassSymbol(context.session)?.isJavaOrEnhancement == true
+                                coneType.toRegularClassSymbol()?.isJavaOrEnhancement == true
                     }
                 ) {
-                    sink.markCandidateForCompatibilityResolve(context)
+                    sink.markCandidateForCompatibilityResolve()
                 }
+            }
+
+            candidate.shouldHaveLowPriorityDueToNumericClassConversion() -> {
+                sink.reportDiagnostic(LowerPriorityForNumericClassConversion)
             }
         }
     }
 
+    context(sink: CheckerSink, context: ResolutionContext)
     private fun Candidate.resolveArgument(
         callInfo: CallInfo,
         atom: ConeResolutionAtom,
         parameter: FirValueParameter?,
         isReceiver: Boolean,
-        sink: CheckerSink,
-        context: ResolutionContext
     ) {
         // Lambdas and callable references can be unresolved at this point
         val argument = atom.expression
         @OptIn(UnresolvedExpressionTypeAccess::class)
         argument.coneTypeOrNull.ensureResolvedTypeDeclaration(context.session)
-        val expectedType =
-            prepareExpectedType(context.session, context.bodyResolveComponents.scopeSession, callInfo, argument, parameter, context)
+        val expectedType = prepareExpectedType(callInfo, argument, parameter)
         ArgumentCheckingProcessor.resolveArgumentExpression(
-            this,
+            csBuilder,
             atom,
+            containingCallCandidate = this,
             expectedType,
             sink,
             context,
             isReceiver,
-            false
+            isDispatch = false,
         )
     }
 }
 
 private val SAM_LOOKUP_NAME: Name = Name.special("<SAM-CONSTRUCTOR>")
 
+context(context: ResolutionContext)
 private fun Candidate.prepareExpectedType(
-    session: FirSession,
-    scopeSession: ScopeSession,
     callInfo: CallInfo,
     argument: FirExpression,
     parameter: FirValueParameter?,
-    context: ResolutionContext
 ): ConeKotlinType? {
     if (parameter == null) return null
-    val basicExpectedType = argument.getExpectedType(session, parameter/*, LanguageVersionSettings*/)
+    val basicExpectedType = argument.getExpectedType(context.session, parameter)
 
     val expectedType =
-        getExpectedTypeWithSAMConversion(session, scopeSession, argument, basicExpectedType, context)?.also {
-            session.lookupTracker?.let { lookupTracker ->
-                parameter.returnTypeRef.coneType.lowerBoundIfFlexible().classId?.takeIf { !it.isLocal }?.let { classId ->
+        getExpectedTypeWithSAMConversion(argument, basicExpectedType)?.also {
+            context.session.lookupTracker?.let { lookupTracker ->
+                parameter.returnTypeRef.coneType.classLikeLookupTagIfAny?.takeIf {
+                    it.toSymbol()?.isLocal == false
+                }?.let { lookupTag ->
+                    val classId = lookupTag.classId
                     lookupTracker.recordClassMemberLookup(
                         SAM_LOOKUP_NAME.asString(),
                         classId,
@@ -114,142 +128,88 @@ private fun Candidate.prepareExpectedType(
                 }
             }
         }
-            ?: getExpectedTypeWithImplicitIntegerCoercion(session, argument, parameter, basicExpectedType)
+            ?: getExpectedTypeWithImplicitIntegerCoercion(context.session, argument, parameter, basicExpectedType)
+            ?: getExpectedTypeNumericClassConversion(context.session, argument, basicExpectedType)
             ?: basicExpectedType
     return this.substitutor.substituteOrSelf(expectedType)
 }
 
+context(context: ResolutionContext)
 private fun Candidate.getExpectedTypeWithSAMConversion(
-    session: FirSession,
-    scopeSession: ScopeSession,
     argument: FirExpression,
     candidateExpectedType: ConeKotlinType,
-    context: ResolutionContext,
 ): ConeKotlinType? {
-    if (candidateExpectedType.isSomeFunctionType(session)) return null
+    if (candidateExpectedType.isSomeFunctionType(context.session)) return null
 
-    val samConversionInfo = context.bodyResolveComponents.samResolver.getSamInfoForPossibleSamType(candidateExpectedType)
-        ?: return null
-    val expectedFunctionType = samConversionInfo.functionalType
+    val samConversionInfo =
+        context.bodyResolveComponents.samResolver.getSamInfoForPossibleSamType(candidateExpectedType)
+            ?: return null
 
-    if (!argument.shouldUseSamConversion(
-            session,
-            scopeSession,
-            candidateExpectedType = candidateExpectedType,
-            expectedFunctionType = expectedFunctionType,
-            context.returnTypeCalculator
-        )
-    ) {
+    if (!argument.shouldUseSamConversion(candidate = this, candidateExpectedType)) {
         return null
     }
 
-    val samConversions = functionTypesOfSamConversions
-        ?: hashMapOf<FirExpression, FirSamResolver.SamConversionInfo>().also { initializeFunctionTypesOfSamConversions(it) }
-
-    samConversions[argument.unwrapArgument()] = samConversionInfo
-    return expectedFunctionType
+    setSamConversionOfArgument(argument.unwrapArgument(), samConversionInfo)
+    return samConversionInfo.functionalType
 }
 
+context(context: ResolutionContext)
 private fun FirExpression.shouldUseSamConversion(
-    session: FirSession,
-    scopeSession: ScopeSession,
+    candidate: Candidate,
     candidateExpectedType: ConeKotlinType,
-    expectedFunctionType: ConeKotlinType,
-    returnTypeCalculator: ReturnTypeCalculator,
 ): Boolean {
-    when (val unwrapped = unwrapArgument()) {
-        is FirAnonymousFunctionExpression, is FirCallableReferenceAccess -> return true
-        else -> {
-            // Either a functional type or a subtype of a class that has a contributed `invoke`.
-            val coneType = resolvedType
-            // Argument might have an intersection type between FunctionN and the SAM type from a smart cast, in which case we don't want to use
-            // SAM conversion.
-            if (coneType.isSubtypeOf(candidateExpectedType, session)) {
-                return false
-            }
-            if (coneType.isSomeFunctionType(session)) {
-                return true
-            }
-            val classLikeExpectedFunctionType = expectedFunctionType.lowerBoundIfFlexible() as? ConeClassLikeType
-            if (classLikeExpectedFunctionType == null || coneType is ConeIntegerLiteralType) {
-                return false
-            }
+    val unwrapped = unwrapArgument()
 
-            val namedReferenceWithCandidate = unwrapped.namedReferenceWithCandidate()
-            if (namedReferenceWithCandidate?.candidate?.postponedAtoms?.any {
-                    it is ConeLambdaWithTypeVariableAsExpectedTypeAtom &&
-                            it.expectedType.typeConstructor(session.typeContext) == coneType.typeConstructor(session.typeContext)
-                } == true
-            ) {
-                return true
-            }
-            return isSubtypeForSamConversion(session, scopeSession, coneType, classLikeExpectedFunctionType, returnTypeCalculator)
+    if (unwrapped is FirCollectionLiteral) {
+        return false
+    }
+
+    // Always apply SAM conversion on lambdas and callable references
+    if (unwrapped is FirAnonymousFunctionExpression || unwrapped is FirCallableReferenceAccess) {
+        return true
+    }
+
+    // Always apply SAM conversion on generic call with nested lambda like `run { {} }`
+    if (unwrapped.isCallWithGenericReturnTypeAndMatchingLambda()) {
+        return true
+    }
+
+    val expressionType = resolvedType
+    // Expression type is a subtype of expected type, no need for SAM conversion.
+    val substitutedExpectedType = candidate.substitutor.substituteOrSelf(candidateExpectedType)
+    if (candidate.csBuilder.isSubtypeConstraintCompatible(expressionType, substitutedExpectedType)) {
+        return false
+    }
+
+    // After the `if` above, we know that the argument type is anyway not a subtype of the original SAM type,
+    // thus if we proceed without the conversion, it would be an INAPPLICABLE candidate anyway.
+    // So we might return `true` here unconditionally, but we check if there's some hope for proper SAM conversion
+    // to report better diagnostics otherwise.
+    return context(context.typeContext) {
+        expressionType.anySuperTypeConstructor {
+            require(it is ConeKotlinType)
+            it.isSomeFunctionType(context.session)
         }
     }
 }
 
 /**
- * This function checks whether an actual expression type is a subtype of an expected functional type in context of SAM conversion
+ * Returns true if this expression is a call having a type variable as return type,
+ * and at the same time that type variable is the expected type of a not-yet analyzed lambda.
  *
- * In more details, this function searches for an invoke symbol inside the actual expression type,
- * and then checks compatibility of invoke symbol parameter types and return type
- * with the corresponding functional type parameters and return type. During this check,
- * type parameters inside the expected functional type are considered as compatible with everything;
- * also, stub types in any positions are considered equal to anything.
- * In other aspects, a normal subtype check is used.
+ * In other words, the argument is some generic call that encapsulates a nested lambda, e.g. `outerCall(argument = run { { ... } })`
+ * and the expression type is likely determined by the nested lambda, therefore, it will be a function type.
+ *
+ * In this case, we should treat it analogously to a simple lambda argument (`outerCall {}`) and apply SAM conversion.
  */
-private fun isSubtypeForSamConversion(
-    session: FirSession,
-    scopeSession: ScopeSession,
-    actualExpressionType: ConeKotlinType,
-    classLikeExpectedFunctionType: ConeClassLikeType,
-    returnTypeCalculator: ReturnTypeCalculator
-): Boolean {
-    // TODO: can we replace the function with a call of ConeKotlinType.isSubtypeOfFunctionType from FunctionalTypeUtils.kt,
-    // or with a call of AbstractTypeChecker.isSubtypeOf ?
-    // Relevant tests that can become broken:
-    // - codegen/box/sam/passSubtypeOfFunctionSamConversion.kt
-    // - diagnostics/tests/j+k/sam/recursiveSamsAndInvoke.kt
-    val invokeSymbol =
-        actualExpressionType.findContributedInvokeSymbol(
-            session, scopeSession, classLikeExpectedFunctionType, shouldCalculateReturnTypesOfFakeOverrides = false
-        ) ?: return false
-    // Make sure the contributed `invoke` is indeed a wanted functional type by checking if types are compatible.
-    val expectedReturnType = classLikeExpectedFunctionType.returnType(session).unwrapToSimpleTypeUsingLowerBound()
-    val returnTypeCompatible =
-        // TODO: can we remove is ConeTypeParameterType check here?
-        expectedReturnType is ConeTypeParameterType ||
-                AbstractTypeChecker.isSubtypeOf(
-                    session.typeContext.newTypeCheckerState(
-                        errorTypesEqualToAnything = false,
-                        stubTypesEqualToAnything = true
-                    ),
-                    // TODO: can we remove returnTypeCalculatorFrom here
-                    returnTypeCalculator.tryCalculateReturnType(invokeSymbol.fir).coneType,
-                    expectedReturnType,
-                    isFromNullabilityConstraint = false
-                )
-    if (!returnTypeCompatible) {
-        return false
-    }
-    if (invokeSymbol.fir.valueParameters.size != classLikeExpectedFunctionType.typeArguments.size - 1) {
-        return false
-    }
-    val parameterPairs =
-        invokeSymbol.fir.valueParameters.zip(classLikeExpectedFunctionType.valueParameterTypesIncludingReceiver(session))
-    return parameterPairs.all { (invokeParameter, expectedParameter) ->
-        val expectedParameterType = expectedParameter.unwrapToSimpleTypeUsingLowerBound()
-        // TODO: can we remove is ConeTypeParameterType check here?
-        expectedParameterType is ConeTypeParameterType ||
-                AbstractTypeChecker.isSubtypeOf(
-                    session.typeContext.newTypeCheckerState(
-                        errorTypesEqualToAnything = false,
-                        stubTypesEqualToAnything = true
-                    ),
-                    invokeParameter.returnTypeRef.coneType,
-                    expectedParameterType,
-                    isFromNullabilityConstraint = false
-                )
+context(context: SessionHolder)
+private fun FirExpression.isCallWithGenericReturnTypeAndMatchingLambda(): Boolean {
+    val session = context.session
+    val expressionType = resolvedType
+    val postponedAtoms = namedReferenceWithCandidate()?.candidate?.postponedAtoms ?: return false
+    return postponedAtoms.any {
+        it is ConeLambdaWithTypeVariableAsExpectedTypeAtom &&
+                it.expectedType.typeConstructor(c = session.typeContext) == expressionType.typeConstructor(c = session.typeContext)
     }
 }
 
@@ -257,7 +217,7 @@ private fun getExpectedTypeWithImplicitIntegerCoercion(
     session: FirSession,
     argument: FirExpression,
     parameter: FirValueParameter,
-    candidateExpectedType: ConeKotlinType
+    candidateExpectedType: ConeKotlinType,
 ): ConeKotlinType? {
     if (!session.languageVersionSettings.supportsFeature(LanguageFeature.ImplicitSignedToUnsignedIntegerConversion)) return null
 
@@ -276,6 +236,25 @@ private fun getExpectedTypeWithImplicitIntegerCoercion(
     return argumentType?.withNullabilityOf(candidateExpectedType, session.typeContext)
 }
 
+@OptIn(UnresolvedExpressionTypeAccess::class)
+private fun Candidate.getExpectedTypeNumericClassConversion(
+    session: FirSession,
+    argument: FirExpression,
+    candidateExpectedType: ConeKotlinType,
+): ConeKotlinType? = argument.coneTypeOrNull
+    ?.let { getExpectedTypeWithNumericClassConversion(session, argument, it, candidateExpectedType) }
+
+fun Candidate.getExpectedTypeWithNumericClassConversion(
+    session: FirSession,
+    expression: FirExpression,
+    argumentType: ConeKotlinType,
+    candidateExpectedType: ConeKotlinType,
+): ConeKotlinType? {
+    if (!isNumericConversionPossibleBetween(from = argumentType, to = candidateExpectedType, session)) return null
+    return argumentType.withNullabilityOf(candidateExpectedType, session.typeContext)
+        .also { markUseOfNumericClassConversion(expression, candidateExpectedType) }
+}
+
 private fun FirExpression.namedReferenceWithCandidate(): FirNamedReferenceWithCandidate? =
     when (this) {
         is FirResolvable -> calleeReference as? FirNamedReferenceWithCandidate
@@ -283,7 +262,9 @@ private fun FirExpression.namedReferenceWithCandidate(): FirNamedReferenceWithCa
         else -> null
     }
 
-private fun CheckerSink.markCandidateForCompatibilityResolve(context: ResolutionContext) {
-    if (context.session.languageVersionSettings.supportsFeature(LanguageFeature.DisableCompatibilityModeForNewInference)) return
+context(context: ResolutionContext)
+private fun CheckerSink.markCandidateForCompatibilityResolve() {
+    if (disableCompatibilityModeForNewInference()) return
+    @OptIn(OnlyForDefaultLanguageFeatureDisabled::class) // DisableCompatibilityModeForNewInference
     reportDiagnostic(LowerPriorityToPreserveCompatibilityDiagnostic)
 }

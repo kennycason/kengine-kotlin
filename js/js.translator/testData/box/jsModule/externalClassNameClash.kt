@@ -1,4 +1,4 @@
-// MODULE_KIND: AMD
+// JS_MODULE_KIND: AMD
 // FILE: a.kt
 @file:JsModule("a")
 package a
@@ -21,7 +21,7 @@ external class A {
 
 external fun bar(): Int
 
-external var prop: Int
+external val prop: Int
 
 // FILE: main.kt
 

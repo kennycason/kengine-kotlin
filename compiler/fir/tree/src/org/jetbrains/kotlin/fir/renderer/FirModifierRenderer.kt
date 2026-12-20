@@ -15,6 +15,16 @@ import org.jetbrains.kotlin.fir.types.FirFunctionTypeRef
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 
 abstract class FirModifierRenderer {
+    interface StaticPolicy {
+        fun renderStatic(memberDeclaration: FirDeclaration): String?
+
+        object Default : StaticPolicy {
+            override fun renderStatic(memberDeclaration: FirDeclaration): String? {
+                return "static"
+            }
+        }
+    }
+
     internal lateinit var components: FirRendererComponents
     protected val printer: FirPrinter get() = components.printer
 
@@ -47,7 +57,8 @@ abstract class FirModifierRenderer {
         }
     }
 
-    protected open fun renderModifier(modifier: String) {
+    protected open fun renderModifier(modifier: String?) {
+        if (modifier == null) return
         printer.print("$modifier ")
     }
 
@@ -64,7 +75,11 @@ abstract class FirModifierRenderer {
         return itself + "[${effectiveVisibility.name}]"
     }
 
-    protected open fun FirMemberDeclaration.modalityAsString(): String {
+    protected open fun FirMemberDeclaration.modalityAsString(): String? {
+        if (this is FirField) {
+            return if (isVal) "final" else null
+        }
+
         return modality?.name?.toLowerCaseAsciiOnly() ?: run {
             if (this is FirCallableDeclaration && this.isOverride) {
                 "open?"

@@ -9,13 +9,20 @@ import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.SourceElement
 import org.jetbrains.kotlin.descriptors.ValueClassRepresentation
-import org.jetbrains.kotlin.generators.tree.*
+import org.jetbrains.kotlin.generators.tree.ImplementationKind
+import org.jetbrains.kotlin.generators.tree.StandardTypes
 import org.jetbrains.kotlin.generators.tree.imports.ArbitraryImportable
-import org.jetbrains.kotlin.generators.tree.printer.*
+import org.jetbrains.kotlin.generators.tree.printer.FunctionParameter
+import org.jetbrains.kotlin.generators.tree.printer.VariableKind
+import org.jetbrains.kotlin.generators.tree.printer.printFunctionDeclaration
+import org.jetbrains.kotlin.generators.tree.printer.printPropertyDeclaration
+import org.jetbrains.kotlin.generators.tree.type
+import org.jetbrains.kotlin.generators.tree.withArgs
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.anonymousInitializerSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.classSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.classifierSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.constructorSymbol
+import org.jetbrains.kotlin.ir.generator.IrSymbolTree.declarationWithAccessorsSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.enumEntrySymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.externalPackageFragmentSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.fieldSymbol
@@ -24,6 +31,7 @@ import org.jetbrains.kotlin.ir.generator.IrSymbolTree.functionSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.localDelegatedPropertySymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.packageFragmentSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.propertySymbol
+import org.jetbrains.kotlin.ir.generator.IrSymbolTree.replSnippetSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.returnTargetSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.returnableBlockSymbol
 import org.jetbrains.kotlin.ir.generator.IrSymbolTree.scriptSymbol
@@ -36,9 +44,10 @@ import org.jetbrains.kotlin.ir.generator.IrSymbolTree.variableSymbol
 import org.jetbrains.kotlin.ir.generator.config.AbstractTreeBuilder
 import org.jetbrains.kotlin.ir.generator.model.Element
 import org.jetbrains.kotlin.ir.generator.model.Element.Category.*
-import org.jetbrains.kotlin.ir.generator.model.ListField.Mutability.*
-import org.jetbrains.kotlin.ir.generator.model.ListField.Mutability.Array
+import org.jetbrains.kotlin.ir.generator.model.ListField
 import org.jetbrains.kotlin.ir.generator.model.ListField.Mutability.MutableList
+import org.jetbrains.kotlin.ir.generator.model.ListField.Mutability.Var
+import org.jetbrains.kotlin.ir.generator.model.MapField
 import org.jetbrains.kotlin.ir.generator.model.SimpleField
 import org.jetbrains.kotlin.ir.generator.model.symbol.Symbol
 import org.jetbrains.kotlin.name.FqName
@@ -62,6 +71,7 @@ object IrTree : AbstractTreeBuilder() {
             nullable = nullable,
         ) {
             optInAnnotation = obsoleteDescriptorBasedApiAnnotation
+            deepCopyExcludeFromApply = true
         }
 
     private fun declarationWithLateBinding(symbol: Symbol, initializer: Element.() -> Unit) = element(Declaration) {
@@ -91,7 +101,7 @@ object IrTree : AbstractTreeBuilder() {
         needTransformMethod()
         transformByChildren = true
 
-        fun offsetField(prefix: String) = field(prefix + "Offset", int, mutable = false) {
+        fun offsetField(prefix: String) = field(prefix + "Offset", int, mutable = true) {
             kDoc = """
             The $prefix offset of the syntax node from which this IR node was generated,
             in number of characters from the start of the source file. If there is no source information for this IR node,
@@ -100,10 +110,19 @@ object IrTree : AbstractTreeBuilder() {
             
             @see IrFileEntry.getSourceRangeInfo
             """.trimIndent()
+            deepCopyExcludeFromApply = true
         }
 
         +offsetField("start")
         +offsetField("end")
+
+        +field("attributeOwnerId", rootElement, isChild = false) {
+            deepCopyExcludeFromApply = true
+            kDoc = """
+                Original element before copying. Always satisfies the following
+                invariant: `this.attributeOwnerId == this.attributeOwnerId.attributeOwnerId`.
+            """.trimIndent()
+        }
 
         kDoc = "The root interface of the IR tree. Each IR node implements this interface."
     }
@@ -115,7 +134,9 @@ object IrTree : AbstractTreeBuilder() {
         parent(mutableAnnotationContainer)
 
         +descriptor("DeclarationDescriptor")
-        +field("origin", type(Packages.declarations, "IrDeclarationOrigin"))
+        +field("origin", type(Packages.declarations, "IrDeclarationOrigin")) {
+            deepCopyExcludeFromApply = true
+        }
         +factory
 
         generationCallback = {
@@ -155,13 +176,15 @@ object IrTree : AbstractTreeBuilder() {
         +declaredSymbol(IrSymbolTree.rootElement)
     }
     val metadataSourceOwner: Element by element(Declaration) {
-        val metadataField = +field("metadata", type(Packages.declarations, "MetadataSource"), nullable = true) {
-            kDoc = """
-            The arbitrary metadata associated with this IR node.
-            
-            @see ${render()}
-            """.trimIndent()
-        }
+        val metadataField =
+            +field("metadata", type(Packages.declarations, "MetadataSource"), nullable = true) {
+                kDoc = """
+                The arbitrary metadata associated with this IR node.
+                
+                @see ${render()}
+                """.trimIndent()
+                deepCopyExcludeFromApply = true
+            }
         kDoc = """
         An [${rootElement.render()}] capable of holding something which backends can use to write
         as the metadata for the declaration.
@@ -188,11 +211,6 @@ object IrTree : AbstractTreeBuilder() {
 
         parent(overridableMember)
 
-        // These fields are made mutable here to allow converting fake overrides to non-fake overrides
-        // (for example, to delegated members) and replacing their debug info without performing a full copy.
-        +field("startOffset", int, mutable = true)
-        +field("endOffset", int, mutable = true)
-
         +declaredSymbol(s)
         +field("isFakeOverride", boolean)
         +referencedSymbolList("overriddenSymbols", s)
@@ -217,7 +235,8 @@ object IrTree : AbstractTreeBuilder() {
         parent(valueDeclaration)
 
         +descriptor("ParameterDescriptor")
-        +field("isAssignable", boolean, mutable = false)
+        +field("kind", type(Packages.declarations, "IrParameterKind"))
+        +field("isAssignable", boolean)
         +declaredSymbol(valueParameterSymbol)
         +field("varargElementType", irTypeType, nullable = true)
         +field("isCrossinline", boolean)
@@ -256,7 +275,7 @@ object IrTree : AbstractTreeBuilder() {
         addImport(ArbitraryImportable(Packages.declarations, "DelicateIrParameterIndexSetter"))
         generationCallback = {
             println()
-            printPropertyDeclaration("index", int, VariableKind.VAR, initializer = "-1")
+            printPropertyDeclaration("indexInParameters", int, VariableKind.VAR, initializer = "-1")
             println()
             withIndent {
                 println("@DelicateIrParameterIndexSetter")
@@ -270,7 +289,6 @@ object IrTree : AbstractTreeBuilder() {
         parent(declarationWithVisibility)
         parent(typeParametersContainer)
         parent(declarationContainer)
-        parent(attributeContainer)
         parent(metadataSourceOwner)
 
         +descriptor("ClassDescriptor")
@@ -309,25 +327,10 @@ object IrTree : AbstractTreeBuilder() {
             """.trimIndent()
         }
     }
-    val attributeContainer: Element by element(Declaration) {
-        kDoc = """
-            Represents an IR element that can be copied, but must remember its original element. It is
-            useful, for example, to keep track of generated names for anonymous declarations.
-            @property attributeOwnerId original element before copying. Always satisfies the following
-              invariant: `this.attributeOwnerId == this.attributeOwnerId.attributeOwnerId`.
-            @property originalBeforeInline original element before inlining. Useful only with IR
-              inliner. `null` if the element wasn't inlined. Unlike [attributeOwnerId], doesn't have the
-              idempotence invariant and can contain a chain of declarations.
-        """.trimIndent()
-
-        +field("attributeOwnerId", attributeContainer, isChild = false)
-        // null <=> this element wasn't inlined
-        +field("originalBeforeInline", attributeContainer, nullable = true, isChild = false)
-    }
     val mutableAnnotationContainer: Element by element(Declaration) {
         parent(type(Packages.declarations, "IrAnnotationContainer"))
 
-        +listField("annotations", constructorCall, mutability = Var, isChild = false) {
+        +listField("annotations", annotation, mutability = Var, isChild = false) {
             isOverride = true
         }
     }
@@ -344,8 +347,6 @@ object IrTree : AbstractTreeBuilder() {
         +field("body", blockBody)
     }
     val declarationContainer: Element by element(Declaration) {
-        ownsChildren = false
-
         parent(declarationParent)
 
         +listField("declarations", declaration, mutability = MutableList) {
@@ -359,8 +360,6 @@ object IrTree : AbstractTreeBuilder() {
         }
     }
     val typeParametersContainer: Element by element(Declaration) {
-        ownsChildren = false
-
         parent(declaration)
         parent(declarationParent)
 
@@ -404,10 +403,6 @@ object IrTree : AbstractTreeBuilder() {
         +field("isInline", boolean)
         +field("isExpect", boolean)
         +field("returnType", irTypeType)
-        +field("dispatchReceiverParameter", valueParameter, nullable = true)
-        +field("extensionReceiverParameter", valueParameter, nullable = true)
-        // The first `contextReceiverParametersCount` value parameters are context receivers.
-        +field("contextReceiverParametersCount", int)
         +field("body", body, nullable = true)
     }
     val constructor: Element by element(Declaration) {
@@ -426,13 +421,11 @@ object IrTree : AbstractTreeBuilder() {
         +field("initializerExpression", expressionBody, nullable = true)
         +field("correspondingClass", `class`, nullable = true)
     }
-    val errorDeclaration: Element by element(Declaration) {
-        parent(declarationBase)
-
-        +field("symbol", IrSymbolTree.rootElement, mutable = false)
-    }
     val functionWithLateBinding: Element by declarationWithLateBinding(simpleFunctionSymbol) {
         parent(simpleFunction)
+    }
+    val constructorWithLateBinding: Element by declarationWithLateBinding(constructorSymbol) {
+        parent(constructor)
     }
     val propertyWithLateBinding: Element by declarationWithLateBinding(propertySymbol) {
         parent(property)
@@ -462,27 +455,51 @@ object IrTree : AbstractTreeBuilder() {
         +declaredSymbol(localDelegatedPropertySymbol)
         +field("type", irTypeType)
         +field("isVar", boolean)
-        +field("delegate", variable)
+        +field("delegate", variable, nullable = true) {
+            kDoc = """
+                 Normally, all local delegated properties have non-null value in [delegate].
+                 
+                 The `null` value can happen only in a very special case:
+                 * The local delegated property was used inside an inlinable lambda argument of an inline function.
+                 * A KLIB-based compiler (Kotlin/Native, Kotlin/JS, Kotlin/Wasm) with the enabled IR inliner on
+                   the first stage pre-processed the call site of the inliner function, so that the [delegate]
+                   variable was "detached" from the local delegated property and left inside the lambda while
+                   the property itself was extracted to the same level as the call site.
+                 
+                 This is called a "soft-extraction" of local delegated properties. It was implemented in KT-78856.
+            """.trimIndent()
+        }
         +field("getter", simpleFunction)
         +field("setter", simpleFunction, nullable = true)
     }
     val moduleFragment: Element by element(Declaration) {
         needTransformMethod()
         transformByChildren = true
-        
+
         +descriptor("ModuleDescriptor").apply {
             optInAnnotation = null
         }
         +field("name", type<Name>(), mutable = false)
-        +field("irBuiltins", type(Packages.tree, "IrBuiltIns"), mutable = false)
         +listField("files", file, mutability = MutableList)
+
+        generationCallback = {
+            printlnMultiLine(
+                """
+ 
+                @Deprecated("", level = DeprecationLevel.HIDDEN) // See KT-75353
+                fun <D> transform(
+                    transformer: @Suppress("DEPRECATION_ERROR") org.jetbrains.kotlin.ir.visitors.IrElementTransformer<D>,
+                    data: D
+                ): IrModuleFragment = transform(transformer as IrTransformer<D>, data)
+                """
+            )
+        }
     }
     val property: Element by element(Declaration) {
         parent(declarationBase)
         parent(possiblyExternalDeclaration)
         parent(overridableDeclaration.withArgs("S" to propertySymbol))
         parent(metadataSourceOwner)
-        parent(attributeContainer)
         parent(memberWithContainerSource)
 
         +descriptor("PropertyDescriptor")
@@ -512,22 +529,67 @@ object IrTree : AbstractTreeBuilder() {
         // NOTE: is the result of the FE conversion, because there script interpreted as a class and has receiver
         // TODO: consider removing from here and handle appropriately in the lowering
         +field("thisReceiver", valueParameter, nullable = true) // K1
-        +field("baseClass", irTypeType, nullable = true) // K1
-        +listField("explicitCallParameters", variable, mutability = Var)
+        +field("baseClass", irTypeType, nullable = true) {
+            deepCopyExcludeFromApply = true
+        } // K1
+        +listField("explicitCallParameters", variable, mutability = Var) {
+            kDoc = """
+                Stores explicit call parameters configured for the script. In K2 includes the provided properties as well.
+            """.trimIndent()
+        }
         +listField("implicitReceiversParameters", valueParameter, mutability = Var)
-        +referencedSymbolList("providedProperties", propertySymbol)
-        +listField("providedPropertiesParameters", valueParameter, mutability = Var)
+        +referencedSymbolList("providedProperties", propertySymbol) {
+            kDoc = """
+                K1 only!! Stores provided properties configured for the script.
+            """.trimIndent()
+            deepCopyExcludeFromApply = true
+        }
+        +listField("providedPropertiesParameters", valueParameter, mutability = Var) {
+            kDoc = """
+                K1 only!! Stores provided properties parameters configured for the script.
+            """.trimIndent()
+        }
         +referencedSymbol("resultProperty", propertySymbol, nullable = true)
         +field("earlierScriptsParameter", valueParameter, nullable = true)
         +referencedSymbolList("importedScripts", scriptSymbol, nullable = true)
         +referencedSymbolList("earlierScripts", scriptSymbol, nullable = true)
         +referencedSymbol("targetClass", classSymbol, nullable = true)
-        +field("constructor", constructor, nullable = true, isChild = false) // K1
+        +field("constructor", constructor, nullable = true, isChild = false) {
+            deepCopyExcludeFromApply = true
+        } // K1
+    }
+    val replSnippet: Element by element(Declaration) {
+        parent(declarationBase)
+        parent(declarationWithName)
+        parent(declarationParent)
+        parent(metadataSourceOwner)
+
+        kDoc = """
+            Represents a REPL snippet entity that corresponds to the analogous FIR entity.
+        """.trimIndent()
+
+        +declaredSymbol(replSnippetSymbol)
+        +listField("receiverParameters", valueParameter, mutability = Var) {
+            kDoc = """
+                Stores implicit receiver parameters configured for the snippet.
+            """.trimIndent()
+        }
+        +listField("variablesFromOtherSnippets", variable, mutability = MutableList, isChild = false)
+        +listField("declarationsFromOtherSnippets", declaration, mutability = MutableList, isChild = false)
+        +referencedSymbol("stateObject", classSymbol, nullable = true) {
+            kDoc = """
+                Contains link to the static state object for this compilation session.
+            """.trimIndent()
+        }
+        +referencedSymbol("targetClass", classSymbol, nullable = true) {
+            kDoc = """
+                Contains link to the IrClass symbol to which this snippet was lowered.
+            """.trimIndent()
+        }
     }
     val simpleFunction: Element by element(Declaration) {
         parent(function)
         parent(overridableDeclaration.withArgs("S" to simpleFunctionSymbol))
-        parent(attributeContainer)
 
         +descriptor("FunctionDescriptor")
         +declaredSymbol(simpleFunctionSymbol)
@@ -537,6 +599,7 @@ object IrTree : AbstractTreeBuilder() {
         +field("isOperator", boolean)
         +field("isInfix", boolean)
         +referencedSymbol("correspondingPropertySymbol", propertySymbol, nullable = true)
+        +referencedSymbol("companionExtensionClass", classSymbol, nullable = true)
     }
     val typeAlias: Element by element(Declaration) {
         parent(declarationBase)
@@ -562,13 +625,14 @@ object IrTree : AbstractTreeBuilder() {
         +field("initializer", expression, nullable = true)
     }
     val packageFragment: Element by element(Declaration) {
-        ownsChildren = false
-
         parent(declarationContainer)
         parent(symbolOwner)
 
         +declaredSymbol(packageFragmentSymbol)
         +field("packageFqName", type<FqName>())
+        +field("module", moduleFragment, isChild = false) {
+            deepCopyExcludeFromConstructor = true
+        }
     }
     val externalPackageFragment: Element by element(Declaration) {
         transformByChildren = true
@@ -580,10 +644,8 @@ object IrTree : AbstractTreeBuilder() {
             Each declaration is contained either in some [${file.render()}], or in some [${externalPackageFragment.render()}].
             Declarations coming from dependencies are located in [${externalPackageFragment.render()}].
             
-            It can be used for obtaining a module descriptor, which contains the information about
-            the module from which the declaration came. It would be more correct to have a link to some
-            [${moduleFragment.render()}] instead, which would make [${moduleFragment.render()}] the only source of truth about modules,
-            but this is how things are now.
+            It can be used for obtaining an [${moduleFragment.render()}], which contains the information about
+            the module from which the declaration came.
             
             Also, it can be used for checking whether some declaration is external (by checking whether its top
             level parent is an [${externalPackageFragment.render()}]). But it is not possible
@@ -598,13 +660,12 @@ object IrTree : AbstractTreeBuilder() {
     val file: Element by element(Declaration) {
         needTransformMethod()
         transformByChildren = true
-        
+
         parent(packageFragment)
         parent(mutableAnnotationContainer)
         parent(metadataSourceOwner)
 
         +declaredSymbol(fileSymbol)
-        +field("module", moduleFragment, isChild = false)
         +field("fileEntry", type(Packages.tree, "IrFileEntry"))
     }
 
@@ -614,13 +675,10 @@ object IrTree : AbstractTreeBuilder() {
 
         parent(statement)
         parent(varargElement)
-        parent(attributeContainer)
 
         +field("type", irTypeType)
     }
     val statementContainer: Element by element(Expression) {
-        ownsChildren = false
-
         +listField("statements", statement, mutability = MutableList)
     }
     val body: Element by sealedElement(Expression) {
@@ -657,16 +715,16 @@ object IrTree : AbstractTreeBuilder() {
 
         parent(declarationReference)
 
-        +field("dispatchReceiver", expression, nullable = true)
-        +field("extensionReceiver", expression, nullable = true)
         +referencedSymbol(s, mutable = false)
         +field("origin", statementOriginType, nullable = true)
-        +listField("valueArguments", expression.copy(nullable = true), mutability = Array) {
-            visibility = Visibility.PROTECTED
+        +listField("arguments", expression.copy(nullable = true), mutability = MutableList, isChild = true) {
+            doPrint = false
         }
-        +listField("typeArguments", irTypeType.copy(nullable = true), mutability = Array) {
-            visibility = Visibility.PROTECTED
-        }
+        +listField(
+            name = "typeArguments",
+            baseType = irTypeType.copy(nullable = true),
+            mutability = MutableList,
+        )
     }
     val functionAccessExpression: Element by sealedElement(Expression) {
         nameInVisitorMethod = "FunctionAccess"
@@ -683,6 +741,16 @@ object IrTree : AbstractTreeBuilder() {
         +referencedSymbol(constructorSymbol)
         +field("source", type<SourceElement>())
         +field("constructorTypeArgumentsCount", int)
+    }
+    val annotation: Element by element(Expression) {
+        parent(constructorCall)
+        parent(type<AnnotationMarker>())
+
+        +referencedSymbol("classSymbol", classSymbol, mutable = false)
+        +mapField("argumentMapping", type<Name>(), expression.copy(nullable = true), mutability = MapField.Mutability.ImmutableMap)
+        +referencedSymbol("symbol", type = constructorSymbol) {
+            optInAnnotation = deprecatedCompilerApi.withArgument("deprecatedSince", "org.jetbrains.kotlin.CompilerVersionOfApiDeprecation._2_4_20")
+        }
     }
     val getSingletonValue: Element by element(Expression) {
         nameInVisitorMethod = "SingletonReference"
@@ -741,8 +809,18 @@ object IrTree : AbstractTreeBuilder() {
 
         visitorParameterName = "inlinedBlock"
 
-        +field("inlineFunctionSymbol", functionSymbol, isChild = false, nullable = true)
-        +field("fileEntry", type(Packages.tree, "IrFileEntry"), isChild = false)
+        +field("inlinedFunctionStartOffset", int) {
+            kDoc = """
+                Represents the start offset of the inlined function that was located inside `fileEntry`.
+            """.trimIndent()
+        }
+        +field("inlinedFunctionEndOffset", int) {
+            kDoc = """
+                Represents the end offset of the inlined function that was located inside `fileEntry`.                
+            """.trimIndent()
+        }
+        +field("inlinedFunctionSymbol", functionSymbol, isChild = false, nullable = true)
+        +field("inlinedFunctionFileEntry", type(Packages.tree, "IrFileEntry"), isChild = false)
     }
     val syntheticBody: Element by element(Expression) {
         visitorParameterName = "body"
@@ -802,6 +880,158 @@ object IrTree : AbstractTreeBuilder() {
         +referencedSymbol("getter", simpleFunctionSymbol)
         +referencedSymbol("setter", simpleFunctionSymbol, nullable = true)
     }
+    val richCallableReference: Element by sealedElement(Expression) {
+        val s = +param("S", IrSymbolTree.rootElement)
+
+        parent(expression)
+
+        +referencedSymbol("reflectionTargetSymbol", s, nullable = true)
+        +listField("boundValues", expression, nullable = false, mutability = ListField.Mutability.MutableList)
+        +field("origin", statementOriginType, nullable = true)
+    }
+    val richFunctionReference: Element by element(Expression) {
+        parent(richCallableReference.withArgs("S" to functionSymbol))
+
+        +referencedSymbol("overriddenFunctionSymbol", simpleFunctionSymbol, nullable)
+        +field("invokeFunction", simpleFunction)
+        +field("hasUnitConversion", boolean)
+        +field("hasSuspendConversion", boolean)
+        +field("hasVarargConversion", boolean)
+        +field("isRestrictedSuspension", boolean)
+
+        kDoc = """
+            This node is intended to unify different ways of handling function reference-like objects in IR.
+
+            In particular, it covers:
+            * Lambdas and anonymous functions
+            * Regular function references (`::foo`, and `receiver::foo` in code)
+            * Adapted function references, which happen in cases where referenced function doesn't perfectly match the expected shape, such as:
+               * Returns something instead of expected `Unit`
+               * Declares more parameters than expected, but those extra parameters have default values
+               * Consumes vararg instead of an expected fixed number of arguments
+               * Is not suspend, while suspend function is expected
+               * Is a reference to a `fun interface` / SAM interface constructor, which is not a real function at all
+            * SAM or `fun interface` conversions of something listed above. E.g. `Callable { 123 }` or `Callable(::foo)`
+
+            This node is intended to replace [IrFunctionReference] and [IrFunctionExpression] in the IR tree.
+            It also replaces some adapted function references implemented as [IrBlock] with [IrFunction] and [IrFunctionReference] inside it.
+
+            Such objects are eventually transformed to anonymous classes, which implement the corresponding interface.
+            For example:
+            
+            ```
+            fun String.test(x: Int) : Unit = TODO()
+            
+            fun interface Foo {
+               fun bar(x: String, y: Int): Unit
+            }
+            
+            fun main() {
+                val x = "OK"::test
+                //
+                // val x = { // BLOCK
+                //   class <anonymous>(val boundValue: String) : KFunction1<Int, Unit> {
+                //     override fun invoke(p0: Int) { invokeFunction(boundValue, p0) }
+                //     private static fun invokeFunction(p0: String, p1: Int) = p0.test(p1)
+                //     // reflection information
+                //   }
+                //   <anonymous>("OK")
+                // }
+            
+                val y = Foo(String::test)
+                // val y = { // BLOCK
+                //   class <anonymous>() : Foo {
+                //     override fun bar(x: String, y: Int) { invokeFunction(x, y) }
+                //     private static fun invokeFunction(p0: String, p1: Int) = p0.test(p1)
+                //     // reflection information
+                //   }
+                //   <anonymous>()
+                // }
+            }
+            ```
+            
+            In general case, the mental model of this node is the following instance of local anonymous class:
+            ```
+            class <anonymous>(
+                private val boundValue0: %boundValue0Type%,
+                private val boundValue1: %boundValue1Type%,
+                ...
+            ): %ExpressionType% {
+                // moved from [invokeFunction] property
+                // may be inlined to overriddenFunctionName as optimization
+                private static fun invokeFunction(...) : %ReturnType% {
+                   // some way of invoke [reflectionTargetSymbol] or body of original lambda
+                   // it can be transformed by lowerings and plugins as other function bodies,
+                   // so no assumptions should be made on specific content of it
+                }
+            
+                // overriding function [overriddenFunctionSymbol]
+                // would be created later, when node would be transformed to a class
+                // it can't be referenced explicitly, all calls would happen with function from super-interface
+                override fun %overriddenFunctionName%(
+                    overriddenFunctionParameter0: %overriddenFunctionParametersType0%,
+                    overriddenFunctionParameter1: %overriddenFunctionParametersType1%,
+                    ...
+                ) = invokeFunction(
+                    boundValue0, boundValue1, ..., boundValueN,
+                    overriddenFunctionParameter0, overriddenFunctionParameter1, ..., overriddenFunctionParameterN
+                )
+            
+                // if reflectionTarget is not null
+                //    some platform-specific implementation of reflection information for reflectionTarget
+                //    some platform-specific implementation of equality/hashCode based on reflectionTarget
+            }
+            val theReference = <anonymous>(boundValues[0], boundValues[1], ..., boundValues[N])
+            ```
+            
+            So basically, this is an anonymous object implementing expression type, capturing `boundValues`, and overriding the function stored in
+            [overriddenFunctionSymbol] by the function stored in [invokeFunction], with reflection information for [reflectionTargetSymbol]
+            if it is not null.
+            
+            [invokeFunction] parameters except first [boundValues.size] correspond to non-dispatch parameters of [overriddenFunctionSymbol]
+            in natural order (i.e., contexts, extension, regular). The mapping between [invokeFunction] and [reflectionTargetSymbol] parameters
+            is not specified, and shouldn't be used. Instead, a body inside [invokeFunction] should be processed as regular expressions.
+            [boundValues] would be computed on reference creation, and then loaded from the reference object on invocation.
+            
+            [overriddenFunctionSymbol] is typically the corresponding `invoke` method of the `(K)(Suspend)FunctionN` interface, but it also can be
+            the method of a fun interface or Java SAM interface, if the corresponding SAM conversion has happened.
+            
+            [reflectionTargetSymbol] is typically a function for which the reference was initially created, or null if it is a lambda, which doesn't
+            need any reflection information.
+            
+            [hasUnitConversion], [hasSuspendConversion], [hasVarargConversion], [isRestrictedSuspension] flags represent information about
+            the reference, which is useful for generating correct reflection information. While it's technically possible to reconstruct it from
+            the function and reflection function signature, it's easier and more robust to store it explicitly.
+            
+            This allows processing function references by almost all lowerings as normal calls (within [invokeFunction]), and minimizes special
+            cases. Also, it enables support of several bound values.
+        """.trimIndent()
+    }
+    val richPropertyReference: Element by element(Expression) {
+        parent(richCallableReference.withArgs("S" to declarationWithAccessorsSymbol))
+
+        +field("getterFunction", simpleFunction)
+        +field("setterFunction", simpleFunction, nullable = true)
+
+        kDoc = """
+            This node is intended to unify different ways of handling property reference-like objects in IR.
+
+            In particular, it covers:
+              * References to regular properties
+              * References implicitly passed to property delegation functions
+              * References implicitly passed to local variable delegation functions (see [IrLocalDelegatedProperty])
+
+            This node is intended to replace [IrPropertyReference] and [IrLocalDelegatedPropertyReference] in the IR tree.
+
+            It's similar to [IrRichFunctionReference] except for property references, and has the same semantics, with the following differences:
+              * There is no [IrRichFunctionReference.overriddenFunctionSymbol] because property references cannot implement a `fun interface`
+                or be SAM-converted
+              * There is no [IrRichFunctionReference.invokeFunction], but there is [getterFunction] with similar semantics instead
+              * There is nullable [setterFunction] with similar semantics in case of mutable property
+              * [boundValues] are passed as the first arguments to both [getterFunction] and [setterFunction]
+        """.trimIndent()
+    }
+
     val classReference: Element by element(Expression) {
         parent(declarationReference)
 
@@ -811,8 +1041,8 @@ object IrTree : AbstractTreeBuilder() {
     val const: Element by element(Expression) {
         parent(expression)
 
-        +field("kind", type(Packages.exprs, "IrConstKind"))
-        +field("value", anyType, nullable = true)
+        +field("kind", type(Packages.exprs, "IrConstKind"), mutable = false)
+        +field("value", anyType, nullable = true, mutable = false)
     }
     val constantValue: Element by element(Expression) {
         transformByChildren = true
@@ -878,7 +1108,6 @@ object IrTree : AbstractTreeBuilder() {
     }
     val fieldAccessExpression: Element by element(Expression) {
         nameInVisitorMethod = "FieldAccess"
-        ownsChildren = false
 
         parent(declarationReference)
 
@@ -915,7 +1144,6 @@ object IrTree : AbstractTreeBuilder() {
     }
     val loop: Element by element(Expression) {
         visitorParameterName = "loop"
-        ownsChildren = false
 
         parent(expression)
 

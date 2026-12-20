@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -REDUNDANT_PROJECTION
 
 class FunctionHolder<out T : Any>(val f: (@UnsafeVariance T) -> Unit) {
@@ -20,3 +20,6 @@ fun caller(
     holder3.f(a)
     holder3.f2(a)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, out, outProjection, primaryConstructor,
+propertyDeclaration, starProjection, typeConstraint, typeParameter */

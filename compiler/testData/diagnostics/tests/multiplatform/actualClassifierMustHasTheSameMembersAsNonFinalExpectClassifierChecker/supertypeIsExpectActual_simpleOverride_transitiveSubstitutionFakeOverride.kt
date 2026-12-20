@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // MODULE: m1-common
 // FILE: common.kt
@@ -27,3 +27,6 @@ actual open class Foo : Transitive() {
 
     override fun existingMethodInBase(param: String) {} // override from super
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral, nullableType, override,
+primaryConstructor, propertyDeclaration, typeParameter */

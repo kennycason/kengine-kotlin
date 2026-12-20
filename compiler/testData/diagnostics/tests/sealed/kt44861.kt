@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-44861
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
@@ -16,3 +16,6 @@ fun Foo(kind: String = "A"): Foo = when (kind) {
 fun main() {
     val foo = Foo()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, functionDeclaration, localProperty, nestedClass,
+primaryConstructor, propertyDeclaration, sealed, stringLiteral, whenExpression, whenWithSubject */

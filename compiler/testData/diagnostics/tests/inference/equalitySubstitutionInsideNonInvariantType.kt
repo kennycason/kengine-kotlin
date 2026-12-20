@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun <K> materialize(): K = TODO()
@@ -15,3 +15,5 @@ fun main() {
     test2<Foo>(materialize())
     test3<Foo>(materialize())
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inProjection, nullableType, outProjection, typeParameter */

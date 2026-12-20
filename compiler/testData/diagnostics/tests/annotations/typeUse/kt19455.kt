@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ProperCheckAnnotationsTargetInTypeUsePositions
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-19455
 
 package test
@@ -12,3 +11,6 @@ open class TypeToken<T>
 object Test : TypeToken<@TypeAnn String>() // (1)
 
 val test = object : TypeToken<@TypeAnn String>() {} // (2)
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, anonymousObjectExpression, classDeclaration, nullableType,
+objectDeclaration, propertyDeclaration, typeParameter */

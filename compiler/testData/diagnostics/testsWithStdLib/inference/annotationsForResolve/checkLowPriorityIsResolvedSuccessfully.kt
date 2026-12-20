@@ -1,5 +1,6 @@
+// RUN_PIPELINE_TILL: CODEGEN
 class Foo {
-    @Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+    @Suppress("INVISIBLE_MEMBER", <!ERROR_SUPPRESSION!>"INVISIBLE_REFERENCE"<!>)
     @kotlin.internal.LowPriorityInOverloadResolution
     val test: Bar = Bar()
 }
@@ -15,7 +16,7 @@ fun Scope.bar(e: Foo) {
 }
 
 class Baz
-@Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+@Suppress("INVISIBLE_MEMBER", <!ERROR_SUPPRESSION!>"INVISIBLE_REFERENCE"<!>)
 @kotlin.internal.LowPriorityInOverloadResolution
 constructor(val x: Foo)
 
@@ -24,3 +25,6 @@ fun Baz(x: Foo): Baz {
 }
 
 fun testBaz(e: Foo) = Baz(e)
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral,
+operator, primaryConstructor, propertyDeclaration, stringLiteral */

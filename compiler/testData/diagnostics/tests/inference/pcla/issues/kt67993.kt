@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67993
 
 import kotlin.reflect.KProperty
@@ -418,7 +419,7 @@ class Klass {
 
     private val value53 = run {
         class LocalA {
-            val valueA = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> a@{
+            val valueA = build a@{
                 class LocalB {
                     val valueB = build b@{
                         class LocalC {
@@ -435,7 +436,7 @@ class Klass {
     }
     private val value54 = run {
         class LocalA {
-            val valueA = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> a@{
+            val valueA = build a@{
                 class LocalB {
                     val valueB = build b@{
                         class LocalC {
@@ -452,7 +453,7 @@ class Klass {
     }
     private val value55 = run {
         class LocalA {
-            val valueA = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> a@{
+            val valueA = build a@{
                 class LocalB {
                     val valueB = build b@{
                         class LocalC {
@@ -470,7 +471,7 @@ class Klass {
     }
     private val value56 = run {
         class LocalA {
-            val valueA = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> a@{
+            val valueA = build a@{
                 class LocalB {
                     val valueB = build b@{
                         class LocalC {
@@ -488,7 +489,7 @@ class Klass {
     }
     private val value57 = run {
         class LocalA {
-            val valueA = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> a@{
+            val valueA = build a@{
                 class LocalB {
                     val valueB = build b@{
                         class LocalC {
@@ -768,3 +769,8 @@ fun <T> build(instructions: Buildee<T>.() -> Unit): Buildee<T> {
 
 fun <T> accept(arg: T) {}
 fun <T> acceptCallable(arg: () -> T) {}
+
+/* GENERATED_FIR_TAGS: anonymousFunction, anonymousObjectExpression, callableReference, checkNotNullCall,
+classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, getter, inner, lambdaLiteral,
+localClass, nestedClass, nullableType, operator, primaryConstructor, propertyDeclaration, propertyDelegate, setter,
+starProjection, stringLiteral, thisExpression, typeParameter, typeWithExtension */

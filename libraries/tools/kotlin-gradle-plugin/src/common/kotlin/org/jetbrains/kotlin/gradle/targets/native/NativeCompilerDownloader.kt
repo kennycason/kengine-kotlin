@@ -24,13 +24,16 @@ import org.jetbrains.kotlin.gradle.report.GradleBuildMetricsReporter
 import org.jetbrains.kotlin.gradle.targets.native.internal.NativeDistributionTypeProvider
 import org.jetbrains.kotlin.gradle.targets.native.internal.PlatformLibrariesGenerator
 import org.jetbrains.kotlin.gradle.targets.native.konanPropertiesBuildService
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.NativeVersionValueSource
 import org.jetbrains.kotlin.internal.compilerRunner.native.nativeCompilerClasspath
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import org.jetbrains.kotlin.konan.util.DependencyDirectories
 import org.jetbrains.kotlin.tooling.core.KotlinToolingVersion
 import java.io.File
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 class NativeCompilerDownloader(
     val project: Project,
@@ -46,19 +49,19 @@ class NativeCompilerDownloader(
         internal const val BASE_DOWNLOAD_URL = "https://download.jetbrains.com/kotlin/native/builds"
         internal const val KOTLIN_GROUP_ID = "org.jetbrains.kotlin"
 
-        internal fun getCompilerDependencyNotation(project: Project): Map<String, String> {
-            return mapOf(
-                "group" to KOTLIN_GROUP_ID,
-                "name" to getDependencyName(project),
-                "version" to getCompilerVersion(project),
-                "classifier" to simpleOsName,
-                "ext" to archiveExtension
-            )
+        internal fun getCompilerDependencyNotation(project: Project): String {
+            val group = KOTLIN_GROUP_ID
+            val name = getDependencyName(project)
+            val version = getCompilerVersion(project)
+            val classifier = simpleOsName
+            val ext = archiveExtension
+
+            return "$group:$name:$version:$classifier@$ext"
         }
 
         internal fun getCompilerDirectory(
             project: Project,
-            konanDataDirProperty: Provider<File?>
+            konanDataDirProperty: Provider<File>
         ): File {
             return DependencyDirectories
                 .getLocalKonanDir(konanDataDirProperty.orNull?.absolutePath)
@@ -86,7 +89,8 @@ class NativeCompilerDownloader(
         }
 
         private fun getDependencyName(project: Project): String {
-            val dependencySuffix = NativeDistributionTypeProvider(project).getDistributionType().suffix
+            val dependencySuffix =
+                NativeDistributionTypeProvider(PropertiesProvider(project).nativeDistributionType).getDistributionType().suffix
             return if (dependencySuffix != null) {
                 "kotlin-native-$dependencySuffix"
             } else {
@@ -162,13 +166,10 @@ class NativeCompilerDownloader(
         val compilerDependency = if (downloadFromMaven.get()) {
             project.dependencies.create(getCompilerDependencyNotation(project))
         } else {
-            project.dependencies.create(
-                mapOf(
-                    "name" to "${getDependencyName(project)}-$simpleOsName",
-                    "version" to getCompilerVersion(project),
-                    "ext" to archiveExtension
-                )
-            )
+            val name = "${getDependencyName(project)}-$simpleOsName"
+            val version = getCompilerVersion(project)
+            val ext = archiveExtension
+            project.dependencies.create(":$name:$version@$ext")
         }
 
         val configuration = project.configurations.detachedResolvable(compilerDependency)
@@ -204,13 +205,22 @@ class NativeCompilerDownloader(
                     it.into(tmpDir)
                 }
                 val compilerTmp = tmpDir.resolve(dependencyNameWithOsAndVersion)
-                if (!compilerTmp.renameTo(compilerDirectory)) {
-                    project.copy {
-                        it.from(compilerTmp)
-                        it.into(compilerDirectory)
-                    }
+                // the toolchain unpacks the archive over any distribution without this marker (KT-86251), so mark
+                // the tmp tree and let the move below publish the marker together with the distribution
+                NativeVersionValueSource.markAsProvisioned(compilerTmp)
+
+                try {
+                    // 'tmpDir' sits next to 'compilerDirectory', so this is a rename: the whole distribution, marker
+                    // included, appears in one step. REPLACE_EXISTING only ever clears an empty leftover directory.
+                    Files.move(compilerTmp.toPath(), compilerDirectory.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    logger.debug("Moved Kotlin/Native compiler from $tmpDir to $compilerDirectory")
+                } catch (e: DirectoryNotEmptyException) {
+                    // the same exception also reports 'the move needed copying', which installs nothing, so only
+                    // read it as 'another build got here first' when there really is a distribution in place
+                    if (!compilerDirectory.exists()) throw e
+                    // writing on top of that one would corrupt what the other build is reading (KT-86251)
+                    logger.debug("Kotlin/Native compiler is already installed in $compilerDirectory")
                 }
-                logger.debug("Moved Kotlin/Native compiler from $tmpDir to $compilerDirectory")
             } finally {
                 tmpDir.deleteRecursively()
             }
@@ -228,8 +238,7 @@ class NativeCompilerDownloader(
         project.providers.of(NativeCompilerDownloaderClassPathChecker::class.java) {
             it.parameters.classPath.setFrom(
                 project.objects.nativeCompilerClasspath(
-                    project.nativeProperties.actualNativeHomeDirectory,
-                    project.nativeProperties.shouldUseEmbeddableCompilerJar,
+                    project.nativeProperties.actualNativeHomeDirectory
                 )
             )
         }.get()
@@ -278,18 +287,24 @@ internal fun Project.setupNativeCompiler(konanTarget: KonanTarget) {
         logger.info("User-provided Kotlin/Native distribution: ${nativeProperties.userProvidedNativeHome.orNull}")
     }
 
-    val distributionType = NativeDistributionTypeProvider(project).getDistributionType()
+    val distributionType = NativeDistributionTypeProvider(PropertiesProvider(project).nativeDistributionType).getDistributionType()
     if (distributionType.mustGeneratePlatformLibs) {
+        val nativeProperties = project.nativeProperties
+        val konanPropertiesBuildService = project.konanPropertiesBuildService
         PlatformLibrariesGenerator(
             project.objects,
             konanTarget,
-            project.kotlinPropertiesProvider,
-            project.konanPropertiesBuildService,
+            project.kotlinPropertiesProvider.kotlinCompilerArgumentsLogLevel,
+            konanPropertiesBuildService,
             project.objects.property(GradleBuildMetricsReporter()),
             ClassLoadersCachingBuildService.registerIfAbsent(project),
             PlatformLibrariesGenerator.registerRequiredServiceIfAbsent(project),
             project.useXcodeMessageStyle,
-            project.nativeProperties
+            project.objects.nativeCompilerClasspath(nativeProperties.actualNativeHomeDirectory),
+            project.listProperty { nativeProperties.jvmArgs.get() },
+            nativeProperties.actualNativeHomeDirectory,
+            project.provider { nativeProperties.konanDataDir.orNull?.absolutePath },
+            konanPropertiesBuildService.map { it.defaultCacheKindForTarget(konanTarget) },
         ).generatePlatformLibsIfNeeded()
     }
 }

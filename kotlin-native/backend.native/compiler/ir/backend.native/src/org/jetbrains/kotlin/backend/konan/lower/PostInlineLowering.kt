@@ -8,7 +8,7 @@ package org.jetbrains.kotlin.backend.konan.lower
 import org.jetbrains.kotlin.backend.common.BodyLoweringPass
 import org.jetbrains.kotlin.backend.common.lower.at
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.konan.Context
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.backend.konan.renderCompilerError
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.*
@@ -19,7 +19,7 @@ import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.util.constructedClass
 import org.jetbrains.kotlin.ir.util.file
-import org.jetbrains.kotlin.ir.visitors.IrElementTransformer
+import org.jetbrains.kotlin.ir.visitors.IrTransformer
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
 /**
@@ -28,9 +28,8 @@ import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
  *     - Convert immutableBlobOf() arguments to special IrConst.
  *     - Convert `obj::class` and `Class::class` to calls.
  */
-internal class PostInlineLowering(val context: Context) : BodyLoweringPass {
-
-    private val symbols get() = context.ir.symbols
+internal class PostInlineLowering(val context: NativeLoweringContext) : BodyLoweringPass {
+    private val symbols get() = context.symbols
 
     override fun lower(irBody: IrBody, container: IrDeclaration) {
         val irFile = container.file
@@ -40,7 +39,7 @@ internal class PostInlineLowering(val context: Context) : BodyLoweringPass {
                 symbols.kTypeParameterImpl,
                 symbols.kTypeImplForTypeParametersWithRecursiveBounds
         )
-        irBody.transformChildren(object : IrElementTransformer<IrBuilderWithScope> {
+        irBody.transformChildren(object : IrTransformer<IrBuilderWithScope>() {
             override fun visitDeclaration(declaration: IrDeclarationBase, data: IrBuilderWithScope) =
                     super.visitDeclaration(declaration,
                             data = (declaration as? IrSymbolOwner)?.let { context.createIrBuilder(it.symbol, it.startOffset, it.endOffset) }
@@ -69,11 +68,10 @@ internal class PostInlineLowering(val context: Context) : BodyLoweringPass {
                         is IrVararg -> data.irConstantArray(type, elements.map { e -> e.convertToConst() })
                         else -> shouldNotBeCalled()
                     }
-                    val arguments = (0 until expression.valueArgumentsCount).map { expression.getValueArgument(it)!! }
-                    if (arguments.all { it.isConvertibleToConst() }) {
+                    if (expression.arguments.all { it!!.isConvertibleToConst() }) {
                         return data.at(expression).irConstantObject(expression.symbol,
-                                arguments.map { it.convertToConst() },
-                                (0 until expression.typeArgumentsCount).map { expression.getTypeArgument(it)!! }
+                                expression.arguments.map { it!!.convertToConst() },
+                                expression.typeArguments.map { it!! }
                         )
                     }
                 }
@@ -86,10 +84,10 @@ internal class PostInlineLowering(val context: Context) : BodyLoweringPass {
                 return data.at(expression).run {
                     irCallWithSubstitutedType(symbols.kClassImplConstructor, listOf(expression.argument.type)).apply {
                         val typeInfo = irCall(symbols.getObjectTypeInfo).apply {
-                            putValueArgument(0, expression.argument)
+                            arguments[0] = expression.argument
                         }
 
-                        putValueArgument(0, typeInfo)
+                        arguments[0] = typeInfo
                     }
                 }
             }
@@ -103,7 +101,7 @@ internal class PostInlineLowering(val context: Context) : BodyLoweringPass {
                 if (expression.symbol == symbols.immutableBlobOf) {
                     // Convert arguments of the binary blob to special IrConst structure, so that
                     // vararg lowering will not affect it.
-                    val args = expression.getValueArgument(0) as? IrVararg
+                    val args = expression.arguments[0] as? IrVararg
                             ?: error("varargs shall not be lowered yet")
                     val builder = StringBuilder()
                     args.elements.forEach {
@@ -117,8 +115,8 @@ internal class PostInlineLowering(val context: Context) : BodyLoweringPass {
                         // Basic Multilingual Plane, so we could just append data "as is".
                         builder.append(value.toInt().toChar())
                     }
-                    return data.irCall(context.ir.symbols.immutableBlobOfImpl).apply {
-                        putValueArgument(0, data.irString(builder.toString()))
+                    return data.irCall(context.symbols.immutableBlobOfImpl).apply {
+                        arguments[0] = data.irString(builder.toString())
                     }
                 }
 

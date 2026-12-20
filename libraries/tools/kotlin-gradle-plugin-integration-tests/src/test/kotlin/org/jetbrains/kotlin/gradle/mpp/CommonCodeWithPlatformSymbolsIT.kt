@@ -8,9 +8,12 @@ package org.jetbrains.kotlin.gradle.mpp
 import org.gradle.api.logging.LogLevel
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.build.report.metrics.BuildAttribute
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.util.replaceWithVersion
 import org.jetbrains.kotlin.test.TestMetadata
+import org.jetbrains.kotlin.testFederation.MustRunOnChangesInBuildToolsApi
+import org.jetbrains.kotlin.testFederation.MustRunOnChangesInCompilerInfrastructure
 import org.junit.jupiter.api.DisplayName
 
 /**
@@ -19,13 +22,35 @@ import org.junit.jupiter.api.DisplayName
  * [CommonCodeWithPlatformSymbolsIT] should be removed with the IC option when the underlying compiler issue is fixed
  */
 
-open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, val taskToExecute: String) : KGPBaseTest() {
+@MustRunOnChangesInCompilerInfrastructure
+@MustRunOnChangesInBuildToolsApi
+abstract class CommonCodeWithPlatformSymbolsITBase(
+    val platformType: KotlinPlatformType,
+    val taskToExecute: String,
+    val setupBuildScript: GradleProjectBuildScriptInjectionContext.() -> Unit,
+) : KGPBaseTest() {
     override val defaultBuildOptions: BuildOptions
         get() = super.defaultBuildOptions.copy(
             logLevel = LogLevel.DEBUG,
-            languageVersion = "2.0",
-            enableUnsafeIncrementalCompilationForMultiplatform = false
-        )
+            // FIXME(KT-69597): Previously hardcoded to language version 2.0.
+            isolatedProjects = when (platformType) {
+                KotlinPlatformType.js -> BuildOptions.IsolatedProjectsMode.DISABLED
+                else -> super.defaultBuildOptions.isolatedProjects
+            }
+        ).withUnsafeOptimizationsForMultiplatform(false)
+
+    private fun BuildOptions.withUnsafeOptimizationsForMultiplatform(enabled: Boolean): BuildOptions = when (platformType) {
+        KotlinPlatformType.js -> copy(enableJsUnsafeIncrementalCompilationForMultiplatform = enabled)
+        KotlinPlatformType.wasm -> copy(enableWasmUnsafeIncrementalCompilationForMultiplatform = enabled)
+        else -> copy(enableJvmIncrementalCompilationOfCommonSources = enabled)
+    }
+
+    private fun BuildOptions.withoutJvmClasspathMetadata(): BuildOptions = when (platformType) {
+        KotlinPlatformType.jvm -> copy(jvmClasspathMetadata = false)
+        else -> this
+    }
+
+    private val platformSourceSet = "${platformType.name}Main"
 
     @GradleTest
     @DisplayName("Baseline - compilation failure without hotfix")
@@ -34,8 +59,10 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
         project(
             "kt-62686-mpp-source-set-boundary",
             gradleVersion,
-            buildOptions = defaultBuildOptions.copy(enableUnsafeIncrementalCompilationForMultiplatform = true)
+            buildOptions = defaultBuildOptions.withUnsafeOptimizationsForMultiplatform(true).withoutJvmClasspathMetadata()
         ) {
+            buildScriptInjection(setupBuildScript)
+
             // initial build is good
             build(taskToExecute) {
                 assertTasksExecuted(taskToExecute)
@@ -46,7 +73,7 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
             // common source file is recompiled, and the incorrect overload resolution happens:
             buildAndFail(taskToExecute) {
                 assertTasksFailed(taskToExecute)
-                assertOutputContains("Return type mismatch: expected 'kotlin.String', actual '${platformSourceSet}OnlyType'.")
+                assertOutputContains("Return type mismatch: expected 'String', actual '${platformSourceSet}OnlyType'.")
             }
 
             // but changed code is valid for full compilation:
@@ -63,6 +90,8 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
         project(
             "kt-62686-mpp-source-set-boundary", gradleVersion
         ) {
+            buildScriptInjection(setupBuildScript)
+
             build(taskToExecute) {
                 assertTasksExecuted(taskToExecute)
             }
@@ -83,6 +112,8 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
         project(
             "kt-62686-mpp-source-set-boundary", gradleVersion
         ) {
+            buildScriptInjection(setupBuildScript)
+
             build(taskToExecute) {
                 assertTasksExecuted(taskToExecute)
             }
@@ -103,6 +134,8 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
         project(
             "kt-62686-mpp-source-set-boundary", gradleVersion
         ) {
+            buildScriptInjection(setupBuildScript)
+
             projectPath.resolve("src/commonMain/kotlin/riskyCode.kt").replaceWithVersion("useMemberFunctionFromExpectClass")
 
             build(taskToExecute) {
@@ -126,6 +159,8 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
         project(
             "kt-62686-mpp-source-set-boundary", gradleVersion
         ) {
+            buildScriptInjection(setupBuildScript)
+
             projectPath.resolve("src/commonMain/kotlin/riskyCode.kt").replaceWithVersion("useMemberFunctionFromExpectClass")
 
             build(taskToExecute) {
@@ -146,11 +181,24 @@ open class CommonCodeWithPlatformSymbolsITBase(val platformSourceSet: String, va
 @MppGradlePluginTests
 @DisplayName("Tests for IC with compatible overloads in common and platform sourceSets - Jvm")
 class CommonCodeWithPlatformSymbolsJvmIT() : CommonCodeWithPlatformSymbolsITBase(
-    platformSourceSet = "jvmMain", taskToExecute = ":compileKotlinJvm"
+    platformType = KotlinPlatformType.jvm,
+    taskToExecute = ":compileKotlinJvm",
+    setupBuildScript = {
+        kotlinMultiplatform.jvm().compilations.all { compilation ->
+            compilation.compileTaskProvider.configure { task ->
+                // log level isn't properly used to set `verbose` in the default configuration, fix is WIP in KT-64698
+                task.compilerOptions.verbose.convention(true)
+            }
+        }
+    }
 )
 
 @MppGradlePluginTests
 @DisplayName("Tests for IC with compatible overloads in common and platform sourceSets - Js")
 class CommonCodeWithPlatformSymbolsJsIT() : CommonCodeWithPlatformSymbolsITBase(
-    platformSourceSet = "jsMain", taskToExecute = ":compileKotlinJs"
+    platformType = KotlinPlatformType.js,
+    taskToExecute = ":compileKotlinJs",
+    setupBuildScript = {
+        kotlinMultiplatform.js()
+    }
 )

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // MODULE: m1-common
 // FILE: common.kt
@@ -33,3 +33,6 @@ actual fun linkToExpectClassWhichWillBeTypealiased() {}
 
 @Ann(Any::class)
 actual fun linkToExpectClassWhichWillBeTypealiased2() {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, classReference, expect, functionDeclaration,
+nestedClass, objectDeclaration, primaryConstructor, propertyDeclaration, starProjection, typeAliasDeclaration */

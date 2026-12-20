@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Base.java
 public class Base<T extends CharSequence> {
     public T foo(T t) { return t; }
@@ -18,3 +17,5 @@ public class Derived<E extends CharSequence> extends Base<E> {
 fun main(d: Derived<CharSequence>) {
     d.foo("")
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaType, stringLiteral */

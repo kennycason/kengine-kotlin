@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: A.java
@@ -22,3 +22,7 @@ fun test() {
     A.foo().x() checkType { _<Any?>() }
     A.bar().y(<!NULL_FOR_NONNULL_TYPE!>null<!>)
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration,
+functionalType, in, infix, javaFunction, lambdaLiteral, nullableType, out, starProjection, typeParameter,
+typeWithExtension */

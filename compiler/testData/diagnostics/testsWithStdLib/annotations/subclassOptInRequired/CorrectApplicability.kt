@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 @RequiresOptIn
 annotation class ApiMarker
@@ -30,3 +30,5 @@ class OuterKlass {
     abstract inner class InnerAbstractKlass
 
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, inner, interfaceDeclaration, nestedClass */

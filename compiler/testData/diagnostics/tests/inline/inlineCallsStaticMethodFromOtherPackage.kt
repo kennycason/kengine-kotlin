@@ -1,7 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // TARGET_BACKEND: JVM
-// The non-IR backend attempts to call a non-existent accessor in class Test.
-// IGNORE_BACKEND: JVM
 // DIAGNOSTICS: -NOTHING_TO_INLINE
 
 // FILE: Test.java
@@ -25,3 +23,5 @@ package anotherPackage
 import Test2
 
 fun box() = Test2().test()
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, inline, javaFunction */

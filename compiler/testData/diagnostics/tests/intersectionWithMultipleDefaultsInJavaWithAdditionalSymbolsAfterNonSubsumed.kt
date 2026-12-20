@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: JvmElement.java
 public interface JvmElement {
     default void accept() {}
@@ -28,3 +28,5 @@ public interface PsiClass extends PsiTypeParameterListOwner, JvmClass {}
 // FILE: Main.kt
 
 class K : PsiClass
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

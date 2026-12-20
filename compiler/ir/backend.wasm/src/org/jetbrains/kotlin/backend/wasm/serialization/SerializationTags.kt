@@ -14,6 +14,7 @@ internal object TypeDeclarationTags {
     const val FUNCTION = 0u
     const val STRUCT = 1u
     const val ARRAY = 2u
+    const val CONT = 3u
 }
 
 internal object TypeTags {
@@ -37,6 +38,7 @@ internal object TypeTags {
     const val STRUCT_REF = 17u
     const val UNREACHABLE_TYPE = 18u
     const val V12 = 19u
+    const val ARRAY_REF = 20u
 }
 
 internal object HeapTypeTags {
@@ -46,13 +48,24 @@ internal object HeapTypeTags {
     const val FUNC = 3u
     const val NO_EXTERN = 4u
     const val NONE = 5u
+    const val NO_FUNC = 5u
     const val STRUCT = 6u
-    const val HEAP_TYPE = 7u
+    const val HEAP_GC_TYPE = 7u
+    const val HEAP_VT_TYPE = 8u
+    const val HEAP_FUNC_TYPE = 9u
 }
 
 internal object InstructionTags {
-    const val WITH_LOCATION = 0u
-    const val WITHOUT_LOCATION = 1u
+    const val LOCATED0 = 0u
+    const val LOCATED1 = 1u
+    const val LOCATED2 = 2u
+    const val LOCATED3 = 3u
+    const val LOCATED4 = 4u
+    const val NOT_LOCATED0 = 5u
+    const val NOT_LOCATED1 = 6u
+    const val NOT_LOCATED2 = 7u
+    const val NOT_LOCATED3 = 8u
+    const val NOT_LOCATED4 = 9u
 }
 
 internal object ImmediateTags {
@@ -69,20 +82,31 @@ internal object ImmediateTags {
     const val ELEMENT_INDEX = 10u
     const val FUNC_INDEX = 11u
     const val GC_TYPE = 12u
-    const val GLOBAL_INDEX = 13u
-    const val HEAP_TYPE = 14u
-    const val LABEL_INDEX = 15u
-    const val LABEL_INDEX_VECTOR = 16u
-    const val LOCAL_INDEX = 17u
-    const val MEM_ARG = 18u
-    const val MEMORY_INDEX = 19u
-    const val STRUCT_FIELD_INDEX = 20u
-    const val SYMBOL_I32 = 21u
-    const val TABLE_INDEX = 22u
-    const val TAG_INDEX = 23u
-    const val TYPE_INDEX = 24u
-    const val VALUE_TYPE_VECTOR = 25u
+    const val VT_TYPE = 13u
+    const val FUNC_TYPE = 14u
+    const val GLOBAL_FIELD = 15u
+    const val GLOBAL_VTABLE = 16u
+    const val GLOBAL_CLASSITABLE = 17u
+    const val GLOBAL_RTTI = 18u
+    const val GLOBAL_STRING = 19u
+    const val HEAP_TYPE = 20u
+    const val LABEL_INDEX = 21u
+    const val LABEL_INDEX_VECTOR = 22u
+    const val LOCAL_INDEX = 23u
+    const val MEM_ARG = 24u
+    const val MEMORY_INDEX = 25u
+    const val STRUCT_FIELD_INDEX = 26u
+    const val SYMBOL_I32 = 27u
+    const val TABLE_INDEX = 28u
+    const val TAG_INDEX = 29u
+    const val VALUE_TYPE_VECTOR = 30u
+    const val CONT_HANDLE = 31u
     const val BLOCK_TYPE_NULL_VALUE = 129u
+}
+
+internal object ImmediateContTags {
+    const val ON = 0u
+    const val ON_SWITCH = 1u
 }
 
 internal object ImmediateCatchTags {
@@ -113,8 +137,9 @@ internal object ExportTags {
 
 internal object LocationTags {
     const val NO_LOCATION = 0u
-    const val LOCATION = 1u
+    const val DEFINED_LOCATION = 1u
     const val IGNORED_LOCATION = 2u
+    const val NEXT_LOCATION = 3u
 }
 
 internal object IdSignatureTags {
@@ -125,7 +150,6 @@ internal object IdSignatureTags {
     const val LOCAL = 4u
     const val LOWERED_DECLARATION = 5u
     const val SCOPE_LOCAL_DECLARATION = 6u
-    const val SPECIAL_FAKE_OVERRIDE = 7u
     const val FILE = 8u
 }
 
@@ -141,4 +165,13 @@ internal object ConstantDataElementTags {
 internal object NullableTags {
     const val NULL = 0u
     const val NOT_NULL = 1u
+}
+
+internal object ReferenceTags {
+    const val IN_PLACE = -1
+}
+
+internal object SingleModuleFragmentTag {
+    const val COMPILED = 0u
+    const val DEPENDENCY = 1u
 }

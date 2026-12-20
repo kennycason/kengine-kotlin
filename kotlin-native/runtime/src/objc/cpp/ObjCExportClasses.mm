@@ -5,9 +5,10 @@
 
 #import "Types.h"
 #import "Memory.h"
-#import "MemorySharedRefs.hpp"
 
 #if KONAN_OBJC_INTEROP
+
+#include <variant>
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
@@ -15,6 +16,8 @@
 #import <dispatch/dispatch.h>
 
 #import "CallsChecker.hpp"
+#import "KotlinBase.h"
+#include "ObjCBackRef.hpp"
 #import "ObjCExport.h"
 #import "ObjCExportInit.h"
 #import "ObjCExportPrivate.h"
@@ -22,8 +25,14 @@
 #import "concurrent/Mutex.hpp"
 #import "Exceptions.h"
 #include "ExternalRCRef.hpp"
+#include "WritableTypeInfo.hpp"
+#include "TypeInfoObjCExportAddition.hpp"
+#include "std_support/Atomic.hpp"
 #include "swiftExportRuntime/SwiftExport.hpp"
 #include "StackTrace.hpp"
+
+extern "C" const TypeInfo* Kotlin_SwiftExport_getOrCreateTypeInfoForSwiftSubclass(Class, Class, const TypeInfo*);
+extern "C" void* Kotlin_SwiftExport_allocInstanceForSwiftSubclass(Class);
 
 @interface NSObject (NSObjectPrivateMethods)
 // Implemented for NSObject in libobjc/NSObject.mm
@@ -36,21 +45,40 @@ extern "C" KInt Kotlin_hashCode(KRef str);
 extern "C" KBoolean Kotlin_equals(KRef lhs, KRef rhs);
 extern "C" OBJ_GETTER(Kotlin_toString, KRef obj);
 
+namespace {
+
+using PermanentRef = KRef;
+using RegularRef = kotlin::mm::ObjCBackRef;
+
+struct {
+    const KotlinToObjCMethodAdapter *toString;
+    const KotlinToObjCMethodAdapter *hashCode;
+    const KotlinToObjCMethodAdapter *equals;
+} anyReverseAdapters = {};
+
+static void initializeAnyMemberReverseAdapters(void) noexcept;
+static VTableElement nonRecursiveAnyMemberImpl(KRef obj, const KotlinToObjCMethodAdapter *adapter) noexcept;
+
+}
+
 // Note: `KotlinBase`'s `toKotlin` and `_tryRetain` methods will terminate if
 // called with non-frozen object on a wrong worker. `retain` will also terminate
 // in these conditions if backref's refCount is zero.
 
 @implementation KotlinBase {
-  BackRefFromAssociatedObject refHolder;
-  bool permanent;
+  std::variant<RegularRef, PermanentRef> refHolder;
 }
 
 -(KRef)toKotlin:(KRef*)OBJ_RESULT {
-  if (permanent) {
-    RETURN_OBJ(refHolder.refPermanent());
-  } else {
-    RETURN_OBJ(refHolder.ref());
-  }
+    auto obj = std::visit([](auto&& arg) noexcept -> KRef {
+        using T = std::decay_t<decltype(arg)>;
+        if constexpr (std::is_same_v<T, PermanentRef>) {
+            return arg;
+        } else if constexpr (std::is_same_v<T, RegularRef>) {
+            return *arg;
+        }
+    }, refHolder);
+    RETURN_OBJ(obj);
 }
 
 +(void)load {
@@ -58,9 +86,13 @@ extern "C" OBJ_GETTER(Kotlin_toString, KRef obj);
 }
 
 +(void)initialize {
+  if (kotlin::mm::IsCurrentThreadRegistered()) {
+    kotlin::AssertThreadState(kotlin::ThreadState::kNative);
+  }
   if (self == [KotlinBase class]) {
     injectToRuntime(); // In case `initialize` is called before `load` (see e.g. https://youtrack.jetbrains.com/issue/KT-50982).
     Kotlin_ObjCExport_initialize();
+    initializeAnyMemberReverseAdapters();
   }
   if (kotlin::compiler::swiftExport()) {
       // Swift Export generates types that don't need to be additionally initialized.
@@ -94,77 +126,70 @@ extern "C" OBJ_GETTER(Kotlin_toString, KRef obj);
           class_getName(object_getClass(self))];
   }
   ObjHolder holder;
-  AllocInstanceWithAssociatedObject(typeInfo, result, holder.slot());
-  result->refHolder.initAndAddRef(holder.obj());
-  RuntimeAssert(!holder.obj()->permanent(), "dynamically allocated object is permanent");
-  result->permanent = false;
+  auto obj = AllocInstanceWithAssociatedObject(typeInfo, result, holder.slot());
+  RuntimeAssert(obj != nullptr, "Allocated null");
+  RuntimeAssert(!obj->permanent(), "Allocated permanent object");
+  result->refHolder.emplace<RegularRef>(obj);
   return result;
 }
 
 +(instancetype)createRetainedWrapper:(ObjHeader*)obj {
-  RuntimeAssert(!kotlin::compiler::swiftExport(), "Must not be used in Swift Export");
-
   kotlin::AssertThreadState(kotlin::ThreadState::kRunnable);
 
+  if (kotlin::compiler::swiftExport()) {
+    void *ref = kotlin::mm::createRetainedExternalRCRef(obj);
+    kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
+    return [self _createClassWrapperForExternalRCRef:ref];
+  }
+
   KotlinBase* candidate = [super allocWithZone:nil];
-  // TODO: should we call NSObject.init ?
   bool permanent = obj->permanent();
-  candidate->permanent = permanent;
 
   if (!permanent) { // TODO: permanent objects should probably be supported as custom types.
-    candidate->refHolder.initAndAddRef(obj);
+    auto& candidateRegularRef = candidate->refHolder.emplace<RegularRef>(obj);
     if (id old = AtomicCompareAndSwapAssociatedObject(obj, nullptr, candidate)) {
-      {
-        kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
-        candidate->refHolder.releaseRef();
-        [candidate releaseAsAssociatedObject];
-      }
+      kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
+      candidateRegularRef.release();
+      [candidate releaseAsAssociatedObject];
       return objc_retain(old);
     }
   } else {
-    candidate->refHolder.initForPermanentObject(obj);
+    candidate->refHolder.emplace<PermanentRef>(obj);
   }
 
   return candidate;
 }
 
 -(instancetype)retain {
-  if (permanent) {
-    [super retain];
-  } else {
-    refHolder.addRef();
-  }
-  return self;
+    if (auto* ref = std::get_if<RegularRef>(&refHolder)) {
+        ref->retain();
+    } else {
+        [super retain];
+    }
+    return self;
 }
 
 -(BOOL)_tryRetain {
-  if (permanent) {
-    return [super _tryRetain];
-  } else {
-    return refHolder.tryAddRef();
-  }
+    if (auto* ref = std::get_if<RegularRef>(&refHolder)) {
+        return ref->tryRetain();
+    } else {
+        return [super _tryRetain];
+    }
 }
 
 -(oneway void)release {
-  if (permanent) {
-    [super release];
-  } else {
-    refHolder.releaseRef();
-  }
+    if (auto* ref = std::get_if<RegularRef>(&refHolder)) {
+        ref->release();
+    } else {
+        [super release];
+    }
 }
 
 -(void)releaseAsAssociatedObject {
-  RuntimeAssert(!permanent, "Cannot be called on permanent objects");
-  // No need for any special handling. Weak reference handling machinery
-  // has already cleaned up the reference to Kotlin object.
-  [super release];
-}
-
--(void)dealloc {
-  if (!permanent) {
-    refHolder.dealloc();
-  }
-  [super dealloc];
+    RuntimeAssert(std::holds_alternative<RegularRef>(refHolder), "Can only be called for regular objects");
+    // No need for any special handling. Weak reference handling machinery
+    // has already cleaned up the reference to Kotlin object.
+    [super release];
 }
 
 - (instancetype)copyWithZone:(NSZone *)zone {
@@ -172,78 +197,175 @@ extern "C" OBJ_GETTER(Kotlin_toString, KRef obj);
   return [self retain];
 }
 
-- (instancetype)initWithExternalRCRef:(uintptr_t)ref {
++ (id)_createClassWrapperForExternalRCRef:(void *)ref {
     RuntimeAssert(kotlin::compiler::swiftExport(), "Must be used in Swift Export only");
     kotlin::AssertThreadState(kotlin::ThreadState::kNative);
 
-    Class bestFittingClass =
-            kotlin::swiftExportRuntime::bestFittingObjCClassFor(kotlin::mm::externalRCRefType(reinterpret_cast<void*>(ref)));
-    if ([self class] != bestFittingClass) {
-        if ([[self class] isSubclassOfClass:bestFittingClass]) {
-            konan::consoleErrorf(
-                    "Inheritance from Kotlin exported classes is not supported: %s inherits from %s\n", class_getName([self class]),
-                    class_getName(bestFittingClass));
-            kotlin::PrintStackTraceStderr();
-            std::abort();
-        }
-        RuntimeAssert(
-                [bestFittingClass isSubclassOfClass:[self class]], "Best-fitting class is %s which is not a subclass of self (%s)",
-                class_getName(bestFittingClass), class_getName([self class]));
-        // Rerun the entire initializer, but with the best-fitting class now.
-        return [[bestFittingClass alloc] initWithExternalRCRef:ref];
+    auto externalRCRef = static_cast<kotlin::mm::RawExternalRCRef *>(ref);
+    Class bestFittingClass = kotlin::swiftExportRuntime::classWrapperFor(kotlin::mm::typeOfExternalRCRef(externalRCRef));
+
+    RuntimeAssert(
+            [bestFittingClass isSubclassOfClass:self], "Best-fitting class is %s which is not a subclass of self (%s)",
+            class_getName(bestFittingClass), class_getName(self));
+
+    // Call unsafe initializer with the best-fitting class.
+    return [[bestFittingClass alloc] initWithExternalRCRefUnsafe:ref options:KotlinBaseConstructionOptionsAsBestFittingWrapper];
+}
+
++ (id)_createProtocolWrapperForExternalRCRef:(void *)ref conformsTo:(NS_NOESCAPE BOOL (^)(Class))conformsTo {
+    RuntimeAssert(kotlin::compiler::swiftExport(), "Must be used in Swift Export only");
+    kotlin::AssertThreadState(kotlin::ThreadState::kNative);
+
+    auto externalRCRef = reinterpret_cast<kotlin::mm::RawExternalRCRef*>(ref);
+
+    const TypeInfo *typeInfo = kotlin::mm::typeOfExternalRCRef(externalRCRef);
+    Class bestFittingClass = kotlin::swiftExportRuntime::classWrapperFor(typeInfo);
+
+    if (conformsTo != nil && conformsTo(bestFittingClass)) {
+        return [[bestFittingClass alloc] initWithExternalRCRefUnsafe:ref options:KotlinBaseConstructionOptionsAsBestFittingWrapper];
+    } else {
+        Class wrapperClass = kotlin::swiftExportRuntime::protocolWrapperFor(typeInfo);
+
+        KotlinBaseConstructionOptions options = wrapperClass == bestFittingClass ?
+            KotlinBaseConstructionOptionsAsBestFittingWrapper : KotlinBaseConstructionOptionsAsExistentialWrapper;
+
+        return [[wrapperClass alloc] initWithExternalRCRefUnsafe:ref options:options];
+    }
+}
+
+- (instancetype)init {
+    if (!kotlin::compiler::swiftExport()) {
+        return [super init];
     }
 
-    permanent = refHolder.initWithExternalRCRef(reinterpret_cast<void*>(ref));
-    if (permanent) {
+    void* ref = Kotlin_SwiftExport_allocInstanceForSwiftSubclass([self class]);
+    return [self constructWithExternalRCRefUnsafe:ref options:KotlinBaseConstructionOptionsAsBoundBridge];
+}
+
+/*
+ * KotlinBase maintains a 1:1 association between wrapper instances and Kotlin objects for better performance and object identity preservation.
+ * However, in rare cases multiple wrapper types may be required for a single Kotlin object, with only the designated "best-fitting" wrapper being cached.
+ *
+ * Swift Export runtime offers two methods for wrapper class resolution:
+ * 1. classWrapperFor(): preserves class hierarchy relationship guarantees
+ * 2. protocolWrapperFor(): preserves protocol conformance guarantees
+ *
+ * We postulate that class hierarchy preservation takes precedence; thus classWrapperFor() output is designated
+ * as best-fitting wrapper. Implementation handles instance caching/substitution based on
+ * wrapper designation from call sites.
+ *
+ * @see `_createProtocolWrapperForExternalRCRef`
+ * @see `_createClassWrapperForExternalRCRef`
+ */
+- (instancetype)initWithExternalRCRefUnsafe:(void *)ref options:(KotlinBaseConstructionOptions)options {
+    return [self constructWithExternalRCRefUnsafe:ref options:options];
+}
+
+- (instancetype)constructWithExternalRCRefUnsafe:(void *)ref options:(KotlinBaseConstructionOptions)options __attribute__((objc_direct)) {
+    RuntimeAssert(kotlin::compiler::swiftExport(), "Must be used in Swift Export only");
+    kotlin::AssertThreadState(kotlin::ThreadState::kNative);
+
+    auto externalRCRef = static_cast<kotlin::mm::RawExternalRCRef *>(ref);
+
+    BOOL shouldCache = options == KotlinBaseConstructionOptionsAsBestFittingWrapper || options == KotlinBaseConstructionOptionsAsBoundBridge;
+    BOOL shouldSubstitute = options == KotlinBaseConstructionOptionsAsBestFittingWrapper;
+    BOOL shouldTrapOnSubstitution = options == KotlinBaseConstructionOptionsAsBoundBridge;
+
+    if (auto obj = kotlin::mm::externalRCRefAsPermanentObject(externalRCRef)) {
+        refHolder.emplace<PermanentRef>(obj);
         // Cannot attach associated objects to permanent objects.
         return self;
     }
 
-    id newSelf = nil;
-    {
+    auto& regularRef = refHolder.emplace<RegularRef>(kotlin::mm::ExternalRCRefImpl::fromRaw(externalRCRef));
+
+    id newSelf = ({
         // TODO: Make it okay to get/replace associated objects w/o runnable state.
         kotlin::CalledFromNativeGuard guard;
         // `ref` holds a strong reference to obj, no need to place obj onto a stack.
-        KRef obj = refHolder.ref();
-        newSelf = AtomicCompareAndSwapAssociatedObject(obj, nullptr, self);
+        KRef obj = regularRef.ref();
+
+        shouldCache ? AtomicCompareAndSwapAssociatedObject(obj, nullptr, self) : Kotlin_ObjCExport_GetAssociatedObject(obj);
+    });
+
+    RuntimeCheck(shouldSubstitute || !shouldTrapOnSubstitution || newSelf == nullptr, "Newly created Kotlin object for bound bridge type should never have an associated object. Please submit a bug report.");
+
+    // For Swift subclasses of exported Kotlin classes: create a TypeInfo with patched vtable
+    // so that Kotlin virtual dispatch reaches Swift overrides via reverse bridges.
+    if (shouldTrapOnSubstitution) {
+        kotlin::CalledFromNativeGuard guard;
+        KRef obj = regularRef.ref();
+        const TypeInfo* currentTypeInfo = obj->type_info();
+        const ObjCTypeAdapter* adapter = kotlin::objCExport(currentTypeInfo).typeAdapter;
+        if (adapter != nullptr && adapter->objCName != nullptr) {
+            auto patchedTypeInfo = [adapter, currentTypeInfo, self]() noexcept -> const TypeInfo* {
+                // Class lookups below may instantiate Swift metadata and trigger +initialize, so they have to happen in the native state.
+                kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
+                Class boundClass = objc_getClass(adapter->objCName);
+                if (boundClass != nil && [self class] != boundClass && [[self class] isSubclassOfClass:boundClass]) {
+                    return Kotlin_SwiftExport_getOrCreateTypeInfoForSwiftSubclass([self class], boundClass, currentTypeInfo);
+                }
+                return nullptr;
+            }();
+            if (patchedTypeInfo != nullptr && patchedTypeInfo != currentTypeInfo) {
+                    kotlin::ThreadStateGuard guard(kotlin::ThreadState::kRunnable);
+                    auto* typeInfoSlot = clearPointerBits(obj->typeInfoOrMeta_, OBJECT_TAG_MASK);
+                    kotlin::std_support::atomic_ref{typeInfoSlot->typeInfo_}
+                        .store(const_cast<TypeInfo*>(patchedTypeInfo), std::memory_order_release);
+            }
+        }
     }
 
-    if (newSelf == nil) {
-        // No previous associated object was set, `self` is the associated object.
+    if (![[newSelf class] isSubclassOfClass:[self class]] || !shouldSubstitute) {
+        // No previous associated object was set or it wasn't fitting for substitution.
         return self;
     }
-
-    RuntimeAssert(
-            [[newSelf class] isSubclassOfClass:[self class]],
-            "During initialization of %p (%s) for Kotlin object %p trying to replace self with %p (%s) that is not a subclass", self,
-            class_getName([self class]), refHolder.ref(), newSelf, class_getName([newSelf class]));
 
     KotlinBase* retiredSelf = self; // old `self`
     self = [newSelf retain]; // new `self`, retained.
 
     // Fully release old `self`:
-    [retiredSelf release]; // decrement SpecialRef refcount,
+    [retiredSelf release]; // decrement ExternalRCRef refcount,
     [retiredSelf releaseAsAssociatedObject]; // and decrement NSObject refcount.
 
     // Return new `self`.
     return self;
 }
 
-- (uintptr_t)externalRCRef {
-    return reinterpret_cast<uintptr_t>(refHolder.externalRCRef(permanent));
+- (void *)externalRCRef {
+    auto ref = std::visit([](auto&& arg) noexcept -> kotlin::mm::RawExternalRCRef* {
+        using T = std::decay_t<decltype(arg)>;
+        if constexpr (std::is_same_v<T, PermanentRef>) {
+            return kotlin::mm::permanentObjectAsExternalRCRef(arg);
+        } else if constexpr (std::is_same_v<T, RegularRef>) {
+            return arg.get()->toRaw();
+        }
+    }, refHolder);
+    return static_cast<void *>(ref);
 }
 
 - (NSString *)description {
-    kotlin::ThreadStateGuard guard(kotlin::ThreadState::kRunnable);
+    kotlin::CalledFromNativeGuard guard;
     ObjHolder h1;
     ObjHolder h2;
-    return Kotlin_Interop_CreateNSStringFromKString(Kotlin_toString([self toKotlin:h1.slot()], h2.slot()));
+    KRef obj = [self toKotlin:h1.slot()];
+    if (VTableElement impl = nonRecursiveAnyMemberImpl(obj, anyReverseAdapters.toString)) {
+        // Matches OBJ_GETTER(Kotlin_toString, KRef): the receiver first, the result slot last.
+        using ToString = ObjHeader* (*)(KRef, ObjHeader**);
+        return Kotlin_Interop_CreateNSStringFromKString(reinterpret_cast<ToString>(const_cast<void *>(impl))(obj, h2.slot()));
+    }
+    return Kotlin_Interop_CreateNSStringFromKString(Kotlin_toString(obj, h2.slot()));
 }
 
 - (NSUInteger)hash {
-    kotlin::ThreadStateGuard guard(kotlin::ThreadState::kRunnable);
+    kotlin::CalledFromNativeGuard guard;
     ObjHolder holder;
-    return (NSUInteger)Kotlin_hashCode([self toKotlin:holder.slot()]);
+    KRef obj = [self toKotlin:holder.slot()];
+    if (VTableElement impl = nonRecursiveAnyMemberImpl(obj, anyReverseAdapters.hashCode)) {
+        using HashCode = KInt (*)(KRef);
+        return (NSUInteger)reinterpret_cast<HashCode>(const_cast<void *>(impl))(obj);
+    }
+    return (NSUInteger)Kotlin_hashCode(obj);
 }
 
 - (BOOL)isEqual:(id)other {
@@ -262,11 +384,15 @@ extern "C" OBJ_GETTER(Kotlin_toString, KRef obj);
         return NO;
     }
 
-    kotlin::ThreadStateGuard guard(kotlin::ThreadState::kRunnable);
+    kotlin::CalledFromNativeGuard guard;
     ObjHolder lhsHolder;
     ObjHolder rhsHolder;
     KRef lhs = [self toKotlin:lhsHolder.slot()];
     KRef rhs = [other toKotlin:rhsHolder.slot()];
+    if (VTableElement impl = nonRecursiveAnyMemberImpl(lhs, anyReverseAdapters.equals)) {
+        using Equals = KBoolean (*)(KRef, KRef);
+        return reinterpret_cast<Equals>(const_cast<void *>(impl))(lhs, rhs);
+    }
     return Kotlin_equals(lhs, rhs);
 }
 
@@ -316,22 +442,36 @@ OBJ_GETTER(Kotlin_boxDouble, KDouble value);
 -(ObjHeader*)toKotlin:(ObjHeader**)OBJ_RESULT {
   const char* type = self.objCType;
 
-  // TODO: the code below makes some assumption on char, short, int and long sizes.
+  {
+    // Extracting known primitive numbers and boxing them should be fast enough.
+    kotlin::CallsCheckerIgnoreGuard guard;
 
-  switch (type[0]) {
-    case 'c': RETURN_RESULT_OF(Kotlin_boxByte, self.charValue);
-    case 's': RETURN_RESULT_OF(Kotlin_boxShort, self.shortValue);
-    case 'i': RETURN_RESULT_OF(Kotlin_boxInt, self.intValue);
-    case 'q': RETURN_RESULT_OF(Kotlin_boxLong, self.longLongValue);
-    case 'C': RETURN_RESULT_OF(Kotlin_boxUByte, self.unsignedCharValue);
-    case 'S': RETURN_RESULT_OF(Kotlin_boxUShort, self.unsignedShortValue);
-    case 'I': RETURN_RESULT_OF(Kotlin_boxUInt, self.unsignedIntValue);
-    case 'Q': RETURN_RESULT_OF(Kotlin_boxULong, self.unsignedLongLongValue);
-    case 'f': RETURN_RESULT_OF(Kotlin_boxFloat, self.floatValue);
-    case 'd': RETURN_RESULT_OF(Kotlin_boxDouble, self.doubleValue);
-
-    default:  RETURN_RESULT_OF(Kotlin_ObjCExport_convertUnmappedObjCObject, self);
+    // TODO: the code below makes some assumption on char, short, int and long sizes.
+    switch (type[0]) {
+      case 'c': RETURN_RESULT_OF(Kotlin_boxByte, self.charValue);
+      case 's': RETURN_RESULT_OF(Kotlin_boxShort, self.shortValue);
+      case 'i': RETURN_RESULT_OF(Kotlin_boxInt, self.intValue);
+      case 'l': if constexpr (sizeof(long) == 8) {
+                  RETURN_RESULT_OF(Kotlin_boxLong, self.longLongValue);
+                } else {
+                  RETURN_RESULT_OF(Kotlin_boxInt, self.intValue);
+                }
+      case 'q': RETURN_RESULT_OF(Kotlin_boxLong, self.longLongValue);
+      case 'C': RETURN_RESULT_OF(Kotlin_boxUByte, self.unsignedCharValue);
+      case 'S': RETURN_RESULT_OF(Kotlin_boxUShort, self.unsignedShortValue);
+      case 'I': RETURN_RESULT_OF(Kotlin_boxUInt, self.unsignedIntValue);
+      case 'L': if constexpr (sizeof(long) == 8) {
+                  RETURN_RESULT_OF(Kotlin_boxULong, self.unsignedLongLongValue);
+                } else {
+                  RETURN_RESULT_OF(Kotlin_boxUInt, self.unsignedIntValue);
+                }
+      case 'Q': RETURN_RESULT_OF(Kotlin_boxULong, self.unsignedLongLongValue);
+      case 'f': RETURN_RESULT_OF(Kotlin_boxFloat, self.floatValue);
+      case 'd': RETURN_RESULT_OF(Kotlin_boxDouble, self.doubleValue);
+    }
   }
+
+  RETURN_RESULT_OF(Kotlin_ObjCExport_convertUnmappedObjCObject, self);
 }
 @end
 
@@ -362,5 +502,48 @@ static void injectToRuntime() {
     injectToRuntimeImpl();
   });
 }
+
+namespace {
+
+static void initializeAnyMemberReverseAdapters() noexcept {
+  auto findAnyMemberReverseAdapter = [](SEL selector) noexcept -> const KotlinToObjCMethodAdapter *{
+    const ObjCTypeAdapter *anyAdapter = kotlin::objCExport(theAnyTypeInfo).typeAdapter;
+    if (anyAdapter == nullptr)
+      return nullptr;
+    for (int i = 0; i < anyAdapter->reverseAdapterNum; ++i) {
+      const KotlinToObjCMethodAdapter *adapter = &anyAdapter->reverseAdapters[i];
+      if (adapter->vtableIndex < 0 || adapter->kotlinImpl == nullptr)
+        continue;
+      if (sel_registerName(adapter->selector) == selector)
+        return adapter;
+    }
+    return nullptr;
+  };
+
+  anyReverseAdapters = {
+    .toString = findAnyMemberReverseAdapter(@selector(description)),
+    .hashCode = findAnyMemberReverseAdapter(@selector(hash)),
+    .equals = findAnyMemberReverseAdapter(@selector(isEqual:))
+  };
+}
+
+VTableElement nonRecursiveAnyMemberImpl(KRef obj, const KotlinToObjCMethodAdapter *adapter) noexcept {
+    if (!adapter)
+        return nullptr;
+    const TypeInfo* typeInfo = obj->type_info();
+    const int vtableIndex = adapter->vtableIndex;
+    // If the type is `TF_OBJC_DYNAMIC`, it's vtable entry for `Any` methods will point to
+    // the reverse-adapter to the corresponding `NSObject` method. When an ObjC class (bound to a Kotlin class) does not
+    // override these methods, they end up calling `KotlinBase`. `KotlinBase` now has to tie the recursive knot:
+    // it must find the first non-`TF_OBJC_DYNAMIC` superclass and use its implementation; it acts as a sort
+    // of a `super` call.
+    while ((typeInfo->flags_ & TF_OBJC_DYNAMIC) != 0) {
+        RuntimeAssert(typeInfo->superType_ != nullptr, "Type %p is TF_OBJC_DYNAMIC and doesn't have a super type", typeInfo);
+        typeInfo = typeInfo->superType_;
+    }
+    return typeInfo->vtable()[vtableIndex];
+}
+
+} // namespace
 
 #endif // KONAN_OBJC_INTEROP

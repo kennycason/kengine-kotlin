@@ -1,8 +1,10 @@
 // LL_FIR_DIVERGENCE
 // Checkers are run with Common session in Analysis API, so they can't see actualized declarations
 // LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +MultiPlatformProjects
 // DIAGNOSTICS: -UNUSED_PARAMETER -DEPRECATION_ERROR
+// IGNORE_FIR_DIAGNOSTICS
 // WITH_STDLIB
 
 // MODULE: common

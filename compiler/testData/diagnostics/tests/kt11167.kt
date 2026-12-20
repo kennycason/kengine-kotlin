@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // JDK_KIND: FULL_JDK_11
 // WITH_STDLIB
 import java.util.stream.IntStream
@@ -14,3 +14,6 @@ fun foo(s: IntStream) {
     val elapseTime = (System.nanoTime() - startTimeNanos) / 1e9
     println("Parallel Streams $pi $n $elapseTime")
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, flexibleType, functionDeclaration, integerLiteral, javaFunction,
+lambdaLiteral, localProperty, multiplicativeExpression, propertyDeclaration, samConversion, stringLiteral */

@@ -1,11 +1,13 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.gradle
 
+import org.gradle.api.logging.configuration.WarningMode
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.util.replaceText
 import org.junit.jupiter.api.DisplayName
@@ -16,15 +18,13 @@ class EnumEntriesWithOutdatedStdlibTest : KGPBaseTest() {
     @DisplayName("EnumEntries should not be accessible without kotlin.enums.EnumEntries")
     @GradleTest
     fun enumEntriesNotAccessible(gradleVersion: GradleVersion) {
-        project("enumEntriesNotAccessible", gradleVersion) {
-            buildGradleKts.replaceText("\"<language-version>\"", "\"1.9\" // <language-version>")
-
-            buildAndFail(":compileKotlin") {
-                assertOutputContains("Main.kt:13:20 Unresolved reference: entries")
-                assertOutputContains("Main.kt:14:30 Unresolved reference: entries")
-            }
-
-            buildGradleKts.replaceText("\"1.9\" // <language-version>", "\"2.0\" // <language-version>")
+        project(
+            "enumEntriesNotAccessible",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(warningMode = WarningMode.Fail),
+        ) {
+            // FIXME(KT-69597): Previously hardcoded to language version 2.0.
+            buildGradleKts.replaceText("<language-version>", "KotlinVersion.${KotlinVersion.DEFAULT.name}")
 
             buildAndFail(":compileKotlin") {
                 assertOutputContains("Main.kt:13:20 Unresolved reference 'entries'.")
@@ -40,10 +40,8 @@ class EnumEntriesWithOutdatedStdlibTest : KGPBaseTest() {
             projectPath.resolve("src/main/kotlin/Main.kt")
                 .replaceText("entries", "values()")
 
-            buildGradleKts.replaceText("\"<language-version>\"", "\"1.9\" // <language-version>")
-            build(":compileKotlin")
-
-            buildGradleKts.replaceText("\"1.9\" // <language-version>", "\"2.0\" // <language-version>")
+            // FIXME(KT-69597): Previously hardcoded to language version 2.0.
+            buildGradleKts.replaceText("<language-version>", "KotlinVersion.${KotlinVersion.DEFAULT.name}")
             build(":compileKotlin")
         }
     }

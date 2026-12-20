@@ -11,14 +11,10 @@ import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
-import org.jetbrains.kotlin.ir.types.isStrictSubtypeOfClass
-import org.jetbrains.kotlin.ir.types.isSubtypeOfClass
-import org.jetbrains.kotlin.ir.util.functions
-import org.jetbrains.kotlin.ir.util.isFromJava
-import org.jetbrains.kotlin.ir.util.parentAsClass
+import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.utils.addToStdlib.getOrSetIfNull
 
-private var IrClass.cachedStubsForCollectionClass: List<StubsForCollectionClass>? by irAttribute(followAttributeOwner = false)
+private var IrClass.cachedStubsForCollectionClass: List<StubsForCollectionClass>? by irAttribute(copyByDefault = false)
 
 class CollectionStubComputer(val context: JvmBackendContext) {
     private class LazyStubsForCollectionClass(
@@ -58,6 +54,9 @@ class CollectionStubComputer(val context: JvmBackendContext) {
 
             mutableClass.owner.functions
                 .filter { memberFun ->
+                    // Skipping `MutableList.of` overloads
+                    if (memberFun.dispatchReceiverParameter == null) return@filter false
+
                     !memberFun.isFakeOverride ||
                             (memberFun.modality == Modality.ABSTRACT && memberFun.overriddenSymbols.none { overriddenFun ->
                                 overriddenFun.owner.parentAsClass.symbol == readOnlyClass
@@ -68,16 +67,16 @@ class CollectionStubComputer(val context: JvmBackendContext) {
     }
 
     private val preComputedStubs: Collection<StubsForCollectionClass> by lazy {
-        with(context.ir.symbols) {
+        with(context.irBuiltIns) {
             listOf(
-                LazyStubsForCollectionClass(collection, mutableCollection),
-                LazyStubsForCollectionClass(set, mutableSet),
-                LazyStubsForCollectionClass(list, mutableList),
-                LazyStubsForCollectionClass(map, mutableMap),
-                LazyStubsForCollectionClass(mapEntry, mutableMapEntry),
-                LazyStubsForCollectionClass(iterable, mutableIterable),
-                LazyStubsForCollectionClass(iterator, mutableIterator),
-                LazyStubsForCollectionClass(listIterator, mutableListIterator)
+                LazyStubsForCollectionClass(collectionClass, mutableCollectionClass),
+                LazyStubsForCollectionClass(setClass, mutableSetClass),
+                LazyStubsForCollectionClass(listClass, mutableListClass),
+                LazyStubsForCollectionClass(mapClass, mutableMapClass),
+                LazyStubsForCollectionClass(mapEntryClass, mutableMapEntryClass),
+                LazyStubsForCollectionClass(iterableClass, mutableIterableClass),
+                LazyStubsForCollectionClass(iteratorClass, mutableIteratorClass),
+                LazyStubsForCollectionClass(listIteratorClass, mutableListIteratorClass)
             )
         }
     }

@@ -1,35 +1,54 @@
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
-project.configureJvmToolchain(JdkMajorVersion.JDK_1_8)
-
 dependencies {
+    implementation(project(":compiler:frontend.java"))
+    implementation(project(":core:deserialization"))
+
     compileOnly(project(":core:util.runtime"))
     compileOnly(project(":core:descriptors"))
     compileOnly(project(":core:descriptors.jvm"))
+    compileOnly(project(":core:reflection.common.jvm"))
 
-    testApi(projectTests(":compiler:tests-common"))
-    testApi(projectTests(":generators:test-generator"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":generators:test-generator")))
+    testFixturesImplementation(project(":core:reflection.common.jvm"))
+    testFixturesApi(intellijCore())
 
-    testApi(intellijCore())
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit4)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 sourceSets {
     "main" { projectDefault() }
+    "testFixtures" { projectDefault() }
     "test" { projectDefault() }
 }
 
-val generateTests by generator("org.jetbrains.kotlin.generators.tests.GenerateRuntimeDescriptorTestsKt")
+optInToK1Deprecation()
 
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
+projectTests {
+    testData(project(":compiler").isolated, "testData/loadJava")
+    withJvmStdlibAndReflect()
+    withMockJdkAnnotationsJar()
+    withMockJdkRuntime()
+    withTestJar()
+    withAnnotations()
+
+    testTask(
+        javaLauncher = JdkMajorVersion.JDK_1_8,
+        maxHeapSize = testMaxHeapSizeLarge,
+        // Use Parallel GC because this test runs on JDK 8.
+        garbageCollector = GarbageCollector.Parallel,
+    )
+    testGenerator("org.jetbrains.kotlin.generators.tests.GenerateRuntimeDescriptorTestsKt", generateTestsInBuildDirectory = true)
 }
 
-testsJar()

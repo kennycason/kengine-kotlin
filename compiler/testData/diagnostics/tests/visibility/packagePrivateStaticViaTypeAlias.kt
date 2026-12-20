@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: javapackage/PackagePrivateGrandparentAbstractClass.java
 
 package javapackage;
@@ -29,3 +29,5 @@ class Child : TypeAliasedParent() {
         publicStaticMethod()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaType, typeAliasDeclaration */

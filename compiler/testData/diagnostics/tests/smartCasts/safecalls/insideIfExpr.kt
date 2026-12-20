@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // See KT-11007: Wrong smart cast to not-null type after safe calls in if / when expression
 
 val String.copy: String
@@ -42,3 +42,6 @@ class My {
         sss<!UNSAFE_CALL!>.<!>length
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, ifExpression, localProperty, nullableType,
+propertyDeclaration, propertyWithExtensionReceiver, safeCall, thisExpression */

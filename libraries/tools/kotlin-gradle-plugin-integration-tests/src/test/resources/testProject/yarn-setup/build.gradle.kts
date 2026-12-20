@@ -1,8 +1,8 @@
+import org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootEnvSpec
 import org.jetbrains.kotlin.gradle.targets.js.yarn.YarnSetupTask
-import org.jetbrains.kotlin.gradle.targets.js.yarn.yarn
 
 plugins {
-    kotlin("js")
+    kotlin("multiplatform")
 }
 
 group = "com.example"
@@ -13,44 +13,38 @@ repositories {
     mavenCentral()
 }
 
-yarn
+kotlin.js {
+    nodejs()
+}
 
 tasks {
-    val yarnFolderRemove by registering {
+    val yarnSpec = project.the<YarnRootEnvSpec>()
+    val yarnFolderRemove = register("yarnFolderRemove") {
+        val installationDirectory = yarnSpec.installationDirectory
         doLast {
-            yarn.installationDir.deleteRecursively()
+            installationDirectory.get().asFile.deleteRecursively()
         }
     }
 
-    val yarnFolderCheck by registering {
+    val yarnFolderCheck = register("yarnFolderCheck") {
         dependsOn(getByName("kotlinYarnSetup"))
+        val installationDirectory = yarnSpec.installationDirectory
 
         doLast {
-            if (!yarn.installationDir.exists()) {
+            if (!installationDirectory.get().asFile.exists()) {
                 throw GradleException()
             }
         }
     }
 
-    val yarnConcreteVersionFolderChecker by registering {
+    val yarnConcreteVersionFolderChecker = register("yarnConcreteVersionFolderChecker") {
         dependsOn(getByName("kotlinYarnSetup"))
+        val installationDirectory = yarnSpec.installationDirectory
 
         doLast {
-            if (!yarn.installationDir.resolve("yarn-v1.9.3").exists()) {
+            if (!installationDirectory.get().file("yarn-v1.9.3").asFile.exists()) {
                 throw GradleException()
             }
         }
     }
-}
-
-kotlin.sourceSets {
-    getByName("main") {
-        dependencies {
-            implementation(kotlin("stdlib-js"))
-        }
-    }
-}
-
-kotlin.target {
-    nodejs()
 }

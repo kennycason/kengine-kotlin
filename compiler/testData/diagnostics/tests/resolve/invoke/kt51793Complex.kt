@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51793
 
 interface Key1
@@ -28,3 +28,7 @@ fun main() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, funWithExtensionReceiver, functionDeclaration, functionalType, getter,
+integerLiteral, interfaceDeclaration, lambdaLiteral, operator, propertyDeclaration, propertyWithExtensionReceiver,
+stringLiteral, typeWithExtension */

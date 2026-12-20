@@ -1,10 +1,11 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // JVM_TARGET: 1.8
 
 // FILE: test.kt
 
 fun waitTestConnection(res: B<*>) {
-    C.wait(res.toFuture())<!UNSAFE_CALL!>.<!>length
+    C.wait(res.toFuture()).length
 }
 
 // FILE: B.kt
@@ -24,3 +25,6 @@ public class C {
         return null;
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, flexibleType, functionDeclaration, javaFunction, nullableType,
+starProjection, typeConstraint, typeParameter */

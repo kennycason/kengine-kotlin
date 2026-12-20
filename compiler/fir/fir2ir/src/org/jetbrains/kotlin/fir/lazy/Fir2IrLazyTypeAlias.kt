@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.fir.backend.toIrType
 import org.jetbrains.kotlin.fir.declarations.FirTypeAlias
 import org.jetbrains.kotlin.fir.declarations.utils.isActual
 import org.jetbrains.kotlin.fir.declarations.utils.visibility
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
@@ -19,15 +20,15 @@ import org.jetbrains.kotlin.ir.declarations.IrTypeAlias
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
 import org.jetbrains.kotlin.ir.declarations.MetadataSource
 import org.jetbrains.kotlin.ir.declarations.lazy.lazyVar
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrTypeAliasSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.name.Name
 
 class Fir2IrLazyTypeAlias(
     c: Fir2IrComponents,
-    override val startOffset: Int,
-    override val endOffset: Int,
+    override var startOffset: Int,
+    override var endOffset: Int,
     override var origin: IrDeclarationOrigin,
     override val fir: FirTypeAlias,
     override val symbol: IrTypeAliasSymbol,
@@ -39,7 +40,7 @@ class Fir2IrLazyTypeAlias(
         classifierStorage.preCacheTypeParameters(fir)
     }
 
-    override var annotations: List<IrConstructorCall> by createLazyAnnotations()
+    override var annotations: List<IrAnnotation> by createLazyAnnotations()
     override lateinit var typeParameters: List<IrTypeParameter>
 
     @ObsoleteDescriptorBasedAPI
@@ -58,8 +59,10 @@ class Fir2IrLazyTypeAlias(
         set(_) = mutationNotSupported()
 
     override var expandedType: IrType by lazyVar(lock) {
-        fir.expandedTypeRef.toIrType(typeConverter)
+        fir.expandedTypeRef.toIrType()
     }
+
+    override var attributeOwnerId: IrElement = this
 
     override var metadata: MetadataSource?
         get() = null

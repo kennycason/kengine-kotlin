@@ -16,13 +16,11 @@ import org.jetbrains.kotlin.gradle.dsl.HasConfigurableKotlinCompilerOptions
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptions
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptionsDefault
 import org.jetbrains.kotlin.gradle.plugin.*
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.reportDiagnostic
 import org.jetbrains.kotlin.gradle.plugin.mpp.publishing.configureSourcesPublicationAttributes
 import org.jetbrains.kotlin.gradle.tasks.DefaultKotlinJavaToolchain
 import org.jetbrains.kotlin.gradle.utils.*
-import org.jetbrains.kotlin.gradle.utils.dashSeparatedName
-import org.jetbrains.kotlin.gradle.utils.forAllAndroidVariants
-import org.jetbrains.kotlin.gradle.utils.lowerCamelCaseName
-import org.jetbrains.kotlin.gradle.utils.setProperty
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 import org.jetbrains.kotlin.utils.addIfNotNull
 import javax.inject.Inject
@@ -46,7 +44,7 @@ abstract class KotlinAndroidTarget @Inject constructor(
         get() = KotlinPlatformType.androidJvm
 
     override val compilations: NamedDomainObjectContainer<out KotlinJvmAndroidCompilation> =
-        project.container(KotlinJvmAndroidCompilation::class.java)
+        project.objects.domainObjectContainer(KotlinJvmAndroidCompilation::class.java)
 
 
     @ExperimentalKotlinGradlePluginApi
@@ -118,7 +116,13 @@ abstract class KotlinAndroidTarget @Inject constructor(
 
     /** Set up all of the Android library variants to be published from this target's project within the default publications, which are
      * set up if the `maven-publish` Gradle plugin is applied. This overrides the variants chosen with [publishLibraryVariants] */
+    @Deprecated(
+        message = "Publishing all Android Variants implicitly is not recommended." +
+                " Please specify variants you want to publish explicitly with publishLibraryVariants",
+        replaceWith = ReplaceWith("publishLibraryVariants()")
+    )
     fun publishAllLibraryVariants() {
+        project.reportDiagnostic(KotlinToolingDiagnostics.PublishAllAndroidLibraryVariantsDeprecated())
         publishLibraryVariants = null
     }
 
@@ -249,7 +253,7 @@ abstract class KotlinAndroidTarget @Inject constructor(
         )
 
         fun AttributeContainer.filterOutAndroidVariantAttributes(): AttributeContainer =
-            HierarchyAttributeContainer(this) {
+            HierarchyAttributeContainer(this, project.objects) {
                 val valueString = run {
                     val value = getAttribute(it)
                     (value as? Named)?.name ?: value.toString()
@@ -304,13 +308,14 @@ abstract class KotlinAndroidTarget @Inject constructor(
 
         val apiElementsConfiguration = project.configurations.findConsumable(apiElementsConfigurationName)
             ?: error("Configuration $apiElementsConfigurationName was not found")
-        return project.configurations.createConsumable(sourcesElementsConfigurationName).apply {
+
+        return project.configurations.createConsumable(sourcesElementsConfigurationName) {
+            setInvisibleIfSupported()
             description = "Source files of Android ${variantName}."
-            isVisible = false
 
             apiElementsConfiguration.copyAttributesTo(project.providers, dest = this)
             configureSourcesPublicationAttributes(this@KotlinAndroidTarget)
-        }
+        }.get()
     }
 
     /** We filter this variant out as it is never requested on the consumer side, while keeping it leads to ambiguity between Android and

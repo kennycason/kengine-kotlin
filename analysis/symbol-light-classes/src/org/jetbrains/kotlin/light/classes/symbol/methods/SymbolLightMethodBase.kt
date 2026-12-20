@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -12,28 +12,47 @@ import com.intellij.psi.impl.light.LightReferenceListBuilder
 import com.intellij.psi.scope.PsiScopeProcessor
 import com.intellij.psi.util.MethodSignature
 import com.intellij.psi.util.MethodSignatureBackedByPsiMethod
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
-import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
+import org.jetbrains.kotlin.analysis.api.javaInterop.isPrimitiveBacked
+import org.jetbrains.kotlin.analysis.api.javaInterop.javaMethodName
+import org.jetbrains.kotlin.analysis.api.symbols.*
+import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.asJava.builder.LightMemberOrigin
 import org.jetbrains.kotlin.asJava.checkIsMangled
 import org.jetbrains.kotlin.asJava.classes.KotlinLightReferenceListBuilder
-import org.jetbrains.kotlin.asJava.classes.KtLightClassForFacade
 import org.jetbrains.kotlin.asJava.classes.cannotModify
 import org.jetbrains.kotlin.asJava.classes.lazyPub
 import org.jetbrains.kotlin.asJava.elements.KtLightMethod
-import org.jetbrains.kotlin.asJava.mangleInternalName
+import org.jetbrains.kotlin.analysis.api.javaInterop.KaSymbolJavaView
 import org.jetbrains.kotlin.light.classes.symbol.SymbolLightMemberBase
-import org.jetbrains.kotlin.light.classes.symbol.annotations.getJvmNameFromAnnotation
-import org.jetbrains.kotlin.light.classes.symbol.annotations.hasPublishedApiAnnotation
+import org.jetbrains.kotlin.light.classes.symbol.annotations.AlwaysAllowedAnnotationFilter
+import org.jetbrains.kotlin.light.classes.symbol.annotations.AnnotationFilter
+import org.jetbrains.kotlin.light.classes.symbol.annotations.ExcludeAnnotationFilter
+import org.jetbrains.kotlin.light.classes.symbol.annotations.getJvmExposeBoxedNameFromAnnotation
 import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassBase
+import org.jetbrains.kotlin.light.classes.symbol.classes.computeJavaMethodName
+import org.jetbrains.kotlin.light.classes.symbol.classes.jvmNameFromAnnotation
+import org.jetbrains.kotlin.light.classes.symbol.classes.typeForInlineClass
 
-internal abstract class SymbolLightMethodBase(
+/**
+ * Typealias to [SymbolLightMethodBaseImpl] that can be used to avoid constantly specifying the required type argument.
+ */
+internal typealias SymbolLightMethodBase = SymbolLightMethodBaseImpl<KaSymbol>
+
+@OptIn(KaImplementationDetail::class)
+internal abstract class SymbolLightMethodBaseImpl<out SType : KaSymbol>(
     lightMemberOrigin: LightMemberOrigin?,
     containingClass: SymbolLightClassBase,
     protected val methodIndex: Int,
-) : SymbolLightMemberBase<PsiMethod>(lightMemberOrigin, containingClass), KtLightMethod {
+    val generationMode: MethodGenerationMode,
+) : SymbolLightMemberBase<PsiMethod>(lightMemberOrigin, containingClass), KtLightMethod, KaSymbolJavaView<SType> {
+    /**
+     * Whether this method is the Java-facing declaration whose inline-class types are boxed.
+     */
+    val isJvmExposeBoxed: Boolean get() = generationMode is MethodGenerationMode.Boxed
+
     override fun getBody(): PsiCodeBlock? = null
 
     override fun getReturnTypeElement(): PsiTypeElement? = null
@@ -47,8 +66,8 @@ internal abstract class SymbolLightMethodBase(
     override fun findSuperMethodSignaturesIncludingStatic(checkAccess: Boolean): List<MethodSignatureBackedByPsiMethod> =
         PsiSuperMethodImplUtil.findSuperMethodSignaturesIncludingStatic(this, checkAccess)
 
-    @Suppress("OVERRIDE_DEPRECATION") // K2 warning suppression, TODO: KT-62472
-    override fun findDeepestSuperMethod() = PsiSuperMethodImplUtil.findDeepestSuperMethod(this)
+    @Deprecated("Deprecated in Java")
+    override fun findDeepestSuperMethod(): PsiMethod? = PsiSuperMethodImplUtil.findDeepestSuperMethod(this)
 
     override fun findDeepestSuperMethods(): Array<out PsiMethod> = PsiSuperMethodImplUtil.findDeepestSuperMethods(this)
 
@@ -110,21 +129,73 @@ internal abstract class SymbolLightMethodBase(
 
     override fun getDefaultValue(): PsiAnnotationMemberValue? = null
 
-    protected fun KaSession.computeJvmMethodName(
-        symbol: KaCallableSymbol,
-        defaultName: String,
-    ): String {
-        symbol.getJvmNameFromAnnotation()?.let { return it }
+    /**
+     * Computes the Java name of [symbol] for the declaration represented by this light method.
+     *
+     * Regular JVM naming applies in [MethodGenerationMode.Regular]. An explicit [JvmExposeBoxed] name takes precedence in
+     * [MethodGenerationMode.Boxed]. For a regular method
+     * [affected by JvmExposeBoxed][MethodGenerationMode.Regular.isAffectedByJvmExposeBoxed], [JvmName] takes precedence over
+     * [JvmExposeBoxed].
+     *
+     * Names supplied by either annotation are not subject to `internal` mangling.
+     */
+    context(_: KaSession)
+    protected fun computeMethodName(symbol: KaFunctionSymbol, defaultName: String): String {
+        val methodName = when (generationMode) {
+            is MethodGenerationMode.Regular -> {
+                if (generationMode.isAffectedByJvmExposeBoxed) {
+                    symbol.jvmNameFromAnnotation ?: symbol.getJvmExposeBoxedNameFromAnnotation() ?: symbol.javaMethodName
+                } else {
+                    symbol.javaMethodName
+                }
+            }
+            is MethodGenerationMode.Boxed -> {
+                symbol.getJvmExposeBoxedNameFromAnnotation()
+                    ?: computeJavaMethodName(symbol, defaultName, ignoreInlineClassMangling = true)
+            }
+        }
 
-        if (containingClass is KtLightClassForFacade) return defaultName
-        val sourceModule = ktModule as? KaSourceModule ?: return defaultName
-
-        if (symbol.hasPublishedApiAnnotation()) return defaultName
-        if (symbol.visibility != KaSymbolVisibility.INTERNAL) return defaultName
-        return mangleInternalName(defaultName, sourceModule.stableModuleName ?: sourceModule.name)
+        return methodName ?: defaultName
     }
 
     abstract fun isOverride(): Boolean
 
     internal open fun suppressWildcards(): Boolean? = null
+
+    protected val jvmExposeBoxedAwareAnnotationFilter: AnnotationFilter
+        get() = when (generationMode) {
+            is MethodGenerationMode.Regular -> {
+                if (generationMode.isAffectedByJvmExposeBoxed) AlwaysAllowedAnnotationFilter else ExcludeAnnotationFilter.JvmExposeBoxed
+            }
+            is MethodGenerationMode.Boxed -> ExcludeAnnotationFilter.JvmName
+        }
+
+    // Inspired by KotlinTypeMapper#forceBoxedReturnType
+    context(session: KaSession)
+    protected fun shouldEnforceBoxedReturnType(symbol: KaCallableSymbol): Boolean {
+        val returnType = symbol.returnType
+        return when {
+            // 'invoke' methods for lambdas, function literals, and callable references
+            // implicitly override generic 'invoke' from a corresponding base class.
+            symbol is KaNamedFunctionSymbol && symbol.isBuiltinFunctionInvoke && isInlineClassType(returnType) -> true
+
+            isJvmExposeBoxed && typeForInlineClass(returnType) -> true
+
+            returnType.isPrimitiveBacked -> {
+                if (symbol.origin == KaSymbolOrigin.DELEGATED) {
+                    !symbol.fakeOverrideOriginal.returnType.isPrimitiveBacked
+                } else {
+                    symbol.allOverriddenSymbols.any { overriddenSymbol ->
+                        !overriddenSymbol.returnType.isPrimitiveBacked
+                    }
+                }
+            }
+
+            else -> false
+        }
+    }
+
+    private fun isInlineClassType(type: KaType): Boolean {
+        return ((type as? KaClassType)?.symbol as? KaNamedClassSymbol)?.isInline == true
+    }
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: DialogWrapper.kt
 package pkg
@@ -17,3 +17,5 @@ fun main() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, init, nestedClass */

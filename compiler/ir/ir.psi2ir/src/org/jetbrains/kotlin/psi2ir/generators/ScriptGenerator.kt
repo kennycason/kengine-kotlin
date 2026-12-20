@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.ir.declarations.DelicateIrParameterIndexSetter
 import org.jetbrains.kotlin.ir.declarations.DescriptorMetadataSource
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.impl.IrVariableImpl
 import org.jetbrains.kotlin.ir.expressions.IrExpression
@@ -25,7 +26,6 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrSetFieldImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrValueParameterSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrVariableSymbolImpl
 import org.jetbrains.kotlin.ir.types.IrSimpleType
-import org.jetbrains.kotlin.ir.util.indexOrMinusOne
 import org.jetbrains.kotlin.ir.util.isCrossinline
 import org.jetbrains.kotlin.ir.util.isNoinline
 import org.jetbrains.kotlin.ir.util.varargElementType
@@ -52,19 +52,21 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
 
             val importedScripts = descriptor.implicitReceivers.filterIsInstanceTo(HashSet<ScriptDescriptor>())
 
-            fun makeParameter(descriptor: ParameterDescriptor, origin: IrDeclarationOrigin): IrValueParameter {
+            fun makeParameter(descriptor: ParameterDescriptor, origin: IrDeclarationOrigin, kind: IrParameterKind): IrValueParameter {
                 val type = descriptor.type.toIrType()
                 val varargElementType = descriptor.varargElementType?.toIrType()
                 return context.symbolTable.descriptorExtension.declareValueParameter(
                     UNDEFINED_OFFSET, UNDEFINED_OFFSET,
                     origin,
                     descriptor,
-                    type
+                    kind,
+                    type,
                 ) { symbol ->
                     context.irFactory.createValueParameter(
                         startOffset = UNDEFINED_OFFSET,
                         endOffset = UNDEFINED_OFFSET,
                         origin = origin,
+                        kind = kind,
                         name = context.symbolTable.nameProvider.nameForDeclaration(descriptor),
                         type = type,
                         isAssignable = false,
@@ -77,10 +79,9 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
                 }.also { it.parent = irScript }
             }
 
-            irScript.thisReceiver = makeParameter(descriptor.thisAsReceiverParameter, IrDeclarationOrigin.INSTANCE_RECEIVER).also {
-                @OptIn(DelicateIrParameterIndexSetter::class)
-                it.index = descriptor.thisAsReceiverParameter.indexOrMinusOne
-            }
+            irScript.thisReceiver = makeParameter(
+                descriptor.thisAsReceiverParameter, IrDeclarationOrigin.INSTANCE_RECEIVER, IrParameterKind.DispatchReceiver
+            )
 
             irScript.baseClass = descriptor.typeConstructor.supertypes.single().toIrType()
 
@@ -97,6 +98,7 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
                     startOffset = UNDEFINED_OFFSET,
                     endOffset = UNDEFINED_OFFSET,
                     origin = IrDeclarationOrigin.SCRIPT_CALL_PARAMETER,
+                    kind = IrParameterKind.Regular,
                     name = valueParameterDescriptor.name,
                     type = valueParameterDescriptor.type.toIrType(),
                     isAssignable = false,
@@ -125,7 +127,7 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
             }
 
             irScript.implicitReceiversParameters = descriptor.implicitReceivers.map {
-                makeParameter(it.thisAsReceiverParameter, IrDeclarationOrigin.SCRIPT_IMPLICIT_RECEIVER)
+                makeParameter(it.thisAsReceiverParameter, IrDeclarationOrigin.SCRIPT_IMPLICIT_RECEIVER, IrParameterKind.Regular)
             }
 
             descriptor.scriptProvidedProperties.zip(descriptor.scriptProvidedPropertiesParameters) { providedProperty, parameter ->
@@ -134,12 +136,13 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
                 val type = providedProperty.type.toIrType()
                 val valueParameter = context.symbolTable.descriptorExtension.declareValueParameter(
                     UNDEFINED_OFFSET, UNDEFINED_OFFSET,
-                    IrDeclarationOrigin.SCRIPT_PROVIDED_PROPERTY, parameter, type
+                    IrDeclarationOrigin.SCRIPT_PROVIDED_PROPERTY, parameter, IrParameterKind.Regular, type
                 ) { symbol ->
                     context.irFactory.createValueParameter(
                         startOffset = UNDEFINED_OFFSET,
                         endOffset = UNDEFINED_OFFSET,
                         origin = IrDeclarationOrigin.SCRIPT_PROVIDED_PROPERTY,
+                        kind = IrParameterKind.Regular,
                         name = descriptor.name,
                         type = type,
                         isAssignable = false,
@@ -160,7 +163,7 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
                 irProperty.origin = IrDeclarationOrigin.SCRIPT_PROVIDED_PROPERTY
                 irScript.statements += irProperty
                 valueParameter to irProperty.symbol
-            }.unzip().let { (params, props) ->
+            }.unzip().let { [params, props] ->
                 irScript.providedProperties = props
                 irScript.providedPropertiesParameters = params
             }
@@ -184,7 +187,7 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
                     containerSource = containerSource
                 )
             }.also { irConstructor ->
-                irConstructor.valueParameters = buildList {
+                irConstructor.parameters = buildList {
                     addIfNotNull(irScript.earlierScriptsParameter)
                     addAll(explicitCallParams)
                     addAll(irScript.implicitReceiversParameters)
@@ -239,7 +242,7 @@ internal class ScriptGenerator(declarationGenerator: DeclarationGenerator) : Dec
 
                         val callGenerator = CallGenerator(statementGenerator)
 
-                        for ((index, ktEntry) in d.entries.withIndex()) {
+                        for ([index, ktEntry] in d.entries.withIndex()) {
                             val componentResolvedCall = getOrFail(BindingContext.COMPONENT_RESOLVED_CALL, ktEntry)
 
                             val componentSubstitutedCall = statementGenerator.pregenerateCall(componentResolvedCall)

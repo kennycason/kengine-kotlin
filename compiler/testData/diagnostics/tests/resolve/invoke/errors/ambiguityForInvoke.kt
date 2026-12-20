@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun Int.invoke(i: Int, a: Any) {}
@@ -9,3 +9,5 @@ fun foo(i: Int) {
 
     <!NONE_APPLICABLE!>5<!>(1, 2)
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, integerLiteral */

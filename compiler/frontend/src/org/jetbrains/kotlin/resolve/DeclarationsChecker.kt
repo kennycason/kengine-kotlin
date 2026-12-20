@@ -1,23 +1,13 @@
 /*
- * Copyright 2010-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.resolve
 
 import com.google.common.collect.ImmutableSet
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.builtins.UnsignedTypes
@@ -64,6 +54,7 @@ internal class DeclarationsCheckerBuilder(
     )
 }
 
+@K1Deprecation
 class DeclarationsChecker(
     private val descriptorResolver: DescriptorResolver,
     modifiersChecker: ModifiersChecker,
@@ -88,27 +79,27 @@ class DeclarationsChecker(
             annotationChecker.check(file, trace, null)
         }
 
-        for ((classOrObject, classDescriptor) in bodiesResolveContext.declaredClasses.entries) {
+        for ([classOrObject, classDescriptor] in bodiesResolveContext.declaredClasses.entries) {
             checkClass(classDescriptor, classOrObject)
             modifiersChecker.checkModifiersForDeclaration(classOrObject, classDescriptor)
             identifierChecker.checkDeclaration(classOrObject, trace)
             exposedChecker.checkClassHeader(classOrObject, classDescriptor)
         }
 
-        for ((function, functionDescriptor) in bodiesResolveContext.functions.entries) {
+        for ([function, functionDescriptor] in bodiesResolveContext.functions.entries) {
             checkFunction(function, functionDescriptor)
             modifiersChecker.checkModifiersForDeclaration(function, functionDescriptor)
             identifierChecker.checkDeclaration(function, trace)
         }
 
-        for ((property, propertyDescriptor) in bodiesResolveContext.properties.entries) {
+        for ([property, propertyDescriptor] in bodiesResolveContext.properties.entries) {
             checkProperty(property, propertyDescriptor)
             modifiersChecker.checkModifiersForDeclaration(property, propertyDescriptor)
             identifierChecker.checkDeclaration(property, trace)
         }
 
         val destructuringDeclarations = bodiesResolveContext.destructuringDeclarationEntries.entries
-            .map { (entry, _) -> entry.parent }
+            .map { [entry, _] -> entry.parent }
             .filterIsInstance<KtDestructuringDeclaration>()
             .distinct()
 
@@ -117,12 +108,12 @@ class DeclarationsChecker(
             identifierChecker.checkDeclaration(multiDeclaration, trace)
         }
 
-        for ((declaration, constructorDescriptor) in bodiesResolveContext.secondaryConstructors.entries) {
+        for ([declaration, constructorDescriptor] in bodiesResolveContext.secondaryConstructors.entries) {
             checkConstructorDeclaration(constructorDescriptor, declaration)
             exposedChecker.checkFunction(declaration, constructorDescriptor)
         }
 
-        for ((declaration, typeAliasDescriptor) in bodiesResolveContext.typeAliases.entries) {
+        for ([declaration, typeAliasDescriptor] in bodiesResolveContext.typeAliases.entries) {
             checkTypeAliasDeclaration(declaration, typeAliasDescriptor)
             modifiersChecker.checkModifiersForDeclaration(declaration, typeAliasDescriptor)
             exposedChecker.checkTypeAlias(declaration, typeAliasDescriptor)
@@ -262,6 +253,7 @@ class DeclarationsChecker(
         checkVarargParameters(trace, constructorDescriptor)
         checkConstructorVisibility(constructorDescriptor, declaration)
         checkExpectedClassConstructor(constructorDescriptor, declaration)
+        checkContextParameters(declaration.modifierList)
     }
 
     private fun checkExpectedClassConstructor(constructorDescriptor: ClassConstructorDescriptor, declaration: KtConstructor<*>) {
@@ -351,6 +343,7 @@ class DeclarationsChecker(
         checkPrimaryConstructor(classOrObject, classDescriptor)
 
         checkExpectDeclarationModifiers(classOrObject, classDescriptor)
+        checkContextParameters(classOrObject.modifierList)
     }
 
     private fun checkLocalAnnotation(classDescriptor: ClassDescriptor, classOrObject: KtClassOrObject) {
@@ -395,7 +388,7 @@ class DeclarationsChecker(
         descriptor: TypeParameterDescriptor, declaration: KtTypeParameter, owner: KtTypeParameterListOwner
     ) {
         val upperBounds = descriptor.upperBounds
-        val (boundsWhichAreTypeParameters, otherBounds) = upperBounds
+        val [boundsWhichAreTypeParameters, otherBounds] = upperBounds
             .map(KotlinType::constructor)
             .partition { constructor -> constructor.declarationDescriptor is TypeParameterDescriptor }
             .let { pair -> pair.first.toSet() to pair.second.toSet() }
@@ -438,7 +431,7 @@ class DeclarationsChecker(
         }
 
         val multiMap = SubstitutionUtils.buildDeepSubstitutionMultimap(classifier.defaultType)
-        for ((typeParameterDescriptor, projections) in multiMap.asMap()) {
+        for ([typeParameterDescriptor, projections] in multiMap.asMap()) {
             if (projections.size <= 1) continue
 
             // Immediate arguments of supertypes cannot be projected
@@ -502,7 +495,7 @@ class DeclarationsChecker(
         for (parameter in declaration.valueParameters) {
             trace.get(PRIMARY_CONSTRUCTOR_PARAMETER, parameter)?.let {
                 modifiersChecker.checkModifiersForDeclaration(parameter, it)
-                LateinitModifierApplicabilityChecker.checkLateinitModifierApplicability(trace, parameter, it, languageVersionSettings)
+                LateinitModifierApplicabilityChecker.checkLateinitModifierApplicability(trace, parameter, it)
             }
         }
 
@@ -617,7 +610,7 @@ class DeclarationsChecker(
         if (containingDeclaration is ClassDescriptor) {
             checkMemberProperty(property, propertyDescriptor, containingDeclaration)
         }
-        LateinitModifierApplicabilityChecker.checkLateinitModifierApplicability(trace, property, propertyDescriptor, languageVersionSettings)
+        LateinitModifierApplicabilityChecker.checkLateinitModifierApplicability(trace, property, propertyDescriptor)
         checkPropertyInitializer(property, propertyDescriptor)
         checkAccessors(property, propertyDescriptor)
         checkTypeParameterConstraints(property)
@@ -627,6 +620,7 @@ class DeclarationsChecker(
         checkImplicitCallableType(property, propertyDescriptor)
         checkExpectDeclarationModifiers(property, propertyDescriptor)
         checkBackingField(property)
+        checkContextParameters(property.modifierList)
     }
 
     private fun checkExpectDeclarationModifiers(declaration: KtDeclaration, descriptor: MemberDescriptor) {
@@ -891,7 +885,7 @@ class DeclarationsChecker(
 
     private fun noExplicitTypeOrGetterType(property: KtProperty) =
         property.typeReference == null
-                && (property.getter == null || (property.getter!!.hasBlockBody() && property.getter!!.returnTypeReference == null))
+                && (property.getter == null || (property.getter!!.hasBlockBody() && property.getter!!.typeReference == null))
 
     fun checkFunction(function: KtNamedFunction, functionDescriptor: SimpleFunctionDescriptor) {
         val typeParameterList = function.typeParameterList
@@ -946,6 +940,7 @@ class DeclarationsChecker(
         }
 
         shadowedExtensionChecker.checkDeclaration(function, functionDescriptor)
+        checkContextParameters(function.modifierList)
     }
 
     private fun checkExpectedFunction(function: KtNamedFunction, functionDescriptor: FunctionDescriptor) {
@@ -1076,6 +1071,19 @@ class DeclarationsChecker(
         }
     }
 
+    private fun checkContextParameters(modifierList: KtModifierList?) {
+        val contextReceiverLists = modifierList?.contextParameterLists ?: return
+        contextReceiverLists.forEach { contextReceiverList ->
+            if (contextReceiverList.contextParameters.isNotEmpty()) {
+                trace.report(CONTEXT_PARAMETERS_UNSUPPORTED.on(contextReceiverList))
+            }
+        }
+
+        if (contextReceiverLists.size > 1) {
+            trace.report(MULTIPLE_CONTEXT_LISTS.on(modifierList))
+        }
+    }
+
     companion object {
 
         private fun removeDuplicateTypes(conflictingTypes: MutableSet<KotlinType>) {
@@ -1148,6 +1156,7 @@ private fun PropertyDescriptor.getEffectiveModality(): Modality =
         false -> modality
     }
 
+@K1Deprecation
 fun PropertyDescriptor.getEffectiveModality(languageVersionSettings: LanguageVersionSettings): Modality =
     when (languageVersionSettings.supportsFeature(LanguageFeature.TakeIntoAccountEffectivelyFinalInMustBeInitializedCheck)) {
         true -> getEffectiveModality()

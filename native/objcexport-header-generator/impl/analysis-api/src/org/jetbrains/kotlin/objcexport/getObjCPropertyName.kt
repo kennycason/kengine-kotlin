@@ -6,16 +6,20 @@
 package org.jetbrains.kotlin.objcexport
 
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
+import org.jetbrains.kotlin.backend.konan.mangleIfStdMacro
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportPropertyName
 
 
-fun ObjCExportContext.getObjCPropertyName(symbol: KaVariableSymbol): ObjCExportPropertyName {
+
+fun ObjCExportContext.getObjCPropertyName(symbol: KaVariableSymbol): ObjCExportPropertyName = getObjCPropertyName(symbol) { it }
+
+fun ObjCExportContext.getObjCPropertyName(symbol: KaVariableSymbol, transform: (String) -> String): ObjCExportPropertyName {
     val resolveObjCNameAnnotation = symbol.resolveObjCNameAnnotation()
-    val stringName = exportSession.exportSessionSymbolName(symbol)
-    val propertyName = stringName.mangleIfReservedObjCName()
+    val stringName = exportSession.overrideObjCNameOrSymbolName(symbol)
+    val propertyName = transform(stringName.mangleIfReservedPropertyName())
 
     return ObjCExportPropertyName(
-        objCName = resolveObjCNameAnnotation?.objCName ?: propertyName,
-        swiftName = resolveObjCNameAnnotation?.swiftName ?: propertyName
+        objCName = (resolveObjCNameAnnotation?.objCName ?: propertyName).mangleIfStdMacro(),
+        swiftName = resolveObjCNameAnnotation?.swiftName ?: resolveObjCNameAnnotation?.objCName ?: propertyName
     )
 }

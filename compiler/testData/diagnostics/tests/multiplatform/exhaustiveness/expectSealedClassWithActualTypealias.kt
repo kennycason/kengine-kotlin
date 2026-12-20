@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-45796
-// SKIP_TXT
 
 // MODULE: m1-common
 expect sealed class SealedClass()
@@ -22,3 +21,6 @@ fun whenForSealed(s: SealedClass): Int {
         is Derived3 -> 3
     }
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral, isExpression,
+primaryConstructor, sealed, smartcast, typeAliasDeclaration, whenExpression, whenWithSubject */

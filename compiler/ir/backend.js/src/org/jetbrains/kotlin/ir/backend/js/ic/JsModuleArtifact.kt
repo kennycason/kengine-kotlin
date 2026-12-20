@@ -7,8 +7,8 @@ package org.jetbrains.kotlin.ir.backend.js.ic
 
 import org.jetbrains.kotlin.ir.backend.js.transformers.irToJs.JsIrModule
 import org.jetbrains.kotlin.ir.backend.js.transformers.irToJs.JsIrProgramFragments
-import org.jetbrains.kotlin.ir.backend.js.transformers.irToJs.safeModuleName
 import org.jetbrains.kotlin.ir.backend.js.utils.serialization.deserializeJsIrProgramFragment
+import org.jetbrains.kotlin.js.common.safeModuleName
 import java.io.File
 
 abstract class SrcFileArtifact {
@@ -56,11 +56,14 @@ class JsModuleArtifact(
     val moduleSafeName = moduleName.safeModuleName
     val moduleExternalName = externalModuleName ?: moduleSafeName
 
-    fun loadJsIrModule(reexportedInModuleWithName: String? = null): JsIrModule {
+    fun loadJsIrModule(
+        reexportedInModuleWithName: String? = null,
+        importedWithEffectInModuleWithName: String? = null
+    ): JsIrModule {
         val fragments = fileArtifacts.sortedBy { it.srcFilePath }.flatMap {
             val fragments = it.loadIrFragments()
             listOfNotNull(fragments?.mainFragment, fragments?.exportFragment)
         }
-        return JsIrModule(moduleSafeName, moduleExternalName, fragments, reexportedInModuleWithName)
+        return JsIrModule(moduleSafeName, moduleExternalName, fragments, reexportedInModuleWithName, importedWithEffectInModuleWithName)
     }
 }

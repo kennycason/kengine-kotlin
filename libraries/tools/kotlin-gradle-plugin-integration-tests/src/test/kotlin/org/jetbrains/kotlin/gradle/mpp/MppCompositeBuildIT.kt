@@ -12,11 +12,12 @@ import org.jetbrains.kotlin.gradle.KOTLIN_VERSION
 import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinSourceDependency
 import org.jetbrains.kotlin.gradle.idea.tcs.IdeaKotlinSourceDependency.Type.Regular
 import org.jetbrains.kotlin.gradle.idea.testFixtures.tcs.*
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
-import org.jetbrains.kotlin.gradle.plugin.mpp.KmpIsolatedProjectsSupport
+import org.jetbrains.kotlin.gradle.idea.testFixtures.utils.*
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.testbase.BuildOptions.ConfigurationCacheValue
 import org.jetbrains.kotlin.gradle.util.*
 import org.jetbrains.kotlin.konan.target.HostManager
+import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.utils.addToStdlib.countOccurrencesOf
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.condition.OS
@@ -28,7 +29,11 @@ import kotlin.test.assertIs
 @DisplayName("Tests for multiplatform with composite builds")
 class MppCompositeBuildIT : KGPBaseTest() {
     override val defaultBuildOptions: BuildOptions
-        get() = super.defaultBuildOptions.disableConfigurationCache_KT70416()
+        // FIXME: KT-81095 these tests fail with OOM when CC is enabled
+        get() = super.defaultBuildOptions.copy(
+            configurationCache = ConfigurationCacheValue.DISABLED,
+            isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+        )
 
     @GradleTest
     fun `test - sample0 - ide dependencies`(gradleVersion: GradleVersion) {
@@ -148,7 +153,7 @@ class MppCompositeBuildIT : KGPBaseTest() {
     @GradleTest
     fun `test - sample1 - ide dependencies`(gradleVersion: GradleVersion) {
         project("mpp-composite-build/sample1", gradleVersion) {
-            projectPath.resolve("included-build").addDefaultSettingsToSettingsGradle(gradleVersion)
+            projectPath.resolve("included-build").addDefaultSettingsToSettingsGradle()
             buildGradleKts.replaceText("<kgp_version>", KOTLIN_VERSION)
             projectPath.resolve("included-build/build.gradle.kts").replaceText("<kgp_version>", KOTLIN_VERSION)
 
@@ -174,11 +179,17 @@ class MppCompositeBuildIT : KGPBaseTest() {
 
     @GradleTest
     fun `test - sample1 - assemble and execute`(gradleVersion: GradleVersion) {
+        var buildOptions = defaultBuildOptions
+        if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_1)) {
+            // FIXME: KT-74795
+            buildOptions = buildOptions.disableIsolatedProjects()
+        }
         project(
             "mpp-composite-build/sample1",
             gradleVersion,
+            buildOptions = buildOptions,
         ) {
-            projectPath.resolve("included-build").addDefaultSettingsToSettingsGradle(gradleVersion)
+            projectPath.resolve("included-build").addDefaultSettingsToSettingsGradle()
             buildGradleKts.replaceText("<kgp_version>", KOTLIN_VERSION)
             projectPath.resolve("included-build/build.gradle.kts").replaceText("<kgp_version>", KOTLIN_VERSION)
 
@@ -198,24 +209,34 @@ class MppCompositeBuildIT : KGPBaseTest() {
                 assertTasksExecuted(":jvmTest")
                 assertTasksExecuted(":jsTest")
             }
+
+            // Workaround for Junit 'Failed to delete temp directory' on Windows OS
+            build("clean")
         }
     }
 
+    @GradleTestVersions(maxVersion = TestVersions.Gradle.G_8_14) // Used old Kotlin version is not compatible with Gradle 9.+
     @GradleTest
     fun `test - sample1 - assemble and execute - included build using older version of Kotlin`(gradleVersion: GradleVersion) {
         project(
             "mpp-composite-build/sample1",
             gradleVersion,
             buildOptions = defaultBuildOptions
-                .disableKmpIsolatedProjectSupport() // a very old Kotlin is involved in this test
-                .disableConfigurationCache_KT70416()
                 .suppressDeprecationWarningsOn(
-                    reason = "KGP 1.7.21 produces deprecation warnings with Gradle 8.4"
-                ) { gradleVersion >= GradleVersion.version(TestVersions.Gradle.G_8_4) }
+                    reason = "KGP 1.7.21 produces deprecation warnings"
+                ) { gradleVersion >= GradleVersion.version(TestVersions.Gradle.G_8_14) }
+                .copy(
+                    configurationCache = ConfigurationCacheValue.DISABLED,
+                    isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+                )
         ) {
-            projectPath.resolve("included-build").addDefaultSettingsToSettingsGradle(gradleVersion)
+            projectPath.resolve("included-build").addDefaultSettingsToSettingsGradle()
             buildGradleKts.replaceText("<kgp_version>", KOTLIN_VERSION)
             projectPath.resolve("included-build/build.gradle.kts").replaceText("<kgp_version>", "1.7.21")
+            projectPath.resolve("included-build/included/build.gradle.kts").replaceText(
+                "js {",
+                "js(org.jetbrains.kotlin.gradle.plugin.KotlinJsCompilerType.IR) {"
+            )
 
             build("assemble") {
                 assertTasksExecuted(":compileCommonMainKotlinMetadata")
@@ -278,7 +299,8 @@ class MppCompositeBuildIT : KGPBaseTest() {
             gradleProperties.append("kotlin.mpp.enableCInteropCommonization=true")
 
             build("cleanNativeDistributionCommonization")
-            build(":consumerA:transformNativeMainCInteropDependenciesMetadataForIde") {
+
+            resolveIdeDependencies("consumerA") {
                 assertTasksAreNotInTaskGraph(
                     ":producerBuild:producerA:iosArm64MetadataJar",
                     ":producerBuild:producerA:iosX64MetadataJar",
@@ -410,13 +432,17 @@ class MppCompositeBuildIT : KGPBaseTest() {
 
         project(
             "mpp-composite-build/sample6-KT-56712-umbrella-composite/composite", gradleVersion,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion), buildJdk = jdkVersion.location
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+            ), buildJdk = jdkVersion.location
         ) {
             settingsGradleKts.toFile().replaceText("<producer_path>", producer.projectPath.toUri().path)
             settingsGradleKts.toFile().replaceText("<consumerA_path>", consumerA.projectPath.toUri().path)
             settingsGradleKts.toFile().replaceText("<consumerB_path>", consumerB.projectPath.toUri().path)
 
-            build(":consumerA:compileCommonMainKotlinMetadata") {
+            build(
+                ":consumerA:compileCommonMainKotlinMetadata",
+            ) {
                 assertTasksExecuted(":consumerA:compileCommonMainKotlinMetadata")
             }
 
@@ -459,16 +485,40 @@ class MppCompositeBuildIT : KGPBaseTest() {
         }
     }
 
+    @TestMetadata("mpp-composite-build/kt65315_with_resources_in_metadata_klib")
+    @GradleTestVersions(maxVersion = TestVersions.Gradle.G_8_14)
     @GradleTest
     fun `KT-65315 composite project with resources in metadata klib`(gradleVersion: GradleVersion) {
-        val producer = project("mpp-composite-build/kt65315_with_resources_in_metadata_klib/producer", gradleVersion)
+        val defaultKotlinNativeVersion = defaultBuildOptions.nativeOptions.version
+        val producerKotlinVersion = "1.9.23" // In this version resources were published inside metadata klibs
+
+        val buildOptions = defaultBuildOptions.copy(
+            nativeOptions = defaultBuildOptions.nativeOptions.copy(
+                version = null,
+                enableKlibsCrossCompilation = false
+            )
+        ).disableIsolatedProjects()
+
+        val producer = project("mpp-composite-build/kt65315_with_resources_in_metadata_klib/producer", gradleVersion) {
+            settingsGradleKts.modify {
+                it.replace("kotlin_version", "old_kotlin_version")
+            }
+            gradleProperties.appendText(
+                """
+                old_kotlin_version=$producerKotlinVersion
+                kotlin.native.version=$producerKotlinVersion
+                """.trimIndent()
+            )
+        }
 
         project(
             "mpp-composite-build/kt65315_with_resources_in_metadata_klib/consumer",
             gradleVersion,
-            buildOptions = defaultBuildOptions.disableKmpIsolatedProjectSupport() // old version of kotlin is involved in this test
+            buildOptions = buildOptions
+                .suppressWarningForOldKotlinVersion(gradleVersion),
         ) {
             settingsGradleKts.toFile().replaceText("<producer_path>", producer.projectPath.toUri().path)
+            defaultKotlinNativeVersion?.let { gradleProperties.appendText("\nkotlin.native.version=$it") }
 
             build(":consumerA:assemble") {
                 // Check that producer has resources in its metadata
@@ -478,7 +528,8 @@ class MppCompositeBuildIT : KGPBaseTest() {
                 assertTasksExecuted(":consumerA:compileNativeMainKotlinMetadata")
                 if (OperatingSystem.current().isMacOsX) {
                     // Check that producer has resources in its metadata
-                    val hostSpecificMetadataJar = producer.projectPath.resolve("producerA/build/libs/producerA-iosx64-1.0.0-SNAPSHOT-metadata.jar")
+                    val hostSpecificMetadataJar =
+                        producer.projectPath.resolve("producerA/build/libs/producerA-iosx64-1.0.0-SNAPSHOT-metadata.jar")
                     hostSpecificMetadataJar.assertZipFileContains(listOf("appleMain/toot-toot.txt"))
                     assertTasksExecuted(":consumerA:compileAppleMainKotlinMetadata")
                 }
@@ -510,26 +561,40 @@ class MppCompositeBuildIT : KGPBaseTest() {
         }
     }
 
+    @TestMetadata("mpp-composite-build/sample0")
+    // The archives configuration has been deprecated for artifact declaration since Gradle 9.1.0
+    @GradleTestVersions(maxVersion = TestVersions.Gradle.G_9_0)
     @GradleTest
-    fun `test incompatible project isolation diagnostic reported`(gradleVersion: GradleVersion) {
+    fun `test included build of older version works correctly`(gradleVersion: GradleVersion) {
+        val defaultKotlinNativeVersion = defaultBuildOptions.nativeOptions.version
+        val oldKotlinVersion = TestVersions.Kotlin.STABLE_RELEASE
+
+        val buildOptions = defaultBuildOptions.copy(
+            nativeOptions = defaultBuildOptions.nativeOptions.copy(version = null)
+        )
+
         val producer = project(
             "mpp-composite-build/sample0/producerBuild",
-            gradleVersion = gradleVersion,
+            gradleVersion = gradleVersion
         ) {
             settingsGradleKts.modify {
                 it.replace("kotlin_version", "old_kotlin_version")
             }
-            gradleProperties.appendText("\nold_kotlin_version=1.9.24")
+            gradleProperties.appendText("\nold_kotlin_version=$oldKotlinVersion")
+            gradleProperties.appendText("\nkotlin.native.version=$oldKotlinVersion")
         }
 
         project(
             "mpp-composite-build/sample0/consumerBuild",
-            gradleVersion, buildOptions = defaultBuildOptions.enableKmpIsolatedProjectSupport()
+            gradleVersion,
+            buildOptions = buildOptions,
         ) {
             settingsGradleKts.toFile().replaceText("<producer_path>", producer.projectPath.toUri().path)
+            defaultKotlinNativeVersion?.let { gradleProperties.appendText("\nkotlin.native.version=$it") }
 
-            build(":consumerA:transformCommonMainDependenciesMetadata") {
-                assertHasDiagnostic(KotlinToolingDiagnostics.ProjectIsolationIncompatibleWithIncludedBuildsWithOldKotlinVersion)
+            build("assemble") {
+                assertTasksExecuted(":consumerA:compileCommonMainKotlinMetadata")
+                assertTasksExecuted(":consumerA:compileNativeMainKotlinMetadata")
             }
         }
     }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-7753 false positive: enum constructor can be called from secondary constructor
 enum class A(val c: Int) {
     ONE(1),
@@ -8,3 +8,6 @@ enum class A(val c: Int) {
 
     constructor(): this(42)   
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, integerLiteral, primaryConstructor, propertyDeclaration,
+secondaryConstructor */

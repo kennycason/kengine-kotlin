@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 //kt-411 Wrong type expected when returning from a function literal
 
 package kt411
@@ -35,9 +36,9 @@ fun t3() : String {
             <!RETURN_NOT_ALLOWED!>return@t3<!> "1"
         }
         else {
-            <!RETURN_NOT_ALLOWED!>return<!> <!CONSTANT_EXPECTED_TYPE_MISMATCH!>2<!>
+            <!RETURN_NOT_ALLOWED!>return<!> <!RETURN_TYPE_MISMATCH!>2<!>
         }
-        <!UNREACHABLE_CODE!>return@l 0<!>
+        return@l 0
     }
     )
     invoker(
@@ -67,3 +68,6 @@ fun t4() : Int {
 
     return 12
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, ifExpression, integerLiteral, lambdaLiteral, localFunction,
+localProperty, propertyDeclaration, stringLiteral */

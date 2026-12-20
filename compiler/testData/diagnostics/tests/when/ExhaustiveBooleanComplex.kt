@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ProhibitSimplificationOfNonTrivialConstBooleanExpressions
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -18,3 +17,6 @@ fun foo(arg: Boolean): String {
         (2 == 1) -> "falsehood"
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, integerLiteral, stringLiteral, whenExpression,
+whenWithSubject */

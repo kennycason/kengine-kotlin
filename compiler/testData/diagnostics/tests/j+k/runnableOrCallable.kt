@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // JVM_TARGET: 1.8
 
@@ -13,3 +13,6 @@ abstract class Logger(val service: ScheduledExecutorService) {
         future = service.schedule(this::flush, 0L, TimeUnit.MILLISECONDS)
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, callableReference, classDeclaration, flexibleType, functionDeclaration, javaFunction,
+javaProperty, lateinit, primaryConstructor, propertyDeclaration, samConversion, thisExpression */

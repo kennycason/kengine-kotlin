@@ -7,20 +7,23 @@ package org.jetbrains.kotlin.backend.konan.serialization
 
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.ModuleDescriptor
-import org.jetbrains.kotlin.descriptors.PackageFragmentDescriptor
 import org.jetbrains.kotlin.descriptors.SourceElement
 import org.jetbrains.kotlin.descriptors.impl.ModuleDescriptorImpl
 import org.jetbrains.kotlin.fir.declarations.FirCallableDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirClassLikeDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirMemberDeclaration
 import org.jetbrains.kotlin.fir.declarations.utils.sourceElement
+import org.jetbrains.kotlin.fir.descriptors.FirPackageFragmentDescriptor
 import org.jetbrains.kotlin.fir.lazy.AbstractFir2IrLazyDeclaration
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
-import org.jetbrains.kotlin.ir.declarations.lazy.IrLazyDeclarationBase
 import org.jetbrains.kotlin.ir.descriptors.IrBasedDeclarationDescriptor
-import org.jetbrains.kotlin.library.metadata.*
+import org.jetbrains.kotlin.ir.util.getPackageFragment
+import org.jetbrains.kotlin.library.metadata.DeserializedKlibModuleOrigin
+import org.jetbrains.kotlin.library.metadata.KlibDeserializedContainerSource
+import org.jetbrains.kotlin.library.metadata.isCInteropLibrary
+import org.jetbrains.kotlin.library.metadata.klibModuleOrigin
 import org.jetbrains.kotlin.resolve.descriptorUtil.module
 
 /**
@@ -41,7 +44,7 @@ fun IrDeclaration.isFromCInteropLibrary(): Boolean {
     else
         getSourceElementFromDescriptor(topLevelDeclaration)
 
-    return containerSource is KlibDeserializedContainerSource && containerSource.isFromCInteropLibrary
+    return containerSource is KlibDeserializedContainerSource && containerSource.klib.isCInteropLibrary()
 }
 
 /**
@@ -64,22 +67,13 @@ private fun getSourceElementFromFir(topLevelLazyFir2IrDeclaration: AbstractFir2I
 
 @OptIn(ObsoleteDescriptorBasedAPI::class)
 private fun getSourceElementFromDescriptor(topLevelDeclaration: IrDeclaration): SourceElement? {
-    val topLevelDeclarationDescriptor = if (topLevelDeclaration is IrLazyDeclarationBase) {
-        // There is always some descriptor.
-        topLevelDeclaration.descriptor
-    } else {
-        // There can be no descriptor. So take if with caution.
-        val symbol = topLevelDeclaration.symbol
-        if (symbol.hasDescriptor)
-            symbol.descriptor.takeUnless { it is IrBasedDeclarationDescriptor<*> }
-        else
-            null
-    }
-
-    return (topLevelDeclarationDescriptor?.containingDeclaration as? PackageFragmentDescriptor)?.source
+    val descriptor = topLevelDeclaration.getPackageFragment().symbol.descriptor
+    // FirPackageFragmentDescriptor does not implement getSource
+    if (descriptor is FirPackageFragmentDescriptor) return null
+    return descriptor.source
 }
 
-private fun IrDeclaration.findTopLevelDeclaration(): IrDeclaration = when (val parent = this.parent) {
+private tailrec fun IrDeclaration.findTopLevelDeclaration(): IrDeclaration = when (val parent = this.parent) {
     is IrDeclaration -> parent.findTopLevelDeclaration()
     else -> this
 }

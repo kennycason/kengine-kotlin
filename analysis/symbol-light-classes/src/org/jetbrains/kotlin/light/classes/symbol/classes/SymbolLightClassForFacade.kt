@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -12,31 +12,48 @@ import org.jetbrains.annotations.NonNls
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.scopes.KaScope
+import org.jetbrains.kotlin.analysis.api.scopes.fileScope
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.symbols.markers.KaAnnotatedSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.pointers.symbolPointerOfType
+import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
 import org.jetbrains.kotlin.asJava.classes.KtLightClassForFacade
-import org.jetbrains.kotlin.asJava.classes.lazyPub
 import org.jetbrains.kotlin.asJava.elements.FakeFileForLightClass
 import org.jetbrains.kotlin.fileClasses.isJvmMultifileClassFile
 import org.jetbrains.kotlin.fileClasses.javaFileFacadeFqName
-import org.jetbrains.kotlin.light.classes.symbol.analyzeForLightClasses
-import org.jetbrains.kotlin.light.classes.symbol.annotations.*
-import org.jetbrains.kotlin.light.classes.symbol.cachedValue
+import org.jetbrains.kotlin.light.classes.symbol.annotations.EmptyAnnotationsBox
+import org.jetbrains.kotlin.light.classes.symbol.annotations.GranularAnnotationsBox
+import org.jetbrains.kotlin.light.classes.symbol.annotations.SymbolAnnotationsProvider
+import org.jetbrains.kotlin.light.classes.symbol.annotations.hasInlineOnlyAnnotation
 import org.jetbrains.kotlin.light.classes.symbol.fields.SymbolLightField
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.InitializedModifiersBox
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightClassModifierList
-import org.jetbrains.kotlin.light.classes.symbol.toPsiVisibilityForMember
+import org.jetbrains.kotlin.light.classes.symbol.utils.analyzeForLightClasses
+import org.jetbrains.kotlin.light.classes.symbol.utils.cachedValue
+import org.jetbrains.kotlin.light.classes.symbol.utils.toPsiVisibilityForMember
 import org.jetbrains.kotlin.load.java.structure.LightClassOriginKind
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtFile
+import javax.swing.Icon
 
 internal class SymbolLightClassForFacade(
     override val facadeClassFqName: FqName,
     override val files: Collection<KtFile>,
-    ktModule: KaModule,
-) : SymbolLightClassBase(ktModule, files.first().manager), KtLightClassForFacade {
+    override val symbolPointer: KaSymbolPointer<KaFileSymbol>,
+    override val useSiteModule: KaModule,
+) : SymbolLightClassBaseImpl<KaFileSymbol>(files.first().manager), KtLightClassForFacade {
+    constructor(
+        facadeClassFqName: FqName,
+        files: Collection<KtFile>,
+        useSiteModule: KaModule
+    ) : this(
+        facadeClassFqName,
+        files,
+        analyzeForLightClasses(useSiteModule) {
+            files.first().symbol.createPointer()
+        },
+        useSiteModule
+    )
 
     init {
         require(files.isNotEmpty())
@@ -48,14 +65,14 @@ internal class SymbolLightClassForFacade(
         require(files.none { it.isCompiled })
     }
 
-    private fun <T> withFileSymbols(action: KaSession.(List<KaFileSymbol>) -> T): T =
-        analyzeForLightClasses(ktModule) {
+    private fun <T> withFileSymbols(action: context(KaSession) (List<KaFileSymbol>) -> T): T =
+        analyzeForLightClasses(useSiteModule) {
             action(files.map { it.symbol })
         }
 
     private val firstFileInFacade: KtFile get() = files.first()
 
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightClassModifierList(
             containingDeclaration = this,
             modifiersBox = InitializedModifiersBox(PsiModifier.PUBLIC, PsiModifier.FINAL),
@@ -64,15 +81,13 @@ internal class SymbolLightClassForFacade(
             } else {
                 GranularAnnotationsBox(
                     annotationsProvider = SymbolAnnotationsProvider(
-                        ktModule = this.ktModule,
-                        annotatedSymbolPointer = firstFileInFacade.symbolPointerOfType<KaFileSymbol>(),
+                        useSiteModule = useSiteModule,
+                        annotatedSymbolPointer = symbolPointer,
                     )
                 )
             },
         )
     }
-
-    override fun getModifierList(): PsiModifierList = _modifierList
 
     override fun getScope(): PsiElement = parent
 
@@ -87,29 +102,25 @@ internal class SymbolLightClassForFacade(
                         if (callableSymbol !is KaNamedFunctionSymbol && callableSymbol !is KaKotlinPropertySymbol) continue
 
                         // We shouldn't materialize expect declarations
-                        @Suppress("USELESS_IS_CHECK") // K2 warning suppression, TODO: KT-62472
-                        if (callableSymbol is KaDeclarationSymbol && callableSymbol.isExpect) continue
+                        if (callableSymbol.isExpect) continue
                         if ((callableSymbol as? KaAnnotatedSymbol)?.hasInlineOnlyAnnotation() == true) continue
                         if (multiFileClass && callableSymbol.toPsiVisibilityForMember() == PsiModifier.PRIVATE) continue
-                        if (callableSymbol.hasTypeForValueClassInSignature(ignoreReturnType = true)) continue
                         yield(callableSymbol)
                     }
                 }
             }
 
-            createMethods(methodsAndProperties, result, isTopLevel = true)
+            createMethods(this@SymbolLightClassForFacade, methodsAndProperties, result, isTopLevel = true)
             result
         }
     }
 
     override val multiFileClass: Boolean get() = files.size > 1 || firstFileInFacade.isJvmMultifileClassFile
 
-    context(KaSession)
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
     private fun loadFieldsFromFile(
         fileScope: KaScope,
         nameGenerator: SymbolLightField.FieldNameGenerator,
-        result: MutableList<PsiField>
+        result: MutableList<PsiField>,
     ) {
         for (propertySymbol in fileScope.callables) {
             if (propertySymbol !is KaKotlinPropertySymbol) continue
@@ -118,6 +129,7 @@ internal class SymbolLightClassForFacade(
             if (multiFileClass && !propertySymbol.isConst) continue
 
             createAndAddField(
+                this@SymbolLightClassForFacade,
                 propertySymbol,
                 nameGenerator,
                 isStatic = true,
@@ -125,9 +137,6 @@ internal class SymbolLightClassForFacade(
             )
         }
     }
-
-    private fun KaPropertyAccessorSymbol?.isNullOrPublic(): Boolean =
-        this?.toPsiVisibilityForMember()?.let { it == PsiModifier.PUBLIC } != false
 
     override fun getOwnFields(): List<PsiField> = cachedValue {
         val result = mutableListOf<PsiField>()
@@ -141,7 +150,7 @@ internal class SymbolLightClassForFacade(
         result
     }
 
-    override fun copy(): SymbolLightClassForFacade = SymbolLightClassForFacade(facadeClassFqName, files, ktModule)
+    override fun copy(): SymbolLightClassForFacade = SymbolLightClassForFacade(facadeClassFqName, files, symbolPointer, useSiteModule)
 
     private val packageClsFile = FakeFileForLightClass(
         firstFileInFacade,
@@ -165,6 +174,8 @@ internal class SymbolLightClassForFacade(
     override fun getTypeParameterList(): PsiTypeParameterList? = null
     override fun getImplementsList(): LightEmptyImplementsList = object : LightEmptyImplementsList(manager) {
         override fun getParent(): PsiElement = this@SymbolLightClassForFacade
+        override fun getContainingFile(): PsiFile = this@SymbolLightClassForFacade.containingFile
+        override fun getElementIcon(flags: Int): Icon? = null
     }
 
     override fun getInterfaces(): Array<out PsiClass> = PsiClass.EMPTY_ARRAY
@@ -206,7 +217,7 @@ internal class SymbolLightClassForFacade(
     }
 
     override fun hashCode() = facadeClassFqName.hashCode()
-    override fun toString() = "${SymbolLightClassForFacade::class.java.simpleName}:$facadeClassFqName"
+    override fun toString(): String = "${this::class.simpleName.orEmpty()}:$facadeClassFqName"
     override val originKind: LightClassOriginKind get() = LightClassOriginKind.SOURCE
     override fun getText() = firstFileInFacade.text ?: ""
     override fun getTextRange(): TextRange = firstFileInFacade.textRange ?: TextRange.EMPTY_RANGE

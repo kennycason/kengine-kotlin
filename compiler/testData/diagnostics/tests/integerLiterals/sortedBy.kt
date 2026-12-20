@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 import Cause.*
@@ -24,3 +24,7 @@ class Some {
             }
         }.map { it.second }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, enumDeclaration, enumEntry, equalityExpression, functionalType, getter,
+integerLiteral, lambdaLiteral, nullableType, propertyDeclaration, smartcast, suspend, typeAliasDeclaration,
+whenExpression, whenWithSubject */

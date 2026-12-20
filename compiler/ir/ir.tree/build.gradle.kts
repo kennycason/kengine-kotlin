@@ -1,19 +1,20 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
-import org.jetbrains.kotlin.ideaExt.idea
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("generated-sources")
+    id("java-test-fixtures")
 }
 
 dependencies {
-    api(project(":core:descriptors"))
-    api(project(":core:deserialization"))
+    implementation(project(":core:descriptors"))
     api(project(":compiler:frontend.common"))
     implementation(project(":compiler:util"))
-    implementation(project(":compiler:config"))
+    testFixturesImplementation(project(":core:descriptors"))
 
-    if (kotlinBuildProperties.isInIdeaSync) {
+    if (kotlinBuildProperties.isInIdeaSync.get()) {
         compileOnly(project("tree-generator")) // Provided, so that IDEA can recognize references to this module in KDoc.
     }
     compileOnly(intellijCore())
@@ -21,48 +22,20 @@ dependencies {
 
 optInToUnsafeDuringIrConstructionAPI()
 
-val generatorClasspath by configurations.creating
-
-dependencies {
-    generatorClasspath(project("tree-generator"))
-}
-
-val generationRoot = projectDir.resolve("gen")
-
-val generateTree by tasks.registering(NoDebugJavaExec::class) {
-
-    val generatorRoot = "$projectDir/tree-generator/src/"
-
-    val generatorConfigurationFiles = fileTree(generatorRoot) {
-        include("**/*.kt")
-    }
-
-    inputs.files(generatorConfigurationFiles)
-    outputs.dirs(generationRoot)
-
-    args(generationRoot)
-    workingDir = rootDir
-    classpath = generatorClasspath
-    mainClass.set("org.jetbrains.kotlin.ir.generator.MainKt")
-    systemProperties["line.separator"] = "\n"
-}
 
 sourceSets {
-    "main" {
-        projectDefault()
-        java.srcDirs(generateTree)
-    }
+    "main" { projectDefault() }
     "test" {}
+    "testFixtures" { projectDefault() }
 }
 
+
 tasks.withType<KotlinJvmCompile> {
-    compilerOptions.freeCompilerArgs.add("-Xinline-classes")
     compilerOptions.freeCompilerArgs.add("-Xconsistent-data-class-copy-visibility")
 }
 
-if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-    apply(plugin = "idea")
-    idea {
-        this.module.generatedSourceDirs.add(generationRoot)
-    }
-}
+generatedSourcesTask(
+    taskName = "generateTree",
+    generatorProject = ":compiler:ir.tree:tree-generator",
+    generatorMainClass = "org.jetbrains.kotlin.ir.generator.MainKt",
+)

@@ -1,7 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendFunctionAsSupertype
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -ABSTRACT_MEMBER_NOT_IMPLEMENTED
 
 import kotlin.reflect.*
@@ -18,3 +15,6 @@ object O: KSuspendFunction0<Unit> {
     override suspend fun invoke() {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, objectDeclaration, operator,
+override, suspend */

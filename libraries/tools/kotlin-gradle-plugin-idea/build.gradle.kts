@@ -1,48 +1,51 @@
-import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+import gradle.addKgpGradleApiDependency
 import plugins.KotlinBuildPublishingPlugin.Companion.ADHOC_COMPONENT_NAME
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
     `java-test-fixtures`
     `maven-publish`
     id("org.jetbrains.kotlinx.binary-compatibility-validator")
+    id("test-inputs-check")
 }
 
-@Suppress("DEPRECATION", "DEPRECATION_ERROR")
-tasks.withType<KotlinCompilationTask<*>>().configureEach {
+configureKotlinCompileTasksGradleCompatibility()
+
+kotlin {
+    coreLibrariesVersion = libs.versions.kotlin.`for`.gradle.plugins.compilation.get()
     compilerOptions {
-        apiVersion.value(KotlinVersion.KOTLIN_1_5).finalizeValueOnRead()
-        languageVersion.value(KotlinVersion.KOTLIN_1_5).finalizeValueOnRead()
-        freeCompilerArgs.add("-Xsuppress-version-warnings")
+        optIn.add("org.jetbrains.kotlin.gradle.InternalKotlinGradlePluginApi")
     }
-}
-
-configureRunViaKotlinBuildToolsApi()
-
-kotlin.sourceSets.configureEach {
-    languageSettings.optIn("org.jetbrains.kotlin.gradle.InternalKotlinGradlePluginApi")
 }
 
 dependencies {
+    // 'kotlin.coreLibrariesVersion' usage caused by KT-71443
+    compileOnly(kotlin("stdlib", kotlin.coreLibrariesVersion))
     api(project(":kotlin-tooling-core"))
     api(project(":kotlin-gradle-plugin-annotations"))
-    compileOnly(kotlinStdlib())
-    testImplementation(gradleApi())
-    testImplementation(gradleKotlinDsl())
+
+    addKgpGradleApiDependency("testCompileOnly")
+
     testImplementation(project(":kotlin-gradle-plugin"))
     testImplementation(project(":kotlin-gradle-plugin-idea-proto"))
-    testImplementation(kotlinTest("junit"))
-
+    testImplementation(kotlin("stdlib"))
+    testImplementation(kotlin("reflect"))
+    testImplementation(kotlin("test-junit5"))
+    testImplementation(libs.junit.jupiter.params)
     testImplementation("org.reflections:reflections:0.10.2") {
         because("Tests on the object graph are performed. This library will find implementations of interfaces at runtime")
     }
+    testRuntimeOnly(gradleApi())
 
-    testFixturesImplementation(gradleApi())
-    testFixturesImplementation(gradleKotlinDsl())
+    addKgpGradleApiDependency("testFixturesCompileOnly")
     testFixturesImplementation(project(":kotlin-tooling-core"))
     testFixturesImplementation(project(":kotlin-gradle-plugin-idea-proto"))
-    testFixturesImplementation(kotlinTest()) // no test annotations, only assertions are needed
+    // 'kotlin.coreLibrariesVersion' usage caused by KT-71443
+    testFixturesImplementation(kotlin("stdlib", kotlin.coreLibrariesVersion))
+    testFixturesImplementation(kotlin("reflect", kotlin.coreLibrariesVersion))
+    testFixturesImplementation(kotlin("test", kotlin.coreLibrariesVersion)) // no test annotations, only assertions are needed
 }
 
 
@@ -83,27 +86,6 @@ tasks {
     }
 }
 
-//region Setup: Backwards compatibility tests
-
-run {
-    val compatibilityTestClasspath by configurations.creating {
-        isCanBeResolved = true
-        isCanBeConsumed = false
-        attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
-        attributes.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
-    }
-
-    dependencies {
-        compatibilityTestClasspath(project(":kotlin-gradle-plugin-idea-for-compatibility-tests"))
-    }
-
-    tasks.test {
-        dependsOnKotlinGradlePluginInstall()
-        dependsOn(compatibilityTestClasspath)
-        val conf: FileCollection = compatibilityTestClasspath
-        inputs.files(conf)
-        doFirst { systemProperty("compatibilityTestClasspath", conf.files.joinToString(";") { it.absolutePath }) }
-    }
+projectTests {
+    testTask()
 }
-
-//endregion

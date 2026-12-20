@@ -1,13 +1,14 @@
+// RUN_PIPELINE_TILL: CODEGEN
 fun test(loop: Boolean) {
     while (loop) {
         try {
             do {
                 run<Unit> {
-                    val <!ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE!>a<!>: String
+                    val a: String
                     if (loop) {
-                        <!UNUSED_VALUE!>a =<!> ""
+                        a = ""
                     } else {
-                        <!UNUSED_VALUE!>a =<!> ""
+                        a = ""
                     }
                 }
             } while (loop)
@@ -15,3 +16,6 @@ fun test(loop: Boolean) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, doWhileLoop, functionDeclaration, ifExpression, lambdaLiteral, localProperty,
+propertyDeclaration, stringLiteral, tryExpression, whileLoop */

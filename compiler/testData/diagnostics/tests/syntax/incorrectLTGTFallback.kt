@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-53719
 
 @Target(AnnotationTarget.EXPRESSION)
@@ -29,3 +28,6 @@ fun main() {
     foo<Int> @Ann("") label@/* */
     { x -> x }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType,
+primaryConstructor, propertyDeclaration, stringLiteral, typeParameter */

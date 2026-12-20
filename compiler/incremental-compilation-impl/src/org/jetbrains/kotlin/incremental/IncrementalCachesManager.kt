@@ -17,6 +17,8 @@
 package org.jetbrains.kotlin.incremental
 
 import com.google.common.io.Closer
+import org.jetbrains.kotlin.compilerRunner.OutputItemsCollectorImpl
+import org.jetbrains.kotlin.incremental.components.SubtypeTracker
 import org.jetbrains.kotlin.incremental.storage.BasicMapsOwner
 import org.jetbrains.kotlin.serialization.SerializerExtensionProtocol
 import java.io.Closeable
@@ -38,10 +40,19 @@ abstract class IncrementalCachesManager<PlatformCache : AbstractIncrementalCache
 
     private val inputSnapshotsCacheDir = File(cachesRootDir, "inputs").apply { mkdirs() }
     private val lookupCacheDir = File(cachesRootDir, "lookups").apply { mkdirs() }
+    private val compilerPluginFilesCacheDir = File(cachesRootDir, "compilerPluginFiles").apply { mkdirs() }
 
     val inputsCache: InputsCache = InputsCache(inputSnapshotsCacheDir, icContext).apply { registerCache() }
     val lookupCache: LookupStorage = LookupStorage(lookupCacheDir, icContext).apply { registerCache() }
+    val compilerPluginFilesCache: CompilerPluginFilesCache = CompilerPluginFilesCache(compilerPluginFilesCacheDir, icContext).apply { registerCache() }
     abstract val platformCache: PlatformCache
+
+    open fun recordCompilerPluginFilesCaches(outputItemsCollector: OutputItemsCollectorImpl) {
+        compilerPluginFilesCache.let {
+            it.recordSourceFilesReferencedByPlugins(outputItemsCollector.sourcesReferencedByCompilerPlugin)
+            it.recordOutputFilesGeneratedByPlugins(outputItemsCollector.outputsFileGeneratedForPlugin)
+        }
+    }
 
     @Suppress("UnstableApiUsage")
     @Synchronized
@@ -63,9 +74,15 @@ open class IncrementalJvmCachesManager(
     icContext: IncrementalCompilationContext,
     outputDir: File?,
     cachesRootDir: File,
+    subtypeTracker: SubtypeTracker = SubtypeTracker.DoNothing,
 ) : IncrementalCachesManager<IncrementalJvmCache>(icContext, cachesRootDir) {
     private val jvmCacheDir = File(cachesRootDir, "jvm").apply { mkdirs() }
-    override val platformCache = IncrementalJvmCache(jvmCacheDir, icContext, outputDir).apply { registerCache() }
+    override val platformCache = IncrementalJvmCache(
+        targetDataRoot = jvmCacheDir,
+        icContext = icContext,
+        targetOutputDir = outputDir,
+        subtypeTracker = subtypeTracker,
+    ).apply { registerCache() }
 }
 
 class IncrementalJsCachesManager(
@@ -75,4 +92,9 @@ class IncrementalJsCachesManager(
 ) : IncrementalCachesManager<IncrementalJsCache>(icContext, cachesRootDir) {
     private val jsCacheFile = File(cachesRootDir, "js").apply { mkdirs() }
     override val platformCache = IncrementalJsCache(jsCacheFile, icContext, serializerProtocol).apply { registerCache() }
+
+    override fun recordCompilerPluginFilesCaches(outputItemsCollector: OutputItemsCollectorImpl) {
+        super.recordCompilerPluginFilesCaches(outputItemsCollector)
+        compilerPluginFilesCache.recordSourceFilesGeneratedByPlugins(outputItemsCollector.sourceFileGeneratedForPlugin)
+    }
 }

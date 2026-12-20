@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// TARGET_BACKEND: JVM_IR
+// IGNORE_BACKEND: JKLIB
+// TARGET_BACKEND: JVM
 
 // FILE: A.java
 public class A {

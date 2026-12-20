@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //If this test hangs, it means something is broken.
 package a
 
@@ -20,3 +20,5 @@ fun test(a: A) {
     foo(foo(a, foo(a, foo(a, a.testVal))), a)
 
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, propertyDeclaration, typeParameter */

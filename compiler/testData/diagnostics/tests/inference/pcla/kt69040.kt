@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
-// FIR_IDENTICAL
 // ISSUE: KT-69040
 
 fun main1() {
@@ -51,3 +51,6 @@ fun main4() {
 }
 
 fun <BK, BV> build(transformer: (Set<BK>) -> Map<BK, BV?>) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, stringLiteral, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // FILE: BaseOwnerJava.java
 
@@ -15,3 +15,5 @@ abstract class Impl : BaseOwnerJava {
 }
 
 class Final : Impl(), BaseOwnerJava
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaType, override */

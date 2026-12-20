@@ -1,23 +1,25 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 // FULL_JDK
-// RENDER_DIAGNOSTICS_MESSAGES
+// RENDER_DIAGNOSTIC_ARGUMENTS
 // RENDER_ALL_DIAGNOSTICS_FULL_TEXT
 // LANGUAGE: +MultiPlatformProjects
 // IGNORE_NON_REVERSED_RESOLVE
 // IGNORE_REVERSED_RESOLVE
+// IGNORE_PARTIAL_BODY_ANALYSIS
 
 // MODULE: common
 // FILE: Common.kt
-expect abstract class <!NO_ACTUAL_FOR_EXPECT!>B<!>() {
+expect abstract class B() {
     open fun get(index: Int): Char
 }
 
-expect abstract class <!NO_ACTUAL_FOR_EXPECT!>KA<!> : B {
-    override fun get(index: Int): Char
+expect abstract class KA : B {
+    override fun <!ACCIDENTAL_OVERRIDE_CLASH_BY_JVM_SIGNATURE("'fun get(index: Int): Char' defined in 'A'; a renamed function; 'fun charAt(index: Int): Char' defined in 'A'")!>get<!>(index: Int): Char
 }
 
 abstract class KA2() : B() {
-    override fun get(index: Int): Char = 'A'
+    override fun <!ACCIDENTAL_OVERRIDE_CLASH_BY_JVM_SIGNATURE("'fun get(index: Int): Char' defined in 'A'; a renamed function; 'fun charAt(index: Int): Char' defined in 'A'")!>get<!>(index: Int): Char = 'A'
 }
 
 // MODULE: jvm()()(common)
@@ -45,3 +47,6 @@ fun foo(a: A, ka: KA) {
     a.get(0)
     ka.get(0)
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral, javaFunction, javaType,
+override, primaryConstructor */

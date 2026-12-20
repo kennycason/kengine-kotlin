@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-61844
 // FIR_DUMP
 
@@ -10,3 +10,6 @@ class Foo<I, out O>(
         foo.transformer.invoke(bar)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, nullableType, out, primaryConstructor,
+propertyDeclaration, typeParameter */

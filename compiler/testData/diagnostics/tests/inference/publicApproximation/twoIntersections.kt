@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// NI_EXPECTED_FILE
 
 interface Base {
     fun base() {}
@@ -23,3 +22,6 @@ fun some(a: One, b: Two, c: Three) = intersectNoBound(intersect(a, b), c)
 fun test(arg: Base, arg2: Base) {
     some(O1, O2, O3).<!UNRESOLVED_REFERENCE!>base<!>()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, intersectionType, nullableType, objectDeclaration,
+typeConstraint, typeParameter, vararg */

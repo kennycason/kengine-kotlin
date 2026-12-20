@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class Bar {
     fun bar() {}
 }
@@ -21,3 +21,6 @@ class Foo(var x: Any) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, classDeclaration, equalityExpression, functionDeclaration, ifExpression, init,
+isExpression, localProperty, primaryConstructor, propertyDeclaration, smartcast */

@@ -1,5 +1,9 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
@@ -7,22 +11,26 @@ dependencies {
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
 
-    testImplementation(projectTests(":native:native.tests"))
+    testImplementation(testFixtures(project(":native:native.tests")))
+    testFixturesImplementation(testFixtures(project(":native:native.tests")))
 }
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
-    }
+    "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
-testsJar {}
+projectTests {
+    testData(project.isolated, "testData")
 
-nativeTest(
-    "test",
-    null,
-    requirePlatformLibs = true,
-    allowParallelExecution = false, // Stress tests are resource-intensive tests and they must be run in isolation.
-)
+    nativeTestTask(
+        "test",
+        requirePlatformLibs = true,
+        allowParallelExecution = false, // Stress tests are resource-intensive tests and they must be run in isolation.
+    )
+
+    testGenerator("org.jetbrains.kotlin.generators.tests.GenerateNativeStressTestsKt", generateTestsInBuildDirectory = true) {
+        javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_11_0))
+    }
+}

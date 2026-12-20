@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 public @interface A {
     Class<?> arg();
@@ -8,3 +8,5 @@ public @interface A {
 // FILE: b.kt
 @A(arg = String::class) class MyClass1
 @A(arg = String::class, x = 2) class MyClass2
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, integerLiteral, javaType */

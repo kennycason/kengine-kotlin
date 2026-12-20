@@ -1,9 +1,10 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-53109
 // CHECK_TYPE_WITH_EXACT
 
 fun test() {
     val buildee = build {
-        typeVariableConsumer = <!BUILDER_INFERENCE_STUB_PARAMETER_TYPE!>{ consumeTargetType(it) }<!>
+        typeVariableConsumer = { consumeTargetType(it) }
     }
     // exact type equality check — turns unexpected compile-time behavior into red code
     // considered to be non-user-reproducible code for the purposes of these tests
@@ -25,3 +26,6 @@ class Buildee<TV> {
 fun <PTV> build(instructions: Buildee<PTV>.() -> Unit): Buildee<PTV> {
     return Buildee<PTV>().apply(instructions)
 }
+
+/* GENERATED_FIR_TAGS: assignment, checkNotNullCall, classDeclaration, functionDeclaration, functionalType,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, stringLiteral, typeParameter, typeWithExtension */

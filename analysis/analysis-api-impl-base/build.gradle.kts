@@ -1,60 +1,80 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
-    api(project(":compiler:psi"))
+    api(project(":compiler:psi:psi-api"))
     api(project(":analysis:analysis-api"))
-    api(project(":analysis:analysis-api-impl-barebone"))
-    api(project(":analysis:kt-references"))
+    api(project(":analysis:analysis-api-platform-interface"))
     api(project(":compiler:resolution.common.jvm"))
-    implementation(project(":analysis:decompiled:decompiler-to-psi"))
-    implementation(project(":compiler:backend-common"))
+    implementation(project(":analysis:analysis-internal-utils"))
+    implementation(project(":compiler:config.jvm"))
+    implementation(project(":compiler:backend"))
+    implementation(project(":compiler:frontend.common.jvm"))
+    implementation(project(":compiler:psi:psi-frontend-utils"))
+    implementation(project(":compiler:psi:psi-impl"))
+    implementation(project(":core:compiler.common.jvm"))
+    implementation(project(":core:descriptors"))
+    implementation(project(":core:descriptors.jvm"))
+    implementation(project(":compiler:backend.jvm"))
     implementation(kotlinxCollectionsImmutable())
     api(intellijCore())
-    implementation(project(":analysis:analysis-internal-utils"))
+    implementation(libs.caffeine)
 
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
-    testRuntimeOnly(libs.junit.jupiter.engine)
-    testImplementation(kotlinTest("junit"))
-    testImplementation(project(":analysis:analysis-api"))
-    testImplementation(project(":analysis:analysis-api-standalone:analysis-api-standalone-base"))
-    testImplementation(projectTests(":compiler:tests-common"))
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
-    testApi(projectTests(":compiler:test-infrastructure"))
-    testImplementation(projectTests(":plugins:plugin-sandbox"))
-    testImplementation(projectTests(":compiler:tests-common-new"))
-    testImplementation(projectTests(":analysis:analysis-api-impl-barebone"))
-    testImplementation(project(":analysis:symbol-light-classes"))
-    testImplementation(projectTests(":analysis:decompiled:decompiler-to-file-stubs"))
-    testImplementation(project(":analysis:decompiled:decompiler-to-file-stubs"))
-    testImplementation(project(":analysis:decompiled:light-classes-for-decompiled"))
-    testImplementation(project(":analysis:decompiled:decompiler-native"))
-    testImplementation(projectTests(":analysis:analysis-test-framework"))
-    testImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testCompileOnly(toolsJarApi())
-    testRuntimeOnly(toolsJar())
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesImplementation(libs.junit.jupiter.api)
+    testFixturesImplementation(kotlinTest("junit5"))
+    testFixturesImplementation(project(":analysis:analysis-api"))
+    testFixturesImplementation(project(":analysis:analysis-api-standalone:analysis-api-standalone-fir"))
+    testFixturesImplementation(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure-utils")))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure")))
+    testFixturesImplementation(testFixtures(project(":plugins:plugin-sandbox")))
+    testFixturesImplementation(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesImplementation(project(":analysis:decompiled:decompiler"))
+    testFixturesImplementation(project(":analysis:decompiled:light-classes-for-decompiled"))
+    testFixturesImplementation(project(":kotlin-util-klib-metadata"))
+    testFixturesImplementation(testFixtures(project(":analysis:analysis-test-framework")))
+    testFixturesImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
+    testFixturesCompileOnly(toolsJarApi())
+
+    testImplementation(testFixtures(project(":compiler:psi:psi-api")))
+    testImplementation(testFixtures(project(":compiler:tests-common")))
+    testImplementation(project(":compiler:psi:psi-utils"))
 }
 
 sourceSets {
     "main" { projectDefault() }
     "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
 tasks.withType<KotlinJvmCompile>().configureEach {
-    compilerOptions.freeCompilerArgs.add("-Xcontext-receivers")
     compilerOptions.optIn.addAll(
         listOf(
             "org.jetbrains.kotlin.analysis.api.KaImplementationDetail",
             "org.jetbrains.kotlin.analysis.api.KaExperimentalApi",
             "org.jetbrains.kotlin.analysis.api.KaNonPublicApi",
-            "org.jetbrains.kotlin.analysis.api.KaIdeApi"
+            "org.jetbrains.kotlin.analysis.api.KaIdeApi",
+            "org.jetbrains.kotlin.analysis.api.KaPlatformInterface",
+            "org.jetbrains.kotlin.analysis.api.KaContextParameterApi",
+            "org.jetbrains.kotlin.analysis.api.components.KaSessionComponentImplementationDetail",
+            "org.jetbrains.kotlin.analysis.api.KaSpiExtensionPoint",
         )
     )
 }
 
-testsJar()
+projectTests {
+    testCodebaseTask(dumpDirs = emptyList()) {
+        // Forward the source-code-update flag (used by the `analysis-api-mark-internal-apis` skill) from a Gradle property to the test
+        // JVM. Combine with `-Pkotlin.test.instrumentation.disable.inputs.check=true` so the test can write to source files.
+        val updateSourceCode = "kotlin.analysis.codebaseTest.internalApi.updateSourceCode"
+        systemProperty(updateSourceCode, project.providers.gradleProperty(updateSourceCode).orElse("false").get())
+    }
+}

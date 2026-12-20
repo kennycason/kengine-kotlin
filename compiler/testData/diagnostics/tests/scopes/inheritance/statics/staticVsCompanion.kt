@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: A.java
 public class A {
@@ -35,3 +36,6 @@ class Y: X() {
         val a: Double = foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, init, integerLiteral, javaFunction,
+javaType, localProperty, objectDeclaration, propertyDeclaration */

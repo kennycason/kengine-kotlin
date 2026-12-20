@@ -1,6 +1,12 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
+// LANGUAGE: +ContextParameters
+// OPT_IN: kotlin.js.ExperimentalWasmJsInterop
+
+@file:OptIn(ExperimentalWasmInterop::class)
+
 import kotlin.wasm.WasmExport
+import kotlin.wasm.ExperimentalWasmInterop
 
 <!WASM_EXPORT_ON_EXTERNAL_DECLARATION!>@WasmExport("a")<!>
 external fun foo0(): Unit
@@ -35,7 +41,7 @@ fun foo7(
 <!WASM_IMPORT_EXPORT_UNSUPPORTED_PARAMETER_TYPE!>p4: Boolean?<!>
 ): Unit {
     p0.toString()
-    p1.toString()
+    p1.<!REDUNDANT_CALL_OF_CONVERSION_METHOD!>toString()<!>
     p2.toString()
     p3.toString()
     p4.toString()
@@ -64,3 +70,8 @@ fun fooUnsigned1(): UInt = 42u
 
 @WasmExport()
 fun fooUnsigned2(): UByte = 42u
+
+<!EXPORT_DECLARATION_WITH_CONTEXT_PARAMETERS!>context(x: Int)
+@WasmExport()
+fun fooWithContext() {
+}<!>

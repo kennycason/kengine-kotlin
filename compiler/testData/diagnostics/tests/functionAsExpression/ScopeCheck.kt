@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 interface B {
@@ -19,3 +19,6 @@ fun test(param: String) {
     <!UNRESOLVED_REFERENCE!>inner_bar<!>
     <!UNRESOLVED_REFERENCE!>fun_param<!>
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, anonymousFunction, functionDeclaration, integerLiteral, interfaceDeclaration,
+localProperty, propertyDeclaration */

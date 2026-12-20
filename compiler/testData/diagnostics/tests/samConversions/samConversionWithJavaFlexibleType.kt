@@ -1,4 +1,4 @@
-// LANGUAGE: -JavaTypeParameterDefaultRepresentationWithDNN
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-67651
 // FULL_JDK
 
@@ -19,10 +19,13 @@ fun test(){
     }
 
     val sam : Supplier<String> = Supplier {
-        <!TYPE_MISMATCH!>JavaBox(null).a<!>
+        <!ARGUMENT_TYPE_MISMATCH!>JavaBox(null).a<!>
     }
 
     val sam2 = object : Supplier<String> {
         override fun <!RETURN_TYPE_MISMATCH_ON_OVERRIDE!>get<!>() = JavaBox(null).a
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, flexibleType, functionDeclaration, javaFunction, javaType,
+lambdaLiteral, localProperty, nullableType, override, propertyDeclaration */

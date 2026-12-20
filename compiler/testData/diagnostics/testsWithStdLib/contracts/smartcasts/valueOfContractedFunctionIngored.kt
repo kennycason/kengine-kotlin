@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +AllowContractsForCustomFunctions +UseReturnsEffect
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 // DIAGNOSTICS: -INVISIBLE_REFERENCE -INVISIBLE_MEMBER
 
@@ -10,3 +9,5 @@ fun f3(value: String?) {
         value<!UNSAFE_CALL!>.<!>length
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, isExpression, nullableType */

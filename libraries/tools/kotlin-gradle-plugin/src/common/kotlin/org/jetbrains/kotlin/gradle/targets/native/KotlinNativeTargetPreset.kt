@@ -9,29 +9,32 @@
 package org.jetbrains.kotlin.gradle.plugin.mpp
 
 import org.gradle.api.Project
-import org.jetbrains.kotlin.gradle.DeprecatedTargetPresetApi
 import org.jetbrains.kotlin.gradle.internal.properties.nativeProperties
-import org.jetbrains.kotlin.gradle.plugin.*
+import org.jetbrains.kotlin.gradle.plugin.AbstractKotlinTargetConfigurator
+import org.jetbrains.kotlin.gradle.plugin.KotlinNativeTargetConfigurator
+import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider
+import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
+import org.jetbrains.kotlin.gradle.plugin.internal.KotlinProjectSharedDataProvider
+import org.jetbrains.kotlin.gradle.plugin.internal.kotlinSecondaryVariantsDataSharing
 import org.jetbrains.kotlin.gradle.targets.android.internal.InternalKotlinTargetPreset
-import org.jetbrains.kotlin.gradle.targets.native.internal.*
+import org.jetbrains.kotlin.gradle.targets.native.internal.getOrRegisterDownloadKotlinNativeDistributionTask
+import org.jetbrains.kotlin.gradle.targets.native.internal.setupCInteropCommonizerDependencies
 import org.jetbrains.kotlin.gradle.utils.SingleActionPerProject
+import org.jetbrains.kotlin.gradle.utils.lenient
 import org.jetbrains.kotlin.gradle.utils.setupNativeCompiler
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.target.KonanTarget
 
-@DeprecatedTargetPresetApi
-abstract class AbstractKotlinNativeTargetPreset<T : KotlinNativeTarget>(
-    private val name: String,
+internal abstract class AbstractKotlinNativeTargetPreset<T : KotlinNativeTarget>(
+    override val name: String,
     val project: Project,
-    val konanTarget: KonanTarget
+    val konanTarget: KonanTarget,
 ) : InternalKotlinTargetPreset<T> {
 
     init {
-        // This is required to obtain Kotlin/Native home in IDE plugin:
+        // This is required to obtain Kotlin/Native home in the IDE plugin:
         setupNativeHomePrivateProperty()
     }
-
-    override fun getName(): String = name
 
     private fun setupNativeHomePrivateProperty() = with(project) {
         if (!extensions.extraProperties.has(KOTLIN_NATIVE_HOME_PRIVATE_PROPERTY))
@@ -54,17 +57,17 @@ abstract class AbstractKotlinNativeTargetPreset<T : KotlinNativeTarget>(
         val result = instantiateTarget(name).apply {
             targetName = name
             disambiguationClassifier = name
-            preset = this@AbstractKotlinNativeTargetPreset
+            targetPreset = this@AbstractKotlinNativeTargetPreset
 
             val compilationFactory = KotlinNativeCompilationFactory(this)
-            compilations = project.container(compilationFactory.itemClass, compilationFactory)
+            compilations = project.objects.domainObjectContainer(compilationFactory.itemClass, compilationFactory)
         }
 
         createTargetConfigurator().configureTarget(result)
 
         SingleActionPerProject.run(project, "setupCInteropDependencies") {
+            project.getOrRegisterDownloadKotlinNativeDistributionTask()
             project.setupCInteropCommonizerDependencies()
-            project.setupCInteropPropagatedDependencies()
         }
 
         return result
@@ -76,8 +79,7 @@ abstract class AbstractKotlinNativeTargetPreset<T : KotlinNativeTarget>(
 
 }
 
-@DeprecatedTargetPresetApi
-open class KotlinNativeTargetPreset(name: String, project: Project, konanTarget: KonanTarget) :
+internal open class KotlinNativeTargetPreset(name: String, project: Project, konanTarget: KonanTarget) :
     AbstractKotlinNativeTargetPreset<KotlinNativeTarget>(name, project, konanTarget) {
 
     override fun createTargetConfigurator(): AbstractKotlinTargetConfigurator<KotlinNativeTarget> =
@@ -88,8 +90,7 @@ open class KotlinNativeTargetPreset(name: String, project: Project, konanTarget:
     }
 }
 
-@DeprecatedTargetPresetApi
-open class KotlinNativeTargetWithHostTestsPreset(name: String, project: Project, konanTarget: KonanTarget) :
+internal open class KotlinNativeTargetWithHostTestsPreset(name: String, project: Project, konanTarget: KonanTarget) :
     AbstractKotlinNativeTargetPreset<KotlinNativeTargetWithHostTests>(name, project, konanTarget) {
 
     override fun createTargetConfigurator(): AbstractKotlinTargetConfigurator<KotlinNativeTargetWithHostTests> =
@@ -99,8 +100,7 @@ open class KotlinNativeTargetWithHostTestsPreset(name: String, project: Project,
         project.objects.newInstance(KotlinNativeTargetWithHostTests::class.java, project, konanTarget)
 }
 
-@DeprecatedTargetPresetApi
-open class KotlinNativeTargetWithSimulatorTestsPreset(name: String, project: Project, konanTarget: KonanTarget) :
+internal open class KotlinNativeTargetWithSimulatorTestsPreset(name: String, project: Project, konanTarget: KonanTarget) :
     AbstractKotlinNativeTargetPreset<KotlinNativeTargetWithSimulatorTests>(name, project, konanTarget) {
 
     override fun createTargetConfigurator(): AbstractKotlinTargetConfigurator<KotlinNativeTargetWithSimulatorTests> =
@@ -111,7 +111,7 @@ open class KotlinNativeTargetWithSimulatorTestsPreset(name: String, project: Pro
 }
 
 internal val KonanTarget.isCurrentHost: Boolean
-    get() = this == HostManager.host
+    get() = this == HostManager.hostOrNull
 
 /**
  * Returns whether klib compilation is allowed for [this]-target on the current host.
@@ -123,7 +123,48 @@ internal val KonanTarget.isCurrentHost: Boolean
  *
  * Ideally, these APIs should be in [HostManager] instead of KGP-side wrappers. Refer to KT-64512 for that
  */
-internal fun KonanTarget.enabledOnCurrentHostForKlibCompilation(provider: PropertiesProvider) =
-    HostManager().isEnabled(this) || provider.enableKlibsCrossCompilation
+@Deprecated("Use crossCompilationOnCurrentHostSupported instead")
+internal fun KonanTarget.enabledOnCurrentHostForKlibCompilation(
+    provider: PropertiesProvider,
+) = if (HostManager.hostIsSupported) {
+    if (provider.enableKlibsCrossCompilation) {
+        // If cross-compilation is enabled, allow compilation for all targets
+        true
+    } else {
+        // If cross-compilation is disabled use standard HostManager enablement check
+        HostManager().isEnabled(this)
+    }
+} else {
+    false
+}
 
-internal fun KonanTarget.enabledOnCurrentHostForBinariesCompilation() = HostManager().isEnabled(this)
+internal val AbstractKotlinNativeCompilation.crossCompilationSharedData: KotlinProjectSharedDataProvider<CrossCompilationData>
+    get() = project.kotlinSecondaryVariantsDataSharing.consumeCrossCompilationMetadata(
+        compilation.configurations.compileDependencyConfiguration
+    )
+
+internal val AbstractKotlinNativeCompilation.crossCompilationOnCurrentHostSupported: Boolean
+    get() = when (this) {
+        is KotlinNativeCompilation -> target.crossCompilationOnCurrentHostSupported.getOrThrow()
+        else -> HostManager.hostIsSupported
+    }
+
+// KT-81134 with a fallback to `enabledOnCurrentHostForKlibCompilation`
+@Suppress("DEPRECATION")
+internal val KotlinNativeTarget.publishableWithFallback: Boolean
+    get() = crossCompilationOnCurrentHostSupported.lenient.getOrNull()
+        ?: konanTarget.enabledOnCurrentHostForKlibCompilation(project.kotlinPropertiesProvider)
+
+internal val KonanTarget.enabledOnCurrentHostForBinariesCompilation
+    get() = if (HostManager.hostIsSupported) HostManager().isEnabled(this) else false
+
+internal val HostManager.supportedHosts: List<String> get() = enabledByHost.keys.map { it.formattedHostName }
+
+private val KonanTarget.formattedHostName: String
+    get() = when (this) {
+        KonanTarget.LINUX_X64 -> "Linux (x86_64)"
+        KonanTarget.MINGW_X64 -> "Windows (x86_64)"
+        KonanTarget.MACOS_ARM64 -> "macOS (arm64)"
+        // Fallback for any future hosts, though the 'when' should be exhaustive
+        else -> visibleName
+    }

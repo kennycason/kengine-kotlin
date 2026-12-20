@@ -6,38 +6,49 @@
 package org.jetbrains.kotlin.gradle.targets.js.ir
 
 import org.gradle.api.Project
-import org.jetbrains.kotlin.gradle.DeprecatedTargetPresetApi
-import org.jetbrains.kotlin.gradle.plugin.*
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.reportDiagnosticOncePerBuild
+import org.jetbrains.kotlin.gradle.dsl.KotlinTargetContainerWithWasmPresetFunctions.Companion.DEFAULT_WASM_JS_NAME
+import org.jetbrains.kotlin.gradle.dsl.KotlinTargetContainerWithWasmPresetFunctions.Companion.DEFAULT_WASM_WASI_NAME
+import org.jetbrains.kotlin.gradle.plugin.AbstractKotlinTargetConfigurator
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinCompilationFactory
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinOnlyTargetPreset
+import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTarget
 import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTargetType
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget.Companion.buildNpmProjectName
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.capitalizeAsciiOnly
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 
-@DeprecatedTargetPresetApi
-class KotlinWasmTargetPreset(
+internal class KotlinWasmTargetPreset(
     project: Project,
-    private val targetType: KotlinWasmTargetType
-) : KotlinOnlyTargetPreset<KotlinJsIrTarget, KotlinJsIrCompilation>(project) {
+    private val targetType: KotlinWasmTargetType,
+) : KotlinOnlyTargetPreset<KotlinWasmTarget, KotlinJsIrCompilation>(project) {
     override val platformType: KotlinPlatformType = KotlinPlatformType.wasm
 
-    override fun instantiateTarget(name: String): KotlinJsIrTarget {
-        val irTarget = project.objects.newInstance(KotlinJsIrTarget::class.java, project, KotlinPlatformType.wasm)
-        irTarget.isMpp = true
+    override fun instantiateTarget(name: String): KotlinWasmTarget {
+        val irTarget = project.objects.KotlinWasmTarget(project, KotlinPlatformType.wasm)
+        irTarget.outputModuleName.convention(
+            buildNpmProjectName(
+                project,
+                name,
+                when (targetType) {
+                    KotlinWasmTargetType.JS -> DEFAULT_WASM_JS_NAME
+                    KotlinWasmTargetType.WASI -> DEFAULT_WASM_WASI_NAME
+
+                }
+            )
+        )
         irTarget.wasmTargetType = targetType
 
         return irTarget
     }
 
-    override fun createKotlinTargetConfigurator(): AbstractKotlinTargetConfigurator<KotlinJsIrTarget> =
-        KotlinJsIrTargetConfigurator()
+    override fun createKotlinTargetConfigurator(): AbstractKotlinTargetConfigurator<KotlinWasmTarget> =
+        KotlinWasmTargetConfigurator()
 
-    override fun getName(): String = WASM_PRESET_NAME + targetType.name.toLowerCaseAsciiOnly().capitalizeAsciiOnly()
+    override val name: String = WASM_PRESET_NAME + targetType.name.toLowerCaseAsciiOnly().capitalizeAsciiOnly()
 
-    public override fun createCompilationFactory(
-        forTarget: KotlinJsIrTarget
+    override fun createCompilationFactory(
+        forTarget: KotlinWasmTarget,
     ): KotlinCompilationFactory<KotlinJsIrCompilation> =
         KotlinJsIrCompilationFactory(forTarget)
 

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +WarnAboutNonExhaustiveWhenOnAlgebraicTypes
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -23,3 +22,6 @@ fun foo(arg: X): String {
     }
     return res
 }
+
+/* GENERATED_FIR_TAGS: assignment, enumDeclaration, enumEntry, equalityExpression, functionDeclaration, localProperty,
+propertyDeclaration, smartcast, stringLiteral, whenExpression, whenWithSubject */

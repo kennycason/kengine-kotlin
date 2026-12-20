@@ -11,9 +11,7 @@ import org.jetbrains.kotlin.fir.declarations.FirVariable
 import org.jetbrains.kotlin.fir.resolve.ResolutionMode
 import org.jetbrains.kotlin.fir.resolve.calls.ImplicitReceiverValue
 import org.jetbrains.kotlin.fir.resolve.calls.ReceiverValue
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.CallInfo
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.CallKind
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.buildCallKindWithCustomResolutionSequence
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.*
 import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.fir.types.receiverType
 import org.jetbrains.kotlin.resolve.calls.tasks.ExplicitReceiverKind
@@ -23,7 +21,7 @@ import org.jetbrains.kotlin.resolve.calls.tasks.ExplicitReceiverKind
  * Implementors of this interface form a candidate from provided resolution parameters to fit requested resolution mode.
  * This includes creating artificial CallInfo, combining receivers and generating CallKind with specific resolution sequence.
  */
-interface CandidateInfoProvider {
+internal interface CandidateInfoProvider {
     fun callInfo(): CallInfo
 
     fun callKind(): CallKind
@@ -37,7 +35,7 @@ interface CandidateInfoProvider {
     fun shouldFailBeforeResolve(): Boolean
 }
 
-abstract class AbstractCandidateInfoProvider(
+internal abstract class AbstractBaseCandidateInfoProvider(
     protected val resolutionParameters: ResolutionParameters,
     protected val firFile: FirFile,
     protected val firSession: FirSession,
@@ -46,31 +44,27 @@ abstract class AbstractCandidateInfoProvider(
         CallInfo(
             firFile, // TODO: consider passing more precise info here, if needed
             callKind = callKind(),
-            name = callableSymbol.callableId.callableName,
+            name = callableSymbol.name,
             explicitReceiver = explicitReceiver,
             argumentList = argumentList,
             typeArguments = typeArgumentList,
             containingDeclarations = emptyList(), // TODO - maybe we should pass declarations from context here (no visible differences atm)
             containingFile = firFile,
-            isImplicitInvoke = false,
             resolutionMode = ResolutionMode.ContextIndependent,
             isUsedAsGetClassReceiver = false,
             session = firSession,
+            implicitInvokeMode = ImplicitInvokeMode.None,
         )
     }
 
     override fun shouldFailBeforeResolve(): Boolean = false
 }
 
-/**
- * Provider for CHECK_EXTENSION_FOR_COMPLETION mode.
- */
-class CheckExtensionForCompletionCandidateInfoProvider(
+internal abstract class AbstractExtensionCandidateInfoProvider(
     resolutionParameters: ResolutionParameters,
     firFile: FirFile,
     firSession: FirSession,
-) : AbstractCandidateInfoProvider(resolutionParameters, firFile, firSession) {
-
+) : AbstractBaseCandidateInfoProvider(resolutionParameters, firFile, firSession) {
     override fun callKind(): CallKind = buildCallKindWithCustomResolutionSequence {
         checkExtensionReceiver = true
     }
@@ -97,5 +91,40 @@ class CheckExtensionForCompletionCandidateInfoProvider(
         val candidateHasExtensionReceiver = fir.receiverParameter != null
                 || fir is FirVariable && fir.returnTypeRef.coneType.receiverType(firSession) != null
         callHasExtensionReceiver != candidateHasExtensionReceiver
+    }
+}
+
+/**
+ * Provider for [SingleCandidateResolutionMode.CHECK_EXTENSION_FOR_COMPLETION] mode.
+ */
+internal class CheckExtensionForCompletionCandidateInfoProvider(
+    resolutionParameters: ResolutionParameters,
+    firFile: FirFile,
+    firSession: FirSession,
+) : AbstractExtensionCandidateInfoProvider(resolutionParameters, firFile, firSession)
+
+/**
+ * Provider for [SingleCandidateResolutionMode.CHECK_EXTENSION_CALLABlE_REFERENCE_FOR_COMPLETION] mode.
+ */
+internal class CheckCallableReferenceForCompletionCandidateInfoProvider(
+    resolutionParameters: ResolutionParameters,
+    firFile: FirFile,
+    firSession: FirSession,
+) : AbstractExtensionCandidateInfoProvider(resolutionParameters, firFile, firSession) {
+    override fun callInfo(): CallInfo {
+        return with(resolutionParameters) {
+            CallableReferenceInfo(
+                callSite = firFile,
+                name = callableSymbol.name,
+                explicitReceiver = explicitReceiver,
+                containingDeclarations = emptyList(),
+                containingFile = firFile,
+                session = firSession,
+                expectedType = null,
+                lhsAsType = resolutionParameters.callableReferenceLhsAsType,
+                hasSyntheticOuterCall = false,
+                callKind = callKind(),
+            )
+        }
     }
 }

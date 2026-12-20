@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package a
 
 fun foo(l: List<Int>): Int = l.get(0)
@@ -17,3 +17,6 @@ fun test(array: Array<Int>) {
 
     bar(makeNullable(foo(emptyList())) ?: 0)
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, elvisExpression, functionDeclaration, integerLiteral, nullableType,
+typeConstraint, typeParameter */

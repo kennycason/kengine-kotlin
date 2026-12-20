@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57833
 
 // MODULE: m1-common
@@ -32,3 +32,5 @@ actual interface ByteWriteChannel {
 
     actual fun f()
 }
+
+/* GENERATED_FIR_TAGS: actual, expect, functionDeclaration, interfaceDeclaration, propertyDeclaration */

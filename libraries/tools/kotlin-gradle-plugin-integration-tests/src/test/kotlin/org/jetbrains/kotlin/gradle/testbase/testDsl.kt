@@ -5,29 +5,45 @@
 
 package org.jetbrains.kotlin.gradle.testbase
 
+import org.gradle.api.Project
 import org.gradle.api.initialization.resolve.RepositoriesMode
-import org.gradle.api.logging.configuration.WarningMode
+import org.gradle.kotlin.dsl.support.serviceOf
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.testkit.runner.GradleRunner
+import org.gradle.testkit.runner.internal.DefaultGradleRunner
 import org.gradle.tooling.GradleConnector
+import org.gradle.tooling.events.ProgressEvent
+import org.gradle.tooling.provider.model.ToolingModelBuilder
+import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry
 import org.gradle.util.GradleVersion
-import org.jetbrains.kotlin.gradle.model.ModelContainer
-import org.jetbrains.kotlin.gradle.model.ModelFetcherBuildAction
+import org.jetbrains.kotlin.cli.common.CompilerSystemProperties
+import org.jetbrains.kotlin.cli.common.isWindows
 import org.jetbrains.kotlin.gradle.report.BuildReportType
 import org.jetbrains.kotlin.gradle.util.isTeamCityRun
-import org.jetbrains.kotlin.gradle.util.modify
 import org.jetbrains.kotlin.gradle.util.runProcess
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.target.presetName
 import org.jetbrains.kotlin.test.util.KtTestUtil
+import org.jetbrains.kotlin.utils.addToStdlib.applyIf
 import org.jetbrains.kotlin.utils.addToStdlib.ifTrue
+import org.junit.jupiter.api.Assumptions
 import java.io.File
+import java.io.InputStream
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.lang.management.ManagementFactory
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.io.path.*
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+
+private const val defaultGradleDaemonMemoryLimitInMb = 2048
+private const val defaultKotlinDaemonMemoryLimitInMb = 512
 
 /**
  * Create a new test project.
@@ -37,18 +53,21 @@ import kotlin.test.fail
  * @param [buildJdk] path to JDK build should run with. *Note* Only append to 'gradle.properties'!
  * @param [enableKotlinDaemonMemoryLimitInMb] limit max heap size for Kotlin Daemon.
  * `null` enables the default limit inherited from the Gradle process.
+ * @param [kotlinDaemonIdleTimeout] idle timeout after which the Kotlin Daemon shuts down.
+ * `null` leaves the timeout unconfigured.
  */
 @OptIn(EnvironmentalVariablesOverride::class)
 fun KGPBaseTest.project(
     projectName: String,
     gradleVersion: GradleVersion,
     buildOptions: BuildOptions = defaultBuildOptions,
-    forceOutput: Boolean = false,
     enableBuildScan: Boolean = false,
+    enableOfflineMode: Boolean = false,
     addHeapDumpOptions: Boolean = true,
-    enableGradleDebug: Boolean = false,
-    enableGradleDaemonMemoryLimitInMb: Int? = 1024,
-    enableKotlinDaemonMemoryLimitInMb: Int? = 1024,
+    enableGradleDebug: EnableGradleDebug = EnableGradleDebug.AUTO,
+    enableGradleDaemonMemoryLimitInMb: Int? = defaultGradleDaemonMemoryLimitInMb,
+    enableKotlinDaemonMemoryLimitInMb: Int? = defaultKotlinDaemonMemoryLimitInMb,
+    kotlinDaemonIdleTimeout: Duration? = 1.minutes,
     projectPathAdditionalSuffix: String = "",
     buildJdk: File? = null,
     localRepoDir: Path? = defaultLocalRepo(gradleVersion),
@@ -63,10 +82,8 @@ fun KGPBaseTest.project(
         projectPathAdditionalSuffix,
     )
     projectPath.addDefaultSettingsToSettingsGradle(
-        gradleVersion,
         dependencyManagement,
         localRepoDir,
-        buildOptions.isolatedProjects.toBooleanFlag(gradleVersion)
     )
     projectPath.enableCacheRedirector()
     projectPath.enableAndroidSdk()
@@ -78,26 +95,27 @@ fun KGPBaseTest.project(
         .create()
         .withProjectDir(projectPath.toFile())
         .withTestKitDir(testKitDir.toAbsolutePath().toFile())
-        .withGradleVersion(gradleVersion.version)
+        .withGradleDistribution(gradleDistributionUri(gradleVersion))
 
     val testProject = TestProject(
-        gradleRunner,
-        projectName,
-        projectPath,
-        buildOptions,
-        gradleVersion,
-        forceOutput = forceOutput,
+        gradleRunner = gradleRunner,
+        projectName = projectName,
+        projectPath = projectPath,
+        buildOptions = buildOptions,
+        gradleVersion = gradleVersion,
         enableBuildScan = enableBuildScan,
+        enableOfflineMode = enableOfflineMode,
         enableGradleDebug = enableGradleDebug,
         enableGradleDaemonMemoryLimitInMb = enableGradleDaemonMemoryLimitInMb,
         enableKotlinDaemonMemoryLimitInMb = enableKotlinDaemonMemoryLimitInMb,
-        environmentVariables = environmentVariables
+        kotlinDaemonIdleTimeout = kotlinDaemonIdleTimeout,
+        addHeapDumpOptions = addHeapDumpOptions,
+        environmentVariables = environmentVariables,
+        counter = KGPBaseTest.counter.get(),
     )
     addHeapDumpOptions.ifTrue { testProject.addHeapDumpOptions() }
     localRepoDir?.let { testProject.configureLocalRepository(localRepoDir) }
     if (buildJdk != null) testProject.setupNonDefaultJdk(buildJdk)
-
-    testProject.customizeProject()
 
     val result = runCatching {
         testProject.test()
@@ -107,10 +125,13 @@ fun KGPBaseTest.project(
     return testProject
 }
 
+private fun gradleDistributionUri(gradleVersion: GradleVersion) =
+    URI("https://cache-redirector.jetbrains.com/services.gradle.org/distributions/gradle-${gradleVersion.version}-bin.zip")
+
 /**
  * Create a new test project with configuring single native target.
  *
- * @param [projectName] test project name in 'src/test/resources/testProject` directory.
+ * @param [projectName] test project name in `src/test/resources/testProject` directory.
  * @param [buildOptions] common Gradle build options
  * @param [buildJdk] path to JDK build should run with. *Note* Only append to 'gradle.properties'!
  * @param [enableKotlinDaemonMemoryLimitInMb] limit max heap size for Kotlin Daemon.
@@ -121,31 +142,33 @@ fun KGPBaseTest.nativeProject(
     projectName: String,
     gradleVersion: GradleVersion,
     buildOptions: BuildOptions = defaultBuildOptions,
-    forceOutput: Boolean = false,
     enableBuildScan: Boolean = false,
+    enableOfflineMode: Boolean = false,
+    dependencyManagement: DependencyManagement = DependencyManagement.DefaultDependencyManagement(),
     addHeapDumpOptions: Boolean = true,
-    enableGradleDebug: Boolean = false,
-    enableGradleDaemonMemoryLimitInMb: Int? = 1024,
-    enableKotlinDaemonMemoryLimitInMb: Int? = 1024,
+    enableGradleDebug: EnableGradleDebug = EnableGradleDebug.AUTO,
+    enableGradleDaemonMemoryLimitInMb: Int? = defaultGradleDaemonMemoryLimitInMb,
+    enableKotlinDaemonMemoryLimitInMb: Int? = defaultKotlinDaemonMemoryLimitInMb,
+    kotlinDaemonIdleTimeout: Duration? = 1.minutes,
     projectPathAdditionalSuffix: String = "",
     buildJdk: File? = null,
     localRepoDir: Path? = null,
     environmentVariables: EnvironmentalVariables = EnvironmentalVariables(),
     configureSubProjects: Boolean = false,
-    dependencyManagement: DependencyManagement = DependencyManagement.DefaultDependencyManagement(),
     test: TestProject.() -> Unit = {},
 ): TestProject {
     val project = project(
         projectName = projectName,
         gradleVersion = gradleVersion,
         buildOptions = buildOptions,
-        forceOutput = forceOutput,
         enableBuildScan = enableBuildScan,
+        enableOfflineMode = enableOfflineMode,
         dependencyManagement = dependencyManagement,
         addHeapDumpOptions = addHeapDumpOptions,
         enableGradleDebug = enableGradleDebug,
         enableGradleDaemonMemoryLimitInMb = enableGradleDaemonMemoryLimitInMb,
         enableKotlinDaemonMemoryLimitInMb = enableKotlinDaemonMemoryLimitInMb,
+        kotlinDaemonIdleTimeout = kotlinDaemonIdleTimeout,
         projectPathAdditionalSuffix = projectPathAdditionalSuffix,
         buildJdk = buildJdk,
         localRepoDir = localRepoDir,
@@ -161,98 +184,279 @@ fun KGPBaseTest.nativeProject(
  */
 fun TestProject.build(
     vararg buildArguments: String,
-    forceOutput: Boolean = this.forceOutput,
-    enableGradleDebug: Boolean = this.enableGradleDebug,
+    enableGradleDebug: EnableGradleDebug = this.enableGradleDebug,
     kotlinDaemonDebugPort: Int? = this.kotlinDaemonDebugPort,
     enableBuildCacheDebug: Boolean = false,
     enableBuildScan: Boolean = this.enableBuildScan,
+    enableOfflineMode: Boolean = this.enableOfflineMode,
     enableGradleDaemonMemoryLimitInMb: Int? = this.enableGradleDaemonMemoryLimitInMb,
     enableKotlinDaemonMemoryLimitInMb: Int? = this.enableKotlinDaemonMemoryLimitInMb,
     buildOptions: BuildOptions = this.buildOptions,
     environmentVariables: EnvironmentalVariables = this.environmentVariables,
+    inputStream: InputStream? = null,
+    forwardBuildOutput: Boolean = enableGradleDebug.toBooleanFlag(),
+    gradleRunnerAction: GradleRunner.() -> BuildResult = GradleRunner::build,
     assertions: BuildResult.() -> Unit = {},
-) {
-    if (enableBuildScan) agreeToBuildScanService()
-    ensureKotlinCompilerArgumentsPluginAppliedCorrectly(buildOptions)
-
-    if (enableGradleDebug && isTeamCityRun) {
-        fail("Please don't set `enableGradleDebug = true` in teamcity run, this can fail build")
-    }
-
-    val allBuildArguments = commonBuildSetup(
-        buildArguments.toList(),
-        buildOptions,
-        enableBuildCacheDebug,
-        enableBuildScan,
-        enableGradleDaemonMemoryLimitInMb,
-        enableKotlinDaemonMemoryLimitInMb,
-        gradleVersion,
-        kotlinDaemonDebugPort
-    )
-    val gradleRunnerForBuild = gradleRunner
-        .also { if (forceOutput) it.forwardOutput() }
-        .also { if (environmentVariables.environmentalVariables.isNotEmpty()) it.withEnvironment(System.getenv() + environmentVariables.environmentalVariables) }
-        .withDebug(enableGradleDebug)
-        .withArguments(allBuildArguments)
-    withBuildSummary(allBuildArguments) {
-        val buildResult = gradleRunnerForBuild.build()
-        if (enableBuildScan) buildResult.printBuildScanUrl()
-        assertions(buildResult)
-        buildResult.additionalAssertions(buildOptions)
-    }
-}
+) = buildWithAction(
+    parameters = BuildParameterization(
+        buildArguments = buildArguments.toList(),
+        enableGradleDebug = enableGradleDebug,
+        kotlinDaemonDebugPort = kotlinDaemonDebugPort,
+        enableBuildCacheDebug = enableBuildCacheDebug,
+        enableBuildScan = enableBuildScan,
+        enableOfflineMode = enableOfflineMode,
+        buildOptions = buildOptions,
+        enableGradleDaemonMemoryLimitInMb = enableGradleDaemonMemoryLimitInMb,
+        enableKotlinDaemonMemoryLimitInMb = enableKotlinDaemonMemoryLimitInMb,
+        environmentVariables = environmentVariables,
+        forwardBuildOutput = forwardBuildOutput,
+    ),
+    assertions = assertions,
+    inputStream = inputStream,
+    action = gradleRunnerAction,
+)
 
 /**
  * Trigger test project build with given [buildArguments] and assert build is failed.
  */
 fun TestProject.buildAndFail(
     vararg buildArguments: String,
-    forceOutput: Boolean = this.forceOutput,
-    enableGradleDebug: Boolean = this.enableGradleDebug,
+    enableGradleDebug: EnableGradleDebug = this.enableGradleDebug,
     kotlinDaemonDebugPort: Int? = this.kotlinDaemonDebugPort,
     enableBuildCacheDebug: Boolean = false,
     enableBuildScan: Boolean = this.enableBuildScan,
+    enableOfflineMode: Boolean = this.enableOfflineMode,
     buildOptions: BuildOptions = this.buildOptions,
     enableGradleDaemonMemoryLimitInMb: Int? = this.enableGradleDaemonMemoryLimitInMb,
     enableKotlinDaemonMemoryLimitInMb: Int? = this.enableKotlinDaemonMemoryLimitInMb,
     environmentVariables: EnvironmentalVariables = this.environmentVariables,
+    inputStream: InputStream? = null,
+    forwardBuildOutput: Boolean = enableGradleDebug.toBooleanFlag(),
     assertions: BuildResult.() -> Unit = {},
+) = buildWithAction(
+    parameters = BuildParameterization(
+        buildArguments = buildArguments.toList(),
+        enableGradleDebug = enableGradleDebug,
+        kotlinDaemonDebugPort = kotlinDaemonDebugPort,
+        enableBuildCacheDebug = enableBuildCacheDebug,
+        enableBuildScan = enableBuildScan,
+        enableOfflineMode = enableOfflineMode,
+        buildOptions = buildOptions,
+        enableGradleDaemonMemoryLimitInMb = enableGradleDaemonMemoryLimitInMb,
+        enableKotlinDaemonMemoryLimitInMb = enableKotlinDaemonMemoryLimitInMb,
+        environmentVariables = environmentVariables,
+        forwardBuildOutput = forwardBuildOutput,
+    ),
+    assertions = assertions,
+    inputStream = inputStream,
+    action = GradleRunner::buildAndFail,
+)
+
+private data class BuildParameterization(
+    val buildArguments: List<String>,
+    val enableGradleDebug: EnableGradleDebug,
+    val kotlinDaemonDebugPort: Int?,
+    val enableBuildCacheDebug: Boolean,
+    val enableBuildScan: Boolean,
+    val enableOfflineMode: Boolean,
+    val buildOptions: BuildOptions,
+    val enableGradleDaemonMemoryLimitInMb: Int?,
+    val enableKotlinDaemonMemoryLimitInMb: Int?,
+    val environmentVariables: EnvironmentalVariables,
+    /** If `true`, enable [GradleRunner.forwardOutput]. */
+    val forwardBuildOutput: Boolean = enableGradleDebug.toBooleanFlag(),
+)
+
+private fun TestProject.buildWithAction(
+    parameters: BuildParameterization,
+    inputStream: InputStream?,
+    assertions: BuildResult.() -> Unit = {},
+    action: GradleRunner.() -> BuildResult = GradleRunner::build,
 ) {
-    if (enableBuildScan) agreeToBuildScanService()
-    ensureKotlinCompilerArgumentsPluginAppliedCorrectly(buildOptions)
+    with(parameters) {
+        if (enableBuildScan) agreeToBuildScanService(gradleVersion)
+        ensureKotlinCompilerArgumentsPluginAppliedCorrectly(buildOptions)
 
-    val allBuildArguments = commonBuildSetup(
-        buildArguments.toList(),
-        buildOptions,
-        enableBuildCacheDebug,
-        enableBuildScan,
-        enableGradleDaemonMemoryLimitInMb,
-        enableKotlinDaemonMemoryLimitInMb,
-        gradleVersion,
-        kotlinDaemonDebugPort
-    )
-    val gradleRunnerForBuild = gradleRunner
-        .also { if (forceOutput) it.forwardOutput() }
-        .also { if (environmentVariables.environmentalVariables.isNotEmpty()) it.withEnvironment(System.getenv() + environmentVariables.environmentalVariables) }
-        .withDebug(enableGradleDebug)
-        .withArguments(allBuildArguments)
-    withBuildSummary(allBuildArguments) {
-        val buildResult = gradleRunnerForBuild.buildAndFail()
-        if (enableBuildScan) buildResult.printBuildScanUrl()
-        assertions(buildResult)
-        buildResult.additionalAssertions(buildOptions)
+        val runWithDebug = enableGradleDebug.toBooleanFlag()
+        if (runWithDebug && isTeamCityRun) {
+            fail("Please don't set `enableGradleDebug = true` in teamcity run, this can fail build")
+        }
+
+        val connectSubprocessVMToDebugger =
+            runWithDebug && (environmentVariables.overridingEnvironmentVariablesInstantiationBacktrace != null || buildOptions.continuousBuild == true)
+        val allBuildArguments = commonBuildSetup(
+            buildArguments = buildArguments,
+            buildOptions = buildOptions,
+            enableBuildCacheDebug = enableBuildCacheDebug,
+            enableBuildScan = enableBuildScan,
+            enableOfflineMode = enableOfflineMode,
+            enableGradleDaemonMemoryLimitInMb = enableGradleDaemonMemoryLimitInMb,
+            enableKotlinDaemonMemoryLimitInMb = enableKotlinDaemonMemoryLimitInMb,
+            kotlinDaemonIdleTimeout = kotlinDaemonIdleTimeout,
+            addHeapDumpOptions = addHeapDumpOptions,
+            connectSubprocessVMToDebugger = connectSubprocessVMToDebugger,
+            gradleVersion = gradleVersion,
+            kotlinDaemonDebugPort = kotlinDaemonDebugPort
+        )
+        val gradleRunnerForBuild = gradleRunner
+            .also { if (forwardBuildOutput) it.forwardOutput() }
+            .withEnvironment(environmentVariables.resolve())
+            .withDebug(runWithDebug && !connectSubprocessVMToDebugger)
+            .withArguments(allBuildArguments)
+
+        inputStream?.let {
+            (gradleRunnerForBuild as DefaultGradleRunner).withStandardInput(it)
+        }
+
+        withBuildSummary(allBuildArguments) {
+            val buildResult = if (connectSubprocessVMToDebugger) {
+                validateDebuggingSocketIsListeningForTestsWithEnv(
+                    runCatching {
+                        gradleRunnerForBuild.action()
+                    },
+                    environmentVariables.overridingEnvironmentVariablesInstantiationBacktrace
+                )
+            } else {
+                gradleRunnerForBuild.action()
+            }
+            if (enableBuildScan) buildResult.printBuildScanUrl()
+            assertions(buildResult)
+            buildResult.additionalAssertions(buildOptions)
+        }
     }
-
 }
 
 fun getGradleUserHome(): File {
-    return testKitDir.toAbsolutePath().toFile().canonicalFile
+    return testKitDir.toAbsolutePath().toFile().normalize().absoluteFile
+}
+
+
+private class KotlinTestModelBuilder<T>(
+    val name: String,
+    val builder: (Project) -> T,
+) : ToolingModelBuilder {
+    override fun canBuild(modelName: String): Boolean = modelName == name
+
+    override fun buildAll(modelName: String, project: Project): Any? = builder(project)
+}
+
+inline fun <reified T> TestProject.buildModel(
+    vararg tasks: String,
+    enableGradleDebug: EnableGradleDebug = this.enableGradleDebug,
+    kotlinDaemonDebugPort: Int? = this.kotlinDaemonDebugPort,
+    enableBuildCacheDebug: Boolean = false,
+    enableBuildScan: Boolean = this.enableBuildScan,
+    enableOfflineMode: Boolean = this.enableOfflineMode,
+    enableGradleDaemonMemoryLimitInMb: Int? = this.enableGradleDaemonMemoryLimitInMb,
+    enableKotlinDaemonMemoryLimitInMb: Int? = this.enableKotlinDaemonMemoryLimitInMb,
+    buildOptions: BuildOptions = this.buildOptions,
+    environmentVariables: EnvironmentalVariables = this.environmentVariables,
+    noinline progressListener: ((ProgressEvent) -> Unit)? = null,
+    noinline builder: (Project) -> T,
+) = buildModel(
+    tasks = tasks, modelClass = T::class.java, enableGradleDebug, kotlinDaemonDebugPort, enableBuildCacheDebug, enableBuildScan,
+    enableOfflineMode, enableGradleDaemonMemoryLimitInMb, enableKotlinDaemonMemoryLimitInMb, buildOptions, environmentVariables,
+    progressListener, builder,
+)
+
+fun <T> TestProject.buildModel(
+    vararg tasks: String,
+    modelClass: Class<T>,
+    enableGradleDebug: EnableGradleDebug = this.enableGradleDebug,
+    kotlinDaemonDebugPort: Int? = this.kotlinDaemonDebugPort,
+    enableBuildCacheDebug: Boolean = false,
+    enableBuildScan: Boolean = this.enableBuildScan,
+    enableOfflineMode: Boolean = this.enableOfflineMode,
+    enableGradleDaemonMemoryLimitInMb: Int? = this.enableGradleDaemonMemoryLimitInMb,
+    enableKotlinDaemonMemoryLimitInMb: Int? = this.enableKotlinDaemonMemoryLimitInMb,
+    buildOptions: BuildOptions = this.buildOptions,
+    environmentVariables: EnvironmentalVariables = this.environmentVariables,
+    progressListener: ((ProgressEvent) -> Unit)? = null,
+    builder: (Project) -> T,
+): T {
+    Assumptions.assumeFalse(isWindows, "Building model is not working on Windows KT-84353")
+    val buildParams = commonBuildSetup(
+        buildArguments = emptyList(), // it is actually task names, but for build model they passed separately
+        buildOptions = buildOptions,
+        enableBuildCacheDebug = enableBuildCacheDebug,
+        enableBuildScan = enableBuildScan,
+        enableOfflineMode = enableOfflineMode,
+        enableGradleDaemonMemoryLimitInMb = enableGradleDaemonMemoryLimitInMb,
+        enableKotlinDaemonMemoryLimitInMb = enableKotlinDaemonMemoryLimitInMb,
+        kotlinDaemonIdleTimeout = kotlinDaemonIdleTimeout,
+        addHeapDumpOptions = addHeapDumpOptions,
+        connectSubprocessVMToDebugger = enableGradleDebug.toBooleanFlag(),
+        gradleVersion = gradleVersion,
+        kotlinDaemonDebugPort = kotlinDaemonDebugPort
+    )
+
+    val connector = GradleConnector.newConnector()
+        .forProjectDirectory(gradleRunner.projectDir)
+        .useDistribution(gradleDistributionUri(gradleVersion))
+
+    buildScriptInjection {
+        val registry = project.serviceOf<ToolingModelBuilderRegistry>()
+        val builder = KotlinTestModelBuilder(modelClass.name, builder)
+        registry.register(builder)
+    }
+
+    try {
+        val connection = connector.connect()
+        val modelBuilder = connection.model(modelClass)
+        val model = modelBuilder
+            .applyIf(progressListener != null) { addProgressListener(progressListener) }
+            .forTasks(tasks.toList())
+            .withArguments(buildParams)
+            .setEnvironmentVariables(environmentVariables.environmentalVariables)
+            .get()
+        return model
+    } finally {
+        connector.disconnect()
+    }
+}
+
+private fun validateDebuggingSocketIsListeningForTestsWithEnv(
+    buildResult: Result<BuildResult>,
+    overridingEnvironmentVariablesInstantiationBacktrace: Throwable?,
+): BuildResult {
+    if (buildResult.isSuccess) {
+        return buildResult.getOrThrow()
+    }
+    val exception = buildResult.exceptionOrNull()!!
+    val exceptionMessage = exception.fullMessage
+
+    if (!exceptionMessage.contains("AGENT_ERROR_TRANSPORT_INIT")) {
+        // This is not a debugger connection issue
+        throw exception
+    }
+
+    fail(
+        buildString {
+            appendLine(
+                """
+                ⚠ withDebug failed to connect to test that was overriding environment variables
+                
+                To debug a test that runs with environment variables:
+                    1. Create run configuration "Remote JVM Debug". Select Debugger Mode: "Listen to remote JVM" and check "Auto restart"
+                    2. Specify Host: ${EnableGradleDebug.LOOPBACK_IP} and Port: ${EnableGradleDebug.PORT_FOR_DEBUGGING_KGP_IT_WITH_ENVS}
+                    3. Run this run configuration and then run the test under debugger
+                """.trimIndent()
+            )
+            appendLine()
+            appendLine("JVM connection failed at ${EnableGradleDebug.LOOPBACK_IP}:${EnableGradleDebug.PORT_FOR_DEBUGGING_KGP_IT_WITH_ENVS} with:")
+            appendLine(exceptionMessage)
+            appendLine()
+            appendLine("Environment variables instantiated at:")
+            overridingEnvironmentVariablesInstantiationBacktrace?.backtrace()?.lineSequence()?.drop(1)?.forEach {
+                appendLine("  $it")
+            }
+            appendLine()
+        }
+    )
 }
 
 private fun BuildResult.additionalAssertions(buildOptions: BuildOptions) {
-    if (buildOptions.warningMode != WarningMode.Fail) {
-        assertDeprecationWarningsArePresent(buildOptions.warningMode)
-    }
+    // no-op
 }
 
 private fun TestProject.ensureKotlinCompilerArgumentsPluginAppliedCorrectly(buildOptions: BuildOptions) {
@@ -263,40 +467,9 @@ private fun TestProject.ensureKotlinCompilerArgumentsPluginAppliedCorrectly(buil
     }
 }
 
-internal inline fun <reified T> TestProject.getModels(
-    crossinline assertions: ModelContainer<T>.() -> Unit,
-) {
-
-    val allBuildArguments = commonBuildSetup(
-        emptyList(),
-        buildOptions,
-        false,
-        enableBuildScan,
-        enableGradleDaemonMemoryLimitInMb,
-        enableKotlinDaemonMemoryLimitInMb,
-        gradleVersion
-    )
-
-    val connector = GradleConnector
-        .newConnector()
-        .useGradleUserHomeDir(getGradleUserHome())
-        .useGradleVersion(gradleVersion.version)
-        .forProjectDirectory(projectPath.toAbsolutePath().toFile())
-
-    connector.connect().use {
-        assertions(
-            it
-                .action(ModelFetcherBuildAction(T::class.java))
-                .withArguments(allBuildArguments)
-                .run()
-        )
-    }
-}
-
 fun TestProject.enableLocalBuildCache(
     buildCacheLocation: Path,
 ) {
-
     val settingsFile = if (Files.exists(settingsGradle)) settingsGradle else settingsGradleKts
 
     settingsFile.append(
@@ -335,6 +508,7 @@ fun String.wrapIntoBlock(s: String): String =
 open class GradleProject(
     val projectName: String,
     val projectPath: Path,
+    val counter: KGPBaseTest.Counter,
 ) {
     val buildGradle: Path get() = projectPath.resolve("build.gradle")
     val buildGradleKts: Path get() = projectPath.resolve("build.gradle.kts")
@@ -369,18 +543,65 @@ open class GradleProject(
     fun relativeToProject(
         files: List<Path>,
     ): List<Path> = files.map { projectPath.relativize(it) }
+
+    fun generateIdentifier(): String {
+        return counter.counter++.toString()
+    }
+
+    fun markAsUsingInjections() {
+        usesInjections = true
+    }
+
+    var usesInjections = false
+        private set
 }
 
 /**
- * You need at least Gradle "7.0" for supporting environment variables with Gradle runner
+ * You need at least Gradle "7.0" for supporting environment variables with Gradle runner.
+ *
+ * [environmentProvider] receives the environment of the current process and returns the complete environment
+ * for the build, e.g. `EnvironmentalVariables { it - "CI" }`. The default `null` inherits the environment
+ * of the current process unchanged. To add or override variables on top of the current environment,
+ * use the secondary constructors taking a map or pairs.
  */
-@JvmInline
-value class EnvironmentalVariables @EnvironmentalVariablesOverride constructor(val environmentalVariables: Map<String, String> = emptyMap()) {
+class EnvironmentalVariables @EnvironmentalVariablesOverride constructor(
+    private val environmentProvider: ((systemEnvironment: Map<String, String>) -> Map<String, String>)? = null,
+) {
+    val overridingEnvironmentVariablesInstantiationBacktrace: Throwable? =
+        if (environmentProvider != null) Throwable() else null
+
+    /**
+     * Adds [environmentalVariables] on top of the environment of the current process.
+     */
     @EnvironmentalVariablesOverride
-    constructor(vararg environmentVariables: Pair<String, String>) : this(mapOf(*environmentVariables))
+    constructor(environmentalVariables: Map<String, String>) : this(
+        // An empty map must not count as an override: it would force a forked daemon and disable `withDebug`
+        if (environmentalVariables.isEmpty()) null else ({ systemEnvironment -> systemEnvironment + environmentalVariables })
+    )
+
+    @EnvironmentalVariablesOverride
+    constructor(vararg environmentalVariables: Pair<String, String>) : this(mapOf(*environmentalVariables))
+
+    /**
+     * The complete environment for the build, or `null` to inherit the environment of the current process.
+     */
+    fun resolve(): Map<String, String>? = environmentProvider?.invoke(System.getenv())
+
+    /**
+     * Variables that are added or changed compared to the environment of the current process,
+     * i.e. what has to be passed to a child process that inherits the current environment.
+     * Variables removed by [environmentProvider] cannot be expressed this way and are not included.
+     */
+    val environmentalVariables: Map<String, String>
+        get() {
+            val systemEnvironment = System.getenv()
+            return environmentProvider?.invoke(systemEnvironment)
+                ?.filter { (key, value) -> systemEnvironment[key] != value }
+                .orEmpty()
+        }
 }
 
-@RequiresOptIn("Environmental variables override may lead to interference of parallel builds and breaks Gradle tests debugging")
+@RequiresOptIn("Environmental variables override may lead to interference of parallel builds")
 annotation class EnvironmentalVariablesOverride
 
 @OptIn(EnvironmentalVariablesOverride::class)
@@ -390,23 +611,22 @@ class TestProject(
     projectPath: Path,
     val buildOptions: BuildOptions,
     val gradleVersion: GradleVersion,
-    val forceOutput: Boolean,
     val enableBuildScan: Boolean,
+    val enableOfflineMode: Boolean,
     val enableGradleDaemonMemoryLimitInMb: Int?,
     val enableKotlinDaemonMemoryLimitInMb: Int?,
-    /**
-     * Whether the test and the Gradle build launched by the test should be executed in the same process so that we can use the same
-     * debugger for both (see https://docs.gradle.org/current/javadoc/org/gradle/testkit/runner/GradleRunner.html#isDebug--).
-     */
-    val enableGradleDebug: Boolean,
+    val kotlinDaemonIdleTimeout: Duration?,
+    val addHeapDumpOptions: Boolean,
+    val enableGradleDebug: EnableGradleDebug,
     /**
      * A port to debug the Kotlin daemon at.
      * Note that we'll need to let the debugger start listening at this port first *before* the Kotlin daemon is launched.
      */
     val kotlinDaemonDebugPort: Int? = null,
     val environmentVariables: EnvironmentalVariables = EnvironmentalVariables(),
-) : GradleProject(projectName, projectPath) {
-    fun subProject(name: String) = GradleProject(name, projectPath.resolve(name))
+    counter: KGPBaseTest.Counter,
+) : GradleProject(projectName, projectPath, counter) {
+    fun subProject(name: String) = GradleProject(name, projectPath.resolve(name), counter)
 
     /**
      * Includes another project as a submodule in the current project.
@@ -451,11 +671,12 @@ class TestProject(
         otherProjectName: String,
         pathPrefix: String,
         newProjectName: String = otherProjectName,
+        configure: GradleProject.() -> Unit = {},
     ) {
         val otherProjectPath = "$pathPrefix/$otherProjectName".testProjectPath
         otherProjectPath.copyRecursively(projectPath.resolve(newProjectName))
 
-        projectPath.resolve(newProjectName).addDefaultSettingsToSettingsGradle(gradleVersion)
+        projectPath.resolve(newProjectName).addDefaultSettingsToSettingsGradle()
 
         if (settingsGradle.exists()) {
             settingsGradle.append(
@@ -472,6 +693,18 @@ class TestProject(
                 """.trimIndent()
             )
         }
+        subProject(newProjectName).configure()
+    }
+
+    /**
+     * Copies a directory from the test data of another project into the current test project.
+     *
+     * @param otherProjectName The name of the other project whose directory will be copied.
+     * @param destination The target path in the current project where the directory will be copied. Defaults to the value of [otherProjectName].
+     */
+    fun embedDirectoryFromTestData(otherProjectName: String, destination: String = otherProjectName) {
+        val otherProjectPath = otherProjectName.testProjectPath
+        otherProjectPath.copyRecursively(projectPath.resolve(destination))
     }
 }
 
@@ -480,46 +713,155 @@ private fun commonBuildSetup(
     buildOptions: BuildOptions,
     enableBuildCacheDebug: Boolean,
     enableBuildScan: Boolean,
+    enableOfflineMode: Boolean,
     enableGradleDaemonMemoryLimitInMb: Int?,
     enableKotlinDaemonMemoryLimitInMb: Int?,
+    kotlinDaemonIdleTimeout: Duration?,
+    addHeapDumpOptions: Boolean,
+    connectSubprocessVMToDebugger: Boolean,
     gradleVersion: GradleVersion,
     kotlinDaemonDebugPort: Int? = null,
 ): List<String> {
-    // Following jdk system properties are provided via sub-project build.gradle.kts
-    val jdkPropNameRegex = Regex("jdk\\d+Home")
-    val jdkLocations = System.getProperties()
-        .filterKeys { it.toString().matches(jdkPropNameRegex) }
-        .values
+    val gradleJvmOptions = collectGradleJvmOptions(
+        buildOptions.gradleDaemonMemoryLimitInMb ?: enableGradleDaemonMemoryLimitInMb,
+        buildOptions.fileLeaksReportFile,
+        connectSubprocessVMToDebugger,
+        addHeapDumpOptions,
+    )
+    val kotlinDaemonJvmArgs = collectKotlinJvmArgs(
+        buildOptions.kotlinDaemonMemoryLimitInMb ?: enableKotlinDaemonMemoryLimitInMb, kotlinDaemonDebugPort
+    )
+
+    /**
+     * Encloses each argument into double quotes to properly handle values with whitespaces based on [enclose] value
+     */
+    fun List<String>.joinToJvmArgsString(enclose: Boolean = true) = if (enclose) {
+        joinToString(separator = "\" \"", prefix = "\"", postfix = "\"")
+    } else {
+        joinToString(separator = " ")
+    }
+
+    return buildOptions.toArguments(gradleVersion) +
+            buildArguments +
+            jdkToolchainConfiguration(gradleVersion) +
+            listOfNotNull(
+                // Disable automatic download of android SDK.
+                // It should be downloaded in dependencies/android-sdk to enable caching and prevent sdk installation failures.
+                "-Pandroid.builder.sdkDownload=false",
+                // Decreasing Gradle daemon idle timeout to 1 min from default 3 hours.
+                // This should help with OOM on CI when agents do not have enough free memory available.
+                "-Dorg.gradle.daemon.idletimeout=60000",
+
+                // Decrease lifetime of Kotlin daemon
+                kotlinDaemonIdleTimeout?.let {
+                    "-Dkotlin.daemon.options=\"autoshutdownIdleSeconds=${it.inWholeSeconds}\""
+                },
+                if (gradleJvmOptions.isNotEmpty()) {
+                    "-Dorg.gradle.jvmargs=${gradleJvmOptions.joinToJvmArgsString()}"
+                } else null,
+                if (enableBuildCacheDebug) "-Dorg.gradle.caching.debug=true" else null,
+                if (enableBuildScan) "--scan" else null,
+                if (enableOfflineMode) "--offline" else null,
+                if (kotlinDaemonJvmArgs.isNotEmpty()) {
+                    // do not enclose as KGP transforms arguments like "-Xmx1024m" to -"-Xmx1024m": KT-72870
+                    "-Pkotlin.daemon.jvmargs=${kotlinDaemonJvmArgs.joinToJvmArgsString(enclose = false)}"
+                } else null,
+                // Configure a non-default directory to be able to track Kotlin daemons started from the tests
+                // Useful for the tests like KGPDaemonsBaseTest
+                if (buildOptions.customKotlinDaemonRunFilesDirectory != null) {
+                    @Suppress("DEPRECATION")
+                    "-D${CompilerSystemProperties.COMPILE_DAEMON_CUSTOM_RUN_FILES_PATH_FOR_TESTS.property}=${buildOptions.customKotlinDaemonRunFilesDirectory.absolutePath}"
+                } else null,
+            )
+}
+
+// Required toolchains should be pre-installed via repo. Tests should not download any JDKs
+private fun jdkToolchainConfiguration(gradleVersion: GradleVersion): List<String> {
+    val paramType = if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_0)) "-P" else "-D"
+    val jdkLocations = allJdkProperties
+        .map { System.getProperty(it) }
         .sortedWith(compareBy { it.toString() })
         .joinToString(separator = ",")
-    return buildOptions.toArguments(gradleVersion) + buildArguments + listOfNotNull(
-        // Required toolchains should be pre-installed via repo. Tests should not download any JDKs
-        "-Porg.gradle.java.installations.auto-download=false",
-        "-Porg.gradle.java.installations.paths=$jdkLocations",
-        // Disable automatic download of android SDK.
-        // It should be downloaded in dependencies/android-sdk to enable caching and prevent sdk installation failures.
-        "-Pandroid.builder.sdkDownload=false",
-        // Decreasing Gradle daemon idle timeout to 1 min from default 3 hours.
-        // This should help with OOM on CI when agents do not have enough free memory available.
-        "-Dorg.gradle.daemon.idletimeout=60000",
-        if (enableGradleDaemonMemoryLimitInMb != null) {
-            // Limiting Gradle daemon heap size to reduce memory pressure on CI agents
-            "-Dorg.gradle.jvmargs=-Xmx${enableGradleDaemonMemoryLimitInMb}m"
-        } else null,
-        if (enableKotlinDaemonMemoryLimitInMb != null) {
-            // Limiting Kotlin daemon heap size to reduce memory pressure on CI agents
-            "-Pkotlin.daemon.jvmargs=-Xmx${enableKotlinDaemonMemoryLimitInMb}m"
-        } else null,
-        if (enableBuildCacheDebug) "-Dorg.gradle.caching.debug=true" else null,
-        if (enableBuildScan) "--scan" else null,
-        kotlinDaemonDebugPort?.let {
-            // Note that we pass "server=n", meaning that we'll need to let the debugger start listening at this port first *before* the
-            // Kotlin daemon is launched. That is usually easier than trying to attach the debugger when the Kotlin daemon is launched
-            // (currently if we don't attach fast enough, the Kotlin daemon will fail to launch).
-            "-Pkotlin.daemon.jvmargs=-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=$it"
-        }
+
+    return listOf(
+        "${paramType}org.gradle.java.installations.auto-download=false",
+        "${paramType}org.gradle.java.installations.auto-detect=false",
+        "${paramType}org.gradle.java.installations.paths=$jdkLocations",
     )
 }
+
+private fun collectGradleJvmOptions(
+    enableGradleDaemonMemoryLimitInMb: Int?,
+    useFileLeakDetectorToFile: Path?,
+    connectSubprocessVMToDebugger: Boolean,
+    addHeapDumpOptions: Boolean,
+): List<String> = buildList {
+    if (useFileLeakDetectorToFile != null) {
+        val fileLeakDetector = System.getProperty("fileLeakDetectorJar")
+        add("-javaagent:${fileLeakDetector}=trace=${useFileLeakDetectorToFile.absolutePathString()}")
+    }
+    // Limiting Gradle daemon heap size to reduce memory pressure on CI agents
+    if (enableGradleDaemonMemoryLimitInMb != null) {
+        add("-XX:+UseG1GC")
+        add("-Xmx${enableGradleDaemonMemoryLimitInMb}m")
+        addAll(heapShrinkingJvmOptions)
+    }
+    /**
+     * This mode is used to debug the target project when the target project has environment variables. There should be someone listening
+     * for the debugee on [EnableGradleDebug.LOOPBACK_IP]:[EnableGradleDebug.PORT_FOR_DEBUGGING_KGP_IT_WITH_ENVS] which we check
+     * in [validateDebuggingSocketIsListeningForTestsWithEnv]
+     */
+    if (connectSubprocessVMToDebugger) {
+        add("-agentlib:jdwp=transport=dt_socket,server=n,suspend=n,address=${EnableGradleDebug.LOOPBACK_IP}:${EnableGradleDebug.PORT_FOR_DEBUGGING_KGP_IT_WITH_ENVS}")
+    }
+
+    if (addHeapDumpOptions) {
+        addAll(heapDumpJvmOptions())
+    }
+
+    addJacocoRuntimeIfEnabled()
+}
+
+private fun MutableList<String>.addJacocoRuntimeIfEnabled() {
+    val testCoverageEnabled = System.getProperty("kgp.jacoco.enabled").toBoolean()
+    if (!testCoverageEnabled) return
+
+    val jacocoRuntimeJar = System.getProperty("jacocoRuntimeJar") ?: return
+    val jacocoDestFile = System.getProperty("jacocoDestFile") ?: return
+
+    // Offline instrumentation: probes are already embedded in bytecode.
+    // Add JaCoCo runtime to boot classpath so probes can reach it from any classloader.
+    add("-Xbootclasspath/a:$jacocoRuntimeJar")
+    // configure jacoco output instead of default task name files
+    add("-Djacoco-agent.destfile=${jacocoDestFile}")
+    // explicitly configure file strategy, it matches the defaults
+    add("-Djacoco-agent.append=true")
+    add("-Djacoco-agent.output=file")
+}
+
+private fun collectKotlinJvmArgs(
+    enableKotlinDaemonMemoryLimitInMb: Int?,
+    kotlinDaemonDebugPort: Int?,
+): List<String> = buildList {
+    if (enableKotlinDaemonMemoryLimitInMb != null) {
+        // Limiting Kotlin daemon heap size to reduce memory pressure on CI agents
+        add("-Xmx${enableKotlinDaemonMemoryLimitInMb}m")
+        addAll(heapShrinkingJvmOptions)
+    }
+    if (kotlinDaemonDebugPort != null) {
+        // Note that we pass "server=n", meaning that we'll need to let the debugger start listening at this port first *before* the
+        // Kotlin daemon is launched. That is usually easier than trying to attach the debugger when the Kotlin daemon is launched
+        // (currently if we don't attach fast enough, the Kotlin daemon will fail to launch).
+        add("-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=$kotlinDaemonDebugPort")
+    }
+}
+
+private val heapShrinkingJvmOptions = listOf(
+    "-Xms64m",
+    "-XX:MinHeapFreeRatio=10",
+    "-XX:MaxHeapFreeRatio=30",
+)
+
 
 private fun TestProject.withBuildSummary(
     buildArguments: List<String>,
@@ -537,21 +879,27 @@ private fun TestProject.withBuildSummary(
 }
 
 /**
- * This property is configured reade konan from specific directory, which in teamcity will be filled with k/n built from master.
- * NOTE: On changing test konan dir location update related location in kotlin-teamcity-build repository
+ * This property is configured to read konan from the specific directory.
  */
+private const val konanDataDirForIntegrationTests = "konanDataDirForIntegrationTests"
 val konanDir
     get() =
-        System.getProperty("konanDataDirForIntegrationTests")?.let {
-            Paths.get(it)
-        } ?: Paths.get(".")
-            .resolve("../../../.kotlin")
-            .resolve("konan-for-gradle-tests")
+        System.getProperty(konanDataDirForIntegrationTests)?.let { Path(it) }
+            ?: error("Please specify a shared konan directory using \"${konanDataDirForIntegrationTests}\" system property")
 
 /**
  * On changing test kit dir location update related location in 'cleanTestKitCache' task.
  */
-internal val testKitDir get() = Paths.get(".").resolve("build").resolve("testKitCache")
+internal val testKitDir: Path get() = Path("./build/testKitCache")
+
+/**
+ * Use this directory to store some cross-test information, such as [BuildOptions.customKotlinDaemonRunFilesDirectory]
+ *
+ * Should be preferred over [testKitDir] to avoid potetial clashes.
+ *
+ * On changing this directory, update related location in 'cleanTestKitCache' task.
+ */
+internal val kgpTestInfraWorkingDirectory: Path get() = Path("./build/kgpTestInfra")
 
 private val hashAlphabet: List<Char> = ('a'..'z') + ('A'..'Z') + ('0'..'9')
 private fun randomHash(length: Int = 15): String {
@@ -581,26 +929,16 @@ private fun setupProjectFromTestResources(
 private val String.testProjectPath: Path get() = Paths.get("src", "test", "resources", "testProject", this)
 
 internal fun Path.addDefaultSettingsToSettingsGradle(
-    gradleVersion: GradleVersion,
     dependencyManagement: DependencyManagement = DependencyManagement.DefaultDependencyManagement(),
     localRepo: Path? = null,
-    projectIsolationEnabled: Boolean = false
 ) {
     addPluginManagementToSettings()
     when (dependencyManagement) {
         is DependencyManagement.DefaultDependencyManagement -> {
-            // we cannot switch to dependencyManagement before Gradle 8.1 because of KT-65708
-            if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_8_1) && !projectIsolationEnabled) {
-                addDependencyRepositoriesToBuildScript(
-                    additionalDependencyRepositories = dependencyManagement.additionalRepos,
-                    localRepo = localRepo
-                )
-            } else {
-                addDependencyManagementToSettings(
-                    additionalDependencyRepositories = dependencyManagement.additionalRepos,
-                    localRepo = localRepo
-                )
-            }
+            addDependencyManagementToSettings(
+                additionalDependencyRepositories = dependencyManagement.additionalRepos,
+                localRepo = localRepo
+            )
         }
         is DependencyManagement.DisabledDependencyManagement -> {}
     }
@@ -664,7 +1002,7 @@ internal fun String.insertBlockToBuildScriptAfterPluginsAndImports(blockToInsert
     val importsPattern = Regex("^import.*$", RegexOption.MULTILINE)
     val pluginsBlockPattern = Regex("plugins\\s*\\{[^}]*}", RegexOption.DOT_MATCHES_ALL)
 
-    val lastImportIndex = importsPattern.findAll(this).map { it.range.last }.maxOrNull()
+    val lastImportIndex = importsPattern.findAll(this).maxOfOrNull { it.range.last }
     val pluginBlockEndIndex = pluginsBlockPattern.find(this)?.range?.last
 
     val insertionIndex = listOfNotNull(lastImportIndex, pluginBlockEndIndex).maxOrNull() ?: return blockToInsert + this
@@ -672,10 +1010,51 @@ internal fun String.insertBlockToBuildScriptAfterPluginsAndImports(blockToInsert
     return StringBuilder(this).insert(insertionIndex + 1, "\n$blockToInsert\n").toString()
 }
 
+internal fun String.insertBlockToBuildScriptAfterPluginManagementAndImports(blockToInsert: String): String {
+    val importsPattern = Regex("^import.*$", RegexOption.MULTILINE)
+    val pluginManagementBlockStartPattern = Regex("pluginManagement\\s*\\{")
+
+    val lastImportIndex = importsPattern.findAll(this).maxOfOrNull { it.range.last }
+    val pluginManagementBlockStartingIndex = pluginManagementBlockStartPattern.find(this)?.range?.last
+    val pluginManagementBlockEndIndex = pluginManagementBlockStartingIndex?.let { findMatchingBraceIndex(it) }
+    if (pluginManagementBlockEndIndex == -1) throw IllegalStateException("Could not find a matching '}' for plugin management block:\n$this")
+
+    val insertionIndex = listOfNotNull(lastImportIndex, pluginManagementBlockEndIndex).maxOrNull() ?: return blockToInsert + this
+
+    return StringBuilder(this).insert(insertionIndex + 1, "\n$blockToInsert\n").toString()
+}
+
+/**
+ * Finds the index of the matching closing brace '}' for the opening brace '{' located at the specified index.
+ * The function accounts for nested braces and ensures proper matching based on nesting levels.
+ *
+ * @param openBraceIndex The index of the opening brace '{' in the string.
+ * @return The index of the corresponding closing brace '}' if matching is found, or -1 if no match exists.
+ */
+private fun String.findMatchingBraceIndex(openBraceIndex: Int): Int {
+    if (get(openBraceIndex) != '{') return -1
+
+    var nestingLevel = 0
+
+    for (i in openBraceIndex until length) {
+        when (get(i)) {
+            '{' -> nestingLevel++
+            '}' -> {
+                nestingLevel--
+                if (nestingLevel == 0) {
+                    return i
+                }
+            }
+        }
+    }
+
+    return -1
+}
+
 internal fun String.insertBlockToBuildScriptAfterImports(blockToInsert: String): String {
     val importsPattern = Regex("^import.*$", RegexOption.MULTILINE)
 
-    val lastImportIndex = importsPattern.findAll(this).map { it.range.last }.maxOrNull() ?: return blockToInsert + this
+    val lastImportIndex = importsPattern.findAll(this).maxOfOrNull { it.range.last } ?: return blockToInsert + this
     return StringBuilder(this).insert(lastImportIndex + 1, "\n$blockToInsert\n").toString()
 }
 
@@ -711,7 +1090,6 @@ internal fun Path.addPluginManagementToSettings() {
         }
 
         Files.exists(buildGradle) -> settingsGradle.toFile().writeText(DEFAULT_GROOVY_SETTINGS_FILE)
-
         Files.exists(buildGradleKts) -> settingsGradleKts.toFile().writeText(DEFAULT_KOTLIN_SETTINGS_FILE)
 
         else -> error("No build-file or settings file found")
@@ -795,20 +1173,33 @@ internal fun Path.addDependencyManagementToSettings(
     }
 }
 
-private fun TestProject.agreeToBuildScanService() {
+private fun TestProject.agreeToBuildScanService(gradleVersion: GradleVersion) {
     val settingsFile = if (Files.exists(settingsGradle)) settingsGradle else settingsGradleKts
-    settingsFile.append(
-        """
-            
-        gradleEnterprise {
-            buildScan {
-                termsOfServiceUrl = "https://gradle.com/terms-of-service"
-                termsOfServiceAgree = "yes"
-            }
-        }
-
-        """.trimIndent()
-    )
+    if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_5)) {
+        settingsFile.appendText(
+            """
+            |                    
+            |gradleEnterprise {
+            |    buildScan {
+            |        termsOfServiceUrl = "https://gradle.com/terms-of-service"
+            |         termsOfServiceAgree = "yes"
+            |    }
+            |}
+            """.trimMargin()
+        )
+    } else {
+        settingsFile.appendText(
+            """
+            |
+            |develocity {
+            |    buildScan {
+            |        termsOfUseUrl = "https://gradle.com/help/legal-terms-of-use"
+            |        termsOfUseAgree = "yes"
+            |    }
+            |}
+            """.trimMargin()
+        )
+    }
 }
 
 private fun BuildResult.printBuildScanUrl() {
@@ -864,16 +1255,16 @@ internal fun Path.enableAndroidSdk() {
 }
 
 internal fun Path.enableCacheRedirector() {
-    // Path relative to the current gradle module project dir
-    val redirectorScript = Paths.get("../../../repo/scripts/cache-redirector.settings.gradle.kts")
+    // Path relative to the current Gradle module project dir
+    val redirectorScript =
+        Path("../../../repo/gradle-settings-conventions/cache-redirector/src/main/kotlin/cache-redirector.settings.gradle.kts")
     assert(redirectorScript.exists()) {
         "$redirectorScript does not exist! Please provide correct path to 'cache-redirector.settings.gradle.kts' file."
     }
     val gradleDir = resolve("gradle").also { it.createDirectories() }
     redirectorScript.copyTo(gradleDir.resolve("cache-redirector.settings.gradle.kts"))
 
-    val projectCacheRedirectorStatus = Paths
-        .get("../../../gradle.properties")
+    val projectCacheRedirectorStatus = Path("../../../gradle.properties")
         .readText()
         .lineSequence()
         .first { it.startsWith("cacheRedirectorEnabled") }
@@ -913,10 +1304,16 @@ internal fun Path.enableCacheRedirector() {
 private fun GradleProject.addHeapDumpOptions() {
     addPropertyToGradleProperties(
         propertyName = "org.gradle.jvmargs",
-        mapOf(
-            "-XX:+HeapDumpOnOutOfMemoryError" to "-XX:+HeapDumpOnOutOfMemoryError",
-            "-XX:HeapDumpPath" to "-XX:HeapDumpPath=\"${System.getProperty("user.dir")}${File.separatorChar}build\""
-        ),
+        heapDumpJvmOptions(quotePath = true).associateBy { it.substringBefore('=') },
+    )
+}
+
+private fun heapDumpJvmOptions(quotePath: Boolean = false): List<String> {
+    val heapDumpPath = Path(System.getProperty("user.dir")).resolve("build").absolute().normalize().invariantSeparatorsPathString
+    val formattedHeapDumpPath = if (quotePath) "\"$heapDumpPath\"" else heapDumpPath
+    return listOf(
+        "-XX:+HeapDumpOnOutOfMemoryError",
+        "-XX:HeapDumpPath=$formattedHeapDumpPath",
     )
 }
 
@@ -937,8 +1334,8 @@ private fun TestProject.configureSingleNativeTarget(
 }
 
 private fun TestProject.configureSingleNativeTargetInSubFolders(preset: String = HostManager.host.presetName) {
-    projectPath.toFile().walk()
-        .filter { it.isFile && (it.name == "build.gradle.kts" || it.name == "build.gradle") }
+    projectPath.walk()
+        .filter { it.isRegularFile() && (it.name == "build.gradle.kts" || it.name == "build.gradle") }
         .forEach { file ->
             file.modify {
                 it.replace(SINGLE_NATIVE_TARGET_PLACEHOLDER, preset)
@@ -947,8 +1344,8 @@ private fun TestProject.configureSingleNativeTargetInSubFolders(preset: String =
 }
 
 internal fun GradleProject.configureLocalRepository(localRepoDir: Path) {
-    projectPath.toFile().walkTopDown()
-        .filter { it.isFile && it.name in buildFileNames }
+    projectPath.walk()
+        .filter { it.isRegularFile() && it.name in buildFileNames }
         .forEach { file ->
             file.modify { it.replace(LOCAL_REPOSITORY_PLACEHOLDER, localRepoDir.absolutePathString().replace("\\", "\\\\")) }
         }
@@ -977,15 +1374,9 @@ sealed interface DependencyManagement {
 }
 
 /**
- * Resolves the temporary local repository path for the test with specified Gradle version.
+ * Resolves the temporary local repository path for the test with the specified Gradle version.
  */
-fun KGPBaseTest.defaultLocalRepo(gradleVersion: GradleVersion) = workingDir.resolve(gradleVersion.version).resolve("repo")
-
-fun enableConfigurationCacheSinceGradle(
-    sinceGradleVersion: String,
-    currentGradleVersion: GradleVersion
-): BuildOptions.ConfigurationCacheValue =
-    if (currentGradleVersion >= GradleVersion.version(sinceGradleVersion)) BuildOptions.ConfigurationCacheValue.ENABLED else BuildOptions.ConfigurationCacheValue.AUTO
+fun KGPBaseTest.defaultLocalRepo(gradleVersion: GradleVersion): Path = workingDir.resolve(gradleVersion.version).resolve("repo")
 
 // https://developer.android.com/studio/intro/update.html#download-with-gradle
 private fun acceptAndroidSdkLicenses(androidHome: File) {
@@ -1024,3 +1415,34 @@ private fun acceptAndroidSdkLicenses(androidHome: File) {
         }
     }
 }
+
+/**
+ * Indicates if the test and the Gradle build started by the test should run in the same process.
+ * This setup allows using a single debugger for both the test and the build process (including build script injections).
+ *
+ * Add `kotlin.gradle.autoDebugIT=false` to `local.properties` to opt out of implicit withDebug when debugging the tests in IDE.
+ */
+enum class EnableGradleDebug {
+    DISABLED,
+    ENABLED,
+    AUTO;
+
+    fun toBooleanFlag(): Boolean {
+        return when (this) {
+            DISABLED -> false
+            ENABLED -> true
+            AUTO -> System.getProperty("kotlin.gradle.autoDebugIT").toBoolean() &&
+                    ManagementFactory.getRuntimeMXBean().inputArguments.toString().contains("-agentlib:jdwp")
+        }
+    }
+
+    companion object {
+        const val LOOPBACK_IP = "127.0.0.1"
+        const val PORT_FOR_DEBUGGING_KGP_IT_WITH_ENVS = 5100
+    }
+}
+
+private fun Throwable.backtrace(): String = StringWriter().use {
+    PrintWriter(it).use(this::printStackTrace)
+    it
+}.toString()

@@ -1,8 +1,19 @@
-// IGNORE_BACKEND: WASM
-// WASM_MUTE_REASON: SUSPEND_FUNCTION_CAST
+// KT-66098: ClassCastException
 // WITH_STDLIB
 // WITH_COROUTINES
+// NO_CHECK_LAMBDA_INLINING
 
+// IGNORE_KLIB_RUNTIME_ERRORS_WITH_CUSTOM_SECOND_STAGE: Wasm-JS:2.3,2.4
+// ^^^ KT-78040 is available in 2.4.20-Beta2
+
+// FILE: lib.kt
+import kotlin.coroutines.*
+
+inline fun <reified T : suspend () -> Unit> checkReified(noinline x: (Any?) -> Unit) {
+    if(x is T) throw IllegalStateException("x is T")
+}
+
+// FILE: main.kt
 import helpers.*
 import kotlin.coroutines.*
 
@@ -24,10 +35,6 @@ suspend fun Any.suspendExtFun() {}
 class A {
     fun foo(a: Any) {}
     suspend fun suspendFoo() {}
-}
-
-inline fun <reified T : suspend () -> Unit> checkReified(noinline x: (Any?) -> Unit) {
-    if(x is T) throw IllegalStateException("x is T")
 }
 
 fun box(): String {

@@ -1,15 +1,16 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-52838
 // CHECK_TYPE_WITH_EXACT
 
 fun test() {
-    val buildee = build {
+    val buildee = <!CANNOT_INFER_PARAMETER_TYPE!>build<!> {
         this as DerivedBuildee<*, *>
         getTypeVariableA()
-        <!RECEIVER_TYPE_MISMATCH("CapturedType(*); CapturedType(*)"), RECEIVER_TYPE_MISMATCH("CapturedType(*); CapturedType(*)"), RECEIVER_TYPE_MISMATCH("CapturedType(*); CapturedType(*)"), RECEIVER_TYPE_MISMATCH("CapturedType(*); CapturedType(*)")!>getTypeVariableB<!>()
+        getTypeVariableB()
     }
     // exact type equality check — turns unexpected compile-time behavior into red code
     // considered to be non-user-reproducible code for the purposes of these tests
-    checkExactType<Buildee<*, *>>(<!TYPE_MISMATCH("Buildee<Any?, Any?>; Buildee<*, *>")!>buildee<!>)
+    checkExactType<Buildee<*, *>>(<!ARGUMENT_TYPE_MISMATCH!>buildee<!>)
 }
 
 
@@ -27,3 +28,7 @@ class DerivedBuildee<TAA, TAB>: Buildee<TAA, TAB>()
 fun <PTVA, PTVB> build(instructions: Buildee<PTVA, PTVB>.() -> Unit): Buildee<PTVA, PTVB> {
     return DerivedBuildee<PTVA, PTVB>().apply(instructions)
 }
+
+/* GENERATED_FIR_TAGS: asExpression, checkNotNullCall, classDeclaration, functionDeclaration, functionalType,
+intersectionType, lambdaLiteral, localProperty, nullableType, propertyDeclaration, smartcast, starProjection,
+stringLiteral, thisExpression, typeParameter, typeWithExtension */

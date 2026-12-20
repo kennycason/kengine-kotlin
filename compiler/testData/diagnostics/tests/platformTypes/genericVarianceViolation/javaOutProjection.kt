@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: A.java
 import java.util.*;
@@ -47,3 +47,5 @@ fun main(a: A) {
     a.foo3(a.bar3().get())
     B(a.bar3().get())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, outProjection */

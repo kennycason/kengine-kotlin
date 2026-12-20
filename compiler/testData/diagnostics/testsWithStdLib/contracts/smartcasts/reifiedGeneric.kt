@@ -1,4 +1,4 @@
-// LANGUAGE: +AllowContractsForCustomFunctions +UseReturnsEffect +AllowReifiedGenericsInContracts
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 // DIAGNOSTICS: -INVISIBLE_REFERENCE -INVISIBLE_MEMBER -UNUSED_VARIABLE
 
@@ -22,10 +22,13 @@ inline fun <reified T> cast(value: Any?): T {
 
 fun test_1(x: Any) {
     requireIsInstance<String>(x)
-    <!DEBUG_INFO_SMARTCAST!>x<!>.length
+    x.length
 }
 
 fun test_2(x: Any) {
     val s: String = cast(x)
-    <!DEBUG_INFO_SMARTCAST!>x<!>.length
+    x.length
 }
+
+/* GENERATED_FIR_TAGS: asExpression, contractConditionalEffect, contracts, functionDeclaration, ifExpression, inline,
+isExpression, lambdaLiteral, localProperty, nullableType, propertyDeclaration, reified, smartcast, typeParameter */

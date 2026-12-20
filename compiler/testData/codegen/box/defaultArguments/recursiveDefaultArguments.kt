@@ -1,11 +1,10 @@
-
-// JVM_ABI_K1_K2_DIFF: KT-62464
-
+// FILE: lib.kt
 @Suppress("RECURSION_IN_INLINE")
 inline fun test(p: String = test("OK")): String {
     return p
 }
 
+// FILE: main.kt
 fun box() : String {
     return test()
 }

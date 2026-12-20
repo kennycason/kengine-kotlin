@@ -1,3 +1,7 @@
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 annotation class Ann
@@ -29,3 +33,6 @@ abstract class Intermediate : I {
 }
 
 actual class <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>FakeOverrideActual<!> : Intermediate(), I
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, expect, functionDeclaration,
+interfaceDeclaration, override */

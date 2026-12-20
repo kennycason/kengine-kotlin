@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a/x.java
 package a;
 
@@ -44,3 +44,5 @@ val v5 = x.I2
 val v6 = x.D
 val v7 = x.NULL
 val v8 = x.VAL
+
+/* GENERATED_FIR_TAGS: flexibleType, javaProperty, propertyDeclaration */

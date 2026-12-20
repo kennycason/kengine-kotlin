@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 
 import java.util.stream.Collectors
@@ -9,3 +9,6 @@ fun main() {
             .collect(Collectors.toList())
     xs[0]
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, integerLiteral, javaFunction, lambdaLiteral, localProperty,
+outProjection, propertyDeclaration, samConversion, starProjection */

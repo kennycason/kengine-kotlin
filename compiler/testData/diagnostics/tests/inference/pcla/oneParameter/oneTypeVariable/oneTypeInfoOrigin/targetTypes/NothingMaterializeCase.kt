@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNCHECKED_CAST, -UNREACHABLE_CODE
 
 // CHECK_TYPE_WITH_EXACT
@@ -30,3 +30,6 @@ fun testMaterialize() {
     }
     checkExactType<Buildee<Nothing>>(buildee)
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, functionDeclaration, functionalType, lambdaLiteral, localFunction,
+localProperty, nullableType, propertyDeclaration, stringLiteral, typeParameter, typeWithExtension */

@@ -1,17 +1,27 @@
-@file:Suppress("UNUSED_VARIABLE", "NAME_SHADOWING")
 import org.gradle.jvm.tasks.Jar
+import org.gradle.kotlin.dsl.support.serviceOf
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.dsl.JsModuleKind
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinCommonCompilerOptions
-import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptions
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.GenerateProjectStructureMetadata
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
-import org.jetbrains.kotlin.gradle.targets.js.d8.D8RootPlugin
+import org.jetbrains.kotlin.gradle.targets.js.KotlinJsPlatformTestRun
+import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTargetType
+import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsBinaryMode
+import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsSubTargetDsl
+import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsTargetDsl
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinTargetWithNodeJsDsl
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinWasmTargetDsl
+import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinWasmWasiTargetDsl
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink
 import org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompile
 import org.jetbrains.kotlin.gradle.tasks.Kotlin2JsCompile
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompileCommon
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import org.jetbrains.kotlin.gradle.tasks.UsesKotlinJavaToolchain
 import org.jetbrains.kotlin.library.KOTLIN_JS_STDLIB_NAME
 import org.jetbrains.kotlin.library.KOTLIN_WASM_STDLIB_NAME
@@ -22,41 +32,34 @@ import plugins.publishing.copyAttributes
 import kotlin.io.path.copyTo
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("multiplatform")
     `maven-publish`
-    signing
+    id("signing-convention")
+    id("d8-configuration")
+    id("binaryen-configuration")
+    id("nodejs-configuration")
+    id("wasmtime-configuration")
 }
 
 description = "Kotlin Standard Library"
-
-configureJvmToolchain(JdkMajorVersion.JDK_1_8)
-
-fun resolvingConfiguration(name: String, configure: Action<Configuration> = Action {}) =
-    configurations.create(name) {
-        isCanBeResolved = true
-        isCanBeConsumed = false
-        configure(this)
-    }
-fun outgoingConfiguration(name: String, configure: Action<Configuration> = Action {}) =
-    configurations.create(name) {
-        isCanBeResolved = false
-        isCanBeConsumed = true
-        configure(this)
-    }
+val buildFeatures = serviceOf<BuildFeatures>()
 
 fun KotlinCommonCompilerOptions.mainCompilationOptions() {
-    languageVersion = KotlinVersion.KOTLIN_2_1
-    apiVersion = KotlinVersion.KOTLIN_2_1
+    // Use this to override language and API versions for stdlib compared to the version used to build the whole Kotlin
+    // languageVersion = KotlinVersion.KOTLIN_...
+    // apiVersion = KotlinVersion.KOTLIN_...
     freeCompilerArgs.add("-Xstdlib-compilation")
     freeCompilerArgs.add("-Xdont-warn-on-error-suppression")
+    freeCompilerArgs.addAll(dogfoodedExperimentalFeatures)
+    freeCompilerArgs.add("-Xreturn-value-checker=full")
+    freeCompilerArgs.add("-Xcompanion-blocks")
     if (!kotlinBuildProperties.disableWerror) allWarningsAsErrors = true
-}
 
-val configurationBuiltins = resolvingConfiguration("builtins") {
-    attributes.attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, project.objects.named(LibraryElements.JAR))
-}
-dependencies {
-    configurationBuiltins(project(":core:builtins"))
+    if (this is KotlinJvmCompilerOptions) {
+        freeCompilerArgs.add(redundantCliArgWarningSuppression)
+    }
 }
 
 val jvmBuiltinsRelativeDir = "libraries/stdlib/jvm/builtins"
@@ -74,26 +77,42 @@ val commonTestOptIns = listOf(
     "kotlin.ExperimentalStdlibApi",
     "kotlin.io.encoding.ExperimentalEncodingApi",
     "kotlin.uuid.ExperimentalUuidApi",
+    "kotlin.time.ExperimentalTime",
 )
 
 kotlin {
-    val renderDiagnosticNames by extra(project.kotlinBuildProperties.renderDiagnosticNames)
+    val renderDiagnosticNames = project.kotlinBuildProperties.renderDiagnosticNames.get()
+    extra["renderDiagnosticNames"] = renderDiagnosticNames
     val diagnosticNamesArg = if (renderDiagnosticNames) "-Xrender-internal-diagnostic-names" else null
 
     explicitApi()
+
+    compilerOptions {
+        // Some main compilations use freeCompilerArgs.set instead of .addAll,
+        // so these options may be duplicated there as well.
+        // Here it mainly serves the purpose to set up test compilations/source sets
+        // and especially commonTest in IDE since there is no separate metadata compilation for it.
+        freeCompilerArgs.add("-Xreturn-value-checker=full")
+        freeCompilerArgs.add("-Xcompanion-blocks")
+        freeCompilerArgs.addAll(dogfoodedExperimentalFeatures)
+        freeCompilerArgs.add("-Xallow-kotlin-package")
+    }
 
     metadata {
         compilations {
             all {
                 compileTaskProvider.configure {
+                    this as KotlinCompileCommon
+                    @Suppress("DEPRECATION")
+                    moduleName = "kotlin-stdlib-common"
                     compilerOptions {
                         freeCompilerArgs.set(
                             listOfNotNull(
                                 "-Xallow-kotlin-package",
-                                "-module-name", "kotlin-stdlib-common",
                                 "-Xexpect-actual-classes",
                                 "-Xexplicit-api=strict",
                                 diagnosticNamesArg,
+                                redundantCliArgWarningSuppression,
                             )
                         )
                         mainCompilationOptions()
@@ -103,29 +122,38 @@ kotlin {
         }
     }
     jvm {
-        withJava()
         compilations {
-            val compileOnlyDeclarations by creating {
+            val compileOnlyDeclarations = create("compileOnlyDeclarations") {
                 compileTaskProvider.configure {
                     compilerOptions {
                         freeCompilerArgs.set(
                             listOfNotNull(
                                 "-Xallow-kotlin-package",
                                 "-Xsuppress-missing-builtins-error",
-                                diagnosticNamesArg
+                                diagnosticNamesArg,
+                                *dogfoodedExperimentalFeatures.toTypedArray(),
+                                "-Xreturn-value-checker=full",
+                                "-Xcompanion-blocks",
+                                redundantCliArgWarningSuppression,
                             )
                         )
                     }
                 }
             }
 
-            val main by getting {
+            val main = getByName("main") {
                 compileTaskProvider.configure {
+                    // use os.arch as an input property of the compilation task
+                    // to avoid resuing compilation results from the build cache
+                    // produced on the other CPU architecture due to KT-53258
+                    inputs.property("os.arch", providers.systemProperty("os.arch"))
+
                     this as UsesKotlinJavaToolchain
                     kotlinJavaToolchain.toolchain.use(getToolchainLauncherFor(JdkMajorVersion.JDK_11_0))
                     compilerOptions {
                         moduleName = "kotlin-stdlib"
                         jvmTarget = JvmTarget.JVM_1_8
+                        jvmDefault = JvmDefaultMode.DISABLE
                         // providing exhaustive list of args here
                         freeCompilerArgs.set(
                             listOfNotNull(
@@ -135,7 +163,8 @@ kotlin {
                                 "-Xmultifile-parts-inherit",
                                 "-Xuse-14-inline-classes-mangling-scheme",
                                 "-Xno-new-java-annotation-targets",
-                                diagnosticNamesArg,
+                                "-Xoutput-builtins-metadata",
+                                diagnosticNamesArg
                             )
                         )
                         mainCompilationOptions()
@@ -147,7 +176,7 @@ kotlin {
                     }
                 }
             }
-            val mainJdk7 by creating {
+            val mainJdk7 = create("mainJdk7") {
                 associateWith(main)
                 compileTaskProvider.configure {
                     this as UsesKotlinJavaToolchain
@@ -155,6 +184,7 @@ kotlin {
                     compilerOptions {
                         moduleName = "kotlin-stdlib-jdk7"
                         jvmTarget = JvmTarget.JVM_1_8
+                        jvmDefault = JvmDefaultMode.DISABLE
                         freeCompilerArgs.set(
                             listOfNotNull(
                                 "-Xjdk-release=7",
@@ -170,12 +200,13 @@ kotlin {
                     }
                 }
             }
-            val mainJdk8 by creating {
+            val mainJdk8 = create("mainJdk8") {
                 associateWith(main)
                 associateWith(mainJdk7)
                 compileTaskProvider.configure {
                     compilerOptions {
                         moduleName = "kotlin-stdlib-jdk8"
+                        jvmDefault = JvmDefaultMode.DISABLE
                         freeCompilerArgs.set(
                             listOfNotNull(
                                 "-Xallow-kotlin-package",
@@ -192,12 +223,14 @@ kotlin {
             project.sourceSets.create("java9") {
                 java.srcDir("jvm/java9")
             }
-            configureJava9Compilation("kotlin.stdlib", listOf(
-                main.output.allOutputs,
-                mainJdk7.output.allOutputs,
-                mainJdk8.output.allOutputs,
-            ), main.configurations.compileDependencyConfiguration)
-            val test by getting {
+            configureJava9Compilation(
+                "kotlin.stdlib", listOf(
+                    main.output.allOutputs,
+                    mainJdk7.output.allOutputs,
+                    mainJdk8.output.allOutputs,
+                ), main.configurations.compileDependencyConfiguration
+            )
+            val test = getByName("test") {
                 associateWith(mainJdk7)
                 associateWith(mainJdk8)
                 compileTaskProvider.configure {
@@ -211,124 +244,169 @@ kotlin {
                     }
                 }
             }
-            val longRunningTest by creating {
+            create("longRunningTest") {
+                associateWith(main)
+                associateWith(mainJdk7)
+                associateWith(mainJdk8)
+            }
+            create("recursiveDeletionTest") {
                 associateWith(main)
                 associateWith(mainJdk7)
                 associateWith(mainJdk8)
             }
         }
     }
-    js(IR) {
-        if (!kotlinBuildProperties.isTeamcityBuild) {
-            browser {}
-        }
-        nodejs {
-            testTask {
-                useMocha {
-                    timeout = "10s"
-                }
-            }
-        }
-        compilations {
-            all {
-                @Suppress("DEPRECATION")
-                kotlinOptions {
-                    freeCompilerArgs += listOf(
-                        "-Xallow-kotlin-package",
-                        "-Xexpect-actual-classes",
-                    )
-                }
-            }
-            val main by getting {
-                @Suppress("DEPRECATION")
-                kotlinOptions {
-                    freeCompilerArgs += listOfNotNull(
+    js {
+        val testCompilation = compilations.getByName("test")
+        val mainCompilation = compilations.getByName("main") {
+            compileTaskProvider.configure {
+                compilerOptions.mainCompilationOptions()
+                compilerOptions.freeCompilerArgs.addAll(
+                    listOfNotNull(
                         "-Xir-module-name=$KOTLIN_JS_STDLIB_NAME",
                         diagnosticNamesArg,
                     )
-                }
-                compileTaskProvider.configure {
-                    compilerOptions.mainCompilationOptions()
+                )
+            }
+        }
+
+        val latestJsCompilation = compilations.create("latestJsTest") {
+            associateWith(mainCompilation)
+            // Sources are configured in the `sourceSets` block below (see `jsLatestJsTest`).
+            // Don't `dependsOn(jsTest)` here: that would make `jsTest` a shared (non-leaf) source set
+            // and break its dependency resolution (e.g., kotlin.test) in the IDE.
+            binaries.executable(this)
+            binaries.configureEach {
+                linkTask.configure {
+                    compilerOptions {
+                        target.set("es2020")
+                        moduleKind.set(JsModuleKind.MODULE_COMMONJS) // Mocha adapter doesn't support ES modules yet
+                    }
                 }
             }
         }
+
+        fun KotlinJsSubTargetDsl.latestTargetRunRegistering(): KotlinJsPlatformTestRun {
+            return testRuns.create("latestTarget") {
+                setExecutionSourceFrom(latestJsCompilation)
+                executionTask.configure {
+                    val devBinary = latestJsCompilation.binaries
+                        .matching { it.mode == KotlinJsBinaryMode.DEVELOPMENT }
+                        .single()
+
+                    inputFileProperty.set(devBinary.mainFileSyncPath)
+                    useMocha {
+                        timeout = "10s"
+                    }
+                }
+            }
+        }
+
+        val jsAllTestTask = tasks.named("jsTest")
+
+        if(!buildFeatures.isolatedProjects.active.get()) {
+            if (!kotlinBuildProperties.isTeamcityBuild.get()) {
+                browser {
+                    val latestJsRun = latestTargetRunRegistering()
+                    jsAllTestTask {
+                        dependsOn(latestJsRun.executionTask)
+                    }
+                    testTask {
+                        useMocha {
+                            timeout = "10s"
+                        }
+                    }
+                }
+            }
+            nodejs {
+                val latestJsRun = latestTargetRunRegistering()
+                jsAllTestTask {
+                    dependsOn(latestJsRun.executionTask)
+                }
+
+                testTask {
+                    useMocha {
+                        timeout = "10s"
+                    }
+                }
+            }
+        }
+
+        compilerOptions {
+            freeCompilerArgs.addAll(
+                listOf(
+                    "-Xallow-kotlin-package",
+                    "-Xexpect-actual-classes",
+                )
+            )
+        }
+
     }
 
-    D8RootPlugin.apply(rootProject).version = v8Version
-
-    fun KotlinWasmTargetDsl.commonWasmTargetConfiguration() {
-        (this as KotlinTargetWithNodeJsDsl).nodejs()
-        compilations {
-            all {
-                @Suppress("DEPRECATION")
-                kotlinOptions.freeCompilerArgs += listOfNotNull(
+    fun <T> T.commonWasmTargetConfiguration()
+            where T : KotlinTargetWithNodeJsDsl,
+                  T : KotlinWasmTargetDsl {
+        // this is necessary because KotlinWasmTargetDsl does not extend HasConfigurableKotlinCompilerOptions<KotlinJsCompilerOptions>
+        // upgrade after bootstrap
+        // KT-85971
+        this as KotlinJsTargetDsl
+        if (this.wasmTargetType == KotlinWasmTargetType.JS) {
+            if(!buildFeatures.isolatedProjects.active.get()) {
+                nodejs()
+            }
+        } else {
+            this as KotlinWasmWasiTargetDsl
+            @OptIn(ExperimentalWasmDsl::class)
+            wasmtime()
+        }
+        compilerOptions {
+            sourceMap = false
+            sourceMapEmbedSources.unsetConvention()
+            freeCompilerArgs.addAll(
+                listOfNotNull(
                     "-Xallow-kotlin-package",
                     "-Xexpect-actual-classes",
                     diagnosticNamesArg
                 )
-            }
-            @Suppress("DEPRECATION")
-            val main by getting {
-                kotlinOptions.freeCompilerArgs += "-Xir-module-name=$KOTLIN_WASM_STDLIB_NAME"
+            )
+        }
+        compilations {
+            val main = getByName("main") {
                 compileTaskProvider.configure {
                     compilerOptions.mainCompilationOptions()
+                    compilerOptions.freeCompilerArgs.add("-Xir-module-name=$KOTLIN_WASM_STDLIB_NAME")
                 }
             }
         }
     }
 
-    // Please remove this check after bootstrap and replacing @ExperimentalWasmDsl
-    val newExperimentalWasmDslAvailable = runCatching {
-        Class.forName("org.jetbrains.kotlin.gradle.ExperimentalWasmDsl")
-    }.isSuccess
-
-    if (newExperimentalWasmDslAvailable) {
-        logger.warn(
-            """
-            Apparently kotlin bootstrap just happened. And @ExperimentalWasmDsl annotation was moved to a new FQN.
-            Please replace 'org.jetbrains.kotlin.gradle.targets.js.dsl.ExperimentalWasmDsl' 
-            with 'org.jetbrains.kotlin.gradle.ExperimentalWasmDsl'
-            and remove this check.
-            
-            Please note that the same check exists in kotlin-test module. Fix it there too.
-            """.trimIndent()
-        )
-    }
-
-    @Suppress("OPT_IN_USAGE")
-    // Remove line above and uncomment line below after bootstrap
-    // @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    @OptIn(ExperimentalWasmDsl::class)
     wasmJs {
         commonWasmTargetConfiguration()
     }
-
-    @Suppress("OPT_IN_USAGE")
-    // Remove line above and uncomment line below after bootstrap
-    // @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    @OptIn(ExperimentalWasmDsl::class)
     wasmWasi {
         commonWasmTargetConfiguration()
     }
 
-    if (kotlinBuildProperties.isInIdeaSync) {
+    // FIXME: KT-85818 Avoid using isInIdeaSync in stdlib/build.gradle.kts in kotlin.git
+    if (kotlinBuildProperties.isInIdeaSync.get()) {
         val hostOs = System.getProperty("os.name")
         val isMingwX64 = hostOs.startsWith("Windows")
         val nativeTarget = when {
-            hostOs == "Mac OS X" -> macosX64("native")
+            hostOs == "Mac OS X" -> @Suppress("DEPRECATION", "DEPRECATION_ERROR") macosX64("native")
             hostOs == "Linux" -> linuxX64("native")
             isMingwX64 -> mingwX64("native")
             else -> throw GradleException("Host OS is not supported in Kotlin/Native.")
         }
-        nativeTarget.apply {
-            compilations.all {
-                @Suppress("DEPRECATION")
-                kotlinOptions {
-                    freeCompilerArgs += listOf(
-                        "-Xallow-kotlin-package",
-                        "-Xexpect-actual-classes",
-                        "-nostdlib",
-                    )
-                }
-            }
+        nativeTarget.compilerOptions {
+            freeCompilerArgs.addAll(
+                listOf(
+                    "-Xallow-kotlin-package",
+                    "-Xexpect-actual-classes",
+                    "-nostdlib",
+                )
+            )
         }
     }
 
@@ -341,7 +419,7 @@ kotlin {
             kotlin.setSrcDirs(emptyList<File>())
         }
         commonMain {
-            val prepareCommonSources by tasks.registering {
+            val prepareCommonSources = tasks.register("prepareCommonSources") {
                 dependsOn(":prepare:build.version:writeStdlibVersion")
             }
             kotlin {
@@ -352,58 +430,80 @@ kotlin {
         }
         commonTest {
             dependencies {
-                api(kotlinTest())
+                implementation(kotlinTest())
             }
             kotlin {
                 srcDir("common/test")
                 srcDir("test")
             }
         }
-        val jvmCompileOnlyDeclarations by getting {
+        val jvmCompileOnlyDeclarations = getByName("jvmCompileOnlyDeclarations") {
             kotlin.srcDir("jvm/compileOnly")
         }
-        val jvmMain by getting {
-            project.configurations.getByName("jvmMainCompileOnly").extendsFrom(configurationBuiltins)
+        val jvmMain = getByName("jvmMain") {
+            project.configurations.getByName("jvmMainCompileOnly")
             dependencies {
                 api("org.jetbrains:annotations:13.0")
             }
             val jvmSrcDirs = listOfNotNull(
                 "jvm/src",
                 "jvm/runtime",
+                "jvm/builtins",
             )
-            project.sourceSets["main"].java.srcDirs(*jvmSrcDirs.toTypedArray())
+            project.sourceSets["jvmMain"].java.srcDirs(*jvmSrcDirs.toTypedArray())
             kotlin.setSrcDirs(jvmSrcDirs)
             kotlin.exclude("kotlin/internal/InternalAnnotations.kt")
         }
 
-        val jvmMainJdk7 by getting {
+        named("jvmMainJdk7") {
             kotlin.srcDir("jdk7/src")
         }
-        val jvmMainJdk8 by getting {
+        named("jvmMainJdk8") {
             kotlin.srcDir("jdk8/src")
         }
 
-        val jvmTest by getting {
+        named("jvmTest") {
             languageSettings {
                 optIn("kotlin.io.path.ExperimentalPathApi")
             }
             dependencies {
-                api(kotlinTest("junit"))
+                implementation(kotlinTest("junit5"))
             }
             kotlin.srcDir("jvm/test")
             kotlin.srcDir("jdk7/test")
             kotlin.srcDir("jdk8/test")
         }
 
-        val jvmLongRunningTest by getting {
+        named("jvmLongRunningTest") {
             dependencies {
-                api(kotlinTest("junit"))
+                implementation(kotlinTest("junit5"))
             }
             kotlin.srcDir("jvm/testLongRunning")
         }
 
-        val jsMain by getting {
-            val prepareJsIrMainSources by tasks.registering(Sync::class)
+        named("jvmRecursiveDeletionTest") {
+            dependencies {
+                implementation(kotlinTest("junit5"))
+            }
+            kotlin.srcDir("jdk7/recursiveDeletionTest")
+        }
+
+        val commonNonJvmMain = create("commonNonJvmMain") {
+            dependsOn(commonMain.get())
+            kotlin.srcDir("common-non-jvm/src")
+        }
+
+        val webMain = create("webMain") {
+            dependsOn(commonMain.get())
+            kotlin {
+                srcDir("common-js-wasmjs/src")
+            }
+        }
+
+        val jsMain = getByName("jsMain") {
+            dependsOn(webMain)
+            dependsOn(commonNonJvmMain)
+            val prepareJsIrMainSources = tasks.register("prepareJsIrMainSources", Sync::class)
             kotlin {
                 srcDir(prepareJsIrMainSources.requiredForImport())
                 srcDir("$jsDir/builtins")
@@ -417,56 +517,50 @@ kotlin {
             }
 
             prepareJsIrMainSources.configure {
-                val unimplementedNativeBuiltIns =
-                    (file(jvmBuiltinsDir).list()!!.toSortedSet() - file("$jsDir/builtins/").list()!!)
-                        .map { "$jvmBuiltinsRelativeDir/$it" }
+                val ignoredFileNames = setOf("Atomics.kt", "AtomicArrays.kt")
+                val jsBuiltins: FileCollection = layout.projectDirectory.dir("js/builtins").asFileTree
+                val jvmBuiltins: FileCollection = layout.projectDirectory.dir("jvm/builtins").asFileTree
+                val jsBuiltinsSrcDirFile = layout.buildDirectory.dir("src/js-builtin-sources")
 
-                val sources = unimplementedNativeBuiltIns
-
-                sources.forEach { path ->
-                    from("$rootDir/$path") {
-                        into(path.dropLastWhile { it != '/' })
+                into(jsBuiltinsSrcDirFile)
+                from(jvmBuiltins) {
+                    into("kotlin")
+                    ignoredFileNames.forEach {
+                        exclude(it)
                     }
-                }
-
-                into(jsBuiltinsSrcDir)
-
-// Required to compile native builtins with the rest of runtime
-                val builtInsHeader = """@file:Suppress(
-    "NON_ABSTRACT_FUNCTION_WITH_NO_BODY",
-    "MUST_BE_INITIALIZED_OR_BE_ABSTRACT",
-    "EXTERNAL_TYPE_EXTENDS_NON_EXTERNAL_TYPE",
-    "PRIMARY_CONSTRUCTOR_DELEGATION_CALL_EXPECTED",
-    "WRONG_MODIFIER_TARGET",
-    "UNUSED_PARAMETER"
-)
-"""
-                doLast {
-                    unimplementedNativeBuiltIns.forEach { path ->
-                        val file = File("$destinationDir/$path")
-                        val sourceCode = builtInsHeader + file.readText()
-                        file.writeText(sourceCode)
+                    jsBuiltins.files.forEach {
+                        exclude(it.name)
                     }
                 }
             }
         }
-        val jsTest by getting {
+        val jsTest = getByName("jsTest") {
             kotlin.srcDir("${jsDir}/test")
         }
 
-        val nativeWasmMain by creating {
-            dependsOn(commonMain.get())
+        named("jsLatestJsTest") {
+            dependsOn(commonTest.get())
+            kotlin.srcDirs(jsTest.kotlin.srcDirs)
+        }
+
+        val nativeWasmMain = create("nativeWasmMain") {
+            dependsOn(commonNonJvmMain)
             kotlin.srcDir("native-wasm/src")
         }
 
-        val nativeWasmTest by creating {
+        val nativeWasmWasiMain = create("nativeWasmWasiMain") {
+            dependsOn(nativeWasmMain)
+            kotlin.srcDir("native-wasm/wasi")
+        }
+
+        val nativeWasmTest = create("nativeWasmTest") {
             dependsOn(commonTest.get())
             kotlin.srcDir("native-wasm/test")
         }
 
-        val wasmCommonMain by creating {
+        val wasmCommonMain = create("wasmCommonMain") {
             dependsOn(nativeWasmMain)
-            val prepareWasmBuiltinSources by tasks.registering(Sync::class)
+            val prepareWasmBuiltinSources = tasks.register("prepareWasmBuiltinSources", Sync::class)
             kotlin {
                 srcDir(prepareWasmBuiltinSources.requiredForImport())
                 srcDir("wasm/builtins")
@@ -476,38 +570,38 @@ kotlin {
                 srcDir("wasm/stubs")
             }
             prepareWasmBuiltinSources.configure {
-                val unimplementedNativeBuiltIns =
-                    (file(jvmBuiltinsDir).list().toSortedSet() - file("wasm/builtins/kotlin/").list())
-                        .map { "$jvmBuiltinsRelativeDir/$it" }
-
-                val sources = unimplementedNativeBuiltIns
-
+                val wasmBuiltins: FileCollection = layout.projectDirectory.dir("wasm/builtins/kotlin/").asFileTree
+                val jvmBuiltins: FileCollection = layout.projectDirectory.dir("jvm/builtins").asFileTree
+                val wasmBuiltinsSrcDirFile = layout.buildDirectory.dir("src/wasm-builtin-sources")
                 val excluded = listOf(
+                    "Atomics.kt", "AtomicArrays.kt",
                     // Included with K/N collections
                     "Collections.kt", "Iterator.kt"
                 )
 
-                sources.forEach { path ->
-                    from("$rootDir/$path") {
-                        into(path.dropLastWhile { it != '/' })
-                        excluded.forEach {
-                            exclude(it)
-                        }
+                into(wasmBuiltinsSrcDirFile)
+                from(jvmBuiltins) {
+                    into("kotlin")
+                    excluded.forEach {
+                        exclude(it)
                     }
-                }
+                    wasmBuiltins.files.forEach {
+                        exclude(it.name)
+                    }
 
-                into(layout.buildDirectory.dir("src/wasm-builtin-sources"))
+                }
             }
 
         }
-        val wasmCommonTest by creating {
+        val wasmCommonTest = create("wasmCommonTest") {
             dependsOn(nativeWasmTest)
             kotlin {
                 srcDir("wasm/test")
             }
         }
 
-        val wasmJsMain by getting {
+        val wasmJsMain = getByName("wasmJsMain") {
+            dependsOn(webMain)
             dependsOn(wasmCommonMain)
             kotlin {
                 srcDir("wasm/js/builtins")
@@ -515,33 +609,36 @@ kotlin {
                 srcDir("wasm/js/src")
             }
         }
-        val wasmJsTest by getting {
+        val wasmJsTest = getByName("wasmJsTest") {
             dependsOn(wasmCommonTest)
             kotlin {
                 srcDir("wasm/js/test")
             }
         }
-        val wasmWasiMain by getting {
+        val wasmWasiMain = getByName("wasmWasiMain") {
             dependsOn(wasmCommonMain)
+            dependsOn(nativeWasmWasiMain)
             kotlin {
                 srcDir("wasm/wasi/builtins")
+                srcDir("wasm/wasi/internal")
                 srcDir("wasm/wasi/src")
             }
             languageSettings {
                 optIn("kotlin.wasm.unsafe.UnsafeWasmMemoryApi")
+                optIn("kotlin.wasm.ExperimentalWasmInterop")
             }
         }
-        val wasmWasiTest by getting {
+        val wasmWasiTest = getByName("wasmWasiTest") {
             dependsOn(wasmCommonTest)
             kotlin {
                 srcDir("wasm/wasi/test")
             }
         }
 
-        if (kotlinBuildProperties.isInIdeaSync) {
-            val nativeKotlinTestCommon by creating {
+        if (kotlinBuildProperties.isInIdeaSync.get()) {
+            val nativeKotlinTestCommon = create("nativeKotlinTestCommon") {
                 dependsOn(commonMain.get())
-                val prepareKotlinTestCommonNativeSources by tasks.registering(Sync::class) {
+                val prepareKotlinTestCommonNativeSources = tasks.register("prepareKotlinTestCommonNativeSources", Sync::class) {
                     from("../kotlin.test/common/src/main/kotlin")
                     from("../kotlin.test/annotations-common/src/main/kotlin")
                     into(layout.buildDirectory.dir("src/native-kotlin-test-common-sources"))
@@ -551,8 +648,9 @@ kotlin {
                     srcDir(prepareKotlinTestCommonNativeSources.requiredForImport())
                 }
             }
-            val nativeMain by getting {
+            val nativeMain = getByName("nativeMain") {
                 dependsOn(nativeWasmMain)
+                dependsOn(nativeWasmWasiMain)
                 dependsOn(nativeKotlinTestCommon)
                 kotlin {
                     srcDir("$rootDir/kotlin-native/runtime/src/main/kotlin")
@@ -563,7 +661,7 @@ kotlin {
                     optIn("kotlin.native.internal.InternalForKotlinNative")
                 }
             }
-            val nativeTest by getting {
+            val nativeTest = getByName("nativeTest") {
                 dependsOn(nativeWasmTest)
                 kotlin {
                     srcDir("$rootDir/kotlin-native/runtime/test")
@@ -579,7 +677,7 @@ kotlin {
             }
         }
 
-        all sourceSet@ {
+        all sourceSet@{
             languageSettings {
                 // TODO: progressiveMode = use build property 'test.progressive.mode'
                 if (this@sourceSet == jvmCompileOnlyDeclarations) {
@@ -595,15 +693,21 @@ kotlin {
 }
 
 dependencies {
-    val jvmMainApi by configurations.getting
-    val metadataApiElements by configurations.getting
-    val nativeApiElements = configurations.maybeCreate("nativeApiElements")
+    val jvmMainApi = configurations.getByName("jvmMainApi")
+    val metadataCompilationApi = configurations.getByName("metadataCompilationApi")
+
+    // native target is declared only when "ideaSync" is on,
+    // FIXME: KT-85818 Avoid using isInIdeaSync in stdlib/build.gradle.kts in kotlin.git
+    val nativeMainApi = configurations.findByName("nativeMainApi") ?: configurations.dependencyScope("nativeMainApi").get()
+    val nativeApiElements = configurations.findByName("nativeApiElements") ?: configurations.consumable("nativeApiElements").get()
+    nativeApiElements.extendsFrom(nativeMainApi)
+
     constraints {
         // there is no dependency anymore from kotlin-stdlib to kotlin-stdlib-common,
         // but use this constraint to align it if another library brings it transitively
         jvmMainApi(project(":kotlin-stdlib-common"))
-        metadataApiElements(project(":kotlin-stdlib-common"))
-        nativeApiElements(project(":kotlin-stdlib-common"))
+        metadataCompilationApi(project(":kotlin-stdlib-common"))
+        nativeMainApi(project(":kotlin-stdlib-common"))
         // to avoid split package and duplicate classes on classpath after moving them from these artifacts in 1.8.0
         jvmMainApi("org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.0")
         jvmMainApi("org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.0")
@@ -611,37 +715,58 @@ dependencies {
 }
 
 tasks {
-    val allMetadataJar by existing(Jar::class) {
+    val allMetadataJar = named<Jar>("allMetadataJar") {
         archiveClassifier = "all"
     }
-    val metadataJar by registering(Jar::class) {
+    val commonMetadataJar = register("commonMetadataJar", Jar::class) {
         archiveAppendix.set("metadata")
         archiveExtension.set("klib")
     }
     kotlin.metadata().compilations.named { it == "commonMain" }.configureEach {
-        metadataJar.configure { from(output.allOutputs) }
+        commonMetadataJar.configure { from(output.allOutputs) }
     }
-    val sourcesJar by existing(Jar::class) {
+
+    val webMetadataJar = register("webMetadataJar", Jar::class) {
+        archiveAppendix.set("metadata-web")
+        archiveExtension.set("klib")
+    }
+    kotlin.metadata().compilations.named { it == "webMain" }.configureEach {
+        webMetadataJar.configure { from(output.allOutputs) }
+    }
+
+    val sourcesJar = named("sourcesJar", Jar::class) {
         archiveAppendix.set("metadata")
     }
-    val jvmJar by existing(Jar::class) {
-        dependsOn(configurationBuiltins)
+    val jvmJar = named("jvmJar", Jar::class) {
         duplicatesStrategy = DuplicatesStrategy.FAIL
         archiveAppendix.set(null as String?)
         manifestAttributes(manifest, "Main", multiRelease = true)
         manifest.attributes(mapOf("Implementation-Title" to "kotlin-stdlib"))
-        from { zipTree(configurationBuiltins.singleFile) }
         from(kotlin.jvm().compilations["mainJdk7"].output.allOutputs)
         from(kotlin.jvm().compilations["mainJdk8"].output.allOutputs)
         from(project.sourceSets["java9"].output)
     }
 
-    val jvmSourcesJar by existing(Jar::class) {
+    val jvmRearrangedSourcesJar = register("jvmRearrangedSourcesJar", Jar::class) {
+        archiveClassifier.set("jvm-sources")
+        archiveVersion.set("")
+        destinationDirectory.set(layout.buildDirectory.dir("lib"))
+
+        includeEmptyDirs = false
         duplicatesStrategy = DuplicatesStrategy.FAIL
-        archiveAppendix.set(null as String?)
+
+        into("commonMain") {
+            from(kotlin.sourceSets.commonMain.get().kotlin)
+        }
         into("jvmMain") {
-            from(jvmBuiltinsDir) {
-                into("kotlin")
+            from(kotlin.sourceSets["jvmMain"].kotlin) {
+                // relocate builtins sources that get placed in the root of the sources file tree
+                eachFile {
+                    val sourcePathSegments = relativeSourcePath.segments
+                    if (sourcePathSegments.size == 1) {
+                        relativePath = RelativePath(true, "jvmMain", "kotlin", *sourcePathSegments)
+                    }
+                }
             }
             from(kotlin.sourceSets["jvmMainJdk7"].kotlin) {
                 into("jdk7")
@@ -652,24 +777,35 @@ tasks {
         }
     }
 
+    val jvmSourcesJar = named("jvmSourcesJar", Jar::class) {
+        duplicatesStrategy = DuplicatesStrategy.FAIL
+        archiveAppendix.set(null as String?)
+
+        val jvmSourcesJarFile = jvmRearrangedSourcesJar.get().archiveFile
+        inputs.file(jvmSourcesJarFile)
+        doLast {
+            jvmSourcesJarFile.get().asFile.toPath().copyTo(archiveFile.get().asFile.toPath(), overwrite = true)
+        }
+    }
+
     dexMethodCount {
         from(jvmJar)
         ownPackages.set(listOf("kotlin"))
     }
 
-    val jsJar by existing(Jar::class) {
+    val jsJar = named("jsJar", Jar::class) {
         manifestAttributes(manifest, "Main")
         manifest.attributes(mapOf("Implementation-Title" to "kotlin-stdlib-js"))
     }
 
-    val jsJarForTests by registering(Copy::class) {
+    val jsJarForTests = register("jsJarForTests", Copy::class) {
         from(jsJar)
         rename { _ -> "full-runtime.klib" }
         // some tests expect stdlib-js klib in this location
-        into(rootProject.layout.buildDirectory.dir("js-ir-runtime"))
+        into(rootProject.isolated.projectDirectory.dir("build/js-ir-runtime"))
     }
 
-    val jsRearrangedSourcesJar by registering(Jar::class) {
+    val jsRearrangedSourcesJar = register("jsRearrangedSourcesJar", Jar::class) {
         archiveClassifier.set("js-sources")
         archiveVersion.set("")
         destinationDirectory.set(layout.buildDirectory.dir("lib"))
@@ -707,7 +843,7 @@ tasks {
         }
     }
 
-    val jsSourcesJar by existing(Jar::class) {
+    val jsSourcesJar = named("jsSourcesJar", Jar::class) {
         val jsSourcesJarFile = jsRearrangedSourcesJar.get().archiveFile
         inputs.file(jsSourcesJarFile)
         doLast {
@@ -715,11 +851,11 @@ tasks {
         }
     }
 
-    val wasmJsJar by existing(Jar::class) {
+    val wasmJsJar = named("wasmJsJar", Jar::class) {
         manifestAttributes(manifest, "Main")
         manifest.attributes(mapOf("Implementation-Title" to "kotlin-stdlib-wasm-js"))
     }
-    val wasmWasiJar by existing(Jar::class) {
+    val wasmWasiJar = named("wasmWasiJar", Jar::class) {
         manifestAttributes(manifest, "Main")
         manifest.attributes(mapOf("Implementation-Title" to "kotlin-stdlib-wasm-wasi"))
     }
@@ -728,17 +864,25 @@ tasks {
         val distJsJar = configurations.create("distJsJar")
         val distJsSourcesJar = configurations.create("distJsSourcesJar")
         val distJsKlib = configurations.create("distJsKlib")
-        val commonMainMetadataElements by configurations.creating
+        val distWasmJsKlib = configurations.create("distWasmJsKlib")
+        val distWasmWasiKlib = configurations.create("distWasmWasiKlib")
+        val commonMainMetadataElements = configurations.create("commonMainMetadataElements")
+        val webMainMetadataElements = configurations.create("webMainMetadataElements")
+        val jsIrMainSources = configurations.create("jsIrMainSources")
 
         add(distJsSourcesJar.name, jsSourcesJar)
         add(distJsKlib.name, jsJar)
-        add(commonMainMetadataElements.name, metadataJar)
+        add(distWasmJsKlib.name, wasmJsJar)
+        add(distWasmWasiKlib.name, wasmWasiJar)
+        add(webMainMetadataElements.name, webMetadataJar)
+        add(commonMainMetadataElements.name, commonMetadataJar)
+        add(jsIrMainSources.name, project.tasks.named("prepareJsIrMainSources"))
     }
 
 
-    val jvmTest by existing(Test::class)
+    val jvmTest = named("jvmTest", Test::class)
 
-    listOf(JdkMajorVersion.JDK_9_0, JdkMajorVersion.JDK_11_0).forEach { jvmVersion ->
+    listOf(JdkMajorVersion.JDK_11_0, JdkMajorVersion.JDK_17_0, JdkMajorVersion.JDK_25_0).forEach { jvmVersion ->
         val jvmVersionTest = register("jvm${jvmVersion.majorVersion}Test", Test::class) {
             group = "verification"
             javaLauncher.set(getToolchainLauncherFor(jvmVersion))
@@ -751,7 +895,7 @@ tasks {
         check.configure { dependsOn(jvmVersionTest) }
     }
 
-    val jvmLongRunningTest by registering(Test::class) {
+    val jvmLongRunningTest = register("jvmLongRunningTest", Test::class) {
         group = "verification"
         val compilation = kotlin.jvm().compilations["longRunningTest"]
         classpath = compilation.compileDependencyFiles + compilation.runtimeDependencyFiles + compilation.output.allOutputs
@@ -770,21 +914,21 @@ tasks {
             exclude("generated/minmax/*")
             exclude("collections/MapTest.kt")
         }
-        named("compileTestDevelopmentExecutableKotlinWasm$wasmTarget", KotlinJsIrLink::class) {
-            @Suppress("DEPRECATION")
-            kotlinOptions.freeCompilerArgs += listOf("-Xwasm-enable-array-range-checks")
-        }
-    }
-    val wasmWasiNodeTest by existing {
-        if (!kotlinBuildProperties.getBoolean("kotlin.stdlib.wasi.tests")) {
-            enabled = false
+        if (!buildFeatures.isolatedProjects.active.get()) {
+            named("compileTestDevelopmentExecutableKotlinWasm$wasmTarget", KotlinJsIrLink::class) {
+                compilerOptions.freeCompilerArgs.add("-Xwasm-enable-array-range-checks")
+                compilerOptions.freeCompilerArgs.add("-Xwasm-enable-asserts")
+            }
+            named("compileTestProductionExecutableKotlinWasm$wasmTarget", KotlinJsIrLink::class) {
+                enabled = false  // Causes out-of-memory in CI: KTI-2150
+            }
         }
     }
 
     /*
     We are using a custom 'kotlin-project-structure-metadata' to ensure 'nativeApiElements' lists 'commonMain' as source set
     */
-    val generateProjectStructureMetadata by existing(GenerateProjectStructureMetadata::class) {
+    named("generateProjectStructureMetadata", GenerateProjectStructureMetadata::class) {
         val outputTestFile = file("kotlin-project-structure-metadata.beforePatch.json")
         val patchedFile = file("kotlin-project-structure-metadata.json")
 
@@ -795,7 +939,7 @@ tasks {
         // overwrite kotlin-project-structure-metadata when building the artifact,
         // but use automatically generated one when importing the project
         // because of the different source set structure
-        if (!kotlinBuildProperties.isInIdeaSync) {
+        if (!kotlinBuildProperties.isInIdeaSync.get()) {
             doLast {
                 /*
                     Check that the generated 'outputFile' by default matches our expectations stored in the .beforePatch file
@@ -816,6 +960,36 @@ tasks {
         }
     }
 
+    val jvmRecursiveDeletionTestTmpDir = layout.buildDirectory.asFile.map {
+        it.toPath().resolve("recursiveDeletionTestsWorkDir")
+    }
+
+    val jvmRecursiveDeletionTestCleanup = register("jvmRecursiveDeletionTestCleanup", Delete::class) {
+        setDelete(jvmRecursiveDeletionTestTmpDir)
+    }
+
+    // A dedicated task for tests on files and directories deletion from the current working directory.
+    // To prevent (to some extent) accidental removal of surrounding files and directories when tested functions
+    // are malfunctioning, this task gets its own working directory where removal will take place.
+    val jvmRecursiveDeletionTest = register("jvmRecursiveDeletionTest", Test::class) {
+        group = "verification"
+        val compilation = kotlin.jvm().compilations["recursiveDeletionTest"]
+
+        testClassesDirs = compilation.output.classesDirs
+        classpath = compilation.compileDependencyFiles + compilation.runtimeDependencyFiles + compilation.output.allOutputs
+
+        doFirst {
+            workingDir = jvmRecursiveDeletionTestTmpDir.get().toFile()
+            workingDir.deleteRecursively()
+            workingDir.mkdirs()
+        }
+        finalizedBy(jvmRecursiveDeletionTestCleanup)
+    }
+    check.configure { dependsOn(jvmRecursiveDeletionTest) }
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
 }
 
 
@@ -824,7 +998,7 @@ tasks {
 configureDefaultPublishing()
 
 
-val emptyJavadocJar by tasks.creating(org.gradle.api.tasks.bundling.Jar::class) {
+val emptyJavadocJar = tasks.register("emptyJavadocJar", org.gradle.api.tasks.bundling.Jar::class) {
     archiveClassifier.set("javadoc")
 }
 
@@ -880,7 +1054,11 @@ publishing {
         val wasmJs = module("wasmJsModule") {
             mavenPublication {
                 artifactId = "$artifactBaseName-wasm-js"
-                configureKotlinPomAttributes(project, "Kotlin Standard Library for experimental WebAssembly JS platform", packaging = "klib")
+                configureKotlinPomAttributes(
+                    project,
+                    "Kotlin Standard Library for experimental WebAssembly JS platform",
+                    packaging = "klib"
+                )
             }
             variant("wasmJsApiElements")
             variant("wasmJsRuntimeElements")
@@ -889,7 +1067,11 @@ publishing {
         val wasmWasi = module("wasmWasiModule") {
             mavenPublication {
                 artifactId = "$artifactBaseName-wasm-wasi"
-                configureKotlinPomAttributes(project, "Kotlin Standard Library for experimental WebAssembly WASI platform", packaging = "klib")
+                configureKotlinPomAttributes(
+                    project,
+                    "Kotlin Standard Library for experimental WebAssembly WASI platform",
+                    packaging = "klib"
+                )
             }
             variant("wasmWasiApiElements")
             variant("wasmWasiRuntimeElements")
@@ -901,13 +1083,13 @@ publishing {
     }
 
     publications {
-        val rootModule by existing(MavenPublication::class)
-        val jsModule by existing(MavenPublication::class)
+        val rootModule = named("rootModule", MavenPublication::class)
+        val jsModule = named("jsModule", MavenPublication::class)
         configureSbom("Main", "kotlin-stdlib", setOf("jvmRuntimeClasspath"), rootModule)
         configureSbom("Js", "kotlin-stdlib-js", setOf("jsRuntimeClasspath"), jsModule)
 
-        val wasmJsModule by existing(MavenPublication::class)
-        val wasmWasiModule by existing(MavenPublication::class)
+        val wasmJsModule = named("wasmJsModule", MavenPublication::class)
+        val wasmWasiModule = named("wasmWasiModule", MavenPublication::class)
         configureSbom("Wasm-Js", "kotlin-stdlib-wasm-js", setOf("wasmJsRuntimeClasspath"), wasmJsModule)
         configureSbom("Wasm-Wasi", "kotlin-stdlib-wasm-wasi", setOf("wasmWasiRuntimeClasspath"), wasmWasiModule)
     }
@@ -928,4 +1110,40 @@ for (name in listOf("sources", "distSources")) {
 // Disabling IC for JS tasks as they may produce false-positive compilation failure
 tasks.withType<Kotlin2JsCompile>().configureEach {
     incremental = false
+}
+
+tasks.withType<KotlinCompilationTask<*>>().configureEach {
+    val problems = serviceOf<Problems>()
+    val expectedRvcMode = "full"
+    doFirst("ensure return-value-checker is enabled") {
+        val reporter = problems.reporter
+
+        val rvcModes = compilerOptions.freeCompilerArgs.orNull.orEmpty().filter { "return-value-checker" in it }
+        val rvcMode = rvcModes.singleOrNull()
+
+        if (rvcMode == null) {
+            reporter.report(
+                ProblemId.create(
+                    "missing-rvc-mode",
+                    "return-value-checker not set",
+                    ProblemGroup.create("return-value-checker", "return-value-checker")
+                )
+            ) {
+                details("$path has invalid return-value-checker mode. All values: $rvcModes")
+                solution("""Enable return-value-checker""")
+            }
+        } else if (!rvcMode.endsWith("=$expectedRvcMode", ignoreCase = true)) {
+            logger.warn("$path has incorrect return-value-checker mode. Expected: $expectedRvcMode, but actual arg is: $rvcMode")
+            reporter.report(
+                ProblemId.create(
+                    "incorrect-rvc-mode",
+                    "incorrect return-value-checker mode",
+                    ProblemGroup.create("return-value-checker", "return-value-checker")
+                )
+            ) {
+                details("$path has incorrect return-value-checker mode. Expected: $expectedRvcMode, but actual arg is: $rvcMode")
+                solution("""Enable return-value-checker=$expectedRvcMode""")
+            }
+        }
+    }
 }

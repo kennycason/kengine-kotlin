@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-128 Support passing only the last closure if all the other parameters have default values
 
 fun div(c : String = "", f : () -> Unit) {}
@@ -11,3 +11,5 @@ fun f() {
       // ...
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, stringLiteral */

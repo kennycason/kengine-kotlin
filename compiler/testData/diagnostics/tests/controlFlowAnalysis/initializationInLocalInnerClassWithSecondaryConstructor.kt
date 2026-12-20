@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65299
 
 val foo = object {
@@ -8,7 +9,7 @@ val foo = object {
             this.field = field
         }
 
-        val property get() = <!UNINITIALIZED_VARIABLE!>field<!>
+        val property get() = field
     }
 }
 
@@ -23,3 +24,6 @@ val bar = object {
         fun function() = field
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, assignment, classDeclaration, functionDeclaration, getter, inner,
+localClass, propertyDeclaration, secondaryConstructor, thisExpression */

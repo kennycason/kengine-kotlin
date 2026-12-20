@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-394 Make companion object members visible inside the owning class
 
 class X() {
@@ -10,3 +10,6 @@ class X() {
 
     val y : Y = Y()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, nestedClass, objectDeclaration, primaryConstructor,
+propertyDeclaration */

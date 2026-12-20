@@ -16,29 +16,28 @@
 
 package androidx.compose.compiler.plugins.kotlin.lower
 
+import androidx.compose.compiler.plugins.kotlin.ComposeMetadata
 import androidx.compose.compiler.plugins.kotlin.ComposeNames
 import androidx.compose.compiler.plugins.kotlin.FeatureFlags
 import androidx.compose.compiler.plugins.kotlin.ModuleMetrics
-import androidx.compose.compiler.plugins.kotlin.analysis.ComposeWritableSlices
 import androidx.compose.compiler.plugins.kotlin.analysis.StabilityInferencer
-import androidx.compose.compiler.plugins.kotlin.irTrace
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.config.LanguageVersion
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrStatement
+import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
 import org.jetbrains.kotlin.ir.builders.irBlockBody
-import org.jetbrains.kotlin.ir.declarations.IrClass
-import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
-import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
-import org.jetbrains.kotlin.ir.util.DeepCopySymbolRemapper
 import org.jetbrains.kotlin.ir.util.addChild
 import org.jetbrains.kotlin.ir.util.copyAnnotationsFrom
-import org.jetbrains.kotlin.ir.util.createImplicitParameterDeclarationWithWrappedDescriptor
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
+import org.jetbrains.kotlin.ir.util.isPublishedApi
 import org.jetbrains.kotlin.name.Name
 
 /**
@@ -48,7 +47,7 @@ import org.jetbrains.kotlin.name.Name
  * Given:
  * ```
  * abstract class Test {
- *     @Composable open fun doSomething(arg1: Int = remember { 0 }) {}
+ *     @Composable abstract fun doSomething(arg1: Int = remember { 0 })
  * }
  *
  * @Composable fun callWithDefaults(instance: Test) {
@@ -60,7 +59,7 @@ import org.jetbrains.kotlin.name.Name
  * Generates:
  * ```
  * abstract class Test {
- *     @Composable open fun doSomething(arg1: Int) {}
+ *     @Composable abstract fun doSomething(arg1: Int)
  *
  *     class ComposeDefaultsImpl {
  *          /* static */ fun doSomething$composable$default(
@@ -85,14 +84,15 @@ import org.jetbrains.kotlin.name.Name
  */
 class ComposableDefaultParamLowering(
     context: IrPluginContext,
+    irModule: IrModuleFragment,
     metrics: ModuleMetrics,
     stabilityInferencer: StabilityInferencer,
     featureFlags: FeatureFlags,
-) : AbstractComposeLowering(context, metrics, stabilityInferencer, featureFlags) {
+) : AbstractComposeLowering(context, irModule, metrics, stabilityInferencer, featureFlags) {
     private val originalToTransformed = mutableMapOf<IrSimpleFunction, IrSimpleFunction>()
 
-    override fun lower(module: IrModuleFragment) {
-        module.transformChildrenVoid()
+    override fun lower(irModule: IrModuleFragment) {
+        irModule.transformChildrenVoid()
     }
 
     override fun visitSimpleFunction(declaration: IrSimpleFunction): IrStatement {
@@ -102,12 +102,18 @@ class ComposableDefaultParamLowering(
         }
 
         if (!declaration.isVirtualFunctionWithDefaultParam()) {
+            val override = declaration.findOverriddenFunWithDefaultParam()
+            if (override != null && override.origin == IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB) {
+                // Mark that this chain of overrides should not be transformed downstream
+                override.isVirtualFunctionWithDefaultParam = true
+            }
+
             return super.visitSimpleFunction(declaration)
         }
 
         declaration.transformIfNeeded()
 
-        return super.visitSimpleFunction(declaration)
+        return declaration
     }
 
     override fun visitCall(expression: IrCall): IrExpression {
@@ -130,15 +136,19 @@ class ComposableDefaultParamLowering(
             expression.startOffset,
             expression.endOffset
         ).also { newCall ->
-            var argCount = expression.valueArgumentsCount
-            for (i in 0 until argCount) {
-                newCall.putValueArgument(i, expression.getValueArgument(i))
+            // Order parameters as regular, dispatch, context, extension
+            val valueArgStart = expression.symbol.owner.parameters.indexOfFirst {
+                it.kind == IrParameterKind.Regular
             }
-            if (expression.dispatchReceiver != null) {
-                newCall.putValueArgument(argCount++, expression.dispatchReceiver)
+            var argCount = 0
+            // Add regular parameters first
+            for (i in valueArgStart until expression.arguments.size) {
+                newCall.arguments[argCount++] = expression.arguments[i]
             }
-            if (expression.extensionReceiver != null) {
-                newCall.putValueArgument(argCount, expression.extensionReceiver)
+
+            // Add receivers after regular parameters
+            for (i in 0 until valueArgStart) {
+                newCall.arguments[argCount++] = expression.arguments[i]
             }
         }
 
@@ -147,6 +157,9 @@ class ComposableDefaultParamLowering(
 
     private fun IrSimpleFunction.transformIfNeeded(): IrSimpleFunction {
         if (this in originalToTransformed) return originalToTransformed[this]!!
+
+        // Visit function to ensure that calls in the body are transformed
+        this.transformChildrenVoid()
 
         val wrapper = makeDefaultParameterWrapper(this)
         originalToTransformed[this] = wrapper
@@ -157,13 +170,21 @@ class ComposableDefaultParamLowering(
             else -> error("Cannot add wrapper function to $parent")
         }
 
-        context.irTrace.record(
-            ComposeWritableSlices.IS_VIRTUAL_WITH_DEFAULT_PARAM,
-            this,
-            true
-        )
+        this.isVirtualFunctionWithDefaultParam = true
 
-        valueParameters.forEach {
+        if (modality == Modality.OPEN) {
+            // For open functions, add metadata to indicate that open function wrappers are present
+            if (origin == IrDeclarationOrigin.DEFINED) {
+                composeMetadata = ComposeMetadata(LanguageVersion.LATEST_STABLE)
+
+                // make stub for backwards compatibility
+                val stub = makeStubForOpenFunctionWDefaultParamsIfNeeded(wrapper)
+                if (stub != null) {
+                    (parent as? IrClass)?.addChild(stub)
+                }
+            }
+        }
+        parameters.forEach {
             it.defaultValue = null
         }
 
@@ -192,9 +213,15 @@ class ComposableDefaultParamLowering(
     private fun IrSimpleFunction.isVirtualFunctionWithDefaultParam() =
         hasComposableAnnotation() &&
                 !isExpect &&
-                modality == Modality.ABSTRACT && // virtual function
+                isVirtualFunction() &&
                 overriddenSymbols.isEmpty() && // first in the chain of overrides
-                valueParameters.any { it.defaultValue != null } // has a default parameter
+                parameters.any { it.defaultValue != null } // has a default parameter
+
+    private fun IrSimpleFunction.isVirtualFunction() =
+        modality == Modality.ABSTRACT || // abstract function
+                (modality == Modality.OPEN &&  // open function with supported metadata
+                        (origin != IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB ||
+                                composeMetadata?.supportsOpenFunctionsWithDefaultParams() == true))
 
     private fun makeDefaultParameterWrapper(
         source: IrSimpleFunction,
@@ -202,9 +229,15 @@ class ComposableDefaultParamLowering(
         val wrapper = context.irFactory.createSimpleFunction(
             startOffset = source.startOffset,
             endOffset = source.endOffset,
-            origin = IrDeclarationOrigin.DEFINED,
+            origin = source.origin,
             name = Name.identifier("${source.name.asString()}\$default"),
-            visibility = source.visibility,
+            visibility = if (source.visibility.isPublicAPI) {
+                // public or protected
+                DescriptorVisibilities.PUBLIC
+            } else {
+                // private or internal
+                source.visibility
+            },
             isInline = false,
             isExpect = false,
             returnType = source.returnType,
@@ -218,52 +251,109 @@ class ComposableDefaultParamLowering(
         wrapper.copyAnnotationsFrom(source)
         wrapper.copyParametersFrom(source)
 
-        wrapper.valueParameters.forEach {
+        wrapper.parameters.forEach {
             it.defaultValue?.transformChildrenVoid()
-        }
-
-        // move receiver parameters to value parameters
-        val dispatcherReceiver = wrapper.dispatchReceiverParameter
-        if (dispatcherReceiver != null) {
-            wrapper.dispatchReceiverParameter = null
-            wrapper.valueParameters += dispatcherReceiver
-        }
-
-        val extensionReceiver = wrapper.extensionReceiverParameter
-        if (extensionReceiver != null) {
-            wrapper.extensionReceiverParameter = null
-            wrapper.valueParameters += extensionReceiver
         }
 
         wrapper.body = DeclarationIrBuilder(
             context,
             wrapper.symbol
         ).irBlockBody {
-            +irCall(
-                source.symbol,
-                dispatchReceiver = dispatcherReceiver?.let(::irGet),
-                extensionReceiver = extensionReceiver?.let(::irGet),
-                args = Array(source.valueParameters.size) {
-                    irGet(wrapper.valueParameters[it])
+            +irReturn(
+                target = wrapper.symbol,
+                value = irCall(source.symbol).also {
+                    wrapper.parameters.fastForEach { p ->
+                        it.arguments[p.indexInParameters] = irGet(p)
+                    }
                 }
             )
         }
+
+        // Reorder parameters to move receivers to the end
+        val valueArgsStart = wrapper.parameters.indexOfFirst {
+            it.kind == IrParameterKind.Regular
+        }
+        val receivers = wrapper.parameters.take(valueArgsStart)
+        receivers.forEach {
+            it.kind = IrParameterKind.Regular
+        }
+        val valueArgs = wrapper.parameters.drop(valueArgsStart)
+        wrapper.parameters = valueArgs + receivers
 
         return wrapper
     }
 
     private fun getOrCreateDefaultImpls(parent: IrClass): IrClass {
         val cls = parent.declarations.find {
-            it is IrClass && it.name == ComposeNames.DEFAULT_IMPLS
+            it is IrClass && it.name == ComposeNames.DefaultImpls
         } as? IrClass
 
         return cls ?: context.irFactory.buildClass {
             startOffset = parent.startOffset
             endOffset = parent.endOffset
-            name = ComposeNames.DEFAULT_IMPLS
+            name = ComposeNames.DefaultImpls
         }.apply {
             parent.addChild(this)
-            createImplicitParameterDeclarationWithWrappedDescriptor()
+            createThisReceiverParameter()
+            superTypes = listOf(context.irBuiltIns.anyType)
+        }
+    }
+
+    /**
+     * Open @Composable restartable functions with default params used to be generated with restartable group and incorrect handling
+     * of default parameters. This function generates a stub for such functions to ensure that the correct function is called for calls
+     * generated by older compilers.
+     */
+    private fun IrSimpleFunction.makeStubForOpenFunctionWDefaultParamsIfNeeded(wrapper: IrSimpleFunction): IrSimpleFunction? {
+        if (!visibility.isPublicAPI && !isPublishedApi()) {
+            return null
+        }
+
+        return makeStub().also { copy ->
+            originalToTransformed[copy] = wrapper
+            copy.parameters.fastForEach {
+                if (it.defaultValue != null) {
+                    it.defaultValue = factory.createExpressionBody(
+                        startOffset = UNDEFINED_OFFSET,
+                        endOffset = UNDEFINED_OFFSET,
+                        expression = irCall(builtIns.throwIseSymbol)
+                    )
+                }
+            }
+            // Call into the wrapper function, moving receivers to value parameters
+            copy.body = context.irFactory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET) {
+                statements.add(
+                    irReturn(
+                        copy.symbol,
+                        irCall(wrapper).apply {
+                            var index = 0
+                            copy.parameters.fastForEach { p ->
+                                if (p.kind == IrParameterKind.Regular) {
+                                    arguments[index++] = irGet(p)
+                                }
+                            }
+
+                            copy.parameters.fastForEach { p ->
+                                if (p.kind == IrParameterKind.DispatchReceiver) {
+                                    arguments[index++] = irGet(p)
+                                }
+                            }
+
+                            copy.parameters.fastForEach { p ->
+                                if (p.kind == IrParameterKind.Context) {
+                                    arguments[index++] = irGet(p)
+                                }
+                            }
+
+                            copy.parameters.fastForEach { p ->
+                                if (p.kind == IrParameterKind.ExtensionReceiver) {
+                                    arguments[index++] = irGet(p)
+                                }
+                            }
+                        }
+                    )
+                )
+            }
         }
     }
 }

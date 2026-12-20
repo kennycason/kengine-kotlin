@@ -5,12 +5,13 @@
 
 package org.jetbrains.kotlin.backend.konan.objcexport
 
-import org.jetbrains.kotlin.backend.common.descriptors.allParameters
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.descriptors.enumEntries
 import org.jetbrains.kotlin.backend.konan.descriptors.isArray
 import org.jetbrains.kotlin.backend.konan.descriptors.isInterface
 import org.jetbrains.kotlin.backend.konan.serialization.KonanManglerDesc
+import org.jetbrains.kotlin.descriptors.konan.allParameters
 import org.jetbrains.kotlin.builtins.*
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationDescriptor
@@ -32,11 +33,16 @@ import org.jetbrains.kotlin.types.typeUtil.supertypes
 import org.jetbrains.kotlin.utils.addIfNotNull
 import kotlin.*
 
+class ObjCExportTranslatedClass(
+    val auxiliaryDeclarations: List<ObjCExportStub> = emptyList(),
+    val objCInterface: ObjCInterface,
+)
+
 interface ObjCExportTranslator {
     fun generateBaseDeclarations(): List<ObjCTopLevel>
     fun getClassIfExtension(receiverType: KotlinType): ClassDescriptor?
     fun translateFile(file: SourceFile, declarations: List<CallableMemberDescriptor>): ObjCInterface
-    fun translateClass(descriptor: ClassDescriptor): ObjCInterface
+    fun translateClass(descriptor: ClassDescriptor): ObjCExportTranslatedClass
     fun translateInterface(descriptor: ClassDescriptor): ObjCProtocol
     fun translateExtensions(classDescriptor: ClassDescriptor, declarations: List<CallableMemberDescriptor>): ObjCInterface
 }
@@ -48,6 +54,7 @@ class ObjCExportTranslatorImpl(
     val namer: ObjCExportNamer,
     val problemCollector: ObjCExportProblemCollector,
     val objcGenerics: Boolean,
+    val objcExportBlockExplicitParameterNames: Boolean,
 ) : ObjCExportTranslator {
 
     private val kotlinAnyName = namer.kotlinAnyName
@@ -171,12 +178,13 @@ class ObjCExportTranslatorImpl(
         )
     }
 
-    override fun translateClass(descriptor: ClassDescriptor): ObjCInterface {
+    override fun translateClass(descriptor: ClassDescriptor): ObjCExportTranslatedClass {
         require(!descriptor.isInterface)
         if (!mapper.shouldBeExposed(descriptor)) {
-            return translateUnexposedClassAsUnavailableStub(descriptor)
+            return ObjCExportTranslatedClass(objCInterface = translateUnexposedClassAsUnavailableStub(descriptor))
         }
 
+        val auxiliaryDeclarations = mutableListOf<ObjCExportStub>()
         val genericExportScope = createGenericExportScope(descriptor)
 
         fun superClassGenerics(genericExportScope: ObjCExportScope): List<ObjCNonNullReferenceType> {
@@ -260,11 +268,15 @@ class ObjCExportTranslatorImpl(
             // TODO: consider adding exception-throwing impls for these.
             when (descriptor.kind) {
                 ClassKind.OBJECT -> {
+                    val selector = namer.getObjectInstanceSelector(descriptor)
                     add {
                         ObjCMethod(
                             null, false, ObjCInstanceType,
-                            listOf(namer.getObjectInstanceSelector(descriptor)), emptyList(),
-                            listOf(swiftNameAttribute("init()"))
+                            listOf(selector), emptyList(),
+                            listOfNotNull(
+                                swiftNameAttribute("init()"),
+                                if (namer.needsExplicitMethodFamily(selector)) OBJC_METHOD_FAMILY_NONE else null
+                            )
                         )
                     }
                     add {
@@ -279,6 +291,39 @@ class ObjCExportTranslatorImpl(
                 ClassKind.ENUM_CLASS -> {
                     val type = mapType(descriptor.defaultType, ReferenceBridge, ObjCRootExportScope)
 
+                    namer.getNSEnumTypeName(descriptor)?.let { nsEnumTypeName ->
+                        // Map the enum entries in declaration order, preserving the ordinal
+                        auxiliaryDeclarations.add(
+                            ObjCNSClosedEnum(
+                                name = nsEnumTypeName.objCName,
+                                swiftName = nsEnumTypeName.swiftName,
+                                origin = ObjCExportStubOrigin(descriptor),
+                                entries = descriptor.enumEntries.mapIndexed { ordinal, entry ->
+                                    val objcEnumEntryName = entry.getObjCEnumEntryName()
+                                    val objCName = objcEnumEntryName.getName(forSwift = false) ?: namer.getEnumEntrySelector(entry)
+                                    val swiftName = objcEnumEntryName.getName(forSwift = true) ?: namer.getEnumEntrySwiftName(entry)
+                                    ObjCNSClosedEnum.Entry(
+                                        objCName = nsEnumTypeName.objCName + objCName.replaceFirstChar { it.uppercaseChar() },
+                                        swiftName = swiftName,
+                                        value = ordinal
+                                    )
+                                }
+                            )
+                        )
+
+                        add {
+                            // TODO(KT-82581): If an enum already has a property named nsEnum, we'll get a name conflict
+                            ObjCProperty(
+                                "nsEnum",
+                                null,
+                                ObjCRawType(nsEnumTypeName.objCName),
+                                listOf("readonly"),
+                                declarationAttributes = emptyList(),
+                                comment = null
+                            )
+                        }
+                    }
+
                     descriptor.enumEntries.forEach {
                         val entryName = namer.getEnumEntrySelector(it)
                         val swiftName = namer.getEnumEntrySwiftName(it)
@@ -287,6 +332,19 @@ class ObjCExportTranslatorImpl(
                                 entryName, it, type, listOf("class", "readonly"),
                                 declarationAttributes = listOf(swiftNameAttribute(swiftName))
                             )
+                        }
+                        if (namer.needsExplicitMethodFamily(entryName)) {
+                            add {
+                                ObjCMethod(
+                                    null,
+                                    null,
+                                    false,
+                                    type,
+                                    listOf(entryName),
+                                    emptyList<ObjCParameter>(),
+                                    listOf(OBJC_METHOD_FAMILY_NONE),
+                                )
+                            }
                         }
                     }
 
@@ -319,16 +377,19 @@ class ObjCExportTranslatorImpl(
         val generics = mapTypeConstructorParameters(descriptor)
         val superClassGenerics = superClassGenerics(genericExportScope)
 
-        return objCInterface(
-            name,
-            generics = generics,
-            descriptor = descriptor,
-            superClass = superName.objCName,
-            superClassGenerics = superClassGenerics,
-            superProtocols = superProtocols,
-            members = members,
-            attributes = attributes,
-            comment = objCCommentOrNull(mustBeDocumentedAttributeList(descriptor.annotations))
+        return ObjCExportTranslatedClass(
+            auxiliaryDeclarations = auxiliaryDeclarations.toList(),
+            objCInterface = objCInterface(
+                name,
+                generics = generics,
+                descriptor = descriptor,
+                superClass = superName.objCName,
+                superClassGenerics = superClassGenerics,
+                superProtocols = superProtocols,
+                members = members,
+                attributes = attributes,
+                comment = objCCommentOrNull(mustBeDocumentedAttributeList(descriptor.annotations))
+            )
         )
     }
 
@@ -450,7 +511,20 @@ class ObjCExportTranslatorImpl(
                 .makePropertiesOrderStable()
                 .asSequence()
                 .distinctBy { namer.getPropertyName(it) }
-                .forEach { base -> add { buildProperty(property, base, objCExportScope) } }
+                .forEach { base -> translateProperty(property, base, objCExportScope) }
+        }
+    }
+
+    private fun StubBuilder<ObjCExportStub>.translateProperty(
+        property: PropertyDescriptor,
+        baseProperty: PropertyDescriptor,
+        objCExportScope: ObjCExportScope,
+    ) {
+        add { buildProperty(property, baseProperty, objCExportScope) }
+        if (namer.needsExplicitMethodFamily(getSelector(baseProperty.getter!!))) {
+            add {
+                buildMethod(property.getter!!, baseProperty.getter!!, objCExportScope)
+            }
         }
     }
 
@@ -498,7 +572,7 @@ class ObjCExportTranslatorImpl(
         objCExportScope: ObjCExportScope,
     ) {
         methods.makeMethodsOrderStable().forEach { add { buildMethod(it, it, objCExportScope) } }
-        properties.makePropertiesOrderStable().forEach { add { buildProperty(it, it, objCExportScope) } }
+        properties.makePropertiesOrderStable().forEach { translateProperty(it, it, objCExportScope) }
     }
     // TODO: consider checking that signatures for bases with same selector/name are equal.
 
@@ -548,6 +622,14 @@ class ObjCExportTranslatorImpl(
         return ObjCProperty(name, property, type, attributes, setterName, getterName, declarationAttributes, commentOrNull)
     }
 
+    private fun unifyName(initialName: String, usedNames: Set<String>): String {
+        var unique = initialName.toValidObjCSwiftIdentifier()
+        while (unique in usedNames || unique in cKeywords || unique in objCMacroDefinitions) {
+            unique += "_"
+        }
+        return unique
+    }
+
     internal fun buildMethod(
         method: FunctionDescriptor,
         baseMethod: FunctionDescriptor,
@@ -555,21 +637,13 @@ class ObjCExportTranslatorImpl(
         unavailable: Boolean = false,
     ): ObjCMethod {
         fun collectParameters(baseMethodBridge: MethodBridge, method: FunctionDescriptor): List<ObjCParameter> {
-            fun unifyName(initialName: String, usedNames: Set<String>): String {
-                var unique = initialName.toValidObjCSwiftIdentifier()
-                while (unique in usedNames || unique in cKeywords) {
-                    unique += "_"
-                }
-                return unique
-            }
-
             val valueParametersAssociated = baseMethodBridge.valueParametersAssociated(method)
 
             val parameters = mutableListOf<ObjCParameter>()
 
             val usedNames = mutableSetOf<String>()
 
-            valueParametersAssociated.forEach { (bridge: MethodBridgeValueParameter, p: ParameterDescriptor?) ->
+            valueParametersAssociated.forEach { [bridge: MethodBridgeValueParameter, p: ParameterDescriptor?] ->
                 val candidateName: String = when (bridge) {
                     is MethodBridgeValueParameter.Mapped -> {
                         p!!
@@ -602,10 +676,12 @@ class ObjCExportTranslatorImpl(
                         }
                         ObjCBlockPointerType(
                             returnType = ObjCVoidType,
-                            parameterTypes = listOfNotNull(
+                            parameters = listOfNotNull(
                                 resultType,
                                 ObjCNullableReferenceType(ObjCClassType("NSError"))
-                            )
+                            ).map {
+                                ObjCParameter("", null, it)
+                            }
                         )
                     }
                 }
@@ -645,6 +721,10 @@ class ObjCExportTranslatorImpl(
             attributes += "unavailable"
         } else {
             attributes.addIfNotNull(getDeprecationAttribute(method))
+        }
+
+        if (namer.needsExplicitMethodFamily(namer.getSelector(baseMethod)) && baseMethod !is ConstructorDescriptor) {
+            attributes += OBJC_METHOD_FAMILY_NONE
         }
 
         val comment = buildComment(method, baseMethodBridge, parameters)
@@ -691,6 +771,8 @@ class ObjCExportTranslatorImpl(
         } else emptyList()
 
         val visibilityComments = visibilityComments(method.visibility, "method")
+
+        @OptIn(K1Deprecation::class)
         val paramComments = method.allParameters.flatMap { parameterDescriptor ->
             parameters.find { parameter -> parameter.origin?.name == parameterDescriptor.name }?.let { parameter ->
                 mustBeDocumentedParamAttributeList(parameter, descriptor = parameterDescriptor)
@@ -735,7 +817,9 @@ class ObjCExportTranslatorImpl(
     }
 
     private val mustBeDocumentedAnnotationsStopList =
-        setOf(StandardNames.FqNames.deprecated, KonanFqNames.objCName, KonanFqNames.shouldRefineInSwift)
+        setOf(
+            StandardNames.FqNames.deprecated, KonanFqNames.objCName, KonanFqNames.shouldRefineInSwift, KonanFqNames.objCEnum
+        )
 
     private fun mustBeDocumentedAnnotations(annotations: Annotations): List<String> {
         return annotations.mapNotNull { it ->
@@ -950,6 +1034,7 @@ class ObjCExportTranslatorImpl(
         objCExportScope: ObjCExportScope,
         returnsVoid: Boolean,
     ): ObjCBlockPointerType {
+        val usedNames = mutableSetOf<String>()
         val parameterTypes = listOfNotNull(functionType.getReceiverTypeFromFunctionType()) +
             functionType.getValueParameterTypesFromFunctionType().map { it.type }
 
@@ -960,9 +1045,24 @@ class ObjCExportTranslatorImpl(
                 mapReferenceType(functionType.getReturnTypeFromFunctionType(), objCExportScope)
             },
             parameterTypes.map {
-                mapReferenceType(it, objCExportScope)
+                val uniqueName = blockParameterName(it, usedNames)
+                ObjCParameter(
+                    uniqueName,
+                    null,
+                    mapReferenceType(it, objCExportScope)
+                )
             }
         )
+    }
+
+    private fun blockParameterName(parameterType: KotlinType, usedNames: MutableSet<String>): String {
+        return if (objcExportBlockExplicitParameterNames) {
+            val parameterName = parameterType.extractParameterNameFromFunctionTypeArgument()?.asString()
+                ?: return ""
+            val name = unifyName(parameterName, usedNames)
+            usedNames += name
+            name
+        } else ""
     }
 
     private fun mapFunctionType(
@@ -1077,6 +1177,7 @@ private fun computeSuperClassType(descriptor: ClassDescriptor): KotlinType? =
     descriptor.typeConstructor.supertypes.firstOrNull { !it.isInterface() }
 
 internal const val OBJC_SUBCLASSING_RESTRICTED = "objc_subclassing_restricted"
+internal const val OBJC_METHOD_FAMILY_NONE = "objc_method_family(none)"
 
 @InternalKotlinNativeApi
 fun ClassDescriptor.needCompanionObjectProperty(namer: ObjCExportNamer, mapper: ObjCExportMapper): Boolean {

@@ -8,7 +8,8 @@ package org.jetbrains.kotlin.backend.konan.driver.phases
 import org.jetbrains.kotlin.backend.common.phaser.createSimpleNamedCompilerPhase
 import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.Linker
-import org.jetbrains.kotlin.backend.konan.driver.PhaseContext
+import org.jetbrains.kotlin.backend.konan.driver.NativeBackendPhaseContext
+import org.jetbrains.kotlin.backend.konan.serialization.PartialCacheInfo
 import org.jetbrains.kotlin.konan.TempFiles
 import org.jetbrains.kotlin.konan.target.LinkerOutputKind
 import java.io.File
@@ -21,23 +22,26 @@ internal data class LinkerPhaseInput(
         val outputFiles: OutputFiles,
         val tempFiles: TempFiles,
         val resolvedCacheBinaries: ResolvedCacheBinaries,
+        val cacheInfo: PartialCacheInfo?,
+        val extraLinkerFlags: List<String> = emptyList()
 )
 
-internal val LinkerPhase = createSimpleNamedCompilerPhase<PhaseContext, LinkerPhaseInput>(
+internal val LinkerPhase = createSimpleNamedCompilerPhase<NativeBackendPhaseContext, LinkerPhaseInput>(
         name = "Linker",
-        description = "Linker"
 ) { context, input ->
     val linker = Linker(
             config = context.config,
             linkerOutput = input.outputKind,
             outputFiles = input.outputFiles,
             tempFiles = input.tempFiles,
+            cacheInfo = input.cacheInfo,
     )
     val commands = linker.linkCommands(
             input.outputFile,
             input.objectFiles,
             input.dependenciesTrackingResult,
-            input.resolvedCacheBinaries
+            input.resolvedCacheBinaries,
+            input.extraLinkerFlags
     )
     runLinkerCommands(context, commands, cachingInvolved = !input.resolvedCacheBinaries.isEmpty())
 }
@@ -48,9 +52,8 @@ internal data class PreLinkCachesInput(
         val outputObjectFile: File,
 )
 
-internal val PreLinkCachesPhase = createSimpleNamedCompilerPhase<PhaseContext, PreLinkCachesInput>(
+internal val PreLinkCachesPhase = createSimpleNamedCompilerPhase<NativeBackendPhaseContext, PreLinkCachesInput>(
         name = "PreLinkCaches",
-        description = "Pre-link static caches",
 ) { context, input ->
     val inputFiles = input.objectFiles.map { it.absoluteFile.normalize().path } + input.caches.static
     val commands = context.config.platform.linker.preLinkCommands(inputFiles, input.outputObjectFile.absoluteFile.normalize().path)

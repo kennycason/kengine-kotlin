@@ -2,73 +2,93 @@
  * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
-package org.jetbrains.kotlin.buildtools.api.tests.compilation.scenario
+package org.jetbrains.kotlin.buildtools.tests.compilation.scenario
 
-import org.jetbrains.kotlin.buildtools.api.CompilerExecutionStrategyConfiguration
+import org.jetbrains.kotlin.buildtools.api.BaseCompilationOperation
+import org.jetbrains.kotlin.buildtools.api.BaseIncrementalCompilationConfiguration
+import org.jetbrains.kotlin.buildtools.api.ExecutionPolicy
 import org.jetbrains.kotlin.buildtools.api.SourcesChanges
-import org.jetbrains.kotlin.buildtools.api.jvm.IncrementalJvmCompilationConfiguration
-import org.jetbrains.kotlin.buildtools.api.jvm.JvmCompilationConfiguration
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.DependencyScenarioDslCacheKey
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.Module
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.DependencyScenarioDslCacheKey
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.Module
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.SnapshotConfig
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.*
-import kotlin.io.path.copyToRecursively
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.relativeTo
-import kotlin.io.path.walk
+import kotlin.io.path.*
 
-private data class GlobalCompiledProjectsCacheKey(
+private data class GlobalCompiledProjectsCacheKey<IC : BaseIncrementalCompilationConfiguration.Builder>(
     val moduleKey: DependencyScenarioDslCacheKey,
-    val compilationOptionsModifier: ((JvmCompilationConfiguration) -> Unit)?,
-    val incrementalCompilationOptionsModifier: ((IncrementalJvmCompilationConfiguration<*>) -> Unit)?,
+    val snapshotConfig: SnapshotConfig,
+    val icOptionsConfigAction: ((IC) -> Unit)?,
+    val icSourceTracking: Boolean,
 )
 
 internal object GlobalCompiledProjectsCache {
     private val globalTempDirectory = Files.createTempDirectory("compiled-test-projects-cache").apply {
         toFile().deleteOnExit()
     }
-    private val compiledProjectsCache = mutableMapOf<GlobalCompiledProjectsCacheKey, Pair<MutableSet<String>, Path>>()
+    private val compiledProjectsCache = mutableMapOf<GlobalCompiledProjectsCacheKey<*>, Pair<MutableSet<FileKey>, Path>>()
 
-    fun getProjectFromCache(
-        module: Module,
-        strategyConfig: CompilerExecutionStrategyConfiguration,
-        compilationOptionsModifier: ((JvmCompilationConfiguration) -> Unit)?,
-        incrementalCompilationOptionsModifier: ((IncrementalJvmCompilationConfiguration<*>) -> Unit)?,
-    ): ScenarioModuleImpl? {
-        val (initialOutputs, cachedBuildDirPath) = compiledProjectsCache[GlobalCompiledProjectsCacheKey(
+    fun <B : BaseCompilationOperation.Builder, IC : BaseIncrementalCompilationConfiguration.Builder> getProjectFromCache(
+        module: Module<*, B, IC>,
+        strategyConfig: ExecutionPolicy,
+        snapshotConfig: SnapshotConfig,
+        icOptionsConfigAction: ((IC) -> Unit),
+        icSourceTracking: Boolean,
+        dependencies: List<ScenarioModule>,
+    ): BaseScenarioModule<B, IC>? {
+        val [initialOutputs, cachedBuildDirPath] = compiledProjectsCache[GlobalCompiledProjectsCacheKey(
             module.scenarioDslCacheKey,
-            compilationOptionsModifier,
-            incrementalCompilationOptionsModifier
+            snapshotConfig,
+            icOptionsConfigAction,
+            icSourceTracking,
         )] ?: return null
         cachedBuildDirPath.copyToRecursively(module.buildDirectory, followLinks = false, overwrite = true)
-        return ScenarioModuleImpl(module, initialOutputs, strategyConfig, compilationOptionsModifier, incrementalCompilationOptionsModifier)
+        return if (icSourceTracking) {
+            AutoTrackedScenarioModuleImpl(module, initialOutputs, strategyConfig, icOptionsConfigAction)
+        } else {
+            ExternallyTrackedScenarioModuleImpl(module, initialOutputs, strategyConfig, icOptionsConfigAction, dependencies)
+        }
     }
 
-    fun putProjectIntoCache(
-        module: Module,
-        strategyConfig: CompilerExecutionStrategyConfiguration,
-        compilationOptionsModifier: ((JvmCompilationConfiguration) -> Unit)?,
-        incrementalCompilationOptionsModifier: ((IncrementalJvmCompilationConfiguration<*>) -> Unit)?,
-    ): ScenarioModuleImpl {
+    fun <B : BaseCompilationOperation.Builder, IC : BaseIncrementalCompilationConfiguration.Builder> putProjectIntoCache(
+        module: Module<*, B, IC>,
+        strategyConfig: ExecutionPolicy,
+        snapshotConfig: SnapshotConfig,
+        icOptionsConfigAction: (IC) -> Unit,
+        icSourceTracking: Boolean,
+        dependencies: List<ScenarioModule>,
+    ): BaseScenarioModule<B, IC> {
         module.compileIncrementally(
-            SourcesChanges.Unknown,
+            if (icSourceTracking) SourcesChanges.ToBeCalculated else SourcesChanges.Unknown,
             strategyConfig,
-            compilationConfigAction = { compilationOptionsModifier?.invoke(it) },
-            incrementalCompilationConfigAction = { incrementalCompilationOptionsModifier?.invoke(it) }
+            icOptionsConfigAction = icOptionsConfigAction
         )
-        val initialOutputs = mutableSetOf<String>()
+        val initialOutputs = mutableSetOf<FileKey>()
         for (file in module.outputDirectory.walk()) {
             if (!file.isRegularFile()) continue
-            initialOutputs.add(file.relativeTo(module.outputDirectory).toString())
+            initialOutputs.add(
+                FileKey(
+                    file.relativeTo(module.outputDirectory).toString(),
+                    file.getLastModifiedTime().toMillis(),
+                    file.fileSize()
+                )
+            )
         }
         val moduleCacheDirectory = globalTempDirectory.resolve(UUID.randomUUID().toString())
         module.buildDirectory.copyToRecursively(moduleCacheDirectory, followLinks = false, overwrite = false)
         compiledProjectsCache[GlobalCompiledProjectsCacheKey(
             module.scenarioDslCacheKey,
-            compilationOptionsModifier,
-            incrementalCompilationOptionsModifier
+            snapshotConfig,
+            icOptionsConfigAction,
+            icSourceTracking,
         )] = Pair(initialOutputs, moduleCacheDirectory)
-        return ScenarioModuleImpl(module, initialOutputs, strategyConfig, compilationOptionsModifier, incrementalCompilationOptionsModifier)
+        return if (icSourceTracking) {
+            AutoTrackedScenarioModuleImpl(module, initialOutputs, strategyConfig, icOptionsConfigAction)
+        } else {
+            ExternallyTrackedScenarioModuleImpl(module, initialOutputs, strategyConfig, icOptionsConfigAction, dependencies)
+        }
     }
 }
+
+data class FileKey(val relativeFilePath: String, val lastModified: Long, val size: Long)

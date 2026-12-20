@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests.tcs
 
 import org.jetbrains.kotlin.gradle.dependencyResolutionTests.mavenCentralCacheRedirector
@@ -28,14 +26,13 @@ class IdeAndroidDependencyResolutionTest {
     private val project = buildProject {
         enableDefaultStdlibDependency(true)
         enableDependencyVerification(false)
-        setMultiplatformAndroidSourceSetLayoutVersion(2)
         applyMultiplatformPlugin()
         plugins.apply("com.android.library")
-        androidExtension.compileSdkVersion(33)
-        repositories.mavenLocal()
+        androidExtension.configureDefaults()
         repositories.mavenCentralCacheRedirector()
 
         multiplatformExtension.apply {
+            @Suppress("DEPRECATION")
             androidTarget()
             sourceSets.getByName("commonMain").dependencies {
                 implementation("com.arkivanov.mvikotlin:mvikotlin:3.0.2")
@@ -43,6 +40,7 @@ class IdeAndroidDependencyResolutionTest {
         }
     }.evaluate()
 
+    @Suppress("DEPRECATION")
     private val androidSourceSets = project.multiplatformExtension.androidTarget().compilations.flatMap { it.kotlinSourceSets }
         .ifEmpty { fail("Expected at least one Android SourceSet") }
 

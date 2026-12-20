@@ -1,6 +1,7 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
@@ -10,6 +11,7 @@ dependencies {
     api(project(":compiler:frontend.common.jvm"))
     api(project(":compiler:resolution.common.jvm"))
     api(project(":core:compiler.common.jvm"))
+    implementation(project(":analysis:analysis-api"))
     compileOnly(intellijCore())
 }
 

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // See also KT-10386
 interface A
 class B : A
@@ -19,3 +19,6 @@ fun foo4(list: List<A>, arg: B): Boolean {
     // Ok
     return arg in list
 }
+
+/* GENERATED_FIR_TAGS: asExpression, checkNotNullCall, classDeclaration, functionDeclaration, interfaceDeclaration,
+nullableType */

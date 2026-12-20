@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: MyComparableSettings.java
 abstract class MyComparableSettings implements Comparable<MyComparableSettings> {}
@@ -33,3 +32,6 @@ fun test() {
     a.getLinkedProjectsSettings()
     a.linkedProjectsSettings
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaProperty, localProperty, propertyDeclaration,
+starProjection */

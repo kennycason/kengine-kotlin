@@ -3,13 +3,13 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName", "DuplicatedCode")
+@file:Suppress("DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.unitTests
 
+import org.gradle.api.Project
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.ProjectDependency
-import org.gradle.kotlin.dsl.dependencies
 import org.jetbrains.kotlin.commonizer.CommonizerTarget
 import org.jetbrains.kotlin.commonizer.identityString
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
@@ -32,8 +32,8 @@ class CInteropCommonizerConfigurationTests {
     fun `test - compatibility rule - superset is compatible`() {
         val project = buildProjectWithMPP()
 
-        val consumable = project.configurations.createConsumable("testElements").also { configuration ->
-            configuration.attributes.attribute(
+        val consumable = project.configurations.createConsumable("testElements") {
+            attributes.attribute(
                 CommonizerTargetAttribute.attribute,
                 CommonizerTarget(
                     KonanTarget.LINUX_X64,
@@ -54,9 +54,7 @@ class CInteropCommonizerConfigurationTests {
             )
         }
 
-        project.dependencies {
-            resolvable(project)
-        }
+        project.dependencies.add(resolvable.name, project)
 
         val resolvedDependencies = resolvable.resolvedConfiguration.lenientConfiguration.allModuleDependencies
         if (resolvedDependencies.isEmpty()) fail("Expected at least one dependency")
@@ -69,8 +67,8 @@ class CInteropCommonizerConfigurationTests {
     fun `test - disambiguation rule - chooses most specific variant`() {
         val project = buildProjectWithMPP()
 
-        project.configurations.createConsumable("testConsumableAll").also { configuration ->
-            configuration.attributes.attribute(
+        project.configurations.createConsumable("testConsumableAll") {
+            attributes.attribute(
                 CommonizerTargetAttribute.attribute,
                 CommonizerTarget(
                     KonanTarget.LINUX_X64,
@@ -84,8 +82,8 @@ class CInteropCommonizerConfigurationTests {
         }
 
         /* More specific as it does not offer macos parts */
-        val consumableSpecific = project.configurations.createConsumable("testConsumableSpecific").also { configuration ->
-            configuration.attributes.attribute(
+        val consumableSpecific = project.configurations.createConsumable("testConsumableSpecific") {
+            attributes.attribute(
                 CommonizerTargetAttribute.attribute,
                 CommonizerTarget(
                     KonanTarget.IOS_ARM64,
@@ -106,9 +104,7 @@ class CInteropCommonizerConfigurationTests {
             )
         }
 
-        project.dependencies {
-            resolvable(project)
-        }
+        project.dependencies.add(resolvable.name, project)
 
         val resolvedDependencies = resolvable.resolvedConfiguration.lenientConfiguration.allModuleDependencies
         if (resolvedDependencies.isEmpty()) fail("Expected at least one dependency")
@@ -172,9 +168,9 @@ class CInteropCommonizerConfigurationTests {
             if (linuxMainCinterop == commonMainCinterop)
                 fail("Expected different source sets have different resolvable Cinterop configurations")
 
-            fun Configuration.allProjectDependencies() = allDependencies
+            fun Configuration.allProjectDependencies(): Set<Project?> = allDependencies
                 .filterIsInstance<ProjectDependency>()
-                .map { it.dependencyProject }
+                .map { project.project(it.path) }
                 .toSet()
 
             if (commonMainCinterop.allProjectDependencies() != setOf(producerAProject))

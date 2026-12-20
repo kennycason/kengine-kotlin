@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-57543
 
@@ -32,3 +32,6 @@ class A(
         A(myType = if (false) null else fun(): Int { return c!! })
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousFunction, checkNotNullCall, classDeclaration, flexibleType, functionalType, ifExpression,
+integerLiteral, javaFunction, lambdaLiteral, nullableType, primaryConstructor, propertyDeclaration, propertyDelegate */

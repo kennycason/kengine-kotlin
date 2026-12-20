@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class GenericClass<out T>(val value: T) {
@@ -8,3 +8,6 @@ class GenericClass<out T>(val value: T) {
 public fun <E> GenericClass<List<E>>.bar() {
     foo( { listIterator() })
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral,
+nullableType, out, primaryConstructor, propertyDeclaration, typeParameter, typeWithExtension */

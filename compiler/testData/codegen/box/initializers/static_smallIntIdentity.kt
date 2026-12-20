@@ -1,12 +1,8 @@
-/*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
- * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
- */
 // KT-66088
 // IGNORE_BACKEND: JS_IR, JS_IR_ES6
-// KT-66089
-// IGNORE_BACKEND: WASM
 // WITH_STDLIB
+// IGNORE_KLIB_RUNTIME_ERRORS_WITH_CUSTOM_SECOND_STAGE: WASM-JS:2.4
+// ^^^ KT-66089 is fixed in 2.5.0-Beta1
 
 import kotlin.test.*
 

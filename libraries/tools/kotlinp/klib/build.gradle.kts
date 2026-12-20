@@ -1,6 +1,7 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
@@ -9,14 +10,13 @@ dependencies {
 
     api(project(":tools:kotlinp"))
 
-    testApi(intellijCore())
+    testImplementation(intellijCore())
 
     testCompileOnly(project(":kotlin-metadata"))
     testCompileOnly(project(":kotlinx-metadata-klib"))
 
-    testImplementation(libs.junit4)
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(projectTests(":generators:test-generator"))
+    testImplementation(testFixtures(project(":compiler:tests-common")))
+    testImplementation(testFixtures(project(":generators:test-generator")))
 
     testRuntimeOnly(project(":kotlinx-metadata-klib"))
 }

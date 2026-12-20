@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
+// ALLOW_KOTLIN_PACKAGE
 // FILE: a.kt
 package p
 
@@ -14,3 +14,5 @@ interface I {
     val v1: FilteringSequence
     val <!EXPOSED_PROPERTY_TYPE!>v2<!>: <!INVISIBLE_REFERENCE!>IndexingSequence<!><String>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, interfaceDeclaration, propertyDeclaration */

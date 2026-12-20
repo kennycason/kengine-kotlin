@@ -1,6 +1,10 @@
-# Kengine Kotlin Nintendo Switch Fork
+# Kengine Kotlin Console Fork
 
-This is Kengine's fork of JetBrains' Kotlin repository for prototyping Kotlin/Native support for Nintendo Switch homebrew. The fork tracks upstream Kotlin while adding experimental `switch_arm64` target, toolchain, and runtime work needed by the `kengine-nintendo-switch` module.
+This is [Kengine's own fork](https://github.com/kennycason/kengine-kotlin) of JetBrains' Kotlin repository. The unified `kengine/consoles` branch adds experimental Kotlin/Native compiler, toolchain, and runtime support for Nintendo Switch (`switch_arm64`) and Nintendo 64 (`n64_mips32`). Both targets must be preserved when upgrading upstream Kotlin.
+
+The sibling [Kengine repository](https://github.com/kennycason/kengine) invokes this fork's `kotlinc-native` and `cinterop` from opt-in console tasks. Setup/build helpers live in Kengine's `kengine-kotlin/` directory; `kengine-kotlin/local.properties` selects the local distribution for both consoles. Desktop Kengine builds use the published Kotlin Gradle plugin.
+
+The compiler base is upstream Kotlin `v2.5.0`; local builds report `2.5.0-SNAPSHOT`. Upstream bootstrap compiler pins are separate build requirements.
 
 [![official project](https://jb.gg/badges/official.svg)](https://confluence.jetbrains.com/display/ALL/JetBrains+on+GitHub)
 [![TeamCity (simple build status)](https://img.shields.io/teamcity/http/teamcity.jetbrains.com/s/Kotlin_KotlinPublic_Compiler.svg)](https://teamcity.jetbrains.com/buildConfiguration/Kotlin_KotlinPublic_Compiler?branch=%3Cdefault%3E&buildTypeTab=overview&mode=builds)
@@ -11,7 +15,7 @@ This is Kengine's fork of JetBrains' Kotlin repository for prototyping Kotlin/Na
 # Kotlin Programming Language
 
 Welcome to [Kotlin](https://kotlinlang.org/)!   
-It is an open-source, statically typed programming language supported and developed by [JetBrains](https://www.jetbrains.com/) and open-source contributors.
+Kotlin is a concise multiplatform language developed by [JetBrains](https://www.jetbrains.com/) and [contributors](https://kotlinlang.org/docs/contribute.html).
 
 Some handy links:
 
@@ -27,13 +31,14 @@ Some handy links:
  * [Follow Kotlin on Twitter](https://twitter.com/kotlin)
  * [Public Slack channel](https://slack.kotlinlang.org/)
  * [TeamCity CI build](https://teamcity.jetbrains.com/project.html?tab=projectOverview&projectId=Kotlin)
+ * [Kotlin Foundation](https://kotlinfoundation.org/)
 
 ## Kotlin Multiplatform capabilities
 
 Support for multiplatform programming is one of Kotlin’s key benefits. It reduces time spent writing and maintaining the same code for [different platforms](https://kotlinlang.org/docs/reference/mpp-supported-platforms.html) while retaining the flexibility and benefits of native programming.
 
- * [Kotlin Multiplatform Mobile](https://kotlinlang.org/lp/mobile/) for sharing code between Android and iOS
- * [Getting Started with Kotlin Multiplatform Mobile Guide](https://kotlinlang.org/docs/mobile/create-first-app.html)
+ * [Kotlin Multiplatform](https://www.jetbrains.com/kotlin-multiplatform/) and [Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/) for sharing business logic and UI between Android, iOS, desktop, and web.
+ * [Get started with Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html)
  * [Kotlin Multiplatform Benefits](https://kotlinlang.org/docs/reference/multiplatform.html)
  * [Share code on all platforms](https://kotlinlang.org/docs/reference/mpp-share-on-platforms.html#share-code-on-all-platforms)
  * [Share code on similar platforms](https://kotlinlang.org/docs/reference/mpp-share-on-platforms.html#share-code-on-similar-platforms)
@@ -47,7 +52,7 @@ Support for multiplatform programming is one of Kotlin’s key benefits. It redu
 ## Build environment requirements
 
 This repository is using [Gradle toolchains](https://docs.gradle.org/current/userguide/toolchains.html) feature
-to select and auto-provision required JDKs from [AdoptOpenJdk](https://adoptopenjdk.net) project.
+to select and auto-provision required JDKs from [Eclipse Adoptium](https://adoptium.net) project.
 
 Alternatively, it is still possible to only provide required JDKs via environment variables 
 (see [gradle.properties](./gradle.properties#L5) for supported variable names). To ensure Gradle uses only JDKs 
@@ -69,7 +74,7 @@ or the following command on Windows:
 
     gradlew <tasks-and-options>
 
-On the first project configuration gradle will download and setup the dependencies on
+On the first project configuration gradle will download and setup the dependencies on:
 
 * `intellij-core` is a part of command line compiler and contains only necessary APIs.
 * `idea-full` is a full blown IntelliJ IDEA Community Edition to be used in the plugin module.
@@ -103,8 +108,7 @@ It is recommended to use the latest released version of Intellij IDEA (Community
 
 After cloning the project, import the project in IntelliJ by choosing the project directory in the Open project dialog.
 
-For handy work with compiler tests it's recommended to use [
-Kotlin Compiler Test Helper](https://github.com/demiurg906/test-data-helper-plugin)
+For handy work with compiler tests it's recommended to use [Kotlin Compiler Test Helper](https://github.com/demiurg906/test-data-helper-plugin).
 
 ### Dependency verification
 
@@ -126,10 +130,12 @@ sed -i -e '/<components>/,/<\/components>/d' gradle/verification-metadata.xml
 - Re-generate dependencies with Gradle's `--write-verification-metadata` command (verify update relates to your changes)
 
 ```bash
-./gradlew --write-verification-metadata sha256,md5 -Pkotlin.native.enabled=true resolveDependencies
+./gradlew --write-verification-metadata sha256 -Pkotlin.native.enabled=true resolveDependencies
 ```
 
 *`resolveDependencies` task resolves dependencies for all platforms including dependencies downloaded by plugins.*
+
+You can also use `./scripts/update-verification-metadata.sh` script which includes both of these steps
 
 Keep in mind:
 
@@ -144,10 +150,10 @@ Keep in mind:
 
 We publish `-dev` versions frequently.
 
-For `-dev` versions you can use the [list of available versions](https://maven.pkg.jetbrains.space/kotlin/p/kotlin/bootstrap/org/jetbrains/kotlin/kotlin-compiler/maven-metadata.xml) and include this maven repository:
+For `-dev` versions you can use the [list of available versions](https://redirector.kotlinlang.org/maven/bootstrap/org/jetbrains/kotlin/kotlin-compiler/maven-metadata.xml) and include this maven repository:
 
 ```kotlin
-maven("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/bootstrap")
+maven("https://redirector.kotlinlang.org/maven/bootstrap")
 ```
 
 # License
@@ -156,3 +162,7 @@ Kotlin is distributed under the terms of the Apache License (Version 2.0). See [
 # Contributing
 
 Please be sure to review Kotlin's [contributing guidelines](docs/contributing.md) to learn how to help the project.
+
+# Kotlin Foundation
+
+The Kotlin Foundation is a non-profit organization whose mission is to promote and advance the Kotlin ecosystem. You can learn more about the structure and goals of the Kotlin Foundation on its [official website](https://kotlinfoundation.org/).

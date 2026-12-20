@@ -1,20 +1,21 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.scopes.impl
 
-import org.jetbrains.kotlin.config.AnalysisFlags
 import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
+import org.jetbrains.kotlin.fir.FirImplementationDetail
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.FirResolvedImport
 import org.jetbrains.kotlin.fir.declarations.builder.buildImport
 import org.jetbrains.kotlin.fir.declarations.builder.buildResolvedImport
-import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
 import org.jetbrains.kotlin.fir.scopes.DelicateScopeAPI
-import org.jetbrains.kotlin.fir.scopes.defaultImportProvider
+import org.jetbrains.kotlin.fir.scopes.defaultImportsProvider
+import org.jetbrains.kotlin.fir.scopes.lookupDefaultStarImportsInSources
+import org.jetbrains.kotlin.fir.symbols.impl.FirEnumEntrySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirVariableSymbol
 import org.jetbrains.kotlin.name.FqName
@@ -25,17 +26,17 @@ interface DefaultStarImportingScopeMarker
 class FirSingleLevelDefaultStarImportingScope(
     session: FirSession,
     scopeSession: ScopeSession,
-    private val priority: DefaultImportPriority,
+    val priority: DefaultImportPriority,
     private val additionalExcludedImportNames: Set<FqName>
 ) : FirAbstractStarImportingScope(
     session, scopeSession,
-    lookupInFir = session.languageVersionSettings.getFlag(AnalysisFlags.allowKotlinPackage),
-    additionalExcludedImportNames + session.defaultImportProvider.excludedImports
+    lookupInFir = session.lookupDefaultStarImportsInSources,
+    additionalExcludedImportNames + session.defaultImportsProvider.excludedImports
 ), DefaultStarImportingScopeMarker {
     // TODO: put languageVersionSettings into FirSession?
     override val starImports: List<FirResolvedImport> = run {
-        val defaultImportProvider = session.defaultImportProvider
-        val allDefaultImports = priority.getAllDefaultImports(defaultImportProvider, LanguageVersionSettingsImpl.DEFAULT)
+        val defaultImportsProvider = session.defaultImportsProvider
+        val allDefaultImports = priority.getAllDefaultImports(defaultImportsProvider, LanguageVersionSettingsImpl.DEFAULT)
         allDefaultImports
             ?.filter { it.isAllUnder }
             ?.map {
@@ -76,6 +77,9 @@ class FirSingleLevelDefaultStarImportingScope(
             }
         }
     }
+
+    @FirImplementationDetail
+    override fun findEnumEntryWithoutResolution(name: Name): FirEnumEntrySymbol? = null
 
     @DelicateScopeAPI
     override fun withReplacedSessionOrNull(newSession: FirSession, newScopeSession: ScopeSession): FirSingleLevelDefaultStarImportingScope {

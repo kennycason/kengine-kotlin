@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-3563 Compiler requiring java.io.File, and it's unclear why
 
 package bar
@@ -15,3 +15,6 @@ fun foo(f: File, c: Customer) {
 
 val File.name1: String
     get() = getName()
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, getter, javaFunction, primaryConstructor,
+propertyDeclaration, propertyWithExtensionReceiver */

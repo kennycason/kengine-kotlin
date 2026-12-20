@@ -23,10 +23,20 @@ object AbstractExpectActualAnnotationMatchChecker {
         StandardClassIds.Annotations.OptionalExpectation,
         StandardClassIds.Annotations.RequireKotlin,
         StandardClassIds.Annotations.SinceKotlin,
+        StandardClassIds.Annotations.ExpectRefinement,
         StandardClassIds.Annotations.Suppress,
         StandardClassIds.Annotations.WasExperimental,
-        StandardClassIds.Annotations.ActualizeByJvmBuiltinProvider,
+        StandardClassIds.Annotations.EqualityBound,
+        StandardClassIds.Annotations.jsExport,
+        StandardClassIds.Annotations.jsExportIgnore,
+        StandardClassIds.Annotations.MustUseReturnValues,
+        StandardClassIds.Annotations.IgnorableReturnValue,
+        StandardClassIds.Annotations.jsExportDefault,
+        StandardClassIds.Annotations.jsNoRuntime,
+        StandardClassIds.Annotations.NumericClass,
         OptInNames.OPT_IN_CLASS_ID,
+        OptInNames.SUBCLASS_OPT_IN_REQUIRED_CLASS_ID,
+        ClassId(StandardClassIds.BASE_INTERNAL_PACKAGE, Name.identifier("Effects")),
     )
 
     class Incompatibility(
@@ -84,7 +94,7 @@ object AbstractExpectActualAnnotationMatchChecker {
         // In such case, regular rules for annotations on overridden declarations apply.
         if (expectSymbol.isFakeOverride(containingExpectClass)) return null
         commonForClassAndCallableChecks(expectSymbol, actualSymbol)?.let { return it }
-        areAnnotationsOnValueParametersCompatible(expectSymbol, actualSymbol)?.let { return it }
+        areAnnotationsOnParametersCompatible(expectSymbol, actualSymbol)?.let { return it }
 
         if (checkPropertyAccessorsForAnnotationsCompatibility
             && expectSymbol is PropertySymbolMarker && actualSymbol is PropertySymbolMarker
@@ -109,7 +119,7 @@ object AbstractExpectActualAnnotationMatchChecker {
         listOf(
             expectSymbol.getter to actualSymbol.getter,
             expectSymbol.setter to actualSymbol.setter,
-        ).forEach { (expectAccessor, actualAccessor) ->
+        ).forEach { [expectAccessor, actualAccessor] ->
             if (expectAccessor != null && actualAccessor != null) {
                 areAnnotationsSetOnDeclarationsCompatible(expectAccessor, actualAccessor)?.let {
                     // Write containing declarations into diagnostic
@@ -164,20 +174,31 @@ object AbstractExpectActualAnnotationMatchChecker {
         return null
     }
 
-    private fun ExpectActualMatchingContext<*>.areAnnotationsOnValueParametersCompatible(
+    private fun ExpectActualMatchingContext<*>.areAnnotationsOnParametersCompatible(
         expectSymbol: CallableSymbolMarker,
         actualSymbol: CallableSymbolMarker,
     ): Incompatibility? {
-        val expectParams = expectSymbol.valueParameters
-        val actualParams = actualSymbol.valueParameters
-
-        return expectParams.zipIfSizesAreEqual(actualParams)?.firstNotNullOfOrNull { (expectParam, actualParam) ->
-            areAnnotationsSetOnDeclarationsCompatible(expectParam, actualParam)?.let {
-                // Write containing declarations into diagnostic
-                Incompatibility(expectSymbol, actualSymbol, actualParam.getSourceElement(), it.type)
+        return expectSymbol.valueParameters.zipIfSizesAreEqual(actualSymbol.valueParameters)
+            ?.firstNotNullOfOrNull { [expectParam, actualParam] ->
+                areAnnotationsOfParameterCompatible(expectSymbol, actualSymbol, expectParam, actualParam)
             }
-                ?: areAnnotationsSetOnTypesCompatible(expectSymbol, actualSymbol, expectParam.returnTypeRef, actualParam.returnTypeRef)
+            ?: expectSymbol.contextParameters.zipIfSizesAreEqual(actualSymbol.contextParameters)
+                ?.firstNotNullOfOrNull { [expectParam, actualParam] ->
+                    areAnnotationsOfParameterCompatible(expectSymbol, actualSymbol, expectParam, actualParam)
+                }
+    }
+
+    private fun ExpectActualMatchingContext<*>.areAnnotationsOfParameterCompatible(
+        expectSymbol: CallableSymbolMarker,
+        actualSymbol: CallableSymbolMarker,
+        expectParam: ValueParameterSymbolMarker,
+        actualParam: ValueParameterSymbolMarker,
+    ): Incompatibility? {
+        return areAnnotationsSetOnDeclarationsCompatible(expectParam, actualParam)?.let {
+            // Write containing declarations into diagnostic
+            Incompatibility(expectSymbol, actualSymbol, actualParam.getSourceElement(), it.type)
         }
+            ?: areAnnotationsSetOnTypesCompatible(expectSymbol, actualSymbol, expectParam.returnTypeRef, actualParam.returnTypeRef)
     }
 
     private fun ExpectActualMatchingContext<*>.areAnnotationsOnTypeParametersCompatible(
@@ -195,7 +216,7 @@ object AbstractExpectActualAnnotationMatchChecker {
         val expectParams = expectSymbol.getTypeParameters() ?: return null
         val actualParams = actualSymbol.getTypeParameters() ?: return null
 
-        return expectParams.zipIfSizesAreEqual(actualParams)?.firstNotNullOfOrNull { (expectParam, actualParam) ->
+        return expectParams.zipIfSizesAreEqual(actualParams)?.firstNotNullOfOrNull { [expectParam, actualParam] ->
             areAnnotationsSetOnDeclarationsCompatible(expectParam, actualParam)?.let {
                 // Write containing declarations into diagnostic
                 Incompatibility(expectSymbol, actualSymbol, actualParam.getSourceElement(), it.type)
@@ -213,7 +234,7 @@ object AbstractExpectActualAnnotationMatchChecker {
         val expectBounds = expectParam.boundsTypeRefs
         val actualBounds = actualParam.boundsTypeRefs
 
-        return expectBounds.zipIfSizesAreEqual(actualBounds)?.firstNotNullOfOrNull { (expectType, actualType) ->
+        return expectBounds.zipIfSizesAreEqual(actualBounds)?.firstNotNullOfOrNull { [expectType, actualType] ->
             // Identifying bounds by ClassId (without type parameters) is enough because type can't have two bounds of same type.
             if (expectType.getClassId() != actualType.getClassId()) {
                 // Expect and actual type bounds must be same and have same order, otherwise expect-actual compatibility checker
@@ -272,6 +293,9 @@ object AbstractExpectActualAnnotationMatchChecker {
             }
             val actualAnnotationsWithSameClassId = actualAnnotationsByName[expectClassId] ?: emptyList()
             if (actualAnnotationsWithSameClassId.isEmpty()) {
+                if (skipOptionalAnnotationMismatch && expectAnnotation.isOptionalExpectation) {
+                    continue
+                }
                 return IncompatibilityType.MissingOnActual(expectAnnotation)
             }
             val collectionCompatibilityChecker = getAnnotationCollectionArgumentsCompatibilityChecker(expectClassId)

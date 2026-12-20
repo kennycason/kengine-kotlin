@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-12338 Compiler error ERROR: Rewrite at slice LEXICAL_SCOPE key: REFERENCE_EXPRESSION with when and function references
 
 fun a() { }
@@ -8,3 +8,5 @@ fun test() {
         true -> ::a
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, whenExpression */

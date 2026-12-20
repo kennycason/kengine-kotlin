@@ -6,24 +6,22 @@
 package org.jetbrains.kotlin.backend.konan.ir
 
 import org.jetbrains.kotlin.backend.konan.*
+import org.jetbrains.kotlin.backend.konan.cgen.isCFunctionOrGlobalAccessor
 import org.jetbrains.kotlin.backend.konan.descriptors.arrayTypes
 import org.jetbrains.kotlin.backend.konan.descriptors.arraysWithFixedSizeItems
 import org.jetbrains.kotlin.backend.konan.llvm.isVoidAsReturnType
-import org.jetbrains.kotlin.backend.konan.lower.erasure
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrBuiltIns
-import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrBlock
-import org.jetbrains.kotlin.ir.expressions.IrComposite
-import org.jetbrains.kotlin.ir.expressions.IrConst
-import org.jetbrains.kotlin.ir.expressions.IrConstantValue
 import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.getConstArgument
+import org.jetbrains.kotlin.ir.util.isSubtypeOfClass
+import org.jetbrains.kotlin.name.NativeRuntimeNames
 
 /**
  * List of all implemented interfaces (including those which implemented by a super class)
@@ -38,9 +36,6 @@ internal val IrClass.implementedInterfaces: List<IrClass>
                 superInterfaces).distinct()
     }
 
-internal val IrFunction.isTypedIntrinsic: Boolean
-    get() = annotations.hasAnnotation(KonanFqNames.typedIntrinsic)
-
 internal val IrConstructor.isConstantConstructorIntrinsic: Boolean
     get() = annotations.hasAnnotation(KonanFqNames.constantConstructorIntrinsic)
 
@@ -51,23 +46,6 @@ internal val IrClass.isArrayWithFixedSizeItems: Boolean
     get() = this.fqNameForIrSerialization.asString() in arraysWithFixedSizeItems
 
 fun IrClass.isAbstract() = this.modality == Modality.SEALED || this.modality == Modality.ABSTRACT
-
-private fun IrStatement.isConst(): Boolean = when (this) {
-    is IrConst, is IrConstantValue -> true
-    is IrBlock -> {
-        if (statements.isEmpty())
-            true
-        else {
-            // This might happen after the local declarations lowering where local declarations are replaced with an empty composite.
-            statements.take(statements.size - 1).all { it is IrComposite && it.statements.isEmpty() }
-                    && statements.last().isConst()
-        }
-    }
-    else -> false
-}
-
-internal val IrField.hasNonConstInitializer: Boolean
-    get() = initializer?.expression?.isConst() == false
 
 private enum class TypeKind {
     ABSENT,
@@ -80,7 +58,7 @@ private enum class TypeKind {
 private data class TypeWithKind(val erasedType: IrType?, val kind: TypeKind) {
     companion object {
         fun fromType(irType: IrType?): TypeWithKind {
-            val erasedType = irType?.erasure()
+            val erasedType = irType?.eraseTypeParameters()
             return when {
                 irType == null -> TypeWithKind(null, TypeKind.ABSENT)
                 irType.isInlinedNative() -> TypeWithKind(erasedType, TypeKind.VALUE_TYPE)
@@ -97,9 +75,7 @@ private fun IrFunction.typeWithKindAt(index: ParameterIndex) = when (index) {
         returnType.isVoidAsReturnType() -> TypeWithKind(returnType, TypeKind.VOID)
         else -> TypeWithKind.fromType(returnType)
     }
-    ParameterIndex.DISPATCH_RECEIVER_INDEX -> TypeWithKind.fromType(dispatchReceiverParameter?.type)
-    ParameterIndex.EXTENSION_RECEIVER_INDEX -> TypeWithKind.fromType(extensionReceiverParameter?.type)
-    else -> TypeWithKind.fromType(this.valueParameters[index.unmap()].type)
+    else -> TypeWithKind.fromType(this.parameters[index.unmap()].type)
 }
 
 private fun IrFunction.needBridgeToAt(target: IrFunction, index: ParameterIndex, policy: BridgesPolicy) =
@@ -109,18 +85,16 @@ private fun IrFunction.needBridgeToAt(target: IrFunction, index: ParameterIndex,
 private value class ParameterIndex(val index: Int) {
     companion object {
         val RETURN_INDEX = ParameterIndex(0)
-        val DISPATCH_RECEIVER_INDEX = ParameterIndex(1)
-        val EXTENSION_RECEIVER_INDEX = ParameterIndex(2)
 
-        fun map(index: Int) = ParameterIndex(index + 3)
+        fun map(index: Int) = ParameterIndex(index + 1)
 
-        fun allParametersCount(irFunction: IrFunction) = irFunction.valueParameters.size + 3
+        fun allParametersCount(irFunction: IrFunction) = irFunction.parameters.size + 1
 
         inline fun forEachIndex(irFunction: IrFunction, block: (ParameterIndex) -> Unit) =
                 (0 until allParametersCount(irFunction)).forEach { block(ParameterIndex(it)) }
     }
 
-    fun unmap() = index - 3
+    fun unmap() = index - 1
 }
 
 internal fun IrFunction.needBridgeTo(target: IrFunction, policy: BridgesPolicy): Boolean {
@@ -186,7 +160,7 @@ private val Cast: BridgeDirectionBuilder = { index, from, to ->
     if (from == null || to == null) {
         BridgeDirection.NONE
     } else {
-        val (superClass, subType) =
+        val [superClass, subType] =
                 if (index == ParameterIndex.RETURN_INDEX)
                     Pair(to.classOrFail, from) // <from> as <to>
                 else Pair(from.classOrFail, to) // <to> as <from>
@@ -206,8 +180,8 @@ private val bridgeDirectionBuilders = arrayOf(
 )
 
 private fun IrFunction.bridgeDirectionToAt(overriddenFunction: IrFunction, index: ParameterIndex, policy: BridgesPolicy): BridgeDirection {
-    val (fromErasedType, fromKind) = typeWithKindAt(index)
-    val (toErasedType, toKind) = overriddenFunction.typeWithKindAt(index)
+    (val fromErasedType = erasedType, val fromKind = kind) = typeWithKindAt(index)
+    (val toErasedType = erasedType, val toKind = kind) = overriddenFunction.typeWithKindAt(index)
     val bridgeDirectionsBuilder = bridgeDirectionBuilders[fromKind.ordinal][toKind.ordinal]
             ?: error("Invalid combination of (fromKind, toKind): ($fromKind, $toKind)\n" +
                     "from = ${render()}\nto = ${overriddenFunction.render()}")
@@ -226,8 +200,6 @@ internal class BridgeDirections(private val array: Array<BridgeDirection>) {
     private fun getDirectionAt(index: ParameterIndex) = array[index.index]
 
     val returnDirection get() = getDirectionAt(ParameterIndex.RETURN_INDEX)
-    val dispatchReceiverDirection get() = getDirectionAt(ParameterIndex.DISPATCH_RECEIVER_INDEX)
-    val extensionReceiverDirection get() = getDirectionAt(ParameterIndex.EXTENSION_RECEIVER_INDEX)
     fun parameterDirectionAt(index: Int) = getDirectionAt(ParameterIndex.map(index))
 
     override fun toString(): String {
@@ -263,21 +235,6 @@ internal class BridgeDirections(private val array: Array<BridgeDirection>) {
     }
 }
 
-val IrSimpleFunction.allOverriddenFunctions: Set<IrSimpleFunction>
-    get() {
-        val result = mutableSetOf<IrSimpleFunction>()
-
-        fun traverse(function: IrSimpleFunction) {
-            if (function in result) return
-            result += function
-            function.overriddenSymbols.forEach { traverse(it.owner) }
-        }
-
-        traverse(this)
-
-        return result
-    }
-
 internal fun IrSimpleFunction.bridgeDirectionsTo(overriddenFunction: IrSimpleFunction, policy: BridgesPolicy): BridgeDirections {
     val ourDirections = BridgeDirections(this, overriddenFunction, policy)
 
@@ -296,20 +253,25 @@ fun IrFunctionSymbol.isComparisonFunction(map: Map<IrClassifierSymbol, IrSimpleF
         this in map.values
 
 fun IrFunction.externalSymbolOrThrow(): String? {
-    annotations.findAnnotation(RuntimeNames.symbolNameAnnotation)?.let { return it.getAnnotationStringValue() }
+    annotations.findAnnotation(RuntimeNames.importedBridge)?.let { return it.getConstArgument<String>("bridgeName")!! }
 
-    annotations.findAnnotation(KonanFqNames.gcUnsafeCall)?.let { return it.getAnnotationStringValue("callee") }
+    annotations.findAnnotation(RuntimeNames.symbolNameAnnotation)?.let { return it.getConstArgument<String>("name") }
+
+    annotations.findAnnotation(KonanFqNames.gcUnsafeCall)?.let { return it.getConstArgument<String>("callee")!! }
 
     if (annotations.hasAnnotation(KonanFqNames.objCMethod)) return null
 
     if (annotations.hasAnnotation(KonanFqNames.typedIntrinsic)) return null
 
-    if (annotations.hasAnnotation(RuntimeNames.cCall)) return null
+    if (this.isCFunctionOrGlobalAccessor()) return null
 
-    throw Error("external function ${this.longName} must have @TypedIntrinsic, @SymbolName, @GCUnsafeCall or @ObjCMethod annotation")
+    throw Error("external function ${this.longName} must have @TypedIntrinsic, @SymbolName, @GCUnsafeCall, @ImportedBridge or @ObjCMethod annotation")
 }
 
 private val IrFunction.longName: String
     get() = "${(parent as? IrClass)?.name?.asString() ?: "<root>"}.${(this as? IrSimpleFunction)?.name ?: "<init>"}"
 
 val IrFunction.isBuiltInOperator get() = origin == IrBuiltIns.BUILTIN_OPERATOR
+
+internal val IrClass.hasFinalizer: Boolean
+    get() = this.hasAnnotation(NativeRuntimeNames.Annotations.HasFinalizer)

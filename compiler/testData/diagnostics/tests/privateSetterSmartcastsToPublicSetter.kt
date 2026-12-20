@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-68521
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 
@@ -27,10 +28,10 @@ class Derived : Base() {
 fun main(test: Base) {
     if (test !is Derived) return
 
-    <!INVISIBLE_SETTER!>test.publicGetInDerived<!> = 5
-    <!INVISIBLE_SETTER!>test.publicGetInDerived<!> -= 5
-    <!INVISIBLE_SETTER!>test.publicGetInDerived<!>--
-    --<!INVISIBLE_SETTER!>test.publicGetInDerived<!>
+    test.<!INVISIBLE_SETTER!>publicGetInDerived<!> = 5
+    test.<!INVISIBLE_SETTER!>publicGetInDerived<!> -= 5
+    test.<!INVISIBLE_SETTER!>publicGetInDerived<!>--
+    --test.<!INVISIBLE_SETTER!>publicGetInDerived<!>
 
     test.publicInDerived = 5
     test.publicInDerived -= 5
@@ -42,3 +43,7 @@ fun main(test: Base) {
     test.publicInDerived2--
     --test.publicInDerived2
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, functionDeclaration, getter, ifExpression,
+incrementDecrementExpression, integerLiteral, isExpression, localProperty, override, propertyDeclaration, setter,
+smartcast */

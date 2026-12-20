@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-62609
 // FILE: I.java
 public interface I<T> {}
@@ -50,3 +50,6 @@ fun test2() {
 
 fun <T> controlFun(c: I<T>) {}
 fun <T> controlFun2(c: X<T>) {}
+
+/* GENERATED_FIR_TAGS: capturedType, flexibleType, functionDeclaration, intersectionType, javaFunction, javaProperty,
+javaType, localProperty, nullableType, propertyDeclaration, typeParameter, whenExpression */

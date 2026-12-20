@@ -1,12 +1,10 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     id("gradle-plugin-common-configuration")
 }
 
 
-dependencies {
-    commonApi(project(":kotlin-gradle-plugin-api"))
-    commonApi(project(":kotlin-gradle-plugin"))
-}
 
 tasks.named("publishPlugins") {
     enabled = false

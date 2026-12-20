@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: lib1
 // FILE: A.kt
 const val constFromOtherModule = "constFromOtherModule"

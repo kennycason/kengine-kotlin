@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class A {
   operator fun plusAssign(x: Int) {}
   operator fun minusAssign(x: Int) {}
@@ -39,3 +39,6 @@ fun testWrong() {
   <!VARIABLE_EXPECTED!>B()<!> /= 1
   <!VARIABLE_EXPECTED!>B()<!> %= 1
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, functionDeclaration, integerLiteral,
+localProperty, multiplicativeExpression, operator, propertyDeclaration */

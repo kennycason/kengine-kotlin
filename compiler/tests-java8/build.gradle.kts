@@ -1,57 +1,56 @@
-import kotlin.io.path.createTempDirectory
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("test-inputs-check")
+    id("java-test-fixtures")
 }
 
 dependencies {
-    testApi(project(":kotlin-scripting-compiler"))
-    testApi(projectTests(":compiler:tests-common"))
+    testImplementation(project(":kotlin-scripting-compiler"))
+    testImplementation(project(":core:descriptors"))
+    testImplementation(project(":core:descriptors.jvm"))
+    testImplementation(project(":core:compiler.common.jvm"))
+    testImplementation(testFixtures(project(":compiler:tests-compiler-utils")))
+    testImplementation(testFixtures(project(":compiler:tests-common")))
     testImplementation(intellijCore())
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit4)
-    testApi(projectTests(":generators:test-generator"))
+
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testImplementation(libs.junit.platform.launcher)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+
+    testImplementation(testFixtures(project(":generators:test-generator")))
     testRuntimeOnly(toolsJar())
 }
 
 sourceSets {
     "main" {}
     "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    systemProperty("kotlin.test.script.classpath", testSourceSet.output.classesDirs.joinToString(File.pathSeparator))
-}
+projectTests {
+    testData(project(":compiler").isolated, "testData/builtin-classes")
 
-val generateTests by generator("org.jetbrains.kotlin.generators.tests.GenerateJava8TestsKt")
-val generateKotlinUseSiteFromJavaOnesForJspecifyTests by generator("org.jetbrains.kotlin.generators.tests.GenerateKotlinUseSitesFromJavaOnesForJspecifyTestsKt")
+    withJvmStdlibAndReflect()
+    withScriptingPlugin()
+    withTestJar()
+    withAnnotations()
+    withMockJdkAnnotationsJar()
+    withThirdPartyJava8Annotations()
 
-task<Exec>("downloadJspecifyTests") {
-    val tmpDirPath = createTempDirectory().toAbsolutePath().toString()
-    doFirst {
-        executable("git")
-        args("clone", "https://github.com/jspecify/jspecify/", tmpDirPath)
+    testTask(
+        defineJDKEnvVariables = listOf(JdkMajorVersion.JDK_21_0),
+        javaLauncher = JdkMajorVersion.JDK_1_8,
+        maxHeapSize = testMaxHeapSizeLarge,
+        // Use Parallel GC because this test runs on JDK 8.
+        garbageCollector = GarbageCollector.Parallel,
+    ) {
+        systemProperty("kotlin.test.script.classpath", testSourceSet.output.classesDirs.joinToString(File.pathSeparator))
     }
-    doLast {
-        copy {
-            from("$tmpDirPath/samples")
-            into("${project.rootDir}/compiler/testData/foreignAnnotationsJava8/tests/jspecify/java")
-        }
-    }
 }
 
-val test: Test by tasks
 
-test.apply {
-    exclude("**/*JspecifyAnnotationsTestGenerated*")
-}
+optInToK1Deprecation()
 
-task<Test>("jspecifyTests") {
-    workingDir(project.rootDir)
-    include("**/*JspecifyAnnotationsTestGenerated*")
-}
-
-testsJar()

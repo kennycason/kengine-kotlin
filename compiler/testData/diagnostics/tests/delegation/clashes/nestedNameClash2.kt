@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 package second
 
@@ -14,3 +14,6 @@ interface Base<A> {
 class MyClass(val prop: second.Base<second.Base<Int>>): Base<Base<Int>> by prop {
     interface Base<B>
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, inheritanceDelegation,
+interfaceDeclaration, localProperty, nestedClass, nullableType, primaryConstructor, propertyDeclaration, typeParameter */

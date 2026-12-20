@@ -6,8 +6,6 @@
 package org.jetbrains.kotlin.backend.jvm.codegen
 
 import org.jetbrains.kotlin.backend.common.lower.BOUND_RECEIVER_PARAMETER
-import org.jetbrains.kotlin.backend.common.lower.LoweredDeclarationOrigins
-import org.jetbrains.kotlin.backend.common.lower.LoweredStatementOrigins
 import org.jetbrains.kotlin.backend.jvm.*
 import org.jetbrains.kotlin.backend.jvm.intrinsics.IntrinsicMethod
 import org.jetbrains.kotlin.backend.jvm.intrinsics.JavaClassProperty
@@ -16,26 +14,24 @@ import org.jetbrains.kotlin.backend.jvm.mapping.*
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.codegen.*
 import org.jetbrains.kotlin.codegen.AsmUtil.*
-import org.jetbrains.kotlin.codegen.DescriptorAsmUtil.getNameForReceiverParameter
 import org.jetbrains.kotlin.codegen.coroutines.SuspensionPointKind
 import org.jetbrains.kotlin.codegen.coroutines.generateCoroutineSuspendedCheck
 import org.jetbrains.kotlin.codegen.inline.*
 import org.jetbrains.kotlin.codegen.inline.ReifiedTypeInliner.Companion.putNeedClassReificationMarker
-import org.jetbrains.kotlin.codegen.inline.ReifiedTypeInliner.OperationKind.AS
-import org.jetbrains.kotlin.codegen.inline.ReifiedTypeInliner.OperationKind.SAFE_AS
+import org.jetbrains.kotlin.codegen.inline.ReifiedTypeInliner.Companion.putReifiedOperationMarker
+import org.jetbrains.kotlin.codegen.inline.ReifiedTypeInliner.OperationKind
+import org.jetbrains.kotlin.codegen.inline.ReifiedTypeInliner.OperationKind.*
 import org.jetbrains.kotlin.codegen.intrinsics.TypeIntrinsics
 import org.jetbrains.kotlin.codegen.pseudoInsns.fakeAlwaysFalseIfeq
 import org.jetbrains.kotlin.codegen.pseudoInsns.fixStackAndJump
 import org.jetbrains.kotlin.codegen.state.GenerationState
 import org.jetbrains.kotlin.codegen.state.JvmBackendConfig
-import org.jetbrains.kotlin.config.JVMConfigurationKeys
-import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.config.*
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
-import org.jetbrains.kotlin.diagnostics.BackendErrors
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
+import org.jetbrains.kotlin.ir.at
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.descriptors.toIrBasedDescriptor
-import org.jetbrains.kotlin.ir.descriptors.toIrBasedKotlinType
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.IrCompositeImpl
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
@@ -44,17 +40,19 @@ import org.jetbrains.kotlin.ir.symbols.IrValueParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.IrValueSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.util.isNullable
+import org.jetbrains.kotlin.ir.util.isSubtypeOfClass
+import org.jetbrains.kotlin.ir.visitors.IrVisitor
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
-import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.load.java.JvmAbi
 import org.jetbrains.kotlin.resolve.jvm.AsmTypes
 import org.jetbrains.kotlin.resolve.jvm.AsmTypes.JAVA_STRING_TYPE
 import org.jetbrains.kotlin.resolve.jvm.AsmTypes.OBJECT_TYPE
 import org.jetbrains.kotlin.resolve.jvm.jvmSignature.JvmMethodSignature
-import org.jetbrains.kotlin.types.TypeSystemCommonBackendContext
 import org.jetbrains.kotlin.types.computeExpandedTypeForInlineClass
+import org.jetbrains.kotlin.types.model.KotlinTypeMarker
 import org.jetbrains.kotlin.types.model.TypeParameterMarker
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import org.jetbrains.org.objectweb.asm.Label
@@ -134,12 +132,12 @@ class VariableInfo(val declaration: IrVariable, val index: Int, val type: Type, 
 class ExpressionCodegen(
     val irFunction: IrFunction,
     val signature: JvmMethodSignature,
-    override val frameMap: IrFrameMap,
+    val frameMap: IrFrameMap,
     val mv: InstructionAdapter,
     val classCodegen: ClassCodegen,
     val smap: SourceMapper,
     val reifiedTypeParametersUsages: ReifiedTypeParametersUsages,
-) : IrElementVisitor<PromisedValue, BlockInfo>, BaseExpressionCodegen {
+) : IrVisitor<PromisedValue, BlockInfo>() {
     override fun toString(): String = signature.toString()
 
     var finallyDepth = 0
@@ -154,25 +152,23 @@ class ExpressionCodegen(
     val state: GenerationState = context.state
     val config: JvmBackendConfig = context.config
 
-    override val inlineScopesGenerator =
-        if (state.configuration.getBoolean(JVMConfigurationKeys.USE_INLINE_SCOPES_NUMBERS)) {
+    val inlineScopesGenerator: InlineScopesGenerator? =
+        if (config.useInlineScopesNumbers)
             InlineScopesGenerator()
-        } else {
-            null
-        }
+        else null
 
-    override val visitor: InstructionAdapter
+    val visitor: InstructionAdapter
         get() = mv
 
-    override val inlineNameGenerator: NameGenerator = classCodegen.getRegeneratedObjectNameGenerator(irFunction)
-
-    override val typeSystem: TypeSystemCommonBackendContext
-        get() = typeMapper.typeSystem
+    val inlineNameGenerator: NameGenerator = classCodegen.getRegeneratedObjectNameGenerator(irFunction)
 
     private val lineNumberMapper = LineNumberMapper(this)
 
-    override val lastLineNumber: Int
+    val lastLineNumber: Int
         get() = lineNumberMapper.getLineNumber()
+
+    val isNoLineNumberScope: Boolean
+        get() = lineNumberMapper.isNoLineNumberScope
 
     var isInsideCondition: Boolean = false
         private set
@@ -205,7 +201,11 @@ class ExpressionCodegen(
         lineNumberMapper.noLineNumberScope(block)
     }
 
-    override fun markLineNumberAfterInlineIfNeeded(registerLineNumberAfterwards: Boolean) {
+    fun noLineNumberScopeWithCondition(flag: Boolean, block: () -> Unit) {
+        lineNumberMapper.noLineNumberScopeWithCondition(flag, block)
+    }
+
+    fun markLineNumberAfterInlineIfNeeded(registerLineNumberAfterwards: Boolean) {
         lineNumberMapper.markLineNumberAfterInlineIfNeeded(registerLineNumberAfterwards)
     }
 
@@ -213,17 +213,16 @@ class ExpressionCodegen(
         expression.accept(this, data).materializeAt(type, irType)
     }
 
-    // TODO remove
-    fun genToStackValue(expression: IrExpression, type: Type, irType: IrType, data: BlockInfo): StackValue {
-        gen(expression, type, irType, data)
-        return StackValue.onStack(type, irType.toIrBasedKotlinType())
-    }
-
     fun generate() {
         mv.visitCode()
         val startLabel = markNewLabel()
         val info = BlockInfo()
-        if (state.classBuilderMode.generateBodies) {
+        val isHeaderMode = state.configuration.languageVersionSettings.getFlag(AnalysisFlags.headerMode)
+        // Preserve bodies of functions under inline scope for inlining.
+        val keepBodyInHeaderMode = irFunction.inlineScopeVisibility != null
+        val shouldGenerateBody =
+            state.classBuilderMode.generateBodies && (!isHeaderMode || keepBodyInHeaderMode)
+        if (shouldGenerateBody) {
             if (irFunction.isMultifileBridge()) {
                 // Multifile bridges need to have line number 1 to be filtered out by the intellij debugging filters.
                 mv.visitLineNumber(1, startLabel)
@@ -233,15 +232,18 @@ class ExpressionCodegen(
 
             generateNonNullAssertions()
             generateFakeContinuationConstructorIfNeeded()
-            val result = body.accept(this, info)
-            // If this function has an expression body, return the result of that expression.
-            // Otherwise, if it does not end in a return statement, it must be void-returning,
-            // and an explicit return instruction at the end is still required to pass validation.
-            setExtraLineNumberForVoidReturningFunction(irFunction)
-            if (body !is IrStatementContainer || body.statements.lastOrNull() !is IrReturn) {
-                val (returnType, returnIrType) = irFunction.returnAsmAndIrTypes()
-                result.materializeAt(returnType, returnIrType)
-                mv.areturn(returnType)
+
+            lineNumberMapper.noLineNumberScopeWithCondition(doNotGenerateLinenumbersInBodies(irFunction)) {
+                val result = body.accept(this, info)
+                // If this function has an expression body, return the result of that expression.
+                // Otherwise, if it does not end in a return statement, it must be void-returning,
+                // and an explicit return instruction at the end is still required to pass validation.
+                setExtraLineNumberForVoidReturningFunction(irFunction)
+                if (body !is IrStatementContainer || body.statements.lastOrNull() !is IrReturn) {
+                    val [returnType, returnIrType] = irFunction.returnAsmAndIrTypes()
+                    result.materializeAt(returnType, returnIrType)
+                    mv.areturn(returnType)
+                }
             }
         } else {
             mv.aconst(null)
@@ -251,6 +253,11 @@ class ExpressionCodegen(
         writeLocalVariablesInTable(info, endLabel)
         writeParameterInLocalVariableTable(startLabel, endLabel)
     }
+
+    private fun doNotGenerateLinenumbersInBodies(irFunction: IrFunction): Boolean =
+        // We need offsets in JvmOverloads wrappers to render CONFLICTING_JVM_DECLARATION diagnostic.
+        // However, we do not want to generate linenumbers there, since it messes up coverage tools
+        irFunction.origin == JvmLoweredDeclarationOrigin.JVM_OVERLOADS_WRAPPER
 
     private fun setExtraLineNumberForVoidReturningFunction(irFunction: IrFunction) {
         val body = irFunction.body ?: return
@@ -292,13 +299,12 @@ class ExpressionCodegen(
 
         if ((DescriptorVisibilities.isPrivate(irFunction.visibility) && !shouldGenerateNonNullAssertionsForPrivateFun(irFunction)) ||
             irFunction.origin.isSynthetic ||
-            irFunction.origin == LoweredDeclarationOrigins.INLINE_LAMBDA ||
+            irFunction.origin == IrDeclarationOrigin.INLINE_LAMBDA ||
             // TODO: refine this condition to not generate nullability assertions on parameters
             //       corresponding to captured variables and anonymous object super constructor arguments
             (irFunction is IrConstructor && irFunction.parentAsClass.isAnonymousObject) ||
             // TODO: Implement this as a lowering, so that we can more easily exclude generated methods.
             irFunction.origin == JvmLoweredDeclarationOrigin.INLINE_CLASS_GENERATED_IMPL_METHOD ||
-            irFunction.origin == JvmLoweredDeclarationOrigin.MULTI_FIELD_VALUE_CLASS_GENERATED_IMPL_METHOD ||
             // Although these are accessible from Java, the functions they bridge to already have the assertions.
             irFunction.origin == IrDeclarationOrigin.BRIDGE_SPECIAL ||
             irFunction.origin == JvmLoweredDeclarationOrigin.SUPER_INTERFACE_METHOD_BRIDGE ||
@@ -316,25 +322,29 @@ class ExpressionCodegen(
         if (irFunction.isSuspend)
             return
 
-        irFunction.extensionReceiverParameter?.let { generateNonNullAssertion(it) }
-
-        // Private operator functions don't have null checks on value parameters,
+        // Private operator functions have null only on the extension receiver
         // see `DescriptorAsmUtil.genNotNullAssertionsForParameters`.
-        if (DescriptorVisibilities.isPrivate(irFunction.visibility) && irFunction is IrSimpleFunction && irFunction.isOperator)
-            return
+        val isPrivateOperatorFunction =
+            DescriptorVisibilities.isPrivate(irFunction.visibility) && irFunction is IrSimpleFunction && irFunction.isOperator
 
-        for (parameter in irFunction.valueParameters) {
-            if (!parameter.origin.isSynthetic) {
-                generateNonNullAssertion(parameter)
+        for (parameter in irFunction.parameters) {
+            when (parameter.kind) {
+                IrParameterKind.ExtensionReceiver -> generateNonNullAssertion(parameter)
+                IrParameterKind.DispatchReceiver -> {}
+                IrParameterKind.Regular, IrParameterKind.Context -> {
+                    if (!isPrivateOperatorFunction && !parameter.origin.isSynthetic) generateNonNullAssertion(parameter)
+                }
             }
         }
     }
 
     // * Operator functions require non-null assertions on parameters even if they are private.
     // * Local function for lambda survives at this stage if it was used in 'invokedynamic'-based code.
+    // * Anonymous indy functions keep the LOCAL_FUNCTION origin and are marked by their lowering.
     // * Hidden constructors with mangled parameters require non-null assertions (see KT-53492)
     private fun shouldGenerateNonNullAssertionsForPrivateFun(irFunction: IrFunction): Boolean {
         if (irFunction is IrSimpleFunction && irFunction.isOperator || irFunction.origin == IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA) return true
+        if (irFunction.isIndyImplementationMethod) return true
         if (irFunction is IrConstructor && irFunction.hiddenConstructorMangledParams != null) return true
         return false
     }
@@ -344,9 +354,12 @@ class ExpressionCodegen(
             param.origin == IrDeclarationOrigin.MOVED_DISPATCH_RECEIVER
         )
             return
-        val asmType = param.type.asmType
+        // `@JvmExposeBoxed` exposes boxed inline classes, so, we need to check them for null,
+        // since they are designed to be called from Java.
+        val isBoxed = isBoxedParameterOfExposedFunction(irFunction, param)
+        val asmType = typeMapper.mapType(param.type, wrapInlineClassesForExposedFunctions(irFunction, param))
         val expandedType =
-            if (param.type.isInlineClassType())
+            if (param.type.isInlineClassType() && !isBoxed)
                 context.typeSystem.computeExpandedTypeForInlineClass(param.type) as? IrType ?: param.type
             else param.type
         if (!expandedType.isNullable() && !isPrimitive(asmType)) {
@@ -362,14 +375,17 @@ class ExpressionCodegen(
         if (!irFunction.isStatic) {
             mv.visitLocalVariable("this", classCodegen.type.descriptor, null, startLabel, endLabel, 0)
         }
-        val extensionReceiverParameter = irFunction.extensionReceiverParameter
-        if (extensionReceiverParameter != null) {
-            writeValueParameterInLocalVariableTable(extensionReceiverParameter, startLabel, endLabel, true)
-        }
-        for (param in irFunction.valueParameters) {
-            if (param.origin == IrDeclarationOrigin.MASK_FOR_DEFAULT_FUNCTION || param.origin == IrDeclarationOrigin.METHOD_HANDLER_IN_DEFAULT_FUNCTION)
-                continue
-            writeValueParameterInLocalVariableTable(param, startLabel, endLabel, false)
+        for (parameter in irFunction.parameters) {
+            fun writeToLVT(isReceiver: Boolean) = writeValueParameterInLocalVariableTable(parameter, startLabel, endLabel, isReceiver)
+            when (parameter.kind) {
+                IrParameterKind.DispatchReceiver -> {}
+                IrParameterKind.Context -> writeToLVT(isReceiver = false)
+                IrParameterKind.ExtensionReceiver -> writeToLVT(isReceiver = true)
+                IrParameterKind.Regular -> when (parameter.origin) {
+                    IrDeclarationOrigin.MASK_FOR_DEFAULT_FUNCTION, IrDeclarationOrigin.METHOD_HANDLER_IN_DEFAULT_FUNCTION -> {}
+                    else -> writeToLVT(isReceiver = false)
+                }
+            }
         }
     }
 
@@ -378,12 +394,8 @@ class ExpressionCodegen(
 
         // If the parameter is an extension receiver parameter or a captured extension receiver from enclosing,
         // then generate name accordingly.
-        val name = if (param.origin == BOUND_RECEIVER_PARAMETER || isReceiver) {
-            getNameForReceiverParameter(
-                irFunction.toIrBasedDescriptor(),
-                state.bindingContext,
-                context.config.languageVersionSettings
-            )
+        val name = if (param.origin == BOUND_RECEIVER_PARAMETER || param.origin == IrDeclarationOrigin.LAMBDA_EXTENSION_RECEIVER || isReceiver) {
+            getNameForReceiverParameter(irFunction, context.config.languageVersionSettings)
         } else {
             param.name.asString()
         }
@@ -395,9 +407,22 @@ class ExpressionCodegen(
         )
     }
 
+    private fun getNameForReceiverParameter(function: IrFunction, languageVersionSettings: LanguageVersionSettings): String {
+        if (!languageVersionSettings.supportsFeature(LanguageFeature.NewCapturedReceiverFieldNamingConvention)) {
+            return RECEIVER_PARAMETER_NAME
+        }
+
+        val callableName = function.propertyIfAccessor.name
+        if (callableName.isSpecial) {
+            return RECEIVER_PARAMETER_NAME
+        }
+
+        return getLabeledThisName(callableName.asString(), LABELED_THIS_PARAMETER, RECEIVER_PARAMETER_NAME)
+    }
+
     override fun visitBlock(expression: IrBlock, data: BlockInfo): PromisedValue {
         assert(expression !is IrReturnableBlock) { "unlowered returnable block: ${expression.dump()}" }
-        val isSynthesizedInitBlock = expression.origin == LoweredStatementOrigins.SYNTHESIZED_INIT_BLOCK
+        val isSynthesizedInitBlock = expression.origin == IrStatementOrigin.SYNTHESIZED_INIT_BLOCK
         if (isSynthesizedInitBlock) {
             expression.markLineNumber(startOffset = true)
             mv.nop()
@@ -419,15 +444,13 @@ class ExpressionCodegen(
         return value
     }
 
-    // Temporary variables, unnamed (underscore) parameters, and the object for destruction
+    // Temporary variables, unnamed (underscore) non-context parameters, and the object for destruction
     // in a destructuring assignment for lambda parameters do not go in the local variable table.
     private val IrValueDeclaration.isVisibleInLVT: Boolean
         get() = origin != IrDeclarationOrigin.IR_TEMPORARY_VARIABLE &&
                 origin != IrDeclarationOrigin.FOR_LOOP_ITERATOR &&
-                origin != IrDeclarationOrigin.UNDERSCORE_PARAMETER &&
-                origin != IrDeclarationOrigin.DESTRUCTURED_OBJECT_PARAMETER &&
-                origin != JvmLoweredDeclarationOrigin.TEMPORARY_MULTI_FIELD_VALUE_CLASS_VARIABLE &&
-                origin != JvmLoweredDeclarationOrigin.TEMPORARY_MULTI_FIELD_VALUE_CLASS_PARAMETER
+                (origin != IrDeclarationOrigin.UNDERSCORE_PARAMETER || (this as? IrValueParameter)?.kind == IrParameterKind.Context) &&
+                origin != IrDeclarationOrigin.DESTRUCTURED_OBJECT_PARAMETER
 
     private fun writeLocalVariablesInTable(info: BlockInfo, endLabel: Label) {
         info.variables.forEach {
@@ -465,59 +488,6 @@ class ExpressionCodegen(
         }
     }
 
-    override fun visitInlinedFunctionBlock(inlinedBlock: IrInlinedFunctionBlock, data: BlockInfo): PromisedValue {
-        val info = BlockInfo(data)
-
-        val inlineCall = inlinedBlock.inlineCall!!
-        val callee = inlinedBlock.inlineDeclaration as? IrFunction
-
-        lineNumberMapper.beforeIrInline(inlinedBlock)
-
-        lineNumberMapper.noLineNumberScopeWithCondition(inlinedBlock.inlineDeclaration.isInlineOnly()) {
-            inlineCall.markLineNumber(startOffset = true)
-            mv.nop()
-
-            lineNumberMapper.buildSmapFor(inlinedBlock)
-
-            if (inlineCall.usesDefaultArguments()) {
-                // $default function has first LN pointing to original callee
-                callee?.markLineNumber(startOffset = true)
-                mv.nop()
-            }
-
-            val result = inlinedBlock.statements.fold(unitValue) { prev, exp ->
-                prev.discard()
-                exp.accept(this, info)
-            }
-
-            if (callee != null && (inlinedBlock.inlinedElement !is IrCallableReference<*> || callee.isInline)) {
-                setExtraLineNumberForVoidReturningFunction(callee)
-            }
-
-            // After `ReturnableBlockLowering` last return could transform, but we still need to place new LN there
-            val lastStatement = callee?.body?.statements?.lastOrNull()
-            if (lastStatement is IrReturn) {
-                val returnTarget = lastStatement.returnTargetSymbol.owner
-                val originalReturnTarget = (returnTarget as? IrAttributeContainer)?.attributeOwnerId ?: returnTarget
-                if (originalReturnTarget == inlinedBlock.inlineDeclaration) {
-                    // if return is implicit we must put new LN at the end of expression
-                    inlinedBlock.statements.last().markLineNumber(startOffset = lastStatement.startOffset != lastStatement.endOffset)
-                    mv.nop()
-                }
-            }
-
-            lineNumberMapper.dropCurrentSmap()
-
-            return result.materialized().also {
-                if (info.variables.isNotEmpty()) {
-                    writeLocalVariablesInTable(info, markNewLabel())
-                }
-                // This block must be executed after `writeLocalVariablesInTable`
-                lineNumberMapper.afterIrInline(inlinedBlock)
-            }
-        }
-    }
-
     private fun visitStatementContainer(container: IrStatementContainer, data: BlockInfo): PromisedValue {
         return container.statements.fold(unitValue) { prev, exp ->
             prev.discard()
@@ -550,6 +520,12 @@ class ExpressionCodegen(
         val callable = methodSignatureMapper.mapToCallableMethod(expression, irFunction)
         val callGenerator = getOrCreateCallGenerator(expression, data, callable.signature)
 
+        // Generate LINENUMBER instruction before any stack spilling - otherwise, the spilling will have previous instruction's LINENUMBER
+        // See KT-66413.
+        if (callee.isSuspend) {
+            expression.markLineNumber(true)
+        }
+
         val suspensionPointKind = expression.getSuspensionPointKind()
         if (suspensionPointKind != SuspensionPointKind.NEVER) {
             addInlineMarker(mv, isStartNotEnd = true)
@@ -561,38 +537,45 @@ class ExpressionCodegen(
             callGenerator.genValueAndPut(parameter, argument, asmType, this, data)
         }
 
-        fun getValueArgument(i: Int): IrExpression =
-            expression.getValueArgument(i) ?: error(
-                "No argument for parameter ${callee.symbol.owner.valueParameters[i].render()}:\n${expression.dump()}"
-            )
+        val parameterAsmTypes = callable.signature.parameters
+        val hasDispatchReceiver = callee.dispatchReceiverParameter != null
 
-        expression.dispatchReceiver?.let { receiver ->
-            handleParameter(
-                callee.dispatchReceiverParameter!!,
-                receiver,
-                if (expression.superQualifierSymbol != null) receiver.asmType else callable.owner,
-            )
+        for ([parameter, argument] in callee.parameters zip expression.arguments) {
+            if (argument == null) error("No argument for parameter ${parameter.render()}:\n${expression.dump()}")
+            val type = if (parameter.kind == IrParameterKind.DispatchReceiver) {
+                if (expression.superQualifierSymbol != null) typeMapper.mapTypeAsDeclaration(argument.type) else callable.owner
+            } else {
+                parameterAsmTypes[parameter.indexInParameters - if (hasDispatchReceiver) 1 else 0]
+            }
+            handleParameter(parameter, argument, type)
         }
 
-        val valueParameterAsmTypes = callable.signature.valueParameters
-        val contextReceiverCount = callee.contextReceiverParametersCount
-        for (i in 0 until contextReceiverCount) {
-            handleParameter(callee.valueParameters[i], getValueArgument(i), valueParameterAsmTypes[i].asmType)
+        if (expression.startOffset == UNDEFINED_OFFSET && lastLineNumber < 0 && callee.isGeneratedCodeMarker(config, context.symbols)) {
+            // Do not generate negative line numbers in SMAP for generated code markers,
+            // which happens when suspend function is the first in the file.
+            irFunction.markLineNumber(true)
+        } else {
+            expression.markLineNumber(true)
         }
-
-        expression.extensionReceiver?.let { receiver ->
-            handleParameter(callee.extensionReceiverParameter!!, receiver, valueParameterAsmTypes[contextReceiverCount].asmType)
-        }
-
-        val valueParametersShift = if (callee.extensionReceiverParameter != null) 1 else 0
-        for (i in contextReceiverCount until callee.valueParameters.size) {
-            handleParameter(callee.valueParameters[i], getValueArgument(i), valueParameterAsmTypes[i + valueParametersShift].asmType)
-        }
-
-        expression.markLineNumber(true)
 
         if (suspensionPointKind != SuspensionPointKind.NEVER) {
             addSuspendMarker(mv, isStartNotEnd = true, suspensionPointKind == SuspensionPointKind.NOT_INLINE)
+
+            if (expression.type.isUnit()) {
+                // Although we cannot be sure in type of `suspendCoroutineUninterceptedOrReturn<T>()` with non-inlined lambda due to
+                // the possibility of "unsafe" casts of the lambda types, we can ignore it for tail-call optimization aim, as unsafe
+                // casts can break it in any case (e.g. cast Continuation<Int> to Continuation<String> and call `resumeWith` with
+                // a wrong result type).
+                addBeforeSuspendUnitCallMarker(mv)
+            } else if (callee.isBuiltInSuspendCoroutineUninterceptedOrReturn() && expression.isGenericCallWithCallersSingleTypeParameter(irFunction)) {
+                // The code above adds "SuspendUnit" markers for suspension points from non-inlined calls
+                // and for directly inlined calls of `suspendCoroutineUninterceptedOrReturn()`, such as calls of `suspendCoroutine()`.
+                // In some cases we can detect that the suspension point return type (i.e. what is returned by
+                // `suspendCoroutineUninterceptedOrReturn`) matches the caller's type parameter and reuse it later in IrInlineCallGenerator
+                // to detect whether the actual return type is Unit or not. For such cases we add a special suspend marker here, that
+                // will be later either removed, kept, or replaced with the "SuspendUnit" marker.
+                addBeforeSuspendGenericCallMarker(mv)
+            }
         }
 
         callGenerator.genCall(callable, this, expression, isInsideCondition)
@@ -609,16 +592,37 @@ class ExpressionCodegen(
 
         callGenerator.afterCallEnd()
 
+
+        fun IrFunction.returnTypeMayBeInferred(): Boolean =
+            this is IrSimpleFunction && (returnType.isTypeParameter() || allOverridden().any { it.returnType.isTypeParameter() })
+
+        fun IrFunction.isSuspendFunctionOrDefaultStubReturningUnit(): Boolean =
+            this is IrSimpleFunction && isSuspend &&
+                    ((attributeOwnerId as? IrFunction)?.returnType ?: returnType).isUnit()
+
         return when {
-            (expression.type.isNothing() || expression.type.isUnit()) && irFunction.shouldContainSuspendMarkers() -> {
-                // NewInference allows casting `() -> T` to `() -> Unit`. A CHECKCAST here will fail.
-                // Also, if the callee is a suspend function with a suspending tail call, the next `resumeWith`
-                // will continue from here, but the value passed to it might not have been `Unit`. An exception
-                // is methods that do not pass through the state machine generating MethodVisitor, since getting
-                // COROUTINE_SUSPENDED here is still possible; luckily, all those methods are bridges.
+            expression.type.isUnit() &&
+                    irFunction.shouldContainSuspendMarkers() &&
+                    (callee.suspendFunctionOriginal().returnTypeMayBeInferred() || callee.isSuspendFunctionOrDefaultStubReturningUnit()) -> {
+                // In some cases of Unit functions with tail-call of another function, we shall overwrite the return value
+                //  with Unit because:
+                // 1. NewInference allows casting `() -> T` to `() -> Unit`, so we cannot trust return lambda types;
+                //    there is the same problem with other cases of generic return types.
+                // 2. In IR, the following cases are currently indistinguishable and are actually "RETURN CALL .." with no checks:
+                //  a) suspend fun foo(f: suspend () -> Unit) { f() }
+                //  b) suspend fun foo(f: suspend () -> Unit) { return f() }
+                // Note that in (2a) it would be incorrect to return non-Unit from `foo` or fail
+                // with CHECKCAST even if `f()` actually returned non-Unit value.
+                // 3. Any suspend method can be resumed with an incorrectly typed value by using unsafe cast of a continuation
+                //    to another generic type, e.g. to Continuation<Any>
+                //
+                // This is especially important for calls of suspend functions, but is also used for other cases when Unit
+                // functions are generated to non-void bytecode methods. Note that `shouldContainSuspendMarkers()` and
+                // `suspendFunctionOriginal()` calls above work for non-suspend functions too.
+
+                // force POP+Unit instructions to overwrite the value retuned by the call
                 if (callable.asmMethod.returnType != Type.VOID_TYPE)
                     MaterialValue(this, callable.asmMethod.returnType, callable.returnType).discard()
-                // don't generate redundant UNIT/pop instructions
                 unitValue
             }
             callee.parentAsClass.isAnnotationClass && callable.asmMethod.returnType == AsmTypes.JAVA_CLASS_TYPE -> {
@@ -646,6 +650,7 @@ class ExpressionCodegen(
 
     private fun IrFunctionAccessExpression.getSuspensionPointKind(): SuspensionPointKind =
         when {
+            this is IrCall && this.originalForReflectiveCall != null -> this.originalForReflectiveCall!!.getSuspensionPointKind()
             !symbol.owner.isSuspend || !irFunction.shouldContainSuspendMarkers() ->
                 SuspensionPointKind.NEVER
             // Copy-pasted bytecode blocks are not suspension points.
@@ -671,8 +676,8 @@ class ExpressionCodegen(
         // In this case the receiver is `this` (not specified in IR) and the return value is discarded anyway.
         mv.load(0, OBJECT_TYPE)
 
-        for (argumentIndex in 0 until expression.typeArgumentsCount) {
-            val classifier = expression.getTypeArgument(argumentIndex)?.classifierOrNull
+        for (typeArg in expression.typeArguments) {
+            val classifier = typeArg?.classifierOrNull
             if (classifier is IrTypeParameterSymbol && classifier.owner.isReified) {
                 consumeReifiedOperationMarker(classifier)
             }
@@ -710,33 +715,30 @@ class ExpressionCodegen(
     }
 
     private fun generateConstructorArguments(expression: IrFunctionAccessExpression, signature: JvmMethodSignature, data: BlockInfo) {
-        expression.symbol.owner.valueParameters.forEachIndexed { i, irParameter ->
-            val arg = expression.getValueArgument(i)
-                ?: error("Null argument in ExpressionCodegen for parameter ${irParameter.render()}")
-            gen(arg, signature.valueParameters[i].asmType, irParameter.type, data)
+        for (parameter in expression.symbol.owner.parameters) {
+            val arg = expression.arguments[parameter] ?: error("Null argument in ExpressionCodegen for parameter ${parameter.render()}")
+            gen(arg, signature.parameters[parameter.indexInParameters], parameter.type, data)
         }
     }
 
     override fun visitVariable(declaration: IrVariable, data: BlockInfo): PromisedValue {
         val varType = typeMapper.mapType(declaration)
-        val index = frameMap.enter(declaration.symbol, varType)
-        val name = declaration.name.asString()
-
-        if (state.configuration.getBoolean(JVMConfigurationKeys.USE_INLINE_SCOPES_NUMBERS) &&
-            state.configuration.getBoolean(JVMConfigurationKeys.ENABLE_IR_INLINER) &&
-            isFakeLocalVariableForInline(name) &&
-            name.contains(INLINE_SCOPE_NUMBER_SEPARATOR)
-        ) {
-            declaration.name = Name.identifier(updateCallSiteLineNumber(name, lineNumberMapper.getLineNumber()))
-        }
+        val index = frameMap.enter(declaration, varType)
 
         val initializer = declaration.initializer
         if (initializer != null) {
-            val value = initializer.accept(this, data)
-            initializer.markLineNumber(startOffset = true)
-            value.materializeAt(varType, declaration.type)
-            declaration.markLineNumber(startOffset = true)
-            mv.store(index, varType)
+            val shouldNotGenerateLineNumber =
+                declaration.origin == IrDeclarationOrigin.IR_DESTRUCTURED_PARAMETER_VARIABLE
+            lineNumberMapper.noLineNumberScopeWithCondition(shouldNotGenerateLineNumber) {
+                val value = initializer.accept(this, data)
+                initializer.markLineNumber(startOffset = true)
+                value.materializeAt(varType, declaration.type)
+                declaration.markLineNumber(startOffset = true)
+                mv.store(index, varType)
+                if (declaration.origin == JvmLoweredDeclarationOrigin.SUSPEND_LAMBDA_PARAMETER) {
+                    addSuspendLambdaParameterMarker(mv)
+                }
+            }
         } else if (declaration.isVisibleInLVT) {
             declaration.markLineNumber(startOffset = true)
             pushDefaultValueOnStack(varType, mv)
@@ -766,9 +768,10 @@ class ExpressionCodegen(
         val irValueDeclaration = expression.symbol.owner
         val realType = irValueDeclaration.realType
         val kotlinType = if (eraseType) realType.upperBound.withNullability(realType.isNullable()) else realType
-        StackValue.local(variableIndex, asmType, kotlinType.toIrBasedKotlinType())
+        StackValue.Local(variableIndex, asmType, kotlinType)
     } else {
-        genToStackValue(expression, type, parameterType, data)
+        gen(expression, type, parameterType, data)
+        StackValue.OnStack(type, parameterType)
     }
 
     // We do not mangle functions if Result is the only parameter of the function. This means that if a function
@@ -779,19 +782,18 @@ class ExpressionCodegen(
             val isBoxedResult = this is IrValueParameter && parent is IrSimpleFunction &&
                     parent.dispatchReceiverParameter != this &&
                     (parent.parent as? IrClass)?.isClassWithFqName(StandardNames.RESULT_FQ_NAME) != true &&
-                    parent.resultIsActuallyAny(index) == true
+                    parent.resultIsActuallyAny(indexInParameters) == true
             return if (isBoxedResult) context.irBuiltIns.anyNType else type
         }
 
-    // Argument: null for return value, -1 for extension receiver, >= 0 for value parameter.
+    // Argument: null for return value, non-dispatch parameter index otherwise.
     //           (It does not make sense to check the dispatch receiver.)
     // Return: null if this is not a `Result<T>` type at all, false if this is an unboxed `Result<T>`,
     //         true if this is a `Result<T>` overriding `Any?` and so it is boxed.
     private fun IrSimpleFunction.resultIsActuallyAny(index: Int?): Boolean? {
         val type = when {
             index == null -> returnType
-            index < 0 -> extensionReceiverParameter!!.type
-            else -> valueParameters[index].type
+            else -> parameters[index].type
         }
         if (!type.eraseIfTypeParameter().isKotlinResult()) return null
         // If there's a bridge, it will unbox `Result` along with transforming all other arguments.
@@ -857,7 +859,12 @@ class ExpressionCodegen(
         val isFieldInitializer = expression.origin == IrStatementOrigin.INITIALIZE_FIELD
         val skip = (irFunction is IrConstructor || inClassInit) && isFieldInitializer && expressionValue is IrConst &&
                 isDefaultValueForType(expression.symbol.owner.type.asmType, expressionValue.value)
-        return if (skip) unitValue else super.visitSetField(expression, data)
+        if (skip) return unitValue
+        val isDelegatedPropertiesInitializer = expression.symbol.owner.name.asString() == JvmAbi.DELEGATED_PROPERTIES_ARRAY_NAME
+                && expression.symbol.owner.origin == JvmLoweredDeclarationOrigin.GENERATED_PROPERTY_REFERENCE
+        lineNumberMapper.noLineNumberScopeWithCondition(isDelegatedPropertiesInitializer) {
+            return super.visitSetField(expression, data)
+        }
     }
 
     /**
@@ -948,7 +955,8 @@ class ExpressionCodegen(
 
     override fun visitClass(declaration: IrClass, data: BlockInfo): PromisedValue {
         if (declaration.origin != JvmLoweredDeclarationOrigin.CONTINUATION_CLASS) {
-            val childCodegen = ClassCodegen.getOrCreate(declaration, context, enclosingFunctionForLocalObjects)
+            val childCodegen =
+                ClassCodegen.getOrCreate(declaration, context, classCodegen.intrinsicExtensions, enclosingFunctionForLocalObjects)
             childCodegen.generate()
             closureReifiedMarkers[declaration] = childCodegen.reifiedTypeParametersUsages
         }
@@ -966,7 +974,7 @@ class ExpressionCodegen(
 
     private fun generateGlobalReturnFlagIfPossible(expression: IrExpression, label: String) {
         if (config.isInlineDisabled) {
-            context.ktDiagnosticReporter.at(expression, irFunction).report(BackendErrors.NON_LOCAL_RETURN_IN_DISABLED_INLINE)
+            context.diagnosticReporter.at(expression, irFunction).report(JvmBackendErrors.NON_LOCAL_RETURN_IN_DISABLED_INLINE)
             genThrow(mv, "java/lang/UnsupportedOperationException", "Non-local returns are not allowed with inlining disabled")
         } else {
             generateGlobalReturnFlag(mv, label)
@@ -995,8 +1003,8 @@ class ExpressionCodegen(
         // TODO: should be owner != irFunction
         val isNonLocalReturn = methodSignatureMapper.mapFunctionName(owner) != methodSignatureMapper.mapFunctionName(irFunction)
 
-        val (returnType, returnIrType) = owner.returnAsmAndIrTypes()
-        val afterReturnLabel = Label()
+        val [returnType, returnIrType] = owner.returnAsmAndIrTypes()
+        val afterReturnLabel = linkedLabel()
         expression.value.accept(this, data).materializeAt(returnType, returnIrType)
         generateFinallyBlocksIfNeeded(returnType, afterReturnLabel, data, null)
         expression.markLineNumber(startOffset = true)
@@ -1070,7 +1078,6 @@ class ExpressionCodegen(
 
     override fun visitTypeOperator(expression: IrTypeOperatorCall, data: BlockInfo): PromisedValue {
         val typeOperand = expression.typeOperand
-        val kotlinType = typeOperand.toIrBasedKotlinType()
         return when (expression.operator) {
             IrTypeOperator.IMPLICIT_CAST ->
                 expression.argument.accept(this, data)
@@ -1087,7 +1094,7 @@ class ExpressionCodegen(
                     mv.checkcast(boxedRightType)
                 } else {
                     assert(expression.operator == IrTypeOperator.CAST) { "IrTypeOperator.SAFE_CAST should have been lowered." }
-                    TypeIntrinsics.checkcast(mv, kotlinType, boxedRightType, false)
+                    TypeIntrinsics.checkcast(mv, typeOperand, boxedRightType, false)
                 }
                 MaterialValue(this, boxedRightType, expression.type)
             }
@@ -1102,16 +1109,23 @@ class ExpressionCodegen(
                 expression.argument.accept(this, data).materializeAt(context.irBuiltIns.anyNType)
                 val type = typeMapper.boxType(typeOperand)
                 if (typeOperand.isReifiedTypeParameter) {
-                    putReifiedOperationMarkerIfTypeIsReifiedParameter(typeOperand, ReifiedTypeInliner.OperationKind.IS)
+                    putReifiedOperationMarkerIfTypeIsReifiedParameter(typeOperand, OperationKind.IS)
                     mv.instanceOf(type)
                 } else {
-                    TypeIntrinsics.instanceOf(mv, kotlinType, type)
+                    TypeIntrinsics.instanceOf(mv, typeOperand, type)
                 }
                 expression.onStack
             }
 
             else -> throw AssertionError("type operator ${expression.operator} should have been lowered")
         }
+    }
+
+    fun putReifiedOperationMarkerIfTypeIsReifiedParameter(type: KotlinTypeMarker, operationKind: OperationKind): Boolean {
+        val [typeParameter, second] = typeMapper.typeSystem.extractReificationArgument(type) ?: return false
+        consumeReifiedOperationMarker(typeParameter)
+        putReifiedOperationMarker(operationKind, second, visitor)
+        return true
     }
 
     override fun visitWhileLoop(loop: IrWhileLoop, data: BlockInfo): PromisedValue {
@@ -1213,7 +1227,7 @@ class ExpressionCodegen(
     // such as D8 will see locals information that makes no sense.
     private fun endUnreferencedDoWhileLocals(blockInfo: BlockInfo, loop: IrDoWhileLoop, continueLabel: Label) {
         val referencedValues = hashSetOf<IrValueSymbol>()
-        loop.condition.acceptVoid(object : IrElementVisitorVoid {
+        loop.condition.acceptVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 element.acceptChildrenVoid(this)
             }
@@ -1259,10 +1273,6 @@ class ExpressionCodegen(
         mv.nop()
         val endLabel = Label()
         val stackElement = unwindBlockStack(endLabel, data) { it.loop == jump.loop }
-        if ((jump.loop.body as? IrBlock)?.statements?.singleOrNull() is IrInlinedFunctionBlock) {
-            // There must be another line number because this jump is actually return from inlined function
-            jump.markLineNumber(startOffset = true)
-        }
         if (stackElement == null) {
             generateGlobalReturnFlagIfPossible(jump, jump.loop.nonLocalReturnLabel(jump is IrBreak))
             mv.areturn(Type.VOID_TYPE)
@@ -1312,6 +1322,7 @@ class ExpressionCodegen(
             val descriptorType = parameter.asmType
             val index = frameMap.enter(parameter, descriptorType)
             clause.markLineNumber(true)
+            putReifiedOperationMarkerIfTypeIsReifiedParameter(parameter.type, CATCH)
             mv.store(index, descriptorType)
             val afterStore = markNewLabel()
 
@@ -1385,7 +1396,7 @@ class ExpressionCodegen(
         if (this is IrContainerExpression) statements.firstOrNull() ?: this else this
 
     private fun genTryCatchCover(catchStart: Label, tryStart: Label, tryEnd: Label, tryGaps: List<Pair<Label, Label>>, type: String?) {
-        val lastRegionStart = tryGaps.fold(tryStart) { regionStart, (gapStart, gapEnd) ->
+        val lastRegionStart = tryGaps.fold(tryStart) { regionStart, [gapStart, gapEnd] ->
             mv.visitTryCatchBlock(regionStart, gapStart, catchStart, type)
             gapEnd
         }
@@ -1459,7 +1470,7 @@ class ExpressionCodegen(
         assert(context.config.runtimeStringConcat.isDynamic) {
             "IrStringConcatenation expression should be presented only with dynamic concatenation: ${expression.dump()}"
         }
-        val generator = StringConcatGenerator(context.config.runtimeStringConcat, mv)
+        val generator = StringConcatGenerator(context.config.runtimeStringConcat, mv, typeMapper)
         expression.arguments.forEach { arg ->
             if (arg is IrConst) {
                 val type = when (arg.kind) {
@@ -1474,7 +1485,7 @@ class ExpressionCodegen(
                     IrConstKind.String -> JAVA_STRING_TYPE
                     IrConstKind.Null -> OBJECT_TYPE
                 }
-                generator.putValueOrProcessConstant(StackValue.constant(arg.value, type, null))
+                generator.putValueOrProcessConstant(arg.value, type)
             } else {
                 val value = arg.accept(this, data)
                 val generatingType = if (value.type == Type.VOID_TYPE) AsmTypes.UNIT_TYPE else value.type
@@ -1507,7 +1518,7 @@ class ExpressionCodegen(
                 val classType = classReference.classType
                 val classifier = classType.classifierOrNull
                 if (classifier is IrTypeParameterSymbol) {
-                    val success = putReifiedOperationMarkerIfTypeIsReifiedParameter(classType, ReifiedTypeInliner.OperationKind.JAVA_CLASS)
+                    val success = putReifiedOperationMarkerIfTypeIsReifiedParameter(classType, OperationKind.JAVA_CLASS)
                     assert(success) {
                         "Non-reified type parameter under ::class should be rejected by type checker: ${classType.render()}"
                     }
@@ -1531,15 +1542,21 @@ class ExpressionCodegen(
         data: BlockInfo,
         signature: JvmMethodSignature
     ): IrCallGenerator {
+        // we do not inline into @JvmStatic wrappers to keep bytecode smaller, but for private ones
+        // inlining is preferred (compared to the necessity in extra access-method)
+        fun IrFunction.isNonPrivateJvmStaticWrapper() =
+            origin == JvmLoweredDeclarationOrigin.JVM_STATIC_WRAPPER && visibility != DescriptorVisibilities.PRIVATE
+
         if (!element.symbol.owner.isInlineFunctionCall(context) ||
             classCodegen.irClass.fileParent.fileEntry is MultifileFacadeFileEntry ||
-            irFunction.origin == JvmLoweredDeclarationOrigin.JVM_STATIC_WRAPPER ||
+            irFunction.isNonPrivateJvmStaticWrapper() ||
             irFunction.isInvokeSuspendOfContinuation()
         ) {
             return IrCallGenerator.DefaultCallGenerator
         }
 
-        if (element.origin == JvmLoweredStatementOrigin.DEFAULT_STUB_CALL_TO_IMPLEMENTATION) {
+        val isDefaultStubCallToImplementation = element.origin == JvmLoweredStatementOrigin.DEFAULT_STUB_CALL_TO_IMPLEMENTATION
+        if (isDefaultStubCallToImplementation && sharesParameterLayoutWithEnclosingDefaultStub(element.symbol.owner)) {
             return IrInlineDefaultCodegen
         }
 
@@ -1549,46 +1566,71 @@ class ExpressionCodegen(
             is IrSimpleFunction -> callee
         }
         val typeArguments =
-            if (element.typeArgumentsCount == 0) {
+            if (element.typeArguments.isEmpty()) {
                 //avoid ambiguity with type constructor type parameters
                 emptyMap()
             } else typeArgumentContainer.typeParameters.associate {
-                it.symbol to (element.getTypeArgument(it.index) ?: it.defaultType)
+                it.symbol to (element.typeArguments[it.index] ?: it.defaultType)
             }
 
         val mappings = TypeParameterMappings(typeMapper.typeSystem, typeArguments, allReified = false, typeMapper::mapTypeParameter)
-        val sourceCompiler = IrSourceCompilerForInline(state, element, callee, this, data)
+        val sourceCompiler = IrSourceCompilerForInline(state, element, callee, this, data, context.evaluatorData)
         val reifiedTypeInliner = ReifiedTypeInliner(
             mappings,
             IrInlineIntrinsicsSupport(classCodegen, element, irFunction.fileParent),
             context.typeSystem,
-            config.languageVersionSettings,
-            config.unifiedNullChecks,
+            context.irBuiltIns,
         )
-
-        return IrInlineCodegen(this, state, callee, signature, mappings, sourceCompiler, reifiedTypeInliner)
+        // TODO remove it after bootstrap compiler included adding INLINE_MARKER_BEFORE_SUSPEND_GENERIC_CALL
+        // additional "hack" to support TCO with Unit-returning `suspendCoroutine` calls - we know that the type of built-in
+        // `suspendCoroutine` is the same as the type of `suspendCoroutineUninterceptedOrReturn` called by it
+        val markInlinedSuspensionPointAsUnitReturning = callee.isBuiltInSuspendCoroutine() && element.type.isUnit()
+        return IrInlineCodegen(
+            this,
+            state,
+            callee,
+            signature,
+            mappings,
+            sourceCompiler,
+            reifiedTypeInliner,
+            markInlinedSuspensionPointAsUnitReturning,
+            isDefaultStubCallToImplementation,
+        )
     }
 
-    override fun consumeReifiedOperationMarker(typeParameter: TypeParameterMarker) {
+    /**
+     * Whether [callee] and the enclosing `$default` stub use the same JVM parameter layout.
+     * [IrInlineDefaultCodegen] can reuse local slots only in this case; otherwise the general inliner has to coerce
+     * arguments, e.g. for nullable default-stub parameters of primitive-mapped type parameters. See KT-89206.
+     */
+    private fun sharesParameterLayoutWithEnclosingDefaultStub(callee: IrFunction): Boolean =
+        callee.parameters.size <= irFunction.parameters.size &&
+                callee.parameters.indices.all { index ->
+                    typeMapper.mapType(callee.parameters[index].type) == typeMapper.mapType(irFunction.parameters[index].type)
+                }
+
+    private fun consumeReifiedOperationMarker(typeParameter: TypeParameterMarker) {
         require(typeParameter is IrTypeParameterSymbol)
-        if (irFunction != typeParameter.owner.parent) {
+        // For type parameter captured in code fragment, IR of method declaring it might be not built.
+        // Thus, we first check if we are inside the evaluator-generated method and avoid accessing non-existing typeParameter.owner.parent
+        if (context.evaluatorData?.evaluatorGeneratedFunction == irFunction || irFunction != typeParameter.owner.parent) {
             reifiedTypeParametersUsages.addUsedReifiedParameter(typeParameter.owner.name.asString())
         }
     }
 
-    override fun propagateChildReifiedTypeParametersUsages(reifiedTypeParametersUsages: ReifiedTypeParametersUsages) {
+    fun propagateChildReifiedTypeParametersUsages(reifiedTypeParametersUsages: ReifiedTypeParametersUsages) {
         this.reifiedTypeParametersUsages.propagateChildUsagesWithinContext(reifiedTypeParametersUsages) {
             irFunction.typeParameters.filter { it.isReified }.map { it.name.asString() }.toSet()
         }
     }
 
     val isFinallyMarkerRequired: Boolean
-        get() = irFunction.isInline || irFunction.origin == LoweredDeclarationOrigins.INLINE_LAMBDA
+        get() = irFunction.isInline || irFunction.origin == IrDeclarationOrigin.INLINE_LAMBDA
 
     companion object {
         internal fun generateClassInstance(v: InstructionAdapter, classType: IrType, typeMapper: IrTypeMapper, wrapPrimitives: Boolean) {
             val asmType = typeMapper.mapType(classType)
-            if (wrapPrimitives || classType.getClass()?.isSingleFieldValueClass == true || !isPrimitive(asmType)) {
+            if (wrapPrimitives || classType.getClass()?.isInlineClass == true || !isPrimitive(asmType)) {
                 v.aconst(typeMapper.boxType(classType))
             } else {
                 v.getstatic(boxType(asmType).internalName, "TYPE", "Ljava/lang/Class;")

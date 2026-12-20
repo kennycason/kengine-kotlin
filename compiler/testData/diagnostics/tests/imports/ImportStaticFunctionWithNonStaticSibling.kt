@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //FILE:a/Foo.java
 package a;
 
@@ -16,3 +16,5 @@ public class Foo {
 package b
 
 import a.Foo.bar
+
+/* GENERATED_FIR_TAGS:  */

@@ -1,9 +1,12 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.declarations
+
+import org.jetbrains.kotlin.fir.declarations.FirResolvePhase.*
+
 
 /**
  * Compilation in the FIR compiler is performed in separate compiler phases.
@@ -136,12 +139,16 @@ enum class FirResolvePhase(val noProcessor: Boolean = false) {
      * - types of annotations (without resolution of annotation arguments)
      *   for [annotation containers][org.jetbrains.kotlin.fir.FirAnnotationContainer].
      *
+     * Also resolves explicitly written [equality bounds][org.jetbrains.kotlin.fir.declarations.utils.equalityBoundType].
+     *
      * @see IMPLICIT_TYPES_BODY_RESOLVE
      */
     TYPES,
 
     /**
      * The compiler resolves modality, visibility, and modifiers for [member declarations][FirMemberDeclaration].
+     *
+     * Also resolves inherited [equality bounds][org.jetbrains.kotlin.fir.declarations.utils.equalityBoundType].
      *
      * Note: A member's modality and its modifiers may depend on super declarations when "this" member overrides some other member.
      *
@@ -158,7 +165,7 @@ enum class FirResolvePhase(val noProcessor: Boolean = false) {
      * The compiler resolves a [contract][org.jetbrains.kotlin.fir.contracts.FirContractDescription] definition in [contract owners][FirContractDescriptionOwner]:
      *
      * - [property accessors][FirPropertyAccessor]
-     * - [functions][FirSimpleFunction]
+     * - [functions][FirNamedFunction]
      * - [constructors][FirConstructor]
      */
     CONTRACTS,
@@ -183,7 +190,7 @@ enum class FirResolvePhase(val noProcessor: Boolean = false) {
     IMPLICIT_TYPES_BODY_RESOLVE,
 
     /**
-     * The compiler evaluates expressions that are used as initializers for const properties and defaults of annotation's constructor.
+     * The compiler evaluates expressions that are used as initializers for const properties.
      *
      * This phase has two reasons to exist as a separate phase:
      * 1. It is a synchronization point.
@@ -205,7 +212,7 @@ enum class FirResolvePhase(val noProcessor: Boolean = false) {
      * - bodies for [anonymous initializers][FirAnonymousInitializer]
      * - initializers for [variables][FirVariable]
      * - delegates for [variables][FirVariable]
-     * - default values for [value parameters][FirValueParameter]
+     * - default values for [value parameters][FirValueParameter] (including their evaluation if the parameter belongs to annotation)
      *
      * Also, during this resolution,
      * the compiler calculates the [control flow graph][org.jetbrains.kotlin.fir.references.FirControlFlowGraphReference]
@@ -264,6 +271,10 @@ fun FirResolvePhase.isItAllowedToCallLazyResolveTo(requestedPhase: FirResolvePha
  */
 val FirResolvePhase.isItAllowedToCallLazyResolveToTheSamePhase: Boolean
     get() = when (this) {
+        // The resolver can end up in a deadlock in the case of an annotation loop,
+        // so the locking mechanism should support this case
+        FirResolvePhase.COMPILER_REQUIRED_ANNOTATIONS -> true
+
         // The resolver can jump into Java initializer during this phase,
         // which can jump into the Kotlin world again, and we cannot provide the initial context
         FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE -> true

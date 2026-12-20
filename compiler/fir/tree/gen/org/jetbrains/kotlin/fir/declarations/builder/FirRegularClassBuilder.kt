@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.fir.builder.toMutableOrEmpty
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.impl.FirRegularClassImpl
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
+import org.jetbrains.kotlin.fir.references.FirControlFlowGraphReference
 import org.jetbrains.kotlin.fir.scopes.FirScopeProvider
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.FirTypeRef
@@ -32,18 +33,19 @@ open class FirRegularClassBuilder : FirClassBuilder, FirTypeParameterRefsOwnerBu
     override lateinit var moduleData: FirModuleData
     override lateinit var origin: FirDeclarationOrigin
     override var attributes: FirDeclarationAttributes = FirDeclarationAttributes()
-    override val typeParameters: MutableList<FirTypeParameterRef> = mutableListOf()
+    override val typeParameters: MutableList<FirTypeParameterRef> = []
     override lateinit var status: FirDeclarationStatus
     override var deprecationsProvider: DeprecationsProvider = UnresolvedDeprecationProvider
-    override lateinit var classKind: ClassKind
-    override val declarations: MutableList<FirDeclaration> = mutableListOf()
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
     override lateinit var scopeProvider: FirScopeProvider
+    override lateinit var classKind: ClassKind
+    override val declarations: MutableList<FirDeclaration> = []
+    override val annotations: MutableList<FirAnnotation> = []
+    override var staticControlFlowGraphReference: FirControlFlowGraphReference? = null
     open lateinit var name: Name
     open lateinit var symbol: FirRegularClassSymbol
     open var companionObjectSymbol: FirRegularClassSymbol? = null
-    override val superTypeRefs: MutableList<FirTypeRef> = mutableListOf()
-    open val contextReceivers: MutableList<FirContextReceiver> = mutableListOf()
+    override val superTypeRefs: MutableList<FirTypeRef> = []
+    open val contextParameters: MutableList<FirValueParameter> = []
 
     override fun build(): FirRegularClass {
         return FirRegularClassImpl(
@@ -55,18 +57,26 @@ open class FirRegularClassBuilder : FirClassBuilder, FirTypeParameterRefsOwnerBu
             typeParameters,
             status,
             deprecationsProvider,
+            scopeProvider,
             classKind,
             declarations,
             annotations.toMutableOrEmpty(),
-            scopeProvider,
+            staticControlFlowGraphReference,
             name,
             symbol,
             companionObjectSymbol,
             superTypeRefs,
-            contextReceivers.toMutableOrEmpty(),
+            contextParameters.toMutableOrEmpty(),
         )
     }
 
+
+    @Deprecated("Modification of 'isLocal' has no impact for FirRegularClassBuilder", level = DeprecationLevel.HIDDEN)
+    override var isLocal: Boolean
+        get() = throw IllegalStateException()
+        set(_) {
+            throw IllegalStateException()
+        }
 }
 
 @OptIn(ExperimentalContracts::class)
@@ -75,29 +85,4 @@ inline fun buildRegularClass(init: FirRegularClassBuilder.() -> Unit): FirRegula
         callsInPlace(init, InvocationKind.EXACTLY_ONCE)
     }
     return FirRegularClassBuilder().apply(init).build()
-}
-
-@OptIn(ExperimentalContracts::class)
-inline fun buildRegularClassCopy(original: FirRegularClass, init: FirRegularClassBuilder.() -> Unit): FirRegularClass {
-    contract {
-        callsInPlace(init, InvocationKind.EXACTLY_ONCE)
-    }
-    val copyBuilder = FirRegularClassBuilder()
-    copyBuilder.source = original.source
-    copyBuilder.resolvePhase = original.resolvePhase
-    copyBuilder.moduleData = original.moduleData
-    copyBuilder.origin = original.origin
-    copyBuilder.attributes = original.attributes.copy()
-    copyBuilder.typeParameters.addAll(original.typeParameters)
-    copyBuilder.status = original.status
-    copyBuilder.deprecationsProvider = original.deprecationsProvider
-    copyBuilder.classKind = original.classKind
-    copyBuilder.declarations.addAll(original.declarations)
-    copyBuilder.annotations.addAll(original.annotations)
-    copyBuilder.scopeProvider = original.scopeProvider
-    copyBuilder.name = original.name
-    copyBuilder.companionObjectSymbol = original.companionObjectSymbol
-    copyBuilder.superTypeRefs.addAll(original.superTypeRefs)
-    copyBuilder.contextReceivers.addAll(original.contextReceivers)
-    return copyBuilder.apply(init).build()
 }

@@ -1,7 +1,8 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     application
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {

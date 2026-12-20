@@ -1,17 +1,6 @@
 /*
- * Copyright 2010-2015 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.cli.jvm.compiler
@@ -19,18 +8,18 @@ package org.jetbrains.kotlin.cli.jvm.compiler
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.util.SmartList
+import org.jetbrains.kotlin.cli.CliDiagnostics.JAVA_MODULE_RESOLUTION_ERROR
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageLocation
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity.ERROR
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity.LOGGING
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.cli.jvm.index.JavaRoot
+import org.jetbrains.kotlin.cli.report
+import org.jetbrains.kotlin.cli.reportLog
+import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.load.kotlin.JvmPackagePartProviderBase
 import org.jetbrains.kotlin.load.kotlin.loadModuleMapping
-import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmMetadataVersion
+import org.jetbrains.kotlin.metadata.deserialization.MetadataVersion
 import org.jetbrains.kotlin.metadata.jvm.deserialization.ModuleMapping
-import org.jetbrains.kotlin.resolve.CompilerDeserializationConfiguration
-import org.jetbrains.kotlin.resolve.jvm.JvmCompilerDeserializationConfiguration
+import org.jetbrains.kotlin.resolve.CommonCompilerDeserializationConfiguration
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.PrintStream
@@ -39,12 +28,21 @@ class JvmPackagePartProvider(
     languageVersionSettings: LanguageVersionSettings,
     private val scope: GlobalSearchScope
 ) : JvmPackagePartProviderBase<VirtualFile>() {
-    override val deserializationConfiguration = JvmCompilerDeserializationConfiguration(languageVersionSettings)
+    override val deserializationConfiguration = CommonCompilerDeserializationConfiguration(languageVersionSettings)
 
     override val loadedModules: MutableList<ModuleMappingInfo<VirtualFile>> = SmartList()
 
-    fun addRoots(roots: List<JavaRoot>, messageCollector: MessageCollector) {
-        for ((root, type) in roots) {
+    private var allPackageNamesCache: Set<String>? = null
+
+    override val allPackageNames: Set<String>
+        // assuming that the modifications of loadedModules happen in predictable moments now, so no synchronization is used
+        get() = allPackageNamesCache
+            ?: loadedModules.flatMapTo(mutableSetOf()) { it.mapping.packageFqName2Parts.keys }
+                .also { allPackageNamesCache = it }
+
+    // TODO: redesign to avoid cache-unfriendly usages, see KT-76516
+    fun addRoots(roots: List<JavaRoot>, configuration: CompilerConfiguration) {
+        for ((val root = file, val type) in roots) {
             if (type != JavaRoot.RootType.BINARY) continue
             if (root !in scope) continue
 
@@ -54,9 +52,10 @@ class JvmPackagePartProvider(
 
                 tryLoadModuleMapping(
                     { moduleFile.contentsToByteArray() }, moduleFile.toString(), moduleFile.path,
-                    deserializationConfiguration, messageCollector
+                    deserializationConfiguration, configuration
                 )?.let {
                     loadedModules.add(ModuleMappingInfo(root, it, moduleFile.nameWithoutExtension))
+                    allPackageNamesCache = null
                 }
             }
         }
@@ -67,23 +66,23 @@ fun tryLoadModuleMapping(
     getModuleBytes: () -> ByteArray,
     debugName: String,
     modulePath: String,
-    deserializationConfiguration: CompilerDeserializationConfiguration,
-    messageCollector: MessageCollector
+    deserializationConfiguration: CommonCompilerDeserializationConfiguration,
+    configuration: CompilerConfiguration
 ): ModuleMapping? = try {
     ModuleMapping.loadModuleMapping(getModuleBytes(), debugName, deserializationConfiguration) { incompatibleVersion ->
-        messageCollector.report(
-            ERROR,
+        configuration.report(
+            JAVA_MODULE_RESOLUTION_ERROR,
             "Module was compiled with an incompatible version of Kotlin. The binary version of its metadata is " +
-                    "$incompatibleVersion, expected version is ${JvmMetadataVersion.INSTANCE}.",
+                    "$incompatibleVersion, expected version is ${MetadataVersion.INSTANCE}.",
             CompilerMessageLocation.create(modulePath)
         )
     }
 } catch (e: EOFException) {
-    messageCollector.report(
-        ERROR, "Error occurred when reading the module: ${e.message}", CompilerMessageLocation.create(modulePath)
+    configuration.report(
+        JAVA_MODULE_RESOLUTION_ERROR,
+        "Error occurred when reading the module: ${e.message}", CompilerMessageLocation.create(modulePath)
     )
-    messageCollector.report(
-        LOGGING,
+    configuration.reportLog(
         String(ByteArrayOutputStream().also { e.printStackTrace(PrintStream(it)) }.toByteArray()),
         CompilerMessageLocation.create(modulePath)
     )

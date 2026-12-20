@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.cli.common.arguments.K2JsArgumentConstants
 import org.jetbrains.kotlin.cli.common.arguments.K2JsArgumentConstants.CALL
 import org.jetbrains.kotlin.cli.common.arguments.K2JsArgumentConstants.NO_CALL
 import org.jetbrains.kotlin.config.ApiVersion
+import org.jetbrains.kotlin.config.JvmDefaultMode
 import org.jetbrains.kotlin.config.JvmTarget
 import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.gradle.dsl.JsMainFunctionExecutionMode
@@ -16,6 +17,7 @@ import org.jetbrains.kotlin.gradle.dsl.JsModuleKind
 import org.jetbrains.kotlin.gradle.dsl.JsSourceMapEmbedMode
 import org.jetbrains.kotlin.gradle.dsl.JsSourceMapNamesPolicy
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as KotlinVersionDsl
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode as JvmDefaultModeDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget as JvmTargetDsl
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
@@ -52,7 +54,7 @@ open class DefaultValues(
         "null",
         typeOf<KotlinVersionDsl?>(),
         typeOf<String?>(),
-        possibleValues = LanguageVersion.values()
+        possibleValues = LanguageVersion.entries
             .filterNot { it.isUnsupported }
             .map { "\"${it.description}\"" },
         fromKotlinOptionConverterProp = """
@@ -67,7 +69,7 @@ open class DefaultValues(
         "null",
         typeOf<KotlinVersionDsl?>(),
         typeOf<String?>(),
-        possibleValues = LanguageVersion.values()
+        possibleValues = LanguageVersion.entries
             .map(ApiVersion.Companion::createByLanguageVersion)
             .filterNot { it.isUnsupported }
             .map { "\"${it.description}\"" },
@@ -92,11 +94,21 @@ open class DefaultValues(
         """.trimIndent(),
     )
 
+    object JvmDefaultModes : DefaultValues(
+        "null",
+        typeOf<JvmDefaultModeDsl>(),
+        typeOf<String?>(),
+        possibleValues = JvmDefaultMode.entries.map { "\"${it.description}\"" },
+        toKotlinOptionConverterProp = """
+            this?.compilerArgument
+        """.trimIndent(),
+    )
+
     object JsEcmaVersions : DefaultValues(
         "\"es5\"",
         typeOf<String>(),
         typeOf<String>(),
-        possibleValues = listOf("\"es5\"", "\"es2015\"")
+        possibleValues = listOf("\"es5\"", "\"es2015\"", "\"es2020\"")
     )
 
     object JsModuleKinds : DefaultValues(

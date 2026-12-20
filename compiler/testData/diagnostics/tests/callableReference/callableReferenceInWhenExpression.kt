@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51272
 
 import kotlin.reflect.KClass
@@ -16,3 +16,6 @@ fun testOnClass(rootClass: Class<Any>): Int {
         else -> 2
     }
 }
+
+/* GENERATED_FIR_TAGS: classReference, equalityExpression, functionDeclaration, integerLiteral, whenExpression,
+whenWithSubject */

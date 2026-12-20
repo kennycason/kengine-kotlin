@@ -24,7 +24,6 @@ import kotlin.jvm.Throws
  * or an empty string if this path has zero path elements.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public val Path.name: String
     get() = fileName?.toString().orEmpty()
 
@@ -33,7 +32,6 @@ public val Path.name: String
  * or an empty string if this path has zero path elements.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public val Path.nameWithoutExtension: String
     get() = fileName?.toString()?.substringBeforeLast(".") ?: ""
 
@@ -42,7 +40,6 @@ public val Path.nameWithoutExtension: String
  * or an empty string if it doesn't have one.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public val Path.extension: String
     get() = fileName?.toString()?.substringAfterLast('.', "") ?: ""
 
@@ -55,7 +52,6 @@ public val Path.extension: String
  * This property is a synonym to [Path.toString] function.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline val Path.pathString: String
     get() = toString()
@@ -65,7 +61,6 @@ public inline val Path.pathString: String
  * to separate names in the path.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public val Path.invariantSeparatorsPathString: String
     get() {
         val separator = fileSystem.separator
@@ -91,7 +86,6 @@ public inline val Path.invariantSeparatorsPath: String
  * See [Path.toAbsolutePath] for further details about the function contract and possible exceptions.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.absolute(): Path = toAbsolutePath()
 
@@ -105,7 +99,6 @@ public inline fun Path.absolute(): Path = toAbsolutePath()
  * See [Path.toAbsolutePath] for further details about the function contract and possible exceptions.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.absolutePathString(): String = toAbsolutePath().toString()
 
@@ -120,7 +113,6 @@ public inline fun Path.absolutePathString(): String = toAbsolutePath().toString(
  * @throws IllegalArgumentException if this and base paths have different roots.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public fun Path.relativeTo(base: Path): Path = try {
     PathRelativizer.tryRelativeTo(this, base)
 } catch (e: IllegalArgumentException) {
@@ -136,7 +128,6 @@ public fun Path.relativeTo(base: Path): Path = try {
  * @return the relative path from [base] to this, or `this` if this and base paths have different roots.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public fun Path.relativeToOrSelf(base: Path): Path =
     relativeToOrNull(base) ?: this
 
@@ -149,7 +140,6 @@ public fun Path.relativeToOrSelf(base: Path): Path =
  * @return the relative path from [base] to this, or `null` if this and base paths have different roots.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 public fun Path.relativeToOrNull(base: Path): Path? = try {
     PathRelativizer.tryRelativeTo(this, base)
 } catch (e: IllegalArgumentException) {
@@ -214,9 +204,9 @@ private object PathRelativizer {
  * @see Files.copy
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.copyTo(target: Path, overwrite: Boolean = false): Path {
     val options = if (overwrite) arrayOf<CopyOption>(StandardCopyOption.REPLACE_EXISTING) else emptyArray()
     return Files.copy(this, target, *options)
@@ -254,9 +244,9 @@ public inline fun Path.copyTo(target: Path, overwrite: Boolean = false): Path {
  * @see Files.copy
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.copyTo(target: Path, vararg options: CopyOption): Path {
     return Files.copy(this, target, *options)
 }
@@ -272,7 +262,6 @@ public inline fun Path.copyTo(target: Path, vararg options: CopyOption): Path {
  * @see Files.exists
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.exists(vararg options: LinkOption): Boolean = Files.exists(this, *options)
 
@@ -287,7 +276,6 @@ public inline fun Path.exists(vararg options: LinkOption): Boolean = Files.exist
  * @see Files.notExists
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.notExists(vararg options: LinkOption): Boolean = Files.notExists(this, *options)
 
@@ -299,7 +287,6 @@ public inline fun Path.notExists(vararg options: LinkOption): Boolean = Files.no
  * @see Files.isRegularFile
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isRegularFile(vararg options: LinkOption): Boolean = Files.isRegularFile(this, *options)
 
@@ -313,7 +300,6 @@ public inline fun Path.isRegularFile(vararg options: LinkOption): Boolean = File
  * @see Files.isDirectory
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isDirectory(vararg options: LinkOption): Boolean = Files.isDirectory(this, *options)
 
@@ -323,7 +309,6 @@ public inline fun Path.isDirectory(vararg options: LinkOption): Boolean = Files.
  * @see Files.isSymbolicLink
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isSymbolicLink(): Boolean = Files.isSymbolicLink(this)
 
@@ -333,7 +318,6 @@ public inline fun Path.isSymbolicLink(): Boolean = Files.isSymbolicLink(this)
  * @see Files.isExecutable
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isExecutable(): Boolean = Files.isExecutable(this)
 
@@ -346,7 +330,6 @@ public inline fun Path.isExecutable(): Boolean = Files.isExecutable(this)
  * @see Files.isHidden
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isHidden(): Boolean = Files.isHidden(this)
@@ -357,7 +340,6 @@ public inline fun Path.isHidden(): Boolean = Files.isHidden(this)
  * @see Files.isReadable
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isReadable(): Boolean = Files.isReadable(this)
 
@@ -367,7 +349,6 @@ public inline fun Path.isReadable(): Boolean = Files.isReadable(this)
  * @see Files.isWritable
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isWritable(): Boolean = Files.isWritable(this)
 
@@ -377,7 +358,6 @@ public inline fun Path.isWritable(): Boolean = Files.isWritable(this)
  * @see Files.isSameFile
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.isSameFileAs(other: Path): Boolean = Files.isSameFile(this, other)
@@ -394,7 +374,6 @@ public inline fun Path.isSameFileAs(other: Path): Boolean = Files.isSameFile(thi
  * @see Files.newDirectoryStream
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 public fun Path.listDirectoryEntries(glob: String = "*"): List<Path> {
     return Files.newDirectoryStream(this, glob).use { it.toList() }
@@ -414,10 +393,13 @@ public fun Path.listDirectoryEntries(glob: String = "*"): List<Path> {
  * @see Files.newDirectoryStream
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun <T> Path.useDirectoryEntries(glob: String = "*", block: (Sequence<Path>) -> T): T {
+    contract {
+        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        returnsResultOf(block)
+    }
     return Files.newDirectoryStream(this, glob).use { block(it.asSequence()) }
 }
 
@@ -433,7 +415,6 @@ public inline fun <T> Path.useDirectoryEntries(glob: String = "*", block: (Seque
  * @see Files.newDirectoryStream
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.forEachDirectoryEntry(glob: String = "*", action: (Path) -> Unit) {
@@ -447,7 +428,6 @@ public inline fun Path.forEachDirectoryEntry(glob: String = "*", action: (Path) 
  * @see Files.size
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.fileSize(): Long =
@@ -462,7 +442,6 @@ public inline fun Path.fileSize(): Long =
  * @see Files.delete
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.deleteExisting() {
@@ -479,9 +458,9 @@ public inline fun Path.deleteExisting() {
  * @see Files.deleteIfExists
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.deleteIfExists(): Boolean =
     Files.deleteIfExists(this)
 
@@ -504,9 +483,9 @@ public inline fun Path.deleteIfExists(): Boolean =
  * @see Path.createParentDirectories
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.createDirectory(vararg attributes: FileAttribute<*>): Path =
     Files.createDirectory(this, *attributes)
 
@@ -531,9 +510,9 @@ public inline fun Path.createDirectory(vararg attributes: FileAttribute<*>): Pat
  * @see Path.createParentDirectories
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.createDirectories(vararg attributes: FileAttribute<*>): Path =
     Files.createDirectories(this, *attributes)
 
@@ -562,6 +541,7 @@ public inline fun Path.createDirectories(vararg attributes: FileAttribute<*>): P
  */
 @SinceKotlin("1.9")
 @Throws(IOException::class)
+@IgnorableReturnValue
 public fun Path.createParentDirectories(vararg attributes: FileAttribute<*>): Path = also {
     val parent = it.parent
     if (parent != null && !parent.isDirectory()) {
@@ -578,6 +558,8 @@ public fun Path.createParentDirectories(vararg attributes: FileAttribute<*>): Pa
  *
  * @param options options specifying how the move should be done, see [StandardCopyOption], [LinkOption].
  *
+ * @return the [target] path.
+ *
  * @throws FileAlreadyExistsException if the target file exists but cannot be replaced because the
  *   [StandardCopyOption.REPLACE_EXISTING] option is not specified (optional specific exception).
  * @throws DirectoryNotEmptyException the [StandardCopyOption.REPLACE_EXISTING] option is specified but the file
@@ -588,9 +570,9 @@ public fun Path.createParentDirectories(vararg attributes: FileAttribute<*>): Pa
  * @see Files.move
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.moveTo(target: Path, vararg options: CopyOption): Path =
     Files.move(this, target, *options)
 
@@ -598,6 +580,8 @@ public inline fun Path.moveTo(target: Path, vararg options: CopyOption): Path =
  * Moves or renames the file located by this path to the [target] path.
  *
  * @param overwrite allows to overwrite the target if it already exists.
+ *
+ * @return the [target] path.
  *
  * @throws FileAlreadyExistsException if the target file exists but cannot be replaced because the
  *   `overwrite = true` option is not specified (optional specific exception).
@@ -609,9 +593,9 @@ public inline fun Path.moveTo(target: Path, vararg options: CopyOption): Path =
  * @see Files.move
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.moveTo(target: Path, overwrite: Boolean = false): Path {
     val options = if (overwrite) arrayOf<CopyOption>(StandardCopyOption.REPLACE_EXISTING) else emptyArray()
     return Files.move(this, target, *options)
@@ -623,7 +607,6 @@ public inline fun Path.moveTo(target: Path, overwrite: Boolean = false): Path {
  * @see Files.getFileStore
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.fileStore(): FileStore =
@@ -643,7 +626,6 @@ public inline fun Path.fileStore(): FileStore =
  * @see Files.getAttribute
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.getAttribute(attribute: String, vararg options: LinkOption): Any? =
@@ -658,6 +640,7 @@ public inline fun Path.getAttribute(attribute: String, vararg options: LinkOptio
  * ```
  * When the view name is not specified, it defaults to `basic`.
  *
+ * @return [this] path.
  * @throws UnsupportedOperationException if the attribute view is not supported.
  * @throws IllegalArgumentException if the attribute name is not specified or is not recognized, or
  *   the attribute value is of the correct type but has an inappropriate value.
@@ -665,9 +648,9 @@ public inline fun Path.getAttribute(attribute: String, vararg options: LinkOptio
  * @see Files.setAttribute
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.setAttribute(attribute: String, value: Any?, vararg options: LinkOption): Path =
     Files.setAttribute(this, attribute, value, *options)
 
@@ -682,7 +665,6 @@ public inline fun Path.setAttribute(attribute: String, value: Any?, vararg optio
  * @see Files.getFileAttributeView
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun <reified V : FileAttributeView> Path.fileAttributesViewOrNull(vararg options: LinkOption): V? =
     Files.getFileAttributeView(this, V::class.java, *options)
@@ -698,7 +680,6 @@ public inline fun <reified V : FileAttributeView> Path.fileAttributesViewOrNull(
  * @see Files.getFileAttributeView
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun <reified V : FileAttributeView> Path.fileAttributesView(vararg options: LinkOption): V =
     Files.getFileAttributeView(this, V::class.java, *options) ?: fileAttributeViewNotAvailable(this, V::class.java)
@@ -716,7 +697,6 @@ internal fun fileAttributeViewNotAvailable(path: Path, attributeViewClass: Class
  * @see Files.readAttributes
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun <reified A : BasicFileAttributes> Path.readAttributes(vararg options: LinkOption): A =
@@ -738,7 +718,6 @@ public inline fun <reified A : BasicFileAttributes> Path.readAttributes(vararg o
  * @see Files.readAttributes
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.readAttributes(attributes: String, vararg options: LinkOption): Map<String, Any?> =
@@ -752,7 +731,6 @@ public inline fun Path.readAttributes(attributes: String, vararg options: LinkOp
  * @see Files.getLastModifiedTime
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.getLastModifiedTime(vararg options: LinkOption): FileTime =
@@ -766,9 +744,9 @@ public inline fun Path.getLastModifiedTime(vararg options: LinkOption): FileTime
  * @see Files.setLastModifiedTime
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.setLastModifiedTime(value: FileTime): Path =
     Files.setLastModifiedTime(this, value)
 
@@ -780,7 +758,6 @@ public inline fun Path.setLastModifiedTime(value: FileTime): Path =
  * @see Files.getOwner
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.getOwner(vararg options: LinkOption): UserPrincipal? =
@@ -789,14 +766,15 @@ public inline fun Path.getOwner(vararg options: LinkOption): UserPrincipal? =
 /**
  * Sets the file owner to the specified [value].
  *
+ * @return [this] path.
  * @throws UnsupportedOperationException if the associated file system does not support the [FileOwnerAttributeView].
  *
  * @see Files.setOwner
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.setOwner(value: UserPrincipal): Path =
     Files.setOwner(this, value)
 
@@ -808,7 +786,6 @@ public inline fun Path.setOwner(value: UserPrincipal): Path =
  * @see Files.getPosixFilePermissions
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.getPosixFilePermissions(vararg options: LinkOption): Set<PosixFilePermission> =
@@ -822,9 +799,9 @@ public inline fun Path.getPosixFilePermissions(vararg options: LinkOption): Set<
  * @see Files.setPosixFilePermissions
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.setPosixFilePermissions(value: Set<PosixFilePermission>): Path =
     Files.setPosixFilePermissions(this, value)
 
@@ -834,6 +811,7 @@ public inline fun Path.setPosixFilePermissions(value: Set<PosixFilePermission>):
  * Calling this function may require the process to be started with implementation specific privileges to create hard links
  * or to create links to directories.
  *
+ * @return [this] path to the link.
  * @throws FileAlreadyExistsException if a file with this name already exists
  *   (optional specific exception, some implementations may throw a more general one).
  * @throws  UnsupportedOperationException if the implementation does not support creating a hard link.
@@ -841,9 +819,9 @@ public inline fun Path.setPosixFilePermissions(value: Set<PosixFilePermission>):
  * @see Files.createLink
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.createLinkPointingTo(target: Path): Path =
     Files.createLink(this, target)
 
@@ -853,6 +831,7 @@ public inline fun Path.createLinkPointingTo(target: Path): Path =
  * Calling this function may require the process to be started with implementation specific privileges to
  * create symbolic links.
  *
+ * @return [this] path to the link.
  * @throws FileAlreadyExistsException if a file with this name already exists
  *   (optional specific exception, some implementations may throw a more general one).
  * @throws UnsupportedOperationException if the implementation does not support symbolic links or the
@@ -861,9 +840,9 @@ public inline fun Path.createLinkPointingTo(target: Path): Path =
  * @see Files.createSymbolicLink
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.createSymbolicLinkPointingTo(target: Path, vararg attributes: FileAttribute<*>): Path =
     Files.createSymbolicLink(this, target, *attributes)
 
@@ -877,7 +856,6 @@ public inline fun Path.createSymbolicLinkPointingTo(target: Path, vararg attribu
  * @see Files.readSymbolicLink
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun Path.readSymbolicLink(): Path =
@@ -888,6 +866,7 @@ public inline fun Path.readSymbolicLink(): Path =
  *
  * @param attributes an optional list of file attributes to set atomically when creating the file.
  *
+ * @return [this] path.
  * @throws  FileAlreadyExistsException if a file specified by this path already exists
  *   (optional specific exception, some implementations may throw more general [IOException]).
  * @throws  UnsupportedOperationException if the [attributes] array contains an attribute that cannot be set atomically
@@ -896,9 +875,9 @@ public inline fun Path.readSymbolicLink(): Path =
  * @see Files.createFile
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun Path.createFile(vararg attributes: FileAttribute<*>): Path =
     Files.createFile(this, *attributes)
 
@@ -915,7 +894,6 @@ public inline fun Path.createFile(vararg attributes: FileAttribute<*>): Path =
  * @see Files.createTempFile
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun createTempFile(prefix: String? = null, suffix: String? = null, vararg attributes: FileAttribute<*>): Path =
@@ -936,7 +914,6 @@ public inline fun createTempFile(prefix: String? = null, suffix: String? = null,
  * @see Files.createTempFile
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 public fun createTempFile(directory: Path?, prefix: String? = null, suffix: String? = null, vararg attributes: FileAttribute<*>): Path =
     if (directory != null)
@@ -956,7 +933,6 @@ public fun createTempFile(directory: Path?, prefix: String? = null, suffix: Stri
  * @see Files.createTempDirectory
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 @kotlin.internal.InlineOnly
 public inline fun createTempDirectory(prefix: String? = null, vararg attributes: FileAttribute<*>): Path =
@@ -976,7 +952,6 @@ public inline fun createTempDirectory(prefix: String? = null, vararg attributes:
  * @see Files.createTempDirectory
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @Throws(IOException::class)
 public fun createTempDirectory(directory: Path?, prefix: String? = null, vararg attributes: FileAttribute<*>): Path =
     if (directory != null)
@@ -990,7 +965,6 @@ public fun createTempDirectory(directory: Path?, prefix: String? = null, vararg 
  * This operator is a shortcut for the [Path.resolve] function.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline operator fun Path.div(other: Path): Path =
     this.resolve(other)
@@ -1001,7 +975,6 @@ public inline operator fun Path.div(other: Path): Path =
  * This operator is a shortcut for the [Path.resolve] function.
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline operator fun Path.div(other: String): Path =
     this.resolve(other)
@@ -1013,7 +986,6 @@ public inline operator fun Path.div(other: String): Path =
  * @see Paths.get
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path(path: String): Path =
     Paths.get(path)
@@ -1025,7 +997,6 @@ public inline fun Path(path: String): Path =
  * @see Paths.get
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun Path(base: String, vararg subpaths: String): Path =
     Paths.get(base, *subpaths)
@@ -1036,7 +1007,6 @@ public inline fun Path(base: String, vararg subpaths: String): Path =
  * @see Paths.get
  */
 @SinceKotlin("1.5")
-@WasExperimental(ExperimentalPathApi::class)
 @kotlin.internal.InlineOnly
 public inline fun URI.toPath(): Path =
     Paths.get(this)

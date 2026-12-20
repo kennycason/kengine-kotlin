@@ -71,6 +71,15 @@ fun box() = abiTest {
     success("PublicTopLevelClassInheritor") { PublicTopLevelClassInheritor() }
     success("PublicToInternalTopLevelClassInheritor") { PublicToInternalTopLevelClassInheritor() }
     expectFailure(linkage("Constructor 'PublicToPrivateTopLevelClassInheritor.<init>' can not be called: Class 'PublicToPrivateTopLevelClassInheritor' uses unlinked class symbol '/PublicToPrivateTopLevelClass'")) { PublicToPrivateTopLevelClassInheritor() }
+
+    // Friend module access:
+    success("PublicToInternalTopLevelClass") { PublicToInternalTopLevelClass().toString() }
+    success("PublicTopLevelClass.PublicToInternalNestedClass") { PublicTopLevelClass.PublicToInternalNestedClass().toString() }
+    success("PublicTopLevelClass.PublicToInternalInnerClass") { PublicTopLevelClass().PublicToInternalInnerClass().toString() }
+    success("PublicToInternalTopLevelClass.PublicToInternalNestedClass") { PublicToInternalTopLevelClass.PublicToInternalNestedClass().toString() }
+    success("PublicToInternalTopLevelClass.PublicToProtectedNestedClass") { PublicToInternalTopLevelClass.PublicToProtectedNestedClass().toString() }
+    success("PublicToInternalTopLevelClass.PublicToInternalInnerClass") { PublicToInternalTopLevelClass().PublicToInternalInnerClass().toString() }
+    success("PublicToInternalTopLevelClass.PublicToProtectedInnerClass") { PublicToInternalTopLevelClass().PublicToProtectedInnerClass().toString() }
 }
 
 // Shortcuts:
@@ -101,12 +110,5 @@ private fun TestBuilder.unlinkedConstructorSymbol(signature: String, block: () -
 }
 
 private fun TestBuilder.unlinkedSymbol(signature: String, functionName: String, block: () -> Unit) {
-    // Need to slightly adjust the expected IR linkage error message. Reason: When Lazy IR is used the type of the
-    // symbol is determined more accurately.
-    val symbolKind = if ("InnerClass" in functionName && testMode.lazyIr.usedEverywhere)
-        "inner class"
-    else
-        "class"
-
-    expectFailure(linkage("Function '$functionName' can not be called: Function uses unlinked $symbolKind symbol '$signature'"), block)
+    expectFailure(linkage("Function '$functionName' can not be called: Function uses unlinked class symbol '$signature'"), block)
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: p/Super.java
 
 package p
@@ -27,3 +27,6 @@ fun test() {
         <!SMARTCAST_IMPOSSIBLE!>s<!>.onlyInSub
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, flexibleType, functionDeclaration, ifExpression, integerLiteral,
+isExpression, javaProperty, javaType, override, propertyDeclaration, smartcast, stringLiteral */

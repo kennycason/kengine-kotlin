@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ISSUE: KT-35959
 
@@ -10,3 +10,7 @@ infix fun <T> Expect<T>.and(assertionCreator: Expect<T>.() -> Unit): Expect<T> =
 fun <K> id(x: K): K = x
 
 fun test(): Expect<Int>.(Expect<Int>.() -> Unit) -> Expect<Int> = id(Expect<Int>::and)
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, functionalType, getter, infix,
+interfaceDeclaration, nullableType, propertyDeclaration, propertyWithExtensionReceiver, thisExpression, typeParameter,
+typeWithExtension */

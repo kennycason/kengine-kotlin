@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T> {
     fun yield(t: T): String = "1"
 }
@@ -29,3 +29,6 @@ fun check(b: Boolean, l: List<String>) {
             .member()
     }.length
 }
+
+/* GENERATED_FIR_TAGS: capturedType, checkNotNullCall, classDeclaration, functionDeclaration, functionalType,
+lambdaLiteral, nullableType, starProjection, stringLiteral, suspend, typeConstraint, typeParameter, typeWithExtension */

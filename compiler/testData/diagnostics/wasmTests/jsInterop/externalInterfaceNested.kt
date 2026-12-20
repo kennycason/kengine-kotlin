@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 external interface I {
     interface J
 
@@ -8,5 +8,5 @@ external interface I {
 
     enum class <!NESTED_CLASS_IN_EXTERNAL_INTERFACE, WRONG_EXTERNAL_DECLARATION!>E<!>
 
-    companion <!NESTED_CLASS_IN_EXTERNAL_INTERFACE!>object<!>
+    companion <!COMPANION_OBJECT_IN_EXTERNAL_INTERFACE!>object<!>
 }

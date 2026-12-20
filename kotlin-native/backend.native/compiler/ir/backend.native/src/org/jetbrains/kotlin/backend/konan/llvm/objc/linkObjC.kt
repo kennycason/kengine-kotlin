@@ -10,6 +10,7 @@ import llvm.*
 import org.jetbrains.kotlin.backend.konan.NativeGenerationState
 import org.jetbrains.kotlin.backend.konan.isFinalBinary
 import org.jetbrains.kotlin.backend.konan.llvm.*
+import org.jetbrains.kotlin.backend.konan.llvm.runtime.RuntimeModule
 import org.jetbrains.kotlin.backend.konan.objcexport.NSNumberKind
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportNamer
 
@@ -20,8 +21,8 @@ internal fun patchObjCRuntimeModule(generationState: NativeGenerationState): LLV
     val patchBuilder = PatchBuilder(generationState.objCExport.namer)
     patchBuilder.addObjCPatches()
 
-    val bitcodeFile = config.objCNativeLibrary
-    val parsedModule = parseBitcodeFile(generationState, generationState.messageCollector, generationState.llvmContext, bitcodeFile)
+    val bitcodeFile = generationState.runtimeModulesConfig.absolutePathFor(RuntimeModule.OBJC)
+    val parsedModule = parseBitcodeFile(generationState, generationState.diagnosticReporter, generationState.llvmContext, bitcodeFile)
 
     patchBuilder.buildAndApply(parsedModule, generationState)
     return parsedModule
@@ -115,7 +116,7 @@ private fun PatchBuilder.addObjCPatches() {
     addPrivateCategory("NSDictionaryToKotlin")
     addPrivateCategory("NSEnumeratorAsAssociatedObject")
 
-    addExportedClass(objCExportNamer.kotlinAnyName, "KotlinBase", "refHolder", "permanent")
+    addExportedClass(objCExportNamer.kotlinAnyName, "KotlinBase", "refHolder")
 
     addExportedClass(objCExportNamer.mutableSetName, "KotlinMutableSet", "setHolder")
     addExportedClass(objCExportNamer.mutableMapName, "KotlinMutableDictionary", "mapHolder")
@@ -130,7 +131,7 @@ private fun PatchBuilder.buildAndApply(llvmModule: LLVMModuleRef, state: NativeG
     val nameToGlobalPatch = globalPatches.associateNonRepeatingBy { it.globalName }
 
     val sectionToValueToLiteralPatch = literalPatches.groupBy { it.generator.section }
-            .mapValues { (_, patches) ->
+            .mapValues { [_, patches] ->
                 patches.associateNonRepeatingBy { it.value }
             }
 
@@ -169,7 +170,7 @@ private fun PatchBuilder.buildAndApply(llvmModule: LLVMModuleRef, state: NativeG
 
 private fun getStringValue(initializer: LLVMValueRef): String? = when (LLVMGetValueKind(initializer)) {
     LLVMValueKind.LLVMConstantDataArrayValueKind -> memScoped {
-        require(LLVMIsConstantString(initializer) != 0) { "not a constant string: ${llvm2string(initializer)}" }
+        require(LLVMIsConstantString(initializer) != 0) { "not a constant string: ${initializer.toValueString()}" }
 
         val lengthVar = alloc<size_tVar>()
         val bytePtr = LLVMGetAsString(initializer, lengthVar.ptr)!!
@@ -177,7 +178,7 @@ private fun getStringValue(initializer: LLVMValueRef): String? = when (LLVMGetVa
 
         val lastByte = bytePtr[length - 1]
         require(lastByte == 0.toByte()) {
-            "${llvm2string(initializer)}:\n  expected zero terminator, found $lastByte"
+            "${initializer.toValueString()}:\n  expected zero terminator, found $lastByte"
         }
 
         bytePtr.toKString()
@@ -185,12 +186,12 @@ private fun getStringValue(initializer: LLVMValueRef): String? = when (LLVMGetVa
 
     LLVMValueKind.LLVMConstantAggregateZeroValueKind -> ""
 
-    else -> error("Unexpected literal initializer: ${llvm2string(initializer)}")
+    else -> error("Unexpected literal initializer: ${initializer.toValueString()}")
 }
 
 private fun <T, K> List<T>.associateNonRepeatingBy(keySelector: (T) -> K): Map<K, T> =
         this.groupBy(keySelector)
-                .mapValues { (key, values) ->
+                .mapValues { [key, values] ->
                     values.singleOrNull()
                             ?: error("multiple values found for $key: ${values.joinToString()}")
                 }
@@ -207,11 +208,11 @@ private fun patchLiteral(
         val newGlobal = generator.generate(module, state.llvm, newValue).llvm
         LLVMReplaceAllUsesWith(global, newGlobal)
     } else {
-        val newFirstCharPtr = generator.generate(module, llvm, newValue).bitcast(llvm.int8PtrType).llvm
+        val newFirstCharPtr = generator.generate(module, llvm, newValue).llvm
         generateSequence(LLVMGetFirstUse(global), { LLVMGetNextUse(it) }).forEach { use ->
             val firstCharPtr = LLVMGetUser(use)!!.also {
                 require(it.isFirstCharPtr(llvm, global)) {
-                    "Unexpected literal usage: ${llvm2string(it)}"
+                    "Unexpected literal usage: ${it.toValueString()}"
                 }
             }
             LLVMReplaceAllUsesWith(firstCharPtr, newFirstCharPtr)
@@ -220,7 +221,7 @@ private fun patchLiteral(
 }
 
 private fun LLVMValueRef.isFirstCharPtr(llvm: CodegenLlvmHelpers, global: LLVMValueRef): Boolean =
-        this.type == llvm.int8PtrType &&
+    this.type == llvm.pointerType &&
                 LLVMIsConstant(this) != 0 && LLVMGetConstOpcode(this) == LLVMOpcode.LLVMGetElementPtr
                 && LLVMGetNumOperands(this) == 3
                 && LLVMGetOperand(this, 0) == global

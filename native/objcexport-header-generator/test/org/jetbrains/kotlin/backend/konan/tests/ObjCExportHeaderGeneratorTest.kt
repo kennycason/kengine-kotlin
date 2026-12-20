@@ -7,9 +7,10 @@ package org.jetbrains.kotlin.backend.konan.tests
 
 import org.jetbrains.kotlin.backend.konan.testUtils.HeaderGenerator
 import org.jetbrains.kotlin.backend.konan.testUtils.HeaderGenerator.Configuration
+import org.jetbrains.kotlin.backend.konan.testUtils.IgnoreK1
 import org.jetbrains.kotlin.backend.konan.testUtils.TodoAnalysisApi
 import org.jetbrains.kotlin.backend.konan.testUtils.headersTestDataDir
-import org.jetbrains.kotlin.test.KotlinTestUtils
+import org.jetbrains.kotlin.test.TestDataAssertions
 import org.junit.jupiter.api.Test
 import java.io.File
 import kotlin.test.fail
@@ -46,6 +47,21 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
     @Test
     fun `test - simpleEnumClass`() {
         doTest(headersTestDataDir.resolve("simpleEnumClass"))
+    }
+
+    @Test
+    fun `test - enumClassWithNamedObjCEnum`() {
+        doTest(headersTestDataDir.resolve("enumClassWithNamedObjCEnum"))
+    }
+
+    @Test
+    fun `test - enumClassWithObjCEnum`() {
+        doTest(headersTestDataDir.resolve("enumClassWithObjCEnum"))
+    }
+
+    @Test
+    fun `test - enumClassWithObjCEnumAndRenamedLiterals`() {
+        doTest(headersTestDataDir.resolve("enumClassWithObjCEnumAndRenamedLiterals"))
     }
 
     @Test
@@ -101,7 +117,6 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
     }
 
     @Test
-    @TodoAnalysisApi
     fun `test - samePropertyAndFunctionName`() {
         doTest(headersTestDataDir.resolve("samePropertyAndFunctionName"))
     }
@@ -151,11 +166,7 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
         doTest(headersTestDataDir.resolve("classWithHidesFromObjCAnnotation"))
     }
 
-    /**
-     * Disabled because of init constructors order KT-70626
-     */
     @Test
-    @TodoAnalysisApi
     fun `test - functionWithThrowsAnnotation`() {
         doTest(headersTestDataDir.resolve("functionWithThrowsAnnotation"))
     }
@@ -196,13 +207,11 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
     }
 
     @Test
-    @TodoAnalysisApi
     fun `test - receiverWithMustBeDocumentedAnnotation`() {
         doTest(headersTestDataDir.resolve("receiverWithMustBeDocumentedAnnotation"))
     }
 
     @Test
-    @TodoAnalysisApi
     fun `test - dispatchAndExtensionReceiverWithMustBeDocumentedAnnotation`() {
         doTest(headersTestDataDir.resolve("dispatchAndExtensionReceiverWithMustBeDocumentedAnnotation"))
     }
@@ -278,10 +287,6 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
         doTest(headersTestDataDir.resolve("sinceVersionAnnotation"))
     }
 
-    /**
-     * - requires mangling
-     */
-    @TodoAnalysisApi
     @Test
     fun `test - constructors`() {
         doTest(headersTestDataDir.resolve("constructors"))
@@ -290,6 +295,12 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
     @Test
     fun `test - companion`() {
         doTest(headersTestDataDir.resolve("companion"))
+    }
+
+    @Test
+    @IgnoreK1 // The corresponding checks work only for descriptors built from klibs, not from the sources. See KT-87794
+    fun `test - companion blocks and extensions`() {
+        doTest(headersTestDataDir.resolve("companionBlocksAndExtensions"))
     }
 
     @Test
@@ -312,6 +323,15 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
         doTest(headersTestDataDir.resolve("specialFunctionNames"))
     }
 
+    /**
+     * For equivalent AA-test, see reducedSpecialFunctionNamesExplicitMethodFamily.
+     */
+    @Test
+    @TodoAnalysisApi
+    fun `test - special function names with explicit method family`() {
+        doTest(headersTestDataDir.resolve("specialFunctionNamesExplicitMethodFamily"), Configuration(explicitMethodFamily = true))
+    }
+
     @Test
     fun `test - vararg`() {
         doTest(headersTestDataDir.resolve("vararg"))
@@ -321,7 +341,6 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
      * KT-66066
      */
     @Test
-    @TodoAnalysisApi
     fun `test - member function signature order`() {
         doTest(headersTestDataDir.resolve("memberFunctionSignatureOrder"))
     }
@@ -414,7 +433,7 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
 
     @Test
     fun `test - functionWithReservedMethodName`() {
-        doTest(headersTestDataDir.resolve("functionWithReservedMethodName"))
+        doTest(headersTestDataDir.resolve("functionWithReservedMethodName"), Configuration(frameworkName = "Shared"))
     }
 
     @Test
@@ -550,9 +569,171 @@ class ObjCExportHeaderGeneratorTest(private val generator: HeaderGenerator) {
         doTest(headersTestDataDir.resolve("nullableFunctionalTypeArgumentsAndReturnTypesTranslated"))
     }
 
+    @Test
+    fun `test - methods mangling`() {
+        doTest(headersTestDataDir.resolve("methodsMangling"))
+    }
+
+    @Test
+    fun `test - methods mangling with the same parameter names`() {
+        doTest(headersTestDataDir.resolve("methodsManglingWithTheSameParameterNames"))
+    }
+
+    @Test
+    fun `test - mangle receiver`() {
+        doTest(headersTestDataDir.resolve("mangleReceiver"))
+    }
+
+    @Test
+    fun `test - mangle property`() {
+        doTest(headersTestDataDir.resolve("mangleProperty"))
+    }
+
+    @Test
+    fun `test - subclass parameter type translation without upper bound`() {
+        doTest(headersTestDataDir.resolve("subclassParameterTypeTranslationWithoutUpperBound"))
+    }
+
+    @Test
+    fun `test - mangle init constructors`() {
+        doTest(headersTestDataDir.resolve("mangleInitConstructors"))
+    }
+
+    @Test
+    fun `test - generic extension property is not translated as static one`() {
+        doTest(headersTestDataDir.resolve("genericExtensionPropertyIsNotTranslatedAsStaticOne"))
+    }
+
+    @Test
+    fun `test - mangle generics`() {
+        doTest(headersTestDataDir.resolve("mangleGenerics"))
+    }
+
+    @Test
+    fun `test - class type property translation`() {
+        doTest(headersTestDataDir.resolve("classTypePropertyTranslation"))
+    }
+
+    @Test
+    fun `test - super class extensions mangling`() {
+        doTest(headersTestDataDir.resolve("superClassExtensionsMangling"))
+    }
+
+    @Test
+    fun `test - var with private setter translated as immutable property`() {
+        doTest(headersTestDataDir.resolve("varWithPrivateSetterTranslatedAsImmutableProperty"))
+    }
+
+    @Test
+    fun `test - mangle throws annotation`() {
+        doTest(headersTestDataDir.resolve("mangleThrowsAnnotation"))
+    }
+
+    @Test
+    @TodoAnalysisApi // KT-86289
+    fun `test - KT-85423 mangle clashing throws and non-throws`() {
+        doTest(headersTestDataDir.resolve("mangleClashingThrowsAndNonThrows"))
+    }
+
+    @Test
+    fun `test - functions annotated with @ObjCName`() {
+        doTest(headersTestDataDir.resolve("functionsAnnotatedWithObjCName"))
+    }
+
+    @Test
+    fun `test - classifiers annotated with @ObjCName`() {
+        doTest(headersTestDataDir.resolve("classifiersAnnotatedWithObjCName"))
+    }
+
+    @Test
+    fun `test - properties annotated with @ObjCName`() {
+        doTest(headersTestDataDir.resolve("propertiesAnnotatedWithObjCName"))
+    }
+
+    @Test
+    fun `test - function parameters annotated with @ObjCName`() {
+        doTest(headersTestDataDir.resolve("functionParametersAnnotatedWithObjCName"))
+    }
+
+    @Test
+    fun `test - frameworkName is not added when class @ObjCName is the same kotlin name exact == true`() {
+        doTest(headersTestDataDir.resolve("frameworkNameWithObjCNameAndExact"), Configuration(frameworkName = "Shared"))
+    }
+
+    @Test
+    fun `test - extension of primitive type`() {
+        doTest(headersTestDataDir.resolve("extensionOfPrimitiveType"))
+    }
+
+    @Test
+    fun `test - receiver annotated with ObjCName`() {
+        doTest(headersTestDataDir.resolve("objCNameWithReceiver"))
+    }
+
+    @Test
+    fun `test - block with explicit parameter names`() {
+        doTest(headersTestDataDir.resolve("blockWithExplicitParameterNames"), Configuration(objcExportBlockExplicitParameterNames = true))
+    }
+
+    @Test
+    fun `test - block with no parameter names`() {
+        doTest(headersTestDataDir.resolve("blockWithNoParameterNames"), Configuration(objcExportBlockExplicitParameterNames = false))
+    }
+
+    @Test
+    fun `test - release keyword as method name`() {
+        doTest(headersTestDataDir.resolve("releaseKeywordAsMethodName"))
+    }
+
+    @Test
+    fun `test - Any methods override`() {
+        doTest(headersTestDataDir.resolve("anyMethodsOverride"))
+    }
+
+    @Test
+    fun `test - property getter without colon`() {
+        doTest(headersTestDataDir.resolve("propertyGetter"))
+    }
+
+    @Test
+    fun `test - private companion`() {
+        doTest(headersTestDataDir.resolve("privateCompanion"))
+    }
+
+    @Test
+    fun `test - extensions mangling`() {
+        doTest(headersTestDataDir.resolve("extensionsMangling"))
+    }
+
+    @Test
+    fun `test - function parameters mangling`() {
+        doTest(headersTestDataDir.resolve("functionParametersMangling"))
+    }
+
+    @Test
+    fun `test - properties with reserved names`() {
+        doTest(headersTestDataDir.resolve("propertiesWithReservedNames"))
+    }
+
+    @Test
+    @TodoAnalysisApi
+    fun `test - conflict upon mangling a property or a method should be handled by the manglers`() {
+        doTest(headersTestDataDir.resolve("conflictUponManglingPropertyOrMethod"))
+    }
+
+    /**
+     * This test primarily exercises the AA impl for explicitMethodFamily=true, and not the subsequent conflict
+     * detection and mangling, as that's dependent on the resolution of KT-86289. For such a test (K1), see
+     * specialFunctionNamesExplicitMethodFamily.
+     */
+    @Test
+    fun `test - reduced set of special function names with explicit method family`() {
+        doTest(headersTestDataDir.resolve("reducedSpecialFunctionNamesExplicitMethodFamily"), Configuration(explicitMethodFamily = true))
+    }
+
     private fun doTest(root: File, configuration: Configuration = Configuration()) {
         if (!root.isDirectory) fail("Expected ${root.absolutePath} to be directory")
         val generatedHeaders = generator.generateHeaders(root, configuration).toString()
-        KotlinTestUtils.assertEqualsToFile(root.resolve("!${root.nameWithoutExtension}.h"), generatedHeaders)
+        TestDataAssertions.assertEqualsToFile(root.resolve("!${root.nameWithoutExtension}.h"), generatedHeaders)
     }
 }

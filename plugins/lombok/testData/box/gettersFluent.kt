@@ -8,8 +8,6 @@ import lombok.experimental.Accessors;
 public class FluentTest {
     @Getter private int age = 10;
 
-    @Getter @Accessors private int overrideAnnotation = 10;
-
     @Getter(AccessLevel.PROTECTED) private String name;
 
     @Getter private boolean primitiveBoolean;
@@ -19,7 +17,6 @@ public class FluentTest {
     void test() {
         age();
         primitiveBoolean();
-        getOverrideAnnotation();
     }
 
 }
@@ -27,16 +24,15 @@ public class FluentTest {
 
 // FILE: test.kt
 
+import kotlin.test.assertEquals
+
 fun box(): String {
     val obj = FluentTest()
-    assertEquals(obj.age(), 10)
+    assertEquals(10, obj.age())
 
     obj.primitiveBoolean()
 
     obj.boxedBoolean()
-
-    obj.overrideAnnotation
-    obj.getOverrideAnnotation()
 
     OverridenGetterTest().usage()
     return "OK"

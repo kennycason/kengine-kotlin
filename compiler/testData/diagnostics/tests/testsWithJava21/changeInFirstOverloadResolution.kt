@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65235
 
 class Scope {
@@ -14,3 +14,6 @@ fun somewhere() {
         val y: String = listOf("a").first()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, integerLiteral,
+lambdaLiteral, localProperty, operator, propertyDeclaration, stringLiteral, typeWithExtension */

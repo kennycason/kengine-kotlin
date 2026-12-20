@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 package test
 
 annotation class Ann(<!MISSING_VAL_ON_ANNOTATION_PARAMETER!>i: Double<!>)
@@ -6,3 +6,5 @@ annotation class Ann(<!MISSING_VAL_ON_ANNOTATION_PARAMETER!>i: Double<!>)
 @Ann(A@ 1.0) class MyClass
 
 // EXPECTED: @Ann(i = 1.0.toDouble())
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, primaryConstructor */

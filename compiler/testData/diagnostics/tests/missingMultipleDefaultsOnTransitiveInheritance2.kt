@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-60269
 // WITH_STDLIB
 
@@ -20,3 +20,6 @@ fun main() {
     Baz().foo()
     (Baz() as Foo).foo()
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration,
+override */

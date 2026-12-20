@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.regressionTests
 
 import org.jetbrains.kotlin.gradle.dsl.kotlinExtension
@@ -22,6 +20,7 @@ class KotlinJvmFunctionalTest {
             kotlinExtension.apply {
                 val jvmTarget = this.targets.singleOrNull() ?: error("Expected single target for Kotlin JVM extension")
 
+                @Suppress("DEPRECATION")
                 jvmTarget.compilations.getByName("main").dependencies {
                     api(files())
                     implementation(files())
@@ -29,6 +28,7 @@ class KotlinJvmFunctionalTest {
                     runtimeOnly(files())
                 }
 
+                @Suppress("DEPRECATION")
                 jvmTarget.compilations.getByName("test").dependencies {
                     api(files())
                     implementation(files())

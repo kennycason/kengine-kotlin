@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun testCommasAndWhitespaces() {
@@ -9,5 +9,4 @@ fun testCommasAndWhitespaces() {
 
 fun todo(): Nothing = throw Exception()
 
-
-
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, localFunction, stringLiteral */

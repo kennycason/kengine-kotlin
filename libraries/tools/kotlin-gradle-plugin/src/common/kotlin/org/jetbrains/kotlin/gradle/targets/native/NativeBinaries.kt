@@ -11,21 +11,23 @@ import org.gradle.api.Action
 import org.gradle.api.Named
 import org.gradle.api.Project
 import org.gradle.api.artifacts.Dependency
-import org.gradle.api.attributes.Attribute
 import org.gradle.api.attributes.HasAttributes
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.AbstractExecTask
 import org.gradle.api.tasks.TaskProvider
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.KotlinGradlePluginPublicDsl
+import org.jetbrains.kotlin.gradle.targets.native.DisableNativeCacheSettings
+import org.jetbrains.kotlin.gradle.targets.native.toKotlinVersion
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeLink
-import org.jetbrains.kotlin.gradle.utils.attributeOf
 import org.jetbrains.kotlin.gradle.utils.lowerCamelCaseName
 import org.jetbrains.kotlin.gradle.utils.maybeCreateResolvable
+import org.jetbrains.kotlin.gradle.utils.property
 import org.jetbrains.kotlin.konan.target.KonanTarget
-import org.jetbrains.kotlin.util.capitalizeDecapitalize.toUpperCaseAsciiOnly
 import java.io.File
+import java.net.URI
 
 /**
  * A base class representing a final binary produced by the Kotlin/Native compiler
@@ -47,6 +49,8 @@ sealed class NativeBinary(
 
     internal val konanTarget: KonanTarget
         get() = compilation.konanTarget
+
+    internal val disableCacheSettings = mutableListOf<DisableNativeCacheSettings>()
 
     val target: KotlinNativeTarget
         get() = compilation.target
@@ -73,6 +77,27 @@ sealed class NativeBinary(
         linkerOpts.addAll(options)
     }
 
+    /**
+     * Disables the Kotlin/Native compiler caches for a specific Kotlin version and provides a reason for the action.
+     * Optionally, a related issue tracker URL can be specified to provide more context.
+     *
+     * @param version The Kotlin version for which the compiler caches should be disabled.
+     *                Only predefined versions available in `DisableCacheInKotlinVersion` are supported.
+     * @param reason A descriptive explanation clarifying why the compiler caches are being disabled.
+     * @param issueUrl An optional issue tracker URL that provides additional context or links to a documented issue.
+     */
+    @KotlinNativeCacheApi
+    @Suppress("unused", "DSL_MARKER_APPLIED_TO_WRONG_TARGET")
+    fun disableNativeCache(version: DisableCacheInKotlinVersion, reason: String, issueUrl: URI? = null) {
+        disableCacheSettings.add(
+            DisableNativeCacheSettings(
+                version.toKotlinVersion(),
+                reason,
+                issueUrl
+            )
+        )
+    }
+
     var binaryOptions: MutableMap<String, String> = mutableMapOf()
 
     fun binaryOption(name: String, value: String) {
@@ -81,18 +106,23 @@ sealed class NativeBinary(
     }
 
     /** Additional arguments passed to the Kotlin/Native compiler. */
-    @Suppress("DEPRECATION")
     var freeCompilerArgs: List<String>
-        get() = linkTask.kotlinOptions.freeCompilerArgs
+        get() = linkTaskProvider.get().toolOptions.freeCompilerArgs.get()
         set(value) {
-            linkTask.kotlinOptions.freeCompilerArgs = value
+            linkTaskProvider.configure {
+                it.toolOptions.freeCompilerArgs.set(value)
+            }
         }
 
     // Link task access.
     val linkTaskName: String
         get() = lowerCamelCaseName("link", name, target.targetName)
 
-    @Deprecated("Use 'linkTaskProvider' instead", ReplaceWith("linkTaskProvider"))
+    @Deprecated(
+        "Use 'linkTaskProvider' instead. Scheduled for removal in Kotlin 2.3.",
+        ReplaceWith("linkTaskProvider"),
+        level = DeprecationLevel.ERROR
+    )
     val linkTask: KotlinNativeLink
         get() = linkTaskProvider.get()
 
@@ -189,6 +219,7 @@ class Executable constructor(
     val runTaskProvider: TaskProvider<AbstractExecTask<*>>?
         get() = runTaskName?.let { project.tasks.withType(AbstractExecTask::class.java).named(it) }
 
+    @Deprecated("Use `runTaskProvider` instead. Scheduled for removal in Kotlin 2.4.", ReplaceWith("runTaskProvider"))
     val runTask: AbstractExecTask<*>?
         get() = runTaskProvider?.get()
 }
@@ -280,56 +311,23 @@ class Framework(
     compilation: KotlinNativeCompilation
 ) : AbstractNativeLibrary(name, baseName, buildType, compilation), HasAttributes {
 
-    private val attributeContainer = HierarchyAttributeContainer(parent = compilation.attributes)
+    private val attributeContainer = HierarchyAttributeContainer(parent = compilation.attributes, compilation.project.objects)
 
     override fun getAttributes() = attributeContainer
 
     override val outputKind: NativeOutputKind
         get() = NativeOutputKind.FRAMEWORK
 
-    // Embedding bitcode.
-    @Deprecated(BITCODE_EMBEDDING_DEPRECATION_MESSAGE)
-    /**
-     * Embed bitcode for the framework or not. See [BitcodeEmbeddingMode].
-     */
-    val embedBitcodeMode = project.objects.property(org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode::class.java)
-
-    @Deprecated(BITCODE_EMBEDDING_DEPRECATION_MESSAGE)
-    var embedBitcode: org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode = org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode.DISABLE
-
-    /**
-     * Enable or disable embedding bitcode for the framework. See [BitcodeEmbeddingMode].
-     */
-    @Suppress("DEPRECATION")
-    @Deprecated(BITCODE_EMBEDDING_DEPRECATION_MESSAGE, replaceWith = ReplaceWith(""))
-    fun embedBitcode(mode: org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode) {
-        embedBitcodeMode.set(mode)
-    }
-
-    /**
-     * [embedBitcode] is deprecated and has no effect
-     */
-    @Suppress("DEPRECATION")
-    @Deprecated(BITCODE_EMBEDDING_DEPRECATION_MESSAGE, replaceWith = ReplaceWith(""))
-    fun embedBitcode(mode: String) = embedBitcode(org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode.valueOf(mode.toUpperCaseAsciiOnly()))
+    // Embedding bitcode DSL is removed as bitcode is no longer supported.
 
     /**
      * Specifies if the framework is linked as a static library (false by default).
      */
     var isStatic = false
 
-    @Deprecated(BITCODE_EMBEDDING_DEPRECATION_MESSAGE)
-    object BitcodeEmbeddingMode {
-        val DISABLE = org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode.DISABLE
-        val BITCODE = org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode.BITCODE
-        val MARKER = org.jetbrains.kotlin.gradle.plugin.mpp.BitcodeEmbeddingMode.MARKER
-    }
-
-    companion object {
-        val frameworkTargets: Attribute<Set<String>> = attributeOf<Set<String>>(
-            "org.jetbrains.kotlin.native.framework.targets"
-        )
-    }
+    /**
+     * Export KDocs to frameworks header file.
+     */
+    @ExperimentalKotlinGradlePluginApi
+    val exportKdoc: Property<Boolean> = project.objects.property(true)
 }
-
-

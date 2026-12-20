@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
-// SKIP_TXT
 
 class A<T>(var x: T)
 
@@ -14,3 +13,6 @@ class C {
 fun foo() {
     C()[A(mutableListOf(1))] += 2
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration,
+nullableType, operator, primaryConstructor, propertyDeclaration, typeConstraint, typeParameter */

@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // API_VERSION: 1.5
-// LANGUAGE: +JvmRecordSupport
 // SCOPE_DUMP: MyRecord:x;y;z
 
 // FILE: MyRecord.java
@@ -23,3 +22,6 @@ fun foo(mr: MyRecord) {
     takeInt(mr.y)
     takeStringArray(mr.z)
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, integerLiteral, javaFunction, javaProperty, javaType,
+outProjection, stringLiteral */

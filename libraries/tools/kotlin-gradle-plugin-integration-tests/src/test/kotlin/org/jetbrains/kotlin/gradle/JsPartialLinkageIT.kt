@@ -12,6 +12,11 @@ import org.junit.jupiter.api.DisplayName
 
 @JsGradlePluginTests
 class JsPartialLinkageIT : KGPBaseTest() {
+
+    override val defaultBuildOptions: BuildOptions
+        // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+        get() = super.defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
+
     @GradleTest
     @TestMetadata(value = "kt-72965-no-pl-warnings-on-SubclassOptInRequired-annotation-site")
     @DisplayName("KT-72965: No Partial Linkage warnings on SubclassOptInRequired annotation site")
@@ -19,7 +24,13 @@ class JsPartialLinkageIT : KGPBaseTest() {
         project(
             projectName = "kt-72965-no-pl-warnings-on-SubclassOptInRequired-annotation-site/lib",
             gradleVersion = gradleVersion,
-            buildOptions = defaultBuildOptions.copy(kotlinVersion = "2.0.20")
+            buildOptions = defaultBuildOptions
+                .copy(kotlinVersion = KOTLIN_VERSION_WITH_OLD_SHAPE_OF_SUBCLASS_OPT_IN_REQUIRED)
+                .suppressDeprecationWarningsSinceGradleVersion(
+                    gradleVersion = TestVersions.Gradle.G_8_14,
+                    currentGradleVersion = gradleVersion,
+                    reason = "Kotlin versions before 2.1.21 produces 'is*' property deprecation warning"
+                ),
         ) {
             build("publish") {
                 assertTasksExecuted(":publish")
@@ -45,7 +56,13 @@ class JsPartialLinkageIT : KGPBaseTest() {
         project(
             projectName = "kt-72965-pl-warnings-on-SubclassOptInRequired-constructor-call/lib",
             gradleVersion = gradleVersion,
-            buildOptions = defaultBuildOptions.copy(kotlinVersion = "2.0.20")
+            buildOptions = defaultBuildOptions
+                .copy(kotlinVersion = KOTLIN_VERSION_WITH_OLD_SHAPE_OF_SUBCLASS_OPT_IN_REQUIRED)
+                .suppressDeprecationWarningsSinceGradleVersion(
+                    gradleVersion = TestVersions.Gradle.G_8_14,
+                    currentGradleVersion = gradleVersion,
+                    reason = "Kotlin versions before 2.1.21 produces 'is*' property deprecation warning"
+                ),
         ) {
             build("publish") {
                 assertTasksExecuted(":publish")
@@ -65,6 +82,13 @@ class JsPartialLinkageIT : KGPBaseTest() {
     }
 
     companion object {
+        /**
+         * The shape of [SubclassOptInRequired] has been changes between 2.1.0-Beta1 and 2.1.0-Beta2 versions.
+         * To run the appropriate tests for KT-72965, we need some Kotlin version known to have the old shape of
+         * [SubclassOptInRequired] to compile KLIBs which can be consumed by a new compiler that uses the new shape.
+         */
+        private const val KOTLIN_VERSION_WITH_OLD_SHAPE_OF_SUBCLASS_OPT_IN_REQUIRED = "2.0.20"
+
         private val SUBCLASS_OPT_IN_REQUIRED_CONSTRUCTOR_CANT_BE_CALLED = Regex(
             "w: .+: Constructor 'SubclassOptInRequired\\.<init>' can not be called: No constructor found for symbol 'kotlin/SubclassOptInRequired\\.<init>|<init>\\(kotlin\\.reflect\\.KClass<out|kotlin\\.Annotation>\\)\\{}\\[0]'"
         )

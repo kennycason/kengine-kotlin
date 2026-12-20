@@ -11,10 +11,8 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.*
 import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTargetType
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
-import org.jetbrains.kotlin.konan.target.DEPRECATED_TARGET_MESSAGE
 import org.jetbrains.kotlin.konan.target.Family
 import org.jetbrains.kotlin.konan.target.KonanTarget
-import org.jetbrains.kotlin.konan.target.REMOVED_TARGET_MESSAGE
 import org.jetbrains.kotlin.tooling.core.closure
 
 
@@ -151,9 +149,6 @@ private class KotlinHierarchyBuilderImpl(
     // Don't check for instance of [KotlinJsTargetDsl] or [KotlinWasmTargetDsl] because they are implemented by single target [KotlinJsIrTarget]
     override fun withJs() = withTargets { it.platformType == KotlinPlatformType.js }
 
-    @Deprecated("Renamed to 'withWasmJs''", replaceWith = ReplaceWith("withWasmJs()"))
-    override fun withWasm() = withWasmJs()
-
     override fun withWasmJs() = withTargets {
         it.platformType == KotlinPlatformType.wasm && it is KotlinJsIrTarget && it.wasmTargetType == KotlinWasmTargetType.JS
     }
@@ -172,9 +167,6 @@ private class KotlinHierarchyBuilderImpl(
                 (it is KotlinWithJavaTarget<*, *> && it.platformType == KotlinPlatformType.jvm)
     }
 
-    @Suppress("OVERRIDE_DEPRECATION")
-    override fun withAndroid() = withAndroidTarget()
-
     override fun withAndroidTarget() = withTargets { it is KotlinAndroidTarget }
 
     override fun withAndroidNativeX64() = withTargets {
@@ -186,15 +178,12 @@ private class KotlinHierarchyBuilderImpl(
     }
 
     override fun withAndroidNativeArm32() = withTargets {
-        it is KotlinNativeTarget && it.konanTarget == KonanTarget.ANDROID_X86
+        it is KotlinNativeTarget && it.konanTarget == KonanTarget.ANDROID_ARM32
     }
 
     override fun withAndroidNativeArm64() = withTargets {
         it is KotlinNativeTarget && it.konanTarget == KonanTarget.ANDROID_ARM64
     }
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withIosArm32() = Unit
 
     override fun withIosArm64() = withTargets {
         it is KotlinNativeTarget && it.konanTarget == KonanTarget.IOS_ARM64
@@ -206,10 +195,6 @@ private class KotlinHierarchyBuilderImpl(
 
     override fun withIosSimulatorArm64() = withTargets {
         it is KotlinNativeTarget && it.konanTarget == KonanTarget.IOS_SIMULATOR_ARM64
-    }
-
-    override fun withWatchosArm32() = withTargets {
-        it is KotlinNativeTarget && it.konanTarget == KonanTarget.WATCHOS_ARM32
     }
 
     override fun withWatchosArm64() = withTargets {
@@ -259,24 +244,6 @@ private class KotlinHierarchyBuilderImpl(
     override fun withLinuxArm64() = withTargets {
         it is KotlinNativeTarget && it.konanTarget == KonanTarget.LINUX_ARM64
     }
-
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withWatchosX86() = Unit
-
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withMingwX86() = Unit
-
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withLinuxArm32Hfp() = Unit
-
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withLinuxMips32() = Unit
-
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withLinuxMipsel32() = Unit
-
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    override fun withWasm32() = Unit
 
     override fun toString(): String {
         return "KotlinHierarchyBuilder($node)"

@@ -18,26 +18,29 @@ package org.jetbrains.kotlin.backend.jvm.codegen
 
 import org.jetbrains.annotations.NotNull
 import org.jetbrains.annotations.Nullable
+import org.jetbrains.kotlin.backend.common.getCompilerMessageLocation
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
+import org.jetbrains.kotlin.backend.jvm.JvmBackendErrors
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
-import org.jetbrains.kotlin.backend.jvm.ir.erasedUpperBound
+import org.jetbrains.kotlin.backend.jvm.ir.getJvmAnnotationRetention
 import org.jetbrains.kotlin.backend.jvm.ir.isInlineClassType
 import org.jetbrains.kotlin.backend.jvm.ir.isOptionalAnnotationClass
 import org.jetbrains.kotlin.backend.jvm.ir.isWithFlexibleNullability
 import org.jetbrains.kotlin.backend.jvm.mapping.MethodSignatureMapper
 import org.jetbrains.kotlin.backend.jvm.mapping.mapClass
-import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
-import org.jetbrains.kotlin.descriptors.annotations.KotlinRetention
+import org.jetbrains.kotlin.descriptors.SourceElement
 import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
-import org.jetbrains.kotlin.ir.symbols.IrEnumEntrySymbol
-import org.jetbrains.kotlin.ir.types.*
+import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.classOrNull
+import org.jetbrains.kotlin.ir.types.classifierOrNull
+import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.load.java.JvmAnnotationNames
+import org.jetbrains.kotlin.load.java.isCompilerInternalSyntheticAnnotation
 import org.jetbrains.kotlin.load.kotlin.TypeMappingMode
-import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.org.objectweb.asm.AnnotationVisitor
@@ -53,19 +56,30 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
 
     private val annotationDescriptorsAlreadyPresent = mutableSetOf<String>()
 
-    fun genAnnotations(annotated: IrDeclaration) {
-        for (annotation in annotated.annotations) {
-            val applicableTargets = annotation.annotationClass.applicableTargetSet()
+    fun genAnnotations(annotated: IrDeclaration, annotations: List<IrAnnotation> = annotated.annotations) {
+        for (annotation in annotations) {
+            val applicableTargets = annotation.annotationClass.getAllowedAnnotationTargets()
             if (annotated is IrSimpleFunction &&
                 annotated.origin === IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA &&
                 KotlinTarget.FUNCTION !in applicableTargets &&
                 KotlinTarget.PROPERTY_GETTER !in applicableTargets &&
                 KotlinTarget.PROPERTY_SETTER !in applicableTargets
             ) {
-                assert(KotlinTarget.EXPRESSION in applicableTargets) {
-                    "Inconsistent target list for lambda annotation: $applicableTargets on $annotated"
+                if (annotation.source == SourceElement.NO_SOURCE && KotlinTarget.EXPRESSION !in applicableTargets) {
+                    // Leniency: Behavior before -Xindy-allow-annotated-lambdas allowed such annotations when added by plugins
+                    // This leniency can be faced out in Kotlin 2.3
+                    context.diagnosticReporter.report(
+                        JvmBackendErrors.INCONSISTENT_TARGET_LIST_FOR_LAMBDA_ANNOTATION,
+                        "Inconsistent target list for lambda annotation: +" +
+                                "${annotation.annotationClass.kotlinFqName} $applicableTargets on ${annotated.kotlinFqName}",
+                        annotated.fileOrNull?.getCompilerMessageLocation(annotation)
+                    )
+                } else {
+                    assert(KotlinTarget.EXPRESSION in applicableTargets) {
+                        "Inconsistent target list for lambda annotation: $applicableTargets on $annotated"
+                    }
+                    continue
                 }
-                continue
             }
             if (annotated is IrClass &&
                 annotated.visibility == DescriptorVisibilities.LOCAL &&
@@ -138,7 +152,7 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
     }
 
     private fun isMovedReceiverParameterOfStaticValueClassReplacement(parameter: IrValueParameter, parent: IrDeclaration): Boolean =
-        (parent.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_REPLACEMENT || parent.origin == JvmLoweredDeclarationOrigin.STATIC_MULTI_FIELD_VALUE_CLASS_REPLACEMENT) &&
+        (parent.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_REPLACEMENT) &&
                 parameter.origin == IrDeclarationOrigin.MOVED_DISPATCH_RECEIVER
 
     fun generateAnnotationDefaultValue(value: IrExpression) {
@@ -147,17 +161,15 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
         visitor.visitEnd()
     }
 
-    private fun genAnnotation(annotation: IrConstructorCall, path: TypePath?, isTypeAnnotation: Boolean): String? {
+    private fun genAnnotation(annotation: IrAnnotation, path: TypePath?, isTypeAnnotation: Boolean): String? {
         val annotationClass = annotation.annotationClass
-        val retentionPolicy = getRetentionPolicy(annotationClass)
+        val retentionPolicy = annotationClass.getJvmAnnotationRetention()
         if (retentionPolicy == RetentionPolicy.SOURCE && !context.state.classBuilderMode.generateSourceRetentionAnnotations) return null
 
         // Annotations in the internal IR package do not have real class files.
         // `EnhancedNullability` is in a real package `kotlin.jvm.internal`, but the annotation itself is fake.
         val fqName = annotationClass.fqNameWhenAvailable
-        if (fqName?.parent() == StandardClassIds.BASE_INTERNAL_IR_PACKAGE ||
-            fqName == JvmAnnotationNames.ENHANCED_NULLABILITY_ANNOTATION
-        ) return null
+        if (fqName?.isCompilerInternalSyntheticAnnotation == true) return null
 
         // We do not generate annotations whose classes are optional (annotated with `@OptionalExpectation`) because if an annotation entry
         // is resolved to the expected declaration, this means that annotation has no actual class, and thus should not be generated.
@@ -177,16 +189,13 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
         return asmTypeDescriptor
     }
 
-    private fun genAnnotationArguments(annotation: IrConstructorCall, annotationVisitor: AnnotationVisitor) {
+    private fun genAnnotationArguments(annotation: IrAnnotation, annotationVisitor: AnnotationVisitor) {
         val annotationClass = annotation.annotationClass
-        for (param in annotation.symbol.owner.valueParameters) {
-            val value = annotation.getValueArgument(param.index)
-            if (value != null)
-                genCompileTimeValue(getAnnotationArgumentJvmName(annotationClass, param.name), value, annotationVisitor)
-            else if (param.defaultValue != null)
+        for ([name, value] in annotation.argumentMapping) {
+            if (value == null) {
                 continue // Default value will be supplied by JVM at runtime.
-            else if (context.state.classBuilderMode.generateBodies) //skip error for KAPT
-                error("No value for annotation parameter ${param.render()}")
+            }
+            genCompileTimeValue(getAnnotationArgumentJvmName(annotationClass, name), value, annotationVisitor)
         }
     }
 
@@ -207,23 +216,17 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
     private fun genCompileTimeValue(
         name: String?,
         value: IrExpression,
-        annotationVisitor: AnnotationVisitor
+        annotationVisitor: AnnotationVisitor,
     ) {
         when (value) {
             is IrConst -> annotationVisitor.visit(name, value.value)
-            is IrConstructorCall -> {
-                val callee = value.symbol.owner
-                when {
-                    callee.parentAsClass.isAnnotationClass -> {
-                        val annotationClassType = callee.returnType
-                        val internalAnnName = typeMapper.mapType(annotationClassType).descriptor
-                        val visitor = annotationVisitor.visitAnnotation(name, internalAnnName)
-                        annotationClassType.classOrNull?.owner?.let(classCodegen::addInnerClassInfo)
-                        genAnnotationArguments(value, visitor)
-                        visitor.visitEnd()
-                    }
-                    else -> error("Not supported as annotation! ${ir2string(value)}")
-                }
+            is IrAnnotation -> {
+                val annotationClassType = value.classSymbol.owner.defaultType
+                val internalAnnName = typeMapper.mapType(annotationClassType).descriptor
+                val visitor = annotationVisitor.visitAnnotation(name, internalAnnName)
+                value.classSymbol.owner.let(classCodegen::addInnerClassInfo)
+                genAnnotationArguments(value, visitor)
+                visitor.visitEnd()
             }
             is IrGetEnumValue -> {
                 val enumEntry = value.symbol.owner
@@ -258,9 +261,9 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
             classCodegen: ClassCodegen,
             referenceType: Int,
             boundType: Int,
-            visitor: (typeRef: Int, typePath: TypePath?, descriptor: String, visible: Boolean) -> AnnotationVisitor
+            visitor: (typeRef: Int, typePath: TypePath?, descriptor: String, visible: Boolean) -> AnnotationVisitor,
         ) {
-            for ((index, typeParameter) in typeParameterContainer.typeParameters.withIndex()) {
+            for ([index, typeParameter] in typeParameterContainer.typeParameters.withIndex()) {
                 object : AnnotationCodegen(classCodegen) {
                     override fun visitAnnotation(descr: String, visible: Boolean): AnnotationVisitor {
                         val typeReference = TypeReference.newTypeParameterReference(referenceType, index)
@@ -298,43 +301,13 @@ abstract class AnnotationCodegen(private val classCodegen: ClassCodegen) {
                 declaration.origin.isSynthetic ->
                     true
                 declaration.origin == JvmLoweredDeclarationOrigin.INLINE_CLASS_GENERATED_IMPL_METHOD ||
-                        declaration.origin == JvmLoweredDeclarationOrigin.MULTI_FIELD_VALUE_CLASS_GENERATED_IMPL_METHOD ||
                         declaration.origin == IrDeclarationOrigin.GENERATED_SAM_IMPLEMENTATION ->
                     true
                 else ->
                     false
             }
 
-        private val annotationRetentionMap = mapOf(
-            KotlinRetention.SOURCE to RetentionPolicy.SOURCE,
-            KotlinRetention.BINARY to RetentionPolicy.CLASS,
-            KotlinRetention.RUNTIME to RetentionPolicy.RUNTIME
-        )
-
-        private fun getRetentionPolicy(irClass: IrClass): RetentionPolicy {
-            val retention = irClass.getAnnotationRetention()
-            if (retention != null) {
-                @Suppress("MapGetWithNotNullAssertionOperator")
-                return annotationRetentionMap[retention]!!
-            }
-            irClass.getAnnotation(FqName(java.lang.annotation.Retention::class.java.name))?.let { retentionAnnotation ->
-                val value = retentionAnnotation.getValueArgument(0)
-                if (value is IrDeclarationReference) {
-                    val symbol = value.symbol
-                    if (symbol is IrEnumEntrySymbol) {
-                        val entry = symbol.owner
-                        val enumClassFqName = entry.parentAsClass.fqNameWhenAvailable
-                        if (RetentionPolicy::class.java.name == enumClassFqName?.asString()) {
-                            return RetentionPolicy.valueOf(entry.name.asString())
-                        }
-                    }
-                }
-            }
-
-            return RetentionPolicy.RUNTIME
-        }
-
-        val IrConstructorCall.annotationClass: IrClass get() = symbol.owner.parentAsClass
+        val IrAnnotation.annotationClass: IrClass get() = classSymbol.owner
     }
 
     internal fun generateTypeAnnotations(type: IrType, position: TypeAnnotationPosition) {
@@ -377,11 +350,15 @@ private fun isBareTypeParameterWithNullableUpperBound(type: IrType): Boolean {
     return type.classifierOrNull?.owner is IrTypeParameter && !type.isMarkedNullable() && type.isNullable()
 }
 
-private fun IrClass.applicableTargetSet(): Set<KotlinTarget> {
-    val valueArgument = getAnnotation(StandardNames.FqNames.target)
-        ?.getValueArgument(StandardClassIds.Annotations.ParameterNames.targetAllowedTargets) as? IrVararg
-        ?: return KotlinTarget.DEFAULT_TARGET_SET
-    return valueArgument.elements.filterIsInstance<IrGetEnumValue>().mapNotNull {
-        KotlinTarget.valueOrNull(it.symbol.owner.name.asString())
-    }.toSet()
+internal fun IrClass.applicableJavaTargetSet(): Set<String>? {
+    val valueArgument = getAnnotation(JvmAnnotationNames.TARGET_ANNOTATION)
+        ?.argumentMapping[StandardClassIds.Annotations.ParameterNames.value] as? IrVararg
+        ?: return null
+    return valueArgument.elements.filterIsInstance<IrGetEnumValue>().map { it.symbol.owner.name.asString() }.toSet()
+}
+
+private fun IrClass.getAllowedAnnotationTargets(): Set<KotlinTarget> {
+    val targets = getAnnotationTargets() ?: return emptySet()
+    // See `FirClassLikeSymbol.getAllowedAnnotationTargets`.
+    return if (isFromJava()) targets + KotlinTarget.EXPRESSION else targets
 }

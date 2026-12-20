@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // WITH_STDLIB
 // WITH_REFLECT
@@ -53,3 +54,6 @@ fun main() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classReference, flexibleType, functionDeclaration, inProjection, javaFunction, javaType,
+lambdaLiteral, samConversion */

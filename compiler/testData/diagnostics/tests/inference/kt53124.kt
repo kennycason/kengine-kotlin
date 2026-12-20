@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: exp/Ns.java
 package exp;
 
@@ -24,3 +24,6 @@ package exp
 
 val Ns.Foo<*>.name
     get() = this.bar.name
+
+/* GENERATED_FIR_TAGS: flexibleType, getter, javaProperty, javaType, propertyDeclaration, propertyWithExtensionReceiver,
+starProjection, thisExpression */

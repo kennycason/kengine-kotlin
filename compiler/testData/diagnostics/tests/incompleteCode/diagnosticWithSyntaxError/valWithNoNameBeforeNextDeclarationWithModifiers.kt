@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 abstract class A {
     private val<!SYNTAX!><!>
     // private is parsed as val's identifier
@@ -14,3 +14,5 @@ abstract class A {
 
     private val private<!SYNTAX!><!> fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, propertyDeclaration */

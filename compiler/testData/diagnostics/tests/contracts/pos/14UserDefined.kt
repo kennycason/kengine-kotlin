@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-60004: Ensure diagnostics for `kotlin.contracts.contract()` are not raised for user-defined fun `contract()`
 
 // DIAGNOSTICS: -UNUSED_VARIABLE
@@ -22,7 +23,7 @@ inline fun contract(builder: ContractBuilder.() -> Unit) {}
 // TESTCASE NUMBER: 1
 inline fun case_1(block: () -> Unit) {
     return contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     }
 }
 
@@ -32,7 +33,7 @@ fun case_2() = contract { }
 // TESTCASE NUMBER: 3
 inline fun case_3(block: () -> Unit) {
     val value_1 = contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     }
     block()
 }
@@ -40,15 +41,15 @@ inline fun case_3(block: () -> Unit) {
 // TESTCASE NUMBER: 4
 inline fun case_4(block: () -> Unit) {
     (contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     })
     return block()
 }
 
 // TESTCASE NUMBER: 5
 inline fun case_5(block: () -> Unit) {
-    <!REDUNDANT_LABEL_WARNING!>test@<!> contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+    test@ contract {
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     }
     return block()
 }
@@ -56,14 +57,14 @@ inline fun case_5(block: () -> Unit) {
 // TESTCASE NUMBER: 6
 inline fun case_6(block: () -> Unit) {
     throw Exception(contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     }.toString())
 }
 
 // TESTCASE NUMBER: 7
 inline fun case_7(block: () -> Unit) {
     funWithAnyArg(contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     })
 }
 
@@ -72,7 +73,7 @@ val myProp = 8
 inline fun case_8(block: () -> Unit) {
     myProp
     contract {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     }
 }
 
@@ -80,3 +81,6 @@ inline fun case_8(block: () -> Unit) {
 fun funWithAnyArg(value_1: Any): Int {
     return value_1.hashCode()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, inline, integerLiteral, lambdaLiteral, localProperty,
+propertyDeclaration, typeWithExtension */

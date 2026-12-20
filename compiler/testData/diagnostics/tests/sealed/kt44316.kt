@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-44316
 
 sealed class Base
@@ -9,3 +9,6 @@ class Test<out V>(val x: Base) {
         is Derived -> null
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, isExpression, nullableType, out, primaryConstructor, propertyDeclaration,
+sealed, typeParameter, whenExpression, whenWithSubject */

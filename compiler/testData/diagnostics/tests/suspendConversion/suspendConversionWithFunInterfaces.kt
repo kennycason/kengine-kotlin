@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendConversion
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun interface SuspendRunnable {
@@ -20,3 +19,6 @@ fun test() {
 
     foo1(::bar3) // Should be ambiguity
 }
+
+/* GENERATED_FIR_TAGS: callableReference, funInterface, functionDeclaration, integerLiteral, interfaceDeclaration,
+samConversion, stringLiteral, suspend */

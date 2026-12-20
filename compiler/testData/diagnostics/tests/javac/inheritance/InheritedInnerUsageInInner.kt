@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a/x.java
 package a;
 
@@ -30,3 +30,5 @@ import a.y
 
 fun test() = y().getZ()
 fun test2() = y().d().getZ()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

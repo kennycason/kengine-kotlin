@@ -1,3 +1,7 @@
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // MODULE: m1-common
 // FILE: common.kt
@@ -85,3 +89,6 @@ class InnerClassInsideTypealiasImpl {
 }
 
 actual typealias <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>InnerClassInsideTypealias<!> = InnerClassInsideTypealiasImpl
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, expect, functionDeclaration, nestedClass,
+primaryConstructor, propertyDeclaration, stringLiteral, typeAliasDeclaration */

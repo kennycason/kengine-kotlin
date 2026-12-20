@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 fun main() {
     val list = listOf(A())
@@ -17,3 +17,6 @@ class A {
 
 @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
 annotation class ExperimentalTime
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, callableReference, classDeclaration, functionDeclaration, lambdaLiteral,
+localProperty, propertyDeclaration, stringLiteral */

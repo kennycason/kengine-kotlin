@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: a.kt
 package outer
 
@@ -19,7 +20,7 @@ class A
 infix operator fun A.plus(a : Any) {
 
   1.foo()
-  true.<!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>foo<!><!NO_VALUE_FOR_PARAMETER, NO_VALUE_FOR_PARAMETER!>()<!>
+  true.<!CANNOT_INFER_PARAMETER_TYPE, NO_VALUE_FOR_PARAMETER, NO_VALUE_FOR_PARAMETER!>foo<!>()
 
   1
 }
@@ -73,3 +74,8 @@ import outer.*
 
             if (command == null) 1
         }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, comparisonExpression, equalityExpression, flexibleType,
+funWithExtensionReceiver, functionDeclaration, getter, ifExpression, infix, integerLiteral, javaFunction, javaProperty,
+localProperty, nullableType, operator, primaryConstructor, propertyDeclaration, propertyWithExtensionReceiver, safeCall,
+stringLiteral, thisExpression, typeConstraint, typeParameter, unaryExpression */

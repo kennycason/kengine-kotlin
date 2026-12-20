@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // See KT-28847
 
 class Foo(val str: String?) {
@@ -9,3 +9,5 @@ class Foo(val str: String?) {
 
     val second = str.isNullOrEmpty()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, lambdaLiteral, nullableType, primaryConstructor, propertyDeclaration */

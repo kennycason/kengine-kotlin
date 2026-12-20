@@ -1,5 +1,4 @@
-// SUPPRESS_NO_TYPE_ALIAS_EXPANSION_MODE: KT-69769
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65038
 
 // MODULE: base1
@@ -27,3 +26,5 @@ import base2.MyInterface
 fun checkTypeAlias(m: MyInterface) {
     m.check("")
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, stringLiteral, typeAliasDeclaration */

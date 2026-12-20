@@ -11,15 +11,17 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.resolve.calls.results.FlatSignature
 
 interface FirDeclarationOverloadabilityHelper : FirSessionComponent {
-    fun isOverloadable(a: FirCallableSymbol<*>, b: FirCallableSymbol<*>): Boolean
+    fun isConflicting(a: FirCallableSymbol<*>, b: FirCallableSymbol<*>): Boolean
 
-    fun createSignature(declaration: FirCallableSymbol<*>): FlatSignature<FirCallableSymbol<*>>
-    fun createSignatureForPossiblyShadowedExtension(declaration: FirCallableSymbol<*>): FlatSignature<FirCallableSymbol<*>>
+    enum class ContextParameterShadowing {
+        None,
+        Shadowing,
+        BothWays,
+    }
 
-    fun isEquallyOrMoreSpecific(
-        sigA: FlatSignature<FirCallableSymbol<*>>,
-        sigB: FlatSignature<FirCallableSymbol<*>>,
-    ): Boolean
+    fun getContextParameterShadowing(a: FirCallableSymbol<*>, b: FirCallableSymbol<*>): ContextParameterShadowing
+
+    fun isExtensionShadowedByMember(extension: FirCallableSymbol<*>, member: FirCallableSymbol<*>): Boolean
 }
 
 val FirSession.declarationOverloadabilityHelper: FirDeclarationOverloadabilityHelper by FirSession.sessionComponentAccessor()

@@ -5,19 +5,24 @@
 
 package org.jetbrains.kotlin.backend.konan.driver.utilities
 
-import org.jetbrains.kotlin.backend.konan.CacheDeserializationStrategy
+import org.jetbrains.kotlin.backend.konan.serialization.CacheDeserializationStrategy
 import org.jetbrains.kotlin.backend.konan.CacheSupport
-import org.jetbrains.kotlin.backend.konan.KonanConfig
-import org.jetbrains.kotlin.backend.konan.KonanConfigKeys
+import org.jetbrains.kotlin.backend.konan.CachedLibraries
+import org.jetbrains.kotlin.backend.konan.NativeSecondStageCompilationConfig
+import org.jetbrains.kotlin.backend.konan.serialization.PartialCacheInfo
 import org.jetbrains.kotlin.konan.TempFiles
+import org.jetbrains.kotlin.konan.config.temporaryFilesDir
 import java.io.File
+import kotlin.io.path.Path
+import kotlin.io.path.pathString
 
-internal fun createTempFiles(config: KonanConfig, cacheDeserializationStrategy: CacheDeserializationStrategy?): TempFiles {
-    val pathToTempDir = config.configuration.get(KonanConfigKeys.TEMPORARY_FILES_DIR)?.let {
-        val singleFileStrategy = cacheDeserializationStrategy as? CacheDeserializationStrategy.SingleFile
+internal fun createTempFiles(config: NativeSecondStageCompilationConfig, cacheInfo: PartialCacheInfo?): TempFiles {
+    val pathToTempDir = config.configuration.temporaryFilesDir?.let {
+        val singleFileStrategy = cacheInfo?.strategy as? CacheDeserializationStrategy.SingleFile
         if (singleFileStrategy == null)
             it
-        else org.jetbrains.kotlin.konan.file.File(it, CacheSupport.cacheFileId(singleFileStrategy.fqName, singleFileStrategy.filePath)).path
+        else Path(it, CachedLibraries.getPerFileCachedLibraryName(cacheInfo.klib),
+                CacheSupport.cacheFileId(singleFileStrategy.fqName, singleFileStrategy.filePath)).pathString
     }
     return TempFiles(pathToTempDir)
 }

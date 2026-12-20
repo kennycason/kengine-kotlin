@@ -6,7 +6,6 @@
 package org.jetbrains.kotlin.wasm.ir
 
 import org.jetbrains.kotlin.wasm.ir.WasmImmediateKind.*
-import java.util.EnumSet
 
 enum class WasmImmediateKind {
     CONST_U8,
@@ -38,8 +37,12 @@ enum class WasmImmediateKind {
     TYPE_IMM,
     HEAP_TYPE,
 
-    CATCH_VECTOR
+    CATCH_VECTOR,
+
+    RESUME_ON_VECTOR
 }
+
+private const val SIMPLE_IDX_CACHE_SIZE = 20
 
 sealed class WasmImmediate {
     class ConstU8(val value: UByte) : WasmImmediate()
@@ -52,25 +55,22 @@ sealed class WasmImmediate {
     class MemArg(val align: UInt, val offset: UInt) : WasmImmediate()
 
     sealed class BlockType : WasmImmediate() {
-        class Function(val type: WasmFunctionType) : BlockType()
+        class Function(val type: TypeIdx) : BlockType()
         class Value(val type: WasmType?) : BlockType()
     }
 
-    class FuncIdx(val value: WasmSymbol<WasmFunction>) : WasmImmediate() {
-        constructor(value: WasmFunction) : this(WasmSymbol(value))
+    abstract class FuncIdx : WasmImmediate()
+
+    class LocalIdx private constructor(val value: Int) : WasmImmediate() {
+        companion object {
+            private val localIdxCache = Array<LocalIdx>(SIMPLE_IDX_CACHE_SIZE) { LocalIdx(it) }
+            fun get(value: Int): LocalIdx = if (value < SIMPLE_IDX_CACHE_SIZE) localIdxCache[value] else LocalIdx(value)
+            fun get(local: WasmLocal): LocalIdx = get(local.id)
+        }
     }
 
-    class LocalIdx(val value: WasmSymbol<WasmLocal>) : WasmImmediate() {
-        constructor(value: WasmLocal) : this(WasmSymbol(value))
-    }
-
-    class GlobalIdx(val value: WasmSymbol<WasmGlobal>) : WasmImmediate() {
-        constructor(value: WasmGlobal) : this(WasmSymbol(value))
-    }
-
-    class TypeIdx(val value: WasmSymbolReadOnly<WasmTypeDeclaration>) : WasmImmediate() {
-        constructor(value: WasmTypeDeclaration) : this(WasmSymbol(value))
-    }
+    abstract class GlobalIdx : WasmImmediate()
+    abstract class TypeIdx : WasmImmediate()
 
     class ValTypeVector(val value: List<WasmType>) : WasmImmediate()
 
@@ -84,18 +84,27 @@ sealed class WasmImmediate {
         constructor(value: Int) : this(WasmSymbol(value))
     }
 
-    class LabelIdx(val value: Int) : WasmImmediate()
+    class LabelIdx private constructor(val value: Int) : WasmImmediate() {
+        companion object {
+            private val labelIdxCache = Array<LabelIdx>(SIMPLE_IDX_CACHE_SIZE) { LabelIdx(it) }
+            fun get(value: Int): LabelIdx = if (value < SIMPLE_IDX_CACHE_SIZE) labelIdxCache[value] else LabelIdx(value)
+            fun get(local: WasmLocal): LabelIdx = get(local.id)
+        }
+    }
+
     class TagIdx(val value: WasmSymbol<Int>) : WasmImmediate() {
         constructor(value: Int) : this(WasmSymbol(value))
     }
     class LabelIdxVector(val value: List<Int>) : WasmImmediate()
     class ElemIdx(val value: WasmElement) : WasmImmediate()
 
-    class GcType(val value: WasmSymbol<WasmTypeDeclaration>) : WasmImmediate() {
-        constructor(value: WasmTypeDeclaration) : this(WasmSymbol(value))
+    class StructFieldIdx private constructor(val value: Int) : WasmImmediate() {
+        companion object {
+            private val structFieldIdxCache = Array<StructFieldIdx>(SIMPLE_IDX_CACHE_SIZE) { StructFieldIdx(it) }
+            fun get(value: Int): StructFieldIdx = if (value < SIMPLE_IDX_CACHE_SIZE) structFieldIdxCache[value] else StructFieldIdx(value)
+            fun get(local: WasmLocal): StructFieldIdx = get(local.id)
+        }
     }
-
-    class StructFieldIdx(val value: WasmSymbol<Int>) : WasmImmediate()
 
     class HeapType(val value: WasmHeapType) : WasmImmediate() {
         constructor(type: WasmType) : this(type.getHeapType())
@@ -116,13 +125,25 @@ sealed class WasmImmediate {
 
     // Pseudo-immediates
     class ConstString(val value: String) : WasmImmediate()
+
+    class ContHandle(val type: ContHandleType, val immediates: List<WasmImmediate>) : WasmImmediate() {
+        init {
+            require(immediates.size == type.immediates.size) { "Immediates sizes are not equals: ${type.name} required ${type.immediates.size}, but ${immediates.size} were provided" }
+        }
+
+        enum class ContHandleType(val mnemonic: String, val opcode: Int, vararg val immediates: WasmImmediateKind) {
+            ON("on", 0x00, TAG_IDX, LABEL_IDX),
+            ON_SWITCH("on_switch", 0x01, TAG_IDX),
+        }
+    }
 }
 
 
 enum class WasmOp(
     val mnemonic: String,
     val opcode: Int,
-    val immediates: List<WasmImmediateKind> = emptyList()
+    val immediates: List<WasmImmediateKind> = emptyList(),
+    val tailMnemonic: String = "",
 ) {
 
     // Unary
@@ -331,7 +352,10 @@ enum class WasmOp(
     BR_TABLE("br_table", 0x0E, listOf(LABEL_IDX_VECTOR, LABEL_IDX)),
     RETURN("return", 0x0F),
     CALL("call", 0x10, FUNC_IDX),
+    CALL_PURE("call", 0x10, FUNC_IDX),
     CALL_INDIRECT("call_indirect", 0x11, listOf(TYPE_IDX, TABLE_IDX)),
+    RETURN_CALL("return_call", 0x12, FUNC_IDX),
+    RETURN_CALL_INDIRECT("return_call_indirect", 0x13, listOf(TYPE_IDX, TABLE_IDX)),
     TRY("try", 0x06, BLOCK_TYPE),
     CATCH("catch", 0x07, TAG_IDX),
     CATCH_ALL("catch_all", 0x19),
@@ -397,13 +421,24 @@ enum class WasmOp(
     REF_TEST("ref.test", 0xFB_14, HEAP_TYPE),
     REF_TEST_NULL("ref.test null", 0xFB_15, HEAP_TYPE),
     REF_CAST("ref.cast", 0xFB_16, HEAP_TYPE),
-    REF_CAST_NULL("ref.cast null", 0xFB_17, HEAP_TYPE),
+    REF_CAST_NULL("ref.cast (ref null", 0xFB_17, HEAP_TYPE, tailMnemonic = ")"),
 
     BR_ON_CAST("br_on_cast", 0xFB_18, listOf(CONST_U8, LABEL_IDX, HEAP_TYPE, HEAP_TYPE)),
     BR_ON_CAST_FAIL("br_on_cast_fail", 0xFB_19, listOf(CONST_U8, LABEL_IDX, HEAP_TYPE, HEAP_TYPE)),
 
-    EXTERN_INTERNALIZE("extern.internalize", 0xFB_1A), // externref -> anyref
-    EXTERN_EXTERNALIZE("extern.externalize", 0xFB_1B), // anyref -> externref
+    EXTERN_INTERNALIZE("any.convert_extern", 0xFB_1A), // externref -> anyref
+    EXTERN_EXTERNALIZE("extern.convert_any", 0xFB_1B), // anyref -> externref
+
+    // ============================================================
+    // Stack switching
+    // WIP: https://github.com/WebAssembly/stack-switching
+    CONT_NEW("cont.new", 0xE0, TYPE_IDX),
+    CONT_BIND("cont.bind", 0xE1, listOf(TYPE_IDX, TYPE_IDX)),
+    SUSPEND("suspend", 0xE2, TAG_IDX),
+    RESUME("resume", 0xE3, listOf(TYPE_IDX, CONST_I32, RESUME_ON_VECTOR)),
+    RESUME_THROW("resume_throw", 0xE4, listOf(TYPE_IDX, TAG_IDX, CONST_I32, RESUME_ON_VECTOR)),
+    RESUME_THROW_REF("resume_throw_ref", 0xE5, listOf(TYPE_IDX, CONST_I32, RESUME_ON_VECTOR)),
+    SWITCH("switch", 0xE6, listOf(TYPE_IDX, TAG_IDX)),
 
     // ============================================================
     // Exception handling
@@ -416,36 +451,19 @@ enum class WasmOp(
     PSEUDO_COMMENT_GROUP_START("<comment-group-start>", WASM_OP_PSEUDO_OPCODE),
     PSEUDO_COMMENT_GROUP_END("<comment-group-end>", WASM_OP_PSEUDO_OPCODE),
 
-    // Macro commands needed to optionally emit code (needed to support IC for ITables)
-    // Macro IF emits `then` part only if immediate linked to 1 else emits ELSE part
-    // MACRO_IF
-    // instructions1...
-    // MACRO_ELSE
-    // instructions2...
-    // MACRO_END
-    MACRO_IF("<macro-if>", WASM_OP_PSEUDO_OPCODE, listOf(CONST_I32)),
-    MACRO_ELSE("<macro-else>", WASM_OP_PSEUDO_OPCODE),
-    MACRO_END_IF("<macro-end-if>", WASM_OP_PSEUDO_OPCODE),
-
-    // Macro table emits instructions spreaded with nullrefs, like:
-    // MACRO_TABLE TableSize
-    // MACRO_TABLE_INDEX 2
-    // instructions1...
-    // MACRO_TABLE_INDEX 4
-    // instructions2...
-    // MACRO_TABLE_END
-    // emits:
-    // nullref
-    // nullref
-    // instructions1
-    // nullref
-    // instructions2
-    MACRO_TABLE("<macro-table>", WASM_OP_PSEUDO_OPCODE, listOf(CONST_I32)),
-    MACRO_TABLE_INDEX("<macro-table-index>", WASM_OP_PSEUDO_OPCODE, listOf(CONST_I32)),
-    MACRO_TABLE_END("<macro-table-end>", WASM_OP_PSEUDO_OPCODE),
+    // ============================================================
+    // Pseudo-instructions for code metadata annotations
+    // These carry annotation data inline and are filtered out during emission
+    PSEUDO_ANNOTATION_BRANCH_HINT("<annotation-branch-hint>", WASM_OP_PSEUDO_OPCODE,
+                                  // 0=unlikely, 1=likely
+                                  CONST_U8),
+    PSEUDO_ANNOTATION_TRACE_INST("<annotation-trace-inst>", WASM_OP_PSEUDO_OPCODE,
+                                 // trace mark ID
+                                 CONST_I32),
     ;
 
     constructor(mnemonic: String, opcode: Int, vararg immediates: WasmImmediateKind) : this(mnemonic, opcode, immediates.toList())
+    constructor(mnemonic: String, opcode: Int, immediate: WasmImmediateKind, tailMnemonic: String) : this(mnemonic, opcode, listOf(immediate), tailMnemonic)
 }
 
 const val WASM_OP_PSEUDO_OPCODE = 0xFFFF

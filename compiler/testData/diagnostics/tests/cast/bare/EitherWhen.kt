@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 interface Either<out A, out B>
 interface Left<out A>: Either<A, Nothing> {
@@ -18,3 +18,6 @@ fun _when(e: Either<C1, C2>): Any {
         else -> e
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, isExpression, nullableType, out,
+primaryConstructor, propertyDeclaration, smartcast, typeParameter, whenExpression, whenWithSubject */

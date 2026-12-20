@@ -33,13 +33,6 @@ public class Preloader {
     public static final int DEFAULT_CLASS_NUMBER_ESTIMATE = 4096;
 
     public static void main(String[] args) throws Exception {
-        String javaVersion = System.getProperty("java.specification.version");
-        if (javaVersion.equals("1.6") || javaVersion.equals("1.7")) {
-            System.err.println("error: running the Kotlin compiler under Java " + javaVersion + " is not supported. " +
-                               "Java 1.8 or later is required");
-            System.exit(1);
-        }
-
         try {
             run(args);
         }
@@ -96,12 +89,6 @@ public class Preloader {
         ClassLoader parent = Preloader.class.getClassLoader();
 
         List<File> instrumenters = options.instrumenters;
-        if (options.arguments.contains("-Xuse-javac")) {
-            File toolsJar = getJdkToolsJar();
-            if (toolsJar != null) {
-                instrumenters.add(toolsJar);
-            }
-        }
 
         if (instrumenters.isEmpty()) return parent;
 

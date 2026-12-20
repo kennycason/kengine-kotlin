@@ -6,7 +6,7 @@
 package org.jetbrains.kotlin.parcelize
 
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
-import org.jetbrains.kotlin.backend.common.ir.addExtensionReceiver
+import org.jetbrains.kotlin.backend.common.ir.createExtensionReceiver
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.InlineClassRepresentation
 import org.jetbrains.kotlin.descriptors.Modality
@@ -14,11 +14,10 @@ import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.declarations.impl.IrExternalPackageFragmentImpl
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
 import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.types.*
-import org.jetbrains.kotlin.ir.util.createImplicitParameterDeclarationWithWrappedDescriptor
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.FqName
@@ -54,7 +53,7 @@ class AndroidSymbols(
     private val androidOsBundle: IrClassSymbol =
         createClass(androidOs, "Bundle", ClassKind.CLASS, Modality.FINAL)
 
-    private val androidOsIBinder: IrClassSymbol =
+    val androidOsIBinder: IrClassSymbol =
         createClass(androidOs, "IBinder", ClassKind.INTERFACE, Modality.ABSTRACT)
 
     val androidOsParcel: IrClassSymbol =
@@ -171,7 +170,7 @@ class AndroidSymbols(
         kind = ClassKind.INTERFACE
         modality = Modality.ABSTRACT
     }.apply {
-        createImplicitParameterDeclarationWithWrappedDescriptor()
+        createThisReceiverParameter()
         val t = addTypeParameter("T", irBuiltIns.anyNType)
         parent = androidOsParcelable.owner
 
@@ -198,7 +197,7 @@ class AndroidSymbols(
     }.apply {
         parent = kotlinJvm
         addGetter().apply {
-            addExtensionReceiver(irBuiltIns.kClassClass.starProjectedType)
+            parameters += createExtensionReceiver(irBuiltIns.kClassClass.starProjectedType)
             returnType = javaLangClass.defaultType
         }
     }.symbol
@@ -520,11 +519,8 @@ class AndroidSymbols(
         functionName: String,
     ): IrSimpleFunctionSymbol {
         val callableId = CallableId(kotlinxCollectionsImmutable, Name.identifier(functionName))
-        return pluginContext.referenceFunctions(callableId)
-            .firstOrNull {
-                it.owner.extensionReceiverParameter?.type?.classFqName == receiver &&
-                        it.owner.valueParameters.isEmpty()
-            }
+        return pluginContext.finderForBuiltins().findFunctions(callableId)
+            .firstOrNull { it.owner.parameters.singleOrNull()?.type?.classFqName == receiver }
             ?: error("Function from kotlinx.collections.immutable is not found on classpath: $callableId")
     }
 
@@ -554,7 +550,8 @@ class AndroidSymbols(
 
     private fun createPackage(packageName: String): IrPackageFragment =
         createEmptyExternalPackageFragment(
-            moduleFragment.descriptor,
+            // TODO(KT-87315): Use `stdlib` module instead of this one.
+            moduleFragment,
             FqName(packageName)
         )
 
@@ -571,7 +568,7 @@ class AndroidSymbols(
         isValue = isValueClass
     }.apply {
         parent = irPackage
-        createImplicitParameterDeclarationWithWrappedDescriptor()
+        createThisReceiverParameter()
     }.symbol
 
     fun createBuilder(

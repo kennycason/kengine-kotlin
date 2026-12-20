@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER, -NOTHING_TO_INLINE
 // ISSUES: KT-70133
 
@@ -23,3 +23,6 @@ fun test2() {
         if (true) { x = ""; "" } else { x = ""; "" }
     )
 }
+
+/* GENERATED_FIR_TAGS: assignment, funWithExtensionReceiver, functionDeclaration, functionalType, ifExpression, inline,
+lambdaLiteral, localProperty, propertyDeclaration, stringLiteral, thisExpression */

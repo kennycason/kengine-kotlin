@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class A
@@ -19,20 +20,20 @@ class E {
         // `bar` calls are inapplicable since both E nor D aren't proper receivers
         // But prior to this change, every lambda was analyzed repeatedly for every candidate
         // Thus, the resulting time was exponential
-        <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-            <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                    <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                        <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                            <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                    <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                        <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                            <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                                <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                                    <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                                        <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
-                                                            <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>bar<!> {
+        <!NONE_APPLICABLE!>bar<!> {
+            <!NONE_APPLICABLE!>bar<!> {
+                <!NONE_APPLICABLE!>bar<!> {
+                    <!NONE_APPLICABLE!>bar<!> {
+                        <!NONE_APPLICABLE!>bar<!> {
+                            <!NONE_APPLICABLE!>bar<!> {
+                                <!NONE_APPLICABLE!>bar<!> {
+                                    <!NONE_APPLICABLE!>bar<!> {
+                                        <!NONE_APPLICABLE!>bar<!> {
+                                            <!NONE_APPLICABLE!>bar<!> {
+                                                <!NONE_APPLICABLE!>bar<!> {
+                                                    <!NONE_APPLICABLE!>bar<!> {
+                                                        <!NONE_APPLICABLE!>bar<!> {
+                                                            <!NONE_APPLICABLE!>bar<!> {
 
                                                             }
                                                         }
@@ -51,3 +52,5 @@ class E {
     }
 }
 
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, integerLiteral,
+lambdaLiteral, stringLiteral, typeWithExtension */

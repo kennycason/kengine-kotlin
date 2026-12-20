@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 // FULL_JDK
 // ISSUES: KT-70133
@@ -30,13 +31,17 @@ fun test2(){
 }
 
 class B: A(){
-    <!OVERRIDE_BY_INLINE!>override inline fun foo(a: () -> Int, b: String)<!> { }
+    override inline <!OVERRIDE_BY_INLINE!>fun foo(a: () -> Int, b: String)<!> { }
 }
 
 fun test3(){
     val x: String
     B().foo (
-        { <!UNINITIALIZED_VARIABLE!>x<!>.length },
+        { x.length },
         if (true) { x = ""; "" } else { x = ""; "" }
     )
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, flexibleType, functionDeclaration, functionalType, ifExpression,
+inline, javaFunction, javaType, lambdaLiteral, localProperty, override, propertyDeclaration, samConversion,
+stringLiteral */

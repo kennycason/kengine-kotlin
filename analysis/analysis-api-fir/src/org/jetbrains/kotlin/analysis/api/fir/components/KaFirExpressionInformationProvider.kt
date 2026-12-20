@@ -1,50 +1,87 @@
 /*
- * Copyright 2010-2020 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.fir.components
 
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.analyze
-import org.jetbrains.kotlin.analysis.api.components.KaExpressionInformationProvider
+import org.jetbrains.kotlin.analysis.api.components.KaWhenMissingCase
+import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.expressions.returnType
 import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
-import org.jetbrains.kotlin.analysis.api.impl.base.components.KaSessionComponent
-import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
-import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleVariableAccessCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaSuccessCallInfo
+import org.jetbrains.kotlin.analysis.api.impl.base.components.KaBaseSessionComponent
+import org.jetbrains.kotlin.analysis.api.impl.base.components.withPsiValidityAssertion
+import org.jetbrains.kotlin.analysis.api.internals.KaInternalsExpressionInformationProvider
+import org.jetbrains.kotlin.analysis.api.resolution.KaVariableAccessCall
+import org.jetbrains.kotlin.analysis.api.resolution.resolveSuccessfulCall
+import org.jetbrains.kotlin.analysis.api.resolution.symbols
+import org.jetbrains.kotlin.analysis.api.resolution.tryResolveSymbols
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaStandardTypeClassIds
+import org.jetbrains.kotlin.analysis.api.types.classId
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFirFile
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getOrBuildFirSafe
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.ContextCollector
 import org.jetbrains.kotlin.diagnostics.WhenMissingCase
-import org.jetbrains.kotlin.fir.declarations.FirErrorFunction
-import org.jetbrains.kotlin.fir.expressions.FirReturnExpression
 import org.jetbrains.kotlin.fir.expressions.FirWhenExpression
-import org.jetbrains.kotlin.fir.resolve.transformers.FirWhenExhaustivenessTransformer
-import org.jetbrains.kotlin.idea.references.mainReference
+import org.jetbrains.kotlin.fir.resolve.transformers.FirWhenExhaustivenessComputer
+import org.jetbrains.kotlin.fir.withSession
 import org.jetbrains.kotlin.psi.*
 import org.jetbrains.kotlin.psi.psiUtil.unwrapParenthesesLabelsAndAnnotations
+import org.jetbrains.kotlin.resolution.KtResolvable
+import org.jetbrains.kotlin.resolution.KtResolvableCall
+import org.jetbrains.kotlin.types.SmartcastStability
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 
+@KaImplementationDetail
 internal class KaFirExpressionInformationProvider(
-    override val analysisSessionProvider: () -> KaFirSession
-) : KaSessionComponent<KaFirSession>(), KaExpressionInformationProvider, KaFirSessionComponent {
-    override val KtReturnExpression.targetSymbol: KaCallableSymbol?
-        get() = withValidityAssertion {
-            val fir = getOrBuildFirSafe<FirReturnExpression>(firResolveSession) ?: return null
-            val firTargetSymbol = fir.target.labeledElement
-            if (firTargetSymbol is FirErrorFunction) return null
-            return firSymbolBuilder.callableBuilder.buildCallableSymbol(firTargetSymbol.symbol)
+    override val analysisSessionProvider: () -> KaFirSession,
+) : KaBaseSessionComponent<KaFirSession>(), KaInternalsExpressionInformationProvider, KaFirSessionComponent {
+    override fun targetSymbol(returnExpression: KtReturnExpression): KaCallableSymbol? =
+        with(analysisSession) { returnExpression.resolveSymbol() }
+
+    override fun computeMissingCases(whenExpression: KtWhenExpression): List<KaWhenMissingCase> =
+        whenExpression.withPsiValidityAssertion {
+            val firWhenExpression =
+                whenExpression.getOrBuildFirSafe<FirWhenExpression>(analysisSession.resolutionFacade) ?: return emptyList()
+            val compilerMissingCases = withSession(analysisSession.resolutionFacade.useSiteFirSession) {
+                FirWhenExhaustivenessComputer.computeAllMissingCases(firWhenExpression)
+            }
+            return compilerMissingCases.map { it.toKaWhenMissingCase() }
         }
 
-    override fun KtWhenExpression.computeMissingCases(): List<WhenMissingCase> = withValidityAssertion {
-        val firWhenExpression = getOrBuildFirSafe<FirWhenExpression>(analysisSession.firResolveSession) ?: return emptyList()
-        return FirWhenExhaustivenessTransformer.computeAllMissingCases(analysisSession.firResolveSession.useSiteFirSession, firWhenExpression)
+    override fun isUsedAsExpression(expression: KtExpression): Boolean = expression.withPsiValidityAssertion {
+        context(analysisSession) {
+            isUsed(expression, null)
+        }
     }
 
-    override val KtExpression.isUsedAsExpression: Boolean
-        get() = withValidityAssertion { isUsed(this) }
+    override fun isUsedAsResultOfLambda(expression: KtExpression): Boolean = expression.withPsiValidityAssertion {
+        val additionalInfoCollector = AdditionalInfoCollector()
+            .also { collector -> context(analysisSession) { isUsed(expression, collector) } }
+        additionalInfoCollector.isUsedAsResultOfLambda
+    }
+
+    override fun isStableForSmartCasting(expression: KtExpression): Boolean =
+        expression.withPsiValidityAssertion {
+            val firFile = expression.containingKtFile.getOrBuildFirFile(resolutionFacade)
+            val context = ContextCollector.process(resolutionFacade, firFile, targetElement = expression)
+                ?: errorWithAttachment("Cannot find context for ${expression::class}") {
+                    withPsiEntry("position", expression)
+                }
+
+            return context.expressionStability == SmartcastStability.STABLE_VALUE
+        }
+
+    private class AdditionalInfoCollector {
+        var isUsedAsResultOfLambda: Boolean = false
+    }
 
     /**
      * [isUsed] and [doesParentUseChild] are defined in mutual recursion,
@@ -52,360 +89,401 @@ internal class KaFirExpressionInformationProvider(
      * two.
      *
      * Whether an expression is used is defined by the context in which it
-     * appears. E.g. a "statement" in a block is considered used if it is the
+     * appears.
+     * E.g., a "statement" in a block is considered used if it is the
      * last expression in that block AND the block itself is used -- a
      * recursive call to `isUsed`, one level higher in the syntax tree.
      *
      * The methods are _conservative_, erring on the side of answering `true`.
      */
-    private fun isUsed(psiElement: PsiElement): Boolean {
-        return when (psiElement) {
-            /**
-             * DECLARATIONS
-             */
-            // Inner PSI of KtLambdaExpressions. Used if the containing KtLambdaExpression is.
-            is KtFunctionLiteral ->
-                doesParentUseChild(psiElement.parent, psiElement)
+    context(session: KaSession)
+    private fun isUsed(
+        psiElement: PsiElement,
+        additionalElementUsageInfoContext: AdditionalInfoCollector?,
+    ): Boolean = when (psiElement) {
+        /**
+         * DECLARATIONS
+         */
+        // Inner PSI of KtLambdaExpressions. Used if the containing KtLambdaExpression is.
+        is KtFunctionLiteral ->
+            doesParentUseChild(psiElement.parent, psiElement, additionalElementUsageInfoContext)
 
-            // KtNamedFunction includes `fun() { ... }` lambda syntax. No other
-            // "named" functions can be expressions.
-            is KtNamedFunction ->
-                doesParentUseChild(psiElement.parent, psiElement)
+        // KtNamedFunction includes `fun() { ... }` lambda syntax. No other
+        // "named" functions can be expressions.
+        is KtNamedFunction ->
+            doesParentUseChild(psiElement.parent, psiElement, additionalElementUsageInfoContext)
 
-            // No other declarations are considered expressions
-            is KtDeclaration ->
-                false
+        // No other declarations are considered expressions
+        is KtDeclaration ->
+            false
 
-            /**
-             * EXPRESSIONS
-             */
-            // A handful of expression are never considered used:
+        /**
+         * EXPRESSIONS
+         */
+        // A handful of expressions are never considered used:
 
-            //  - Everything of type `Nothing`
-            is KtThrowExpression ->
-                false
-            is KtReturnExpression ->
-                false
-            is KtBreakExpression ->
-                false
-            is KtContinueExpression ->
-                false
+        //  - Everything of type `Nothing`
+        is KtThrowExpression ->
+            false
+        is KtReturnExpression ->
+            false
+        is KtBreakExpression ->
+            false
+        is KtContinueExpression ->
+            false
 
-            // - Loops
-            is KtLoopExpression ->
-                false
+        // - Loops
+        is KtLoopExpression ->
+            false
 
-            // - The `this` in `constructor(x: Int) : this(x)`
-            is KtConstructorDelegationReferenceExpression ->
-                false
+        // - The `this` in `constructor(x: Int) : this(x)`
+        is KtConstructorDelegationReferenceExpression ->
+            false
 
-            // - Administrative node for EnumEntries. Never used as expression.
-            is KtEnumEntrySuperclassReferenceExpression ->
-                false
+        // - Administrative node for EnumEntries. Never used as an expression.
+        is KtEnumEntrySuperclassReferenceExpression ->
+            false
 
-            // - The "reference" in a constructor call. E.g. `C` in `C()`
-            is KtConstructorCalleeExpression ->
-                false
+        // - The "reference" in a constructor call. E.g. `C` in `C()`
+        is KtConstructorCalleeExpression ->
+            false
 
-            // - Labels themselves: `@label` in return`@label` or `label@`while...
-            is KtLabelReferenceExpression ->
-                false
+        // - Labels themselves: `@label` in return`@label` or `label@`while...
+        is KtLabelReferenceExpression ->
+            false
 
-            // - The operation symbol itself in binary and unary operations: `!!`, `+`...
-            is KtOperationReferenceExpression ->
-                false
+        // - The operation symbol itself in binary and unary operations: `!!`, `+`...
+        is KtOperationReferenceExpression ->
+            false
 
-            // All other expressions are used if their parent expression uses them.
-            else ->
-                doesParentUseChild(psiElement.parent, psiElement)
-        }
+        // All other expressions are used if their parent expression uses them.
+        else ->
+            doesParentUseChild(psiElement.parent, psiElement, additionalElementUsageInfoContext)
     }
 
-    private fun doesParentUseChild(parent: PsiElement, child: PsiElement): Boolean {
-        return when (parent) {
-            /**
-             * NON-EXPRESSION PARENTS
-             */
-            // KtValueArguments are a container for call-sites, and use exactly the
-            // argument expression they wrap.
-            is KtValueArgument ->
-                parent.getArgumentExpression() == child
+    context(session: KaSession)
+    private fun doesParentUseChild(
+        parent: PsiElement,
+        child: PsiElement,
+        additionalInfoCollector: AdditionalInfoCollector?,
+    ): Boolean = when (parent) {
+        /**
+         * NON-EXPRESSION PARENTS
+         */
+        // KtValueArguments are a container for call-sites and use exactly the
+        // argument expression they wrap.
+        is KtValueArgument ->
+            parent.getArgumentExpression() == child
 
-            is KtDelegatedSuperTypeEntry ->
-                parent.delegateExpression == child
+        // In `foo(param = value)`, `param` is not used as an expression
+        is KtValueArgumentName ->
+            false
 
-            // KtContainerNode are containers used in `KtIfExpressions`, and should be regarded
-            // as parentheses for the purpose of this analysis.
-            is KtContainerNode ->
-                // !!!!CAUTION!!!! Not `parentUse(parent.parent, _parent_)`
-                // Here we assume the parent (e.g. If condition) statement
-                // ignores the ContainerNode when accessing child
-                doesParentUseChild(parent.parent, child)
+        is KtDelegatedSuperTypeEntry ->
+            parent.delegateExpression == child
 
-            // KtWhenEntry/WhenCondition are containers used in KtWhenExpressions, ard
-            // should be regarded as parentheses.
-            is KtWhenEntry ->
-                (parent.expression == child && isUsed(parent.parent)) || child in parent.conditions
+        // KtContainerNode are containers used in `KtIfExpressions`, and should be regarded
+        // as parentheses for this analysis.
+        is KtContainerNode ->
+            // !!!!CAUTION!!!! Not `parentUse(parent.parent, _parent_)`
+            // Here we assume the parent (e.g., If condition) statement
+            // ignores the ContainerNode when accessing the child
+            doesParentUseChild(parent.parent, child, additionalInfoCollector)
 
-            is KtWhenCondition ->
-                doesParentUseChild(parent.parent, parent)
+        // KtWhenEntry/WhenCondition are containers used in KtWhenExpressions and
+        // should be regarded as parentheses.
+        is KtWhenEntry ->
+            (parent.expression == child && isUsed(parent.parent, additionalInfoCollector)) || child in parent.conditions
 
-            // Type parameters, return types and other annotations are all contained in KtUserType,
-            // and are never considered used as expressions
-            is KtUserType ->
-                false
+        is KtWhenCondition ->
+            doesParentUseChild(parent.parent, parent, additionalInfoCollector)
 
-            // Only top-level named declarations have KtFile/KtScript Parents, and are never considered used
-            is KtFile ->
-                false
-            is KtScript ->
-                false
+        // Type parameters, return types and other annotations are all contained in KtUserType
+        // and are never considered used as expressions
+        is KtUserType ->
+            false
 
-            // Only class members have KtClassBody parents, and are never considered used
-            is KtClassBody ->
-                false
+        // Only top-level named declarations have KtFile/KtScript parents and are never considered used
+        is KtFile ->
+            false
+        is KtScript ->
+            false
 
-            // $_ and ${_} contexts use their inner expression
-            is KtStringTemplateEntry ->
-                parent.expression == child
+        // Only class members have KtClassBody parents, and are never considered used
+        is KtClassBody ->
+            false
 
-            // Catch blocks are used if the parent-try uses the catch block
-            is KtCatchClause ->
-                doesParentUseChild(parent.parent, parent)
+        is KtPackageDirective ->
+            false
 
-            // Finally blocks are never used
-            is KtFinallySection ->
-                false
+        is KtImportDirective ->
+            false
 
-            is KtPropertyDelegate ->
-                parent.expression == child
+        // $_ and ${_} contexts use their inner expression
+        is KtStringTemplateEntry ->
+            parent.expression == child
 
-            !is KtExpression ->
-                errorWithAttachment("Unhandled Non-KtExpression parent of KtExpression: ${parent::class}") {
-                    withPsiEntry("parent", parent)
-                }
-            /**
-             * EXPRESSIONS
-             */
-            // Enum entries, type parameters, lamda expressions and script
-            // initializers never use any child expressions.
-            is KtEnumEntry ->
-                false
-            is KtTypeParameter ->
-                false
-            is KtLambdaExpression ->
-                false
-            is KtScriptInitializer ->
-                false
+        // Catch blocks are used if the parent-try uses the catch block
+        is KtCatchClause ->
+            doesParentUseChild(parent.parent, parent, additionalInfoCollector)
 
-            // The last expression of a block is considered used iff the block itself is used.
-            is KtBlockExpression ->
-                parent.statements.lastOrNull() == child && isUsed(parent)
+        // Finally, blocks are never used
+        is KtFinallySection ->
+            false
 
-            // Destructuring declarations use their initializer.
-            is KtDestructuringDeclaration ->
-                parent.initializer == child
+        is KtPropertyDelegate ->
+            parent.expression == child
 
-            // Backing field declarations use their initializer.
-            is KtBackingField ->
-                parent.initializer == child
+        is KtWhenEntryGuard ->
+            parent.getExpression() == child
 
-            // Property accessors can use their bodies if not blocks.
-            is KtPropertyAccessor ->
-                parent.bodyExpression == child && doesPropertyAccessorUseBody(parent, child)
+        // Contract effects don't use their expression
+        is KtContractEffect ->
+            false
 
-            // Lambdas do not use their expression-blocks if they are inferred
-            // to be of unit type
-            is KtFunctionLiteral ->
-                parent.bodyBlockExpression == child && !returnsUnit(parent)
+        // Contract effect lists don't use children as expressions
+        is KtContractEffectList ->
+            false
 
-            /** See [doesNamedFunctionUseBody] */
-            is KtNamedFunction ->
-                doesNamedFunctionUseBody(parent, child)
+        !is KtExpression ->
+            errorWithAttachment("Unhandled Non-KtExpression parent of KtExpression: ${parent::class}") {
+                withPsiEntry("parent", parent)
+            }
+        /**
+         * EXPRESSIONS
+         */
+        // Enum entries, type parameters, lambda expressions and script
+        // initializers never use any child expressions.
+        is KtEnumEntry ->
+            false
+        is KtTypeParameter ->
+            false
+        is KtLambdaExpression ->
+            false
+        is KtScriptInitializer ->
+            false
 
-            // Function parameter declarations use their default value expressions.
-            is KtParameter ->
-                parent.defaultValue == child
+        // The last expression of a block is considered used iff the block itself is used.
+        is KtBlockExpression ->
+            parent.statements.lastOrNull() == child && isUsed(parent, additionalInfoCollector)
 
-            // Variable declarations use their initializer.
-            is KtVariableDeclaration ->
-                parent.initializer == child
+        // Destructuring declarations use their initializer.
+        is KtDestructuringDeclaration ->
+            parent.initializer == child
 
-            // Binary expressions always use both operands.
-            is KtBinaryExpression ->
-                parent.left == child || parent.right == child
+        // Backing field declarations use their initializer.
+        is KtBackingField ->
+            parent.initializer == child
 
-            // Binary expressions with type RHS always use its operand.
-            is KtBinaryExpressionWithTypeRHS ->
-                parent.left == child
+        // Property accessors can use their bodies if not blocks.
+        is KtPropertyAccessor ->
+            parent.bodyExpression == child && doesPropertyAccessorUseBody(parent, child)
 
-            // Is expressions always use their LHS.
-            is KtIsExpression ->
-                parent.leftHandSide == child
+        // Lambdas do not use their expression-blocks if they are inferred
+        // to be of the Unit type
+        is KtFunctionLiteral ->
+            (parent.bodyBlockExpression == child && !returnsUnit(parent)).also { value ->
+                additionalInfoCollector?.isUsedAsResultOfLambda = value
+            }
 
-            // Unary expressions always use its operand.
-            is KtUnaryExpression ->
-                parent.baseExpression == child
+        /** See [doesNamedFunctionUseBody] */
+        is KtNamedFunction -> doesNamedFunctionUseBody(parent, child)
 
-            // Qualified expressions always use its receiver. The selector is
-            // used iff the qualified expression is.
-            is KtQualifiedExpression ->
-                parent.receiverExpression == child || (parent.selectorExpression == child && isUsed(parent))
+        // Function parameter declarations use their default value expressions.
+        is KtParameter ->
+            parent.defaultValue == child
 
-            // Array accesses use both receiver and index.
-            is KtArrayAccessExpression ->
-                child in parent.indexExpressions || parent.arrayExpression == child
+        // Variable declarations use their initializer.
+        is KtVariableDeclaration ->
+            parent.initializer == child
 
-            // Calls use only the callee directly -- arguments are wrapped in a
-            // KtValueArgument container
-            is KtCallExpression ->
-                parent.calleeExpression == child && doesCallExpressionUseCallee(child)
+        // Binary expressions always use both operands.
+        is KtBinaryExpression ->
+            parent.left == child || parent.right == child
 
-            // Collection literals use each of its constituent expressions.
-            is KtCollectionLiteralExpression ->
-                child in parent.getInnerExpressions()
+        // Binary expressions with type RHS always use its operand.
+        is KtBinaryExpressionWithTypeRHS ->
+            parent.left == child
 
-            // Annotations are regarded as parentheses. The annotation itself is never used.
-            is KtAnnotatedExpression ->
-                parent.baseExpression == child && isUsed(parent)
+        // Is expressions always use their LHS.
+        is KtIsExpression ->
+            parent.leftHandSide == child
 
-            /** See [doesDoubleColonUseLHS] */
-            is KtDoubleColonExpression ->
-                parent.lhs == child && doesDoubleColonUseLHS(child)
+        // Unary expressions always use its operand.
+        is KtUnaryExpression ->
+            parent.baseExpression == child
 
-            // Parentheses are ignored for this analysis.
-            is KtParenthesizedExpression ->
-                doesParentUseChild(parent.parent, parent)
+        // Qualified expressions always use its receiver. The selector is
+        // used iff the qualified expression is.
+        is KtQualifiedExpression ->
+            parent.receiverExpression == child || (parent.selectorExpression == child && isUsed(parent, additionalInfoCollector))
 
-            // When expressions use the subject expression _unless_ the first branch in the
-            // when is an `else`.
-            is KtWhenExpression ->
-                parent.subjectExpression == child && parent.entries.firstOrNull()?.isElse == false
+        // Array accesses use both receiver and index.
+        is KtArrayAccessExpression ->
+            child in parent.indexExpressions || parent.arrayExpression == child
 
-            // Throw expressions use the expression thrown.
-            is KtThrowExpression ->
-                parent.thrownExpression == child
+        // Calls use only the callee directly -- arguments are wrapped in a
+        // KtValueArgument container
+        is KtCallExpression ->
+            parent.calleeExpression == child && doesCallExpressionUseCallee(child)
 
-            // Body and catch blocks of try-catch expressions are used if the try-catch itself
-            // is used.
-            is KtTryExpression ->
-                (parent.tryBlock == child || child in parent.catchClauses) && isUsed(parent)
+        // Collection literals use each of its constituent expressions.
+        is KtCollectionLiteralExpression ->
+            child in parent.getInnerExpressions()
 
-            // If expressions always use their condition, and the branches are used if the
-            // If itself is used as an expression.
-            is KtIfExpression ->
-                parent.condition == child ||
-                        ((parent.then == child ||
-                                parent.`else` == child) && isUsed(parent))
+        // Annotations are regarded as parentheses. The annotation itself is never used.
+        is KtAnnotatedExpression ->
+            parent.baseExpression == child && isUsed(parent, additionalInfoCollector)
 
-            // For expressions use their loop range expression.
-            is KtForExpression ->
-                parent.loopRange == child
+        /** See [doesDoubleColonUseLHS] */
+        is KtDoubleColonExpression ->
+            parent.lhs == child && with(analysisSession) { doesDoubleColonUseLHS(child) }
 
-            // While, DoWhile loops use their conditions, not their bodies
-            is KtWhileExpressionBase ->
-                parent.condition == child
+        // Parentheses are ignored for this analysis.
+        is KtParenthesizedExpression ->
+            doesParentUseChild(parent.parent, parent, additionalInfoCollector)
 
-            // Return expressions use the return value
-            is KtReturnExpression ->
-                parent.returnedExpression == child
+        // When expressions use the subject expression _unless_ the first branch in the
+        // `when` is an `else`.
+        is KtWhenExpression ->
+            parent.subjectExpression == child && parent.entries.firstOrNull()?.isElse == false
 
-            // Labels are regarded as parentheses for this analysis. The label itself is never used.
-            is KtLabeledExpression ->
-                parent.baseExpression == child && isUsed(parent)
+        // Throw expressions use the expression thrown.
+        is KtThrowExpression ->
+            parent.thrownExpression == child
 
-            // No children.
-            is KtConstantExpression ->
-                false
+        // Body and catch blocks of try-catch expressions are used if the try-catch itself
+        // is used.
+        is KtTryExpression ->
+            (parent.tryBlock == child || child in parent.catchClauses) && isUsed(parent, additionalInfoCollector)
 
-            // no children of class and script initializers are used
-            is KtAnonymousInitializer ->
-                false
+        // If expressions always use their condition, and the branches are used if the
+        // `if` itself is used as an expression.
+        is KtIfExpression ->
+            parent.condition == child ||
+                    ((parent.then == child ||
+                            parent.`else` == child) && isUsed(parent, additionalInfoCollector))
 
-            // no child expressions of primary constructors.
-            is KtPrimaryConstructor ->
-                false // error?
-            // no children of secondary constructs are used.
-            is KtSecondaryConstructor ->
-                false
+        // For expressions use their loop range expression.
+        is KtForExpression ->
+            parent.loopRange == child
 
-            // KtClass, KtObjectDeclaration, KtTypeAlias has no expression children
-            is KtClassLikeDeclaration ->
-                false // has no expression children
+        // While, DoWhile loops use their conditions, not their bodies
+        is KtWhileExpressionBase ->
+            parent.condition == child
 
-            // Simple names do not have expression children
-            // Labels, operations, references by name
-            is KtSimpleNameExpression ->
-                false
+        // Return expressions use the return value
+        is KtReturnExpression ->
+            parent.returnedExpression == child
 
-            // this/super in constructor delegations. No expression children
-            is KtConstructorDelegationReferenceExpression ->
-                false
+        // Labels are regarded as parentheses for this analysis. The label itself is never used.
+        is KtLabeledExpression ->
+            parent.baseExpression == child && isUsed(parent, additionalInfoCollector)
 
-            // Object Literal expressions use none of its children.
-            is KtObjectLiteralExpression ->
-                false
+        // No children.
+        is KtConstantExpression ->
+            false
 
-            // break, continue, super, this do not have children
-            is KtBreakExpression ->
-                false
-            is KtContinueExpression ->
-                false
-            is KtSuperExpression ->
-                false
-            is KtThisExpression ->
-                false
+        // no children of class and script initializers are used
+        is KtAnonymousInitializer ->
+            false
 
-            // No direct expression children
-            is KtStringTemplateExpression ->
-                false
+        // no child expressions of primary constructors.
+        is KtPrimaryConstructor ->
+            false // error?
+        // no children of secondary constructs are used.
+        is KtSecondaryConstructor ->
+            false
 
-            else ->
-                errorWithAttachment("Unhandled KtElement subtype: ${parent::class}") {
-                    withPsiEntry("parent", parent)
-                }
-        }
+        // KtClass, KtObjectDeclaration, KtTypeAlias has no expression children
+        is KtClassLikeDeclaration ->
+            false // has no expression children
+
+        // Simple names do not have expression children
+        // Labels, operations, references by name
+        is KtSimpleNameExpression ->
+            false
+
+        // this/super in constructor delegations. No expression children
+        is KtConstructorDelegationReferenceExpression ->
+            false
+
+        // Object Literal expressions use none of its children.
+        is KtObjectLiteralExpression ->
+            false
+
+        // `break`, `continue`, `super` and `this` do not have children
+        is KtBreakExpression ->
+            false
+        is KtContinueExpression ->
+            false
+        is KtSuperExpression ->
+            false
+        is KtThisExpression ->
+            false
+
+        // No direct expression children
+        is KtStringTemplateExpression ->
+            false
+
+        else ->
+            errorWithAttachment("Unhandled KtElement subtype: ${parent::class}") {
+                withPsiEntry("parent", parent)
+            }
     }
 }
 
 /**
- *  The left hand side of a `::` is regarded as used unless it refers to a type.
- *  We decide that the LHS is a type reference by checking if the left hand
+ *  The left-hand side of a `::` is regarded as used unless it refers to a type.
+ *  We decide that the LHS is a type reference by checking if the left-hand
  *  side is a (qualified) name, and, in case it _is_, resolving that name.
  *
  *  If it resolves to a non-class declaration, it does _not_ refer to a type.
  */
+context(session: KaSession)
 private fun doesDoubleColonUseLHS(lhs: PsiElement): Boolean {
     val reference = when (val inner = lhs.unwrapParenthesesLabelsAndAnnotations()) {
-        is KtReferenceExpression ->
-            inner.mainReference
-        is KtDotQualifiedExpression ->
-            (inner.selectorExpression as? KtReferenceExpression)?.mainReference ?: return true
-        else ->
-            return true
-    }
-    val resolution = reference.resolve()
-    return resolution != null && resolution !is KtClass
+        is KtReferenceExpression -> inner
+        is KtDotQualifiedExpression -> inner.selectorExpression
+        else -> null
+    } as? KtResolvable ?: return true
+
+    return reference.canReferenceCallable
 }
 
+context(session: KaSession)
+private val KtResolvable.canReferenceCallable: Boolean
+    get() {
+        // No candidates -> cannot check -> it is safer to assume it can reference a callable
+        val symbols = tryResolveSymbols()?.symbols?.takeUnless(List<KaSymbol>::isEmpty) ?: return true
+
+        return symbols.any { symbol ->
+            when (symbol) {
+                is KaCallableSymbol -> true
+
+                // Objects are classified as callable in this context since they can be used as expressions
+                is KaClassSymbol -> symbol.classKind.isObject
+                else -> false
+            }
+        }
+    }
+
 /**
- * Invocations of _statically named_ callables is not considered a use. E.g.
- * consider
+ * Invocations of _statically named_ callables are not considered a use.
+ * E.g., consider
  *
- *   1)   fun f() { 54 }; f()
- *   2)   val f = { 54 }; f()
+ *   1) fun f() { 54 }; f()
+ *   2) val f = { 54 }; f()
  *
  * in which the `f` in 2) is regarded as used and `f` in 1) is not.
  */
+context(_: KaSession)
 private fun doesCallExpressionUseCallee(callee: PsiElement): Boolean {
-    return callee !is KtReferenceExpression ||
-            analyze(callee) {
-                isSimpleVariableAccessCall(callee)
-            }
+    return callee !is KtReferenceExpression || callee is KtResolvableCall && callee.resolveSuccessfulCall() is KaVariableAccessCall
 }
 
 /**
- * The body of setters are always used. The body of getters are only used if they are expression bodies.
+ * The body of setters is always used. The body of getters is only used if they are expression bodies.
  */
 private fun doesPropertyAccessorUseBody(propertyAccessor: KtPropertyAccessor, body: PsiElement): Boolean {
     return propertyAccessor.isSetter || (propertyAccessor.isGetter && body !is KtBlockExpression)
@@ -418,32 +496,27 @@ private fun doesPropertyAccessorUseBody(propertyAccessor: KtPropertyAccessor, bo
  *  - the function body is a block e.g., `fun foo(): Int { return bar }` or
  *  - the function itself returns Unit
  */
+context(session: KaSession)
 private fun doesNamedFunctionUseBody(namedFunction: KtNamedFunction, body: PsiElement): Boolean = when {
     // The body is a block expression e.g., fun foo(): Int { return bar }
-    namedFunction.bodyBlockExpression == body ->
-        false
+    namedFunction.bodyBlockExpression == body -> false
     // Note that `namedFunction.hasBlockBody() == false` means the function definition uses `=` e.g., fun foo() = bar
-    !returnsUnit(namedFunction) ->
-        true
-    namedFunction.bodyExpression == body ->
-        analyze(namedFunction) {
-            (body as KtExpression).expressionType?.isUnitType == true
-        }
-    else ->
-        false
+    !returnsUnit(namedFunction) -> true
+    namedFunction.bodyExpression == body -> (body as KtExpression).expressionType?.classId == KaStandardTypeClassIds.UNIT
+    else -> false
 }
 
+context(session: KaSession)
+private fun returnsUnit(declaration: KtDeclarationWithReturnType): Boolean = declaration.returnType.classId == KaStandardTypeClassIds.UNIT
 
-private fun KaSession.isSimpleVariableAccessCall(reference: KtReferenceExpression): Boolean =
-    when (val resolution = reference.resolveToCall()) {
-        is KaSuccessCallInfo ->
-            resolution.call is KaSimpleVariableAccessCall
-        else ->
-            false
-    }
-
-private fun returnsUnit(declaration: KtDeclaration): Boolean {
-    return analyze(declaration) {
-        declaration.returnType.isUnitType
-    }
+internal fun WhenMissingCase.toKaWhenMissingCase(): KaWhenMissingCase = when (this) {
+    is WhenMissingCase.Unknown -> KaWhenMissingCase.UnknownCase
+    is WhenMissingCase.ConditionTypeIsExpect.SealedClass -> KaWhenMissingCase.ExpectTypeCase.ExpectSealedClassCase
+    is WhenMissingCase.ConditionTypeIsExpect.SealedInterface -> KaWhenMissingCase.ExpectTypeCase.ExpectSealedInterfaceCase
+    is WhenMissingCase.ConditionTypeIsExpect.Enum -> KaWhenMissingCase.ExpectTypeCase.ExpectEnumCase
+    is WhenMissingCase.NullIsMissing -> KaWhenMissingCase.NullCase
+    is WhenMissingCase.BooleanIsMissing.TrueIsMissing -> KaWhenMissingCase.BooleanCase(true)
+    is WhenMissingCase.BooleanIsMissing.FalseIsMissing -> KaWhenMissingCase.BooleanCase(false)
+    is WhenMissingCase.IsTypeCheckIsMissing -> KaWhenMissingCase.TypeCase(classId, isSingleton, ownTypeParametersCount)
+    is WhenMissingCase.EnumCheckIsMissing -> KaWhenMissingCase.EnumEntryCase(callableId)
 }

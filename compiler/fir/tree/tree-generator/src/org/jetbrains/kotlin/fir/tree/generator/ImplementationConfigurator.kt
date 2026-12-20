@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,8 +8,11 @@ package org.jetbrains.kotlin.fir.tree.generator
 import org.jetbrains.kotlin.fir.tree.generator.FirTree.declaration
 import org.jetbrains.kotlin.fir.tree.generator.context.AbstractFirTreeImplementationConfigurator
 import org.jetbrains.kotlin.fir.tree.generator.model.Element
+import org.jetbrains.kotlin.fir.tree.generator.model.Field
+import org.jetbrains.kotlin.fir.tree.generator.model.Implementation
 import org.jetbrains.kotlin.generators.tree.ImplementationKind.Object
 import org.jetbrains.kotlin.generators.tree.ImplementationKind.OpenClass
+import org.jetbrains.kotlin.generators.tree.config.AbstractImplementationConfigurator
 
 object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() {
 
@@ -41,15 +44,51 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
 
         impl(regularClass) {
             defaultFalse("hasLazyNestedClassifiers", withGetter = true)
+            default("isLocal") {
+                value = "status.visibility == Visibilities.Local"
+                withGetter = true
+            }
+            additionalImports(visibilitiesImport)
         }
 
         impl(anonymousInitializer)
 
-        impl(anonymousObject)
+        impl(anonymousObject) {
+            default("isLocal") {
+                value = "true"
+                withGetter = true
+            }
+        }
         impl(danglingModifierList)
         noImpl(anonymousObjectExpression)
 
-        impl(typeAlias)
+        impl(typeAlias) {
+            default("isLocal") {
+                value = "status.visibility == Visibilities.Local"
+                withGetter = true
+            }
+            additionalImports(visibilitiesImport)
+        }
+
+        impl(replDeclarationReference) {
+            defaultEmptyList("annotations", withGetter = true)
+        }
+
+        impl(replExpressionReference) {
+            defaultEmptyList("annotations", withGetter = true)
+            default("coneTypeOrNull") {
+                value = "expressionRef.value.coneTypeOrNull"
+                withGetter = true
+            }
+        }
+
+        impl(replPropertyInitializer) {
+            defaultEmptyList("annotations", withGetter = true)
+        }
+
+        impl(replPropertyDelegate) {
+            defaultEmptyList("annotations", withGetter = true)
+        }
 
         impl(import)
 
@@ -97,7 +136,7 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             }
         }
 
-        impl(arrayLiteral)
+        impl(collectionLiteral)
 
         impl(callableReferenceAccess)
 
@@ -139,8 +178,8 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
                 value = "delegatedConstructorCalls.last().argumentList"
                 withGetter = true
             }
-            default("contextReceiverArguments") {
-                value = "delegatedConstructorCalls.last().contextReceiverArguments"
+            default("contextArguments") {
+                value = "delegatedConstructorCalls.last().contextArguments"
                 withGetter = true
             }
             default("constructedTypeRef") {
@@ -184,7 +223,7 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
                 value = error
                 withGetter = true
             }
-            default("contextReceiverArguments") {
+            default("contextArguments") {
                 value = error
                 withGetter = true
             }
@@ -205,7 +244,12 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             publicImplementation()
         }
 
-        impl(block)
+        impl(block) {
+            isMutable("isUnitCoerced")
+            default("isUnitCoerced") {
+                value = "false"
+            }
+        }
 
         val emptyExpressionBlock = impl(block, "FirEmptyExpressionBlock") {
             noSource()
@@ -213,6 +257,10 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             defaultEmptyList("annotations", withGetter = true)
             publicImplementation()
             defaultNull("coneTypeOrNull")
+            default("isUnitCoerced") {
+                value = "false"
+                withGetter = true
+            }
         }
 
         impl(lazyBlock) {
@@ -230,6 +278,32 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
                 withGetter = true
             }
             default("coneTypeOrNull") {
+                value = error
+                withGetter = true
+            }
+            default("isUnitCoerced") {
+                value = error
+                withGetter = true
+            }
+        }
+
+        impl(legacyRawContractDescription) {
+
+        }
+
+        impl(lazyContractDescription) {
+            val error = """error("FirLazyContractDescription should be calculated before accessing")"""
+            default("source") {
+                value = error
+                withGetter = true
+            }
+
+            default("contractCall") {
+                value = error
+                withGetter = true
+            }
+
+            default("diagnostic") {
                 value = error
                 withGetter = true
             }
@@ -297,12 +371,15 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
 
             defaultNull(
                 "receiverParameter",
-                "initializer",
                 "delegate",
                 "getter", "setter",
                 withGetter = true
             )
-            default("returnTypeRef", "FirErrorTypeRefImpl(null, MutableOrEmptyList.empty(), null, null, diagnostic)")
+            default("returnTypeRef", "FirErrorTypeRefImpl(source, MutableOrEmptyList.empty(), null, null, diagnostic)")
+            default("isLocal") {
+                value = "false"
+                withGetter = true
+            }
             additionalImports(errorTypeRefImplType)
         }
 
@@ -317,13 +394,19 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             }
             publicImplementation()
 
-            defaultNull("receiverParameter", "delegate", "getter", "setter", withGetter = true)
+            defaultNull("receiverParameter", "delegate", "getter", "setter", "containerSource", "backingField", withGetter = true)
+            defaultEmptyList("contextParameters", "typeParameters", withGetter = true)
         }
 
         impl(enumEntry) {
+            useAssignableList("annotations")
             defaultTrue("isVal", withGetter = true)
             defaultFalse("isVar", withGetter = true)
-            defaultNull("receiverParameter", "delegate", "getter", "setter", withGetter = true)
+            defaultNull(
+                "receiverParameter", "delegate", "getter", "setter", "containerSource", "dispatchReceiverType", "backingField",
+                withGetter = true
+            )
+            defaultEmptyList("contextParameters", "typeParameters", withGetter = true)
         }
 
         impl(namedArgumentExpression) {
@@ -343,21 +426,19 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
         }
 
         impl(comparisonExpression) {
-            default("coneTypeOrNull", "StandardClassIds.Boolean.constructClassLikeType()")
-            additionalImports(standardClassIdsType, constructClassLikeTypeImport)
+            default("coneTypeOrNull", "StandardTypes.Boolean")
+            additionalImports(standardTypes)
         }
 
-        impl(typeOperatorCall) {
-            defaultFalse("argFromStubType")
-        }
+        impl(typeOperatorCall)
 
         impl(augmentedAssignment)
 
         impl(incrementDecrementExpression)
 
         impl(equalityOperatorCall) {
-            default("coneTypeOrNull", "StandardClassIds.Boolean.constructClassLikeType()")
-            additionalImports(standardClassIdsType, constructClassLikeTypeImport)
+            default("coneTypeOrNull", "StandardTypes.Boolean")
+            additionalImports(standardTypes)
         }
 
         impl(whenBranch, "FirRegularWhenBranch") {
@@ -368,8 +449,6 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
         }
 
         impl(resolvedQualifier) {
-            isMutable("packageFqName", "relativeClassFqName", "isNullableLHSForCallableReference")
-            defaultClassIdFromRelativeClassName()
         }
 
         impl(resolvedReifiedParameterReference)
@@ -390,7 +469,13 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
         }
 
         impl(thisReceiverExpression) {
-            defaultNoReceivers()
+            defaultNull("explicitReceiver", "dispatchReceiver", "extensionReceiver", withGetter = true)
+            defaultEmptyList("contextArguments", withGetter = true)
+        }
+
+        impl(superReceiverExpression) {
+            defaultNull("explicitReceiver", "extensionReceiver", withGetter = true)
+            defaultEmptyList("contextArguments", withGetter = true)
         }
 
         impl(expression, "FirUnitExpression") {
@@ -406,17 +491,24 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
         }
 
         impl(anonymousFunction) {
+            defaultNull("containerSource", withGetter = true)
+            default("isLocal") {
+                value = "true"
+                withGetter = true
+            }
         }
 
         noImpl(anonymousFunctionExpression)
 
         impl(propertyAccessor) {
-            default("receiverParameter") {
-                value = "null"
-                withGetter = true
-            }
+            defaultNull("receiverParameter", "containerSource", withGetter = true)
+            defaultEmptyList("contextParameters", "typeParameters", withGetter = true)
             default("isSetter") {
                 value = "!isGetter"
+                withGetter = true
+            }
+            default("isLocal") {
+                value = "propertySymbol.fir.isLocal"
                 withGetter = true
             }
             additionalImports(modalityType)
@@ -425,15 +517,29 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
 
         impl(backingField) {
             kind = OpenClass
+            defaultNull(
+                "receiverParameter", "delegate", "getter", "setter", "backingField", "containerSource",
+                withGetter = true
+            )
+            default("dispatchReceiverType", "propertySymbol.dispatchReceiverType", withGetter = true)
+            default("isLocal") {
+                value = "propertySymbol.fir.isLocal"
+                withGetter = true
+            }
+            defaultEmptyList(
+                "contextParameters", "typeParameters",
+                withGetter = true
+            )
+            default("deprecationsProvider") {
+                value = "EmptyDeprecationsProvider"
+                withGetter = true
+            }
         }
 
         impl(whenSubjectExpression) {
-            default("coneTypeOrNull") {
-                value = "whenRef.value.subject?.coneTypeOrNull ?: StandardClassIds.Unit.constructClassLikeType()"
-                withGetter = true
-            }
-            additionalImports(whenExpression, standardClassIdsType, constructClassLikeTypeImport)
-            additionalImports(standardClassIdsType, constructClassLikeTypeImport)
+            defaultNull("explicitReceiver", "dispatchReceiver", "extensionReceiver", withGetter = true)
+            defaultEmptyList("contextArguments", withGetter = true)
+            defaultEmptyList("typeArguments", withGetter = true)
         }
 
         impl(desugaredAssignmentValueReferenceExpression) {
@@ -467,7 +573,7 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
                 value = "originalExpression.source?.fakeElement(KtFakeSourceElementKind.SmartCastExpression)"
                 withGetter = true
             }
-            additionalImports(fakeElementImport, fakeSourceElementKindImport)
+            additionalImports(fakeSourceElementKindImport)
         }
 
         impl(resolvedNamedReference)
@@ -526,6 +632,7 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
 
         impl(resolvedTypeRef) {
             publicImplementation()
+            defaultFalse("customRenderer", withGetter = true)
         }
 
         impl(errorExpression) {
@@ -541,10 +648,25 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
         impl(errorFunction) {
             defaultNull("receiverParameter", "body", withGetter = true)
             default("returnTypeRef", "FirErrorTypeRefImpl(null, MutableOrEmptyList.empty(), null, null, diagnostic)")
+            default("isLocal") {
+                value = "false"
+                withGetter = true
+            }
             additionalImports(errorTypeRefImplType)
         }
 
-        impl(functionTypeRef)
+        impl(functionTypeRef) {
+            defaultFalse("customRenderer", withGetter = true)
+        }
+        impl(dynamicTypeRef) {
+            defaultFalse("customRenderer", withGetter = true)
+        }
+        impl(intersectionTypeRef) {
+            defaultFalse("customRenderer", withGetter = true)
+        }
+        impl(unionTypeRef) {
+            defaultFalse("customRenderer", withGetter = true)
+        }
         noImpl(implicitTypeRef)
 
         impl(reference, "FirStubReference") {
@@ -555,9 +677,7 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             kind = Object
         }
 
-        impl(errorNamedReference) {
-            default("name", "Name.special(\"<\${diagnostic.reason}>\")")
-        }
+        impl(errorNamedReference)
 
         impl(breakExpression) {
             defaultBuiltInType("Nothing")
@@ -569,17 +689,37 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             additionalImports(implicitNothingTypeRefType)
         }
 
-        impl(valueParameter) {
+        fun AbstractImplementationConfigurator<Implementation, Element, Field>.ImplementationContext.configureCommonValueParameter() {
             defaultTrue("isVal", withGetter = true)
             defaultFalse("isVar", withGetter = true)
-            defaultNull("getter", "setter", "initializer", "delegate", "receiverParameter", withGetter = true)
+            defaultNull(
+                "getter", "setter", "initializer", "delegate", "receiverParameter", "dispatchReceiverType", "backingField", "containerSource",
+                withGetter = true
+            )
+            defaultEmptyList("contextParameters", withGetter = true)
+            default("isLocal") {
+                value = "true"
+                withGetter = true
+            }
+        }
+
+        impl(valueParameter) {
+            configureCommonValueParameter()
+            default("deprecationsProvider") {
+                value = "EmptyDeprecationsProvider"
+                withGetter = true
+            }
         }
 
         impl(valueParameter, "FirDefaultSetterValueParameter") {
+            configureCommonValueParameter()
             default("name", "Name.identifier(\"value\")")
+            defaultNull("defaultValue", "initializer", "delegate", withGetter = true)
+            defaultFalse("isCrossinline", "isNoinline", "isVararg", "isVar", withGetter = true)
+            default("valueParameterKind", "FirValueParameterKind.Regular", withGetter = true)
         }
 
-        impl(simpleFunction)
+        impl(namedFunction)
 
         impl(safeCallExpression) {
             additionalImports(checkedSafeCallSubject)
@@ -589,31 +729,11 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             additionalImports(expression)
         }
 
-        impl(resolvedQualifier) {
-            // Initialize the value to true if only the companion object is present. This makes a standalone class reference expression
-            // correctly resolve to the companion object. For example
-            // ```
-            // class A {
-            //   companion object
-            // }
-            //
-            // val companionOfA = A // This standalone class reference `A` here should resolve to the companion object.
-            // ```
-            //
-            // If this `FirResolvedQualifier` is a receiver expression of some other qualified access, the value is updated in
-            // `FirCallResolver` according to the resolution result.
-            default("resolvedToCompanionObject", "(symbol?.fir as? FirRegularClass)?.companionObjectSymbol != null")
-            additionalImports(regularClass)
-        }
-
         impl(errorResolvedQualifier) {
-            defaultFalse("resolvedToCompanionObject", withGetter = true)
-            defaultClassIdFromRelativeClassName()
         }
 
         noImpl(userTypeRef)
 
-        noImpl(argumentList)
         noImpl(annotationArgumentMapping)
 
         impl(contractElementDeclaration)
@@ -666,9 +786,8 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             "FirVarargArgumentsExpressionImpl",
             "FirSafeCallExpressionImpl",
             "FirCheckedSafeCallSubjectImpl",
-            "FirArrayLiteralImpl",
+            "FirCollectionLiteralImpl",
             "FirIntegerLiteralOperatorCallImpl",
-            "FirContextReceiverImpl",
             "FirReceiverParameterImpl",
             "FirClassReferenceExpressionImpl",
             "FirGetClassCallImpl",
@@ -703,17 +822,6 @@ object ImplementationConfigurator : AbstractFirTreeImplementationConfigurator() 
             }
         ) {
             optInToInternals()
-        }
-    }
-
-    private fun ImplementationContext.defaultClassIdFromRelativeClassName() {
-        default("classId") {
-            value = """
-                |relativeClassFqName?.let {
-                |    ClassId(packageFqName, it, isLocal = false)
-                |}
-                """.trimMargin()
-            withGetter = true
         }
     }
 }

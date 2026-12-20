@@ -1,16 +1,19 @@
+// RUN_PIPELINE_TILL: CODEGEN
+// LATEST_LV_DIFFERENCE
+// IGNORE_DEXING
 // MODULE: common
 // FILE: common.kt
-expect interface <!NO_ACTUAL_FOR_EXPECT!>Base1<!><T>{
+expect interface Base1<T>{
     fun foo(a: T): T
 }
 
-expect interface <!NO_ACTUAL_FOR_EXPECT!>Base2<!><T>{
+expect interface Base2<T>{
     fun foo(a: T): T
 }
 
 class Test(val x: Base1<Int>) : Base2<Int>, Base1<Int> by x
 
-class Test2(val x: Base1<String>) : Base2<Int>, Base1<String> by x {
+class <!CONFLICTING_INHERITED_JVM_DECLARATIONS!>Test2(val x: Base1<String>)<!> : Base2<Int>, Base1<String> by x {
     override fun foo(a: Int): Int {
         return a
     }
@@ -48,5 +51,5 @@ fun test(){
     Test3(Base1Impl<String>()).foo("a")
 }
 
-
-
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, inheritanceDelegation, integerLiteral,
+interfaceDeclaration, nullableType, override, primaryConstructor, propertyDeclaration, stringLiteral, typeParameter */

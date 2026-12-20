@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 open class BaseWithPrivate {
     private companion object {
         val X: Int = 1
@@ -17,8 +17,11 @@ class Derived : Base() {
         object : BaseWithPrivate() {
             fun bar() {
                 X.length
-                <!INVISIBLE_MEMBER!>Y<!>.hashCode()
+                <!INVISIBLE_REFERENCE!>Y<!>.hashCode()
             }
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, companionObject, functionDeclaration, integerLiteral,
+objectDeclaration, propertyDeclaration, stringLiteral */

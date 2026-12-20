@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: VertLikeTable.java
 public interface VertLikeTable extends BasicModMajorObject, BasicModTableOrView, BasicModIdentifiedElement
@@ -52,3 +53,5 @@ public interface BasicIdentifiedElement extends BasicElement
 fun foo(t: VertLikeTable) {
     t.foo()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaType */

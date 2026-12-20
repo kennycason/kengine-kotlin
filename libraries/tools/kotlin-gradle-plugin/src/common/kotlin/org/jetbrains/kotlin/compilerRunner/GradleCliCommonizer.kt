@@ -17,8 +17,8 @@ import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Provider
 import org.jetbrains.kotlin.build.report.metrics.BuildMetricsReporter
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.build.report.metrics.BuildPerformanceMetric
+import org.jetbrains.kotlin.build.report.metrics.BuildTimeMetric
 import org.jetbrains.kotlin.commonizer.CliCommonizer
 import org.jetbrains.kotlin.internal.compilerRunner.native.KotlinNativeToolRunner
 import org.jetbrains.kotlin.gradle.internal.ClassLoadersCachingBuildService
@@ -50,9 +50,9 @@ internal fun Project.maybeCreateCommonizerClasspathConfiguration(): Configuratio
     return configurations.findResolvable(KLIB_COMMONIZER_CLASSPATH_CONFIGURATION_NAME)
         ?: project.configurations.createResolvable(KLIB_COMMONIZER_CLASSPATH_CONFIGURATION_NAME)
             .run {
-                attributes.setAttribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
-                attributes.setAttribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
-                attributes.setAttribute(Usage.USAGE_ATTRIBUTE, usageByName(Usage.JAVA_RUNTIME))
+                attributes.attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+                attributes.attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+                attributes.attribute(Usage.USAGE_ATTRIBUTE, usageByName(Usage.JAVA_RUNTIME))
                 defaultDependencies { dependencies ->
                     dependencies.add(
                         project.dependencies.create("$KOTLIN_MODULE_GROUP:$KOTLIN_KLIB_COMMONIZER_EMBEDDABLE:${getKotlinPluginVersion()}")
@@ -62,7 +62,7 @@ internal fun Project.maybeCreateCommonizerClasspathConfiguration(): Configuratio
 }
 
 internal fun ObjectFactory.KotlinNativeCommonizerToolRunner(
-    metricsReporter: Provider<BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>>,
+    metricsReporter: Provider<BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>>,
     classLoadersCachingBuildService: Provider<ClassLoadersCachingBuildService>,
     toolClasspath: FileCollection,
     toolJvmArgs: ListProperty<String>,
@@ -85,6 +85,7 @@ private fun ObjectFactory.kotlinNativeCommonizerToolSpec(
     mainClass = property("org.jetbrains.kotlin.commonizer.cli.CommonizerCLI"),
     daemonEntryPoint = property("main"),
     classpath = toolClasspath,
-    jvmArgs = listProperty<String>().value(toolJvmArgs).also { it.add("-Xmx4g") },
+    jvmArgs = listProperty<String>().value(toolJvmArgs),
     shouldPassArgumentsViaArgFile = property<Boolean>().value(true),
-).disableC2().enableAssertions()
+    collectNativeCompilerMetrics = property<Boolean>().value(false),
+).disableC2().enableAssertions().configureDefaultMaxHeapSize()

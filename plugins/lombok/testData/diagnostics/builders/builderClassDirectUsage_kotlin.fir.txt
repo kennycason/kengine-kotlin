@@ -1,0 +1,17 @@
+FILE: Owner.kt
+    @R|lombok/Builder|() public final class Owner : R|kotlin/Any| {
+        public constructor(a: R|kotlin/Int|): R|Owner| {
+            super<R|kotlin/Any|>()
+        }
+
+        public final val a: R|kotlin/Int| = R|<local>/a|
+            public get(): R|kotlin/Int|
+
+    }
+FILE: test.kt
+    public final fun usage(): R|kotlin/Unit| {
+        lval builder: <ERROR TYPE REF: Unresolved name: OwnerBuilder> = Q|Owner|.<Unresolved name: OwnerBuilder>#()
+        R|<local>/builder|.<Unresolved name: a>#(Int(1)).<Unresolved name: build>#()
+        lval justBuilder: <ERROR TYPE REF: Symbol not found for Owner.OwnerBuilder> = Null(null)
+        R|<local>/justBuilder|?.{ $subj$.<Unresolved name: a>#(Int(2)) }?.{ $subj$.<Unresolved name: build>#() }
+    }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: Kt-47447, KT-47729
 
 fun takeLong(x: Long) {}
@@ -18,3 +18,5 @@ fun test() {
     Foo infixOperator 1 + 1
     Foo infixOperator (1 + 1)
 }
+
+/* GENERATED_FIR_TAGS: assignment, functionDeclaration, infix, integerLiteral, objectDeclaration, propertyDeclaration */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: KotlinFile.kt
 
 interface C : A, B
@@ -18,3 +18,6 @@ public interface B {
     int getSomething();
     void setSomething(int value);
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, functionDeclaration, incrementDecrementExpression, integerLiteral,
+interfaceDeclaration, javaFunction, javaType */

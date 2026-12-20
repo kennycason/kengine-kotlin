@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57968
 
 class Some(val child: Some?)
@@ -9,3 +9,6 @@ val Some.foo get(): Int =
     } else {
         1
     }
+
+/* GENERATED_FIR_TAGS: classDeclaration, comparisonExpression, elvisExpression, getter, ifExpression, integerLiteral,
+nullableType, primaryConstructor, propertyDeclaration, propertyWithExtensionReceiver, safeCall */

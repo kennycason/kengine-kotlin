@@ -15,74 +15,19 @@ import org.jetbrains.kotlin.ir.symbols.IrReturnableBlockSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
-import org.jetbrains.kotlin.js.common.isES5IdentifierPart
-import org.jetbrains.kotlin.js.common.isES5IdentifierStart
-import org.jetbrains.kotlin.js.common.isValidES5Identifier
+import org.jetbrains.kotlin.js.common.makeValidES5Identifier
+import org.jetbrains.kotlin.js.util.NameTable
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.utils.addToStdlib.ifNotEmpty
 import java.util.*
-import kotlin.collections.set
 import kotlin.math.abs
 
-abstract class NameScope {
-    abstract fun isReserved(name: String): Boolean
-
-    object EmptyScope : NameScope() {
-        override fun isReserved(name: String): Boolean = false
-    }
+fun NameTable<IrDeclaration>.dump(): String = dump { declaration ->
+    val decl: FqName? = (declaration as IrDeclarationWithName).fqNameWhenAvailable
+    (decl ?: declaration).toString()
 }
-
-class NameTable<T>(
-    val parent: NameScope = EmptyScope,
-    val reserved: MutableSet<String> = mutableSetOf(),
-) : NameScope() {
-    val names = mutableMapOf<T, String>()
-
-    private val suggestedNameLastIdx = mutableMapOf<String, Int>()
-
-    override fun isReserved(name: String): Boolean {
-        return parent.isReserved(name) || name in reserved
-    }
-
-    fun declareStableName(declaration: T, name: String) {
-        names[declaration] = name
-        reserved.add(name)
-    }
-
-    fun declareFreshName(declaration: T, suggestedName: String): String {
-        val freshName = findFreshName(sanitizeName(suggestedName))
-        declareStableName(declaration, freshName)
-        return freshName
-    }
-
-    private fun findFreshName(suggestedName: String): String {
-        if (!isReserved(suggestedName))
-            return suggestedName
-
-        var i = suggestedNameLastIdx[suggestedName] ?: 0
-
-        fun freshName() =
-            suggestedName + "_" + i
-
-        while (isReserved(freshName())) {
-            i++
-        }
-
-        suggestedNameLastIdx[suggestedName] = i
-
-        return freshName()
-    }
-}
-
-fun NameTable<IrDeclaration>.dump(): String =
-    "Names: \n" + names.toList().joinToString("\n") { (declaration, name) ->
-        val decl: FqName? = (declaration as IrDeclarationWithName).fqNameWhenAvailable
-        val declRef = decl ?: declaration
-        "---  $declRef => $name"
-    }
-
 
 private const val RESERVED_MEMBER_NAME_SUFFIX = "_k$"
 
@@ -96,11 +41,11 @@ fun Int.toJsIdentifier(): String {
     }
 }
 
-private fun List<IrType>.joinTypes(context: JsIrBackendContext): String {
+private fun List<IrType>.joinTypes(): String {
     if (isEmpty()) {
         return ""
     }
-    return joinToString("$", "$") { superType -> superType.asString(context) }
+    return joinToString("$", "$") { superType -> superType.asString() }
 }
 
 private fun IrFunction.findOriginallyContainingModule(): IrModuleFragment? {
@@ -118,10 +63,15 @@ private fun IrFunction.findOriginallyContainingModule(): IrModuleFragment? {
     return (getPackageFragment() as? IrFile)?.module
 }
 
-fun calculateJsFunctionSignature(declaration: IrFunction, context: JsIrBackendContext): String {
-    val declarationName = declaration.nameIfPropertyAccessor() ?: declaration.getJsNameOrKotlinName().asString()
-
+fun calculateJsFunctionSignature(
+    symbolKey: String?,
+    declaration: IrFunction,
+    context: JsIrBackendContext
+): String {
     val nameBuilder = StringBuilder()
+    val declarationName = symbolKey ?: declaration.nameIfPropertyAccessor() ?: declaration.getJsNameOrKotlinName().asString()
+    if (symbolKey != null) nameBuilder.append("_\$js_s_")
+
     nameBuilder.append(declarationName)
 
     if (declaration.visibility === INTERNAL && declaration.parentClassOrNull != null) {
@@ -135,40 +85,49 @@ fun calculateJsFunctionSignature(declaration: IrFunction, context: JsIrBackendCo
     declaration.typeParameters.ifNotEmpty {
         nameBuilder.append("_\$t")
         forEach { typeParam ->
-            nameBuilder.append("_").append(typeParam.name.asString()).append(typeParam.superTypes.joinTypes(context))
+            nameBuilder.append("_").append(typeParam.name.asString()).append(typeParam.superTypes.joinTypes())
         }
     }
-    declaration.extensionReceiverParameter?.let {
-        val superTypes = it.type.superTypes().joinTypes(context)
-        nameBuilder.append("_r$${it.type.asString(context)}$superTypes")
-    }
-    declaration.valueParameters.ifNotEmpty {
-        joinTo(nameBuilder, "") {
-            val defaultValueSign = if (it.origin == JsLoweredDeclarationOrigin.JS_SHADOWED_DEFAULT_PARAMETER) "?" else ""
-            val superTypes = it.type.superTypes().joinTypes(context)
-            "_${it.type.asString(context)}$superTypes$defaultValueSign"
+
+    for (parameter in declaration.parameters) {
+        when (parameter.kind) {
+            IrParameterKind.DispatchReceiver -> continue
+            IrParameterKind.ExtensionReceiver -> {
+                nameBuilder.append("_r$")
+            }
+            IrParameterKind.Context -> {
+                nameBuilder.append("_c$")
+            }
+            IrParameterKind.Regular -> {
+                nameBuilder.append("_")
+            }
+        }
+        nameBuilder.append(parameter.type.asString())
+        nameBuilder.append(parameter.type.superTypes().joinTypes())
+        if (parameter.origin == JsLoweredDeclarationOrigin.JS_SHADOWED_DEFAULT_PARAMETER) {
+            nameBuilder.append("?")
         }
     }
     declaration.returnType.let {
         // Return type is only used in signature for inline class and Unit types because
         // they are binary incompatible with supertypes.
         if (context.inlineClassesUtils.isTypeInlined(it) || it.isUnit()) {
-            nameBuilder.append("_ret$${it.asString(context)}")
+            nameBuilder.append("_ret$${it.asString()}")
         }
     }
 
     val signature = abs(nameBuilder.toString().hashCode()).toString(Character.MAX_RADIX)
 
     // TODO: Use better hashCode
-    val sanitizedName = sanitizeName(declarationName, withHash = false)
+    val sanitizedName = makeValidES5Identifier(declarationName, withHash = false)
     return context.globalIrInterner.string("${sanitizedName}_$signature$RESERVED_MEMBER_NAME_SUFFIX")
 }
 
 fun jsFunctionSignature(declaration: IrFunction, context: JsIrBackendContext): String {
     require(!declaration.isStaticMethodOfClass)
     require(declaration.dispatchReceiverParameter != null)
-
-    if (declaration.hasStableJsName(context)) {
+    val symbol = declaration.getJsSymbolForOverriddenDeclaration()
+    if (symbol == null && declaration.hasStableJsName(context)) {
         val declarationName = declaration.getJsNameOrKotlinName().asString()
         // TODO: Handle reserved suffix in FE
         require(!declarationName.endsWith(RESERVED_MEMBER_NAME_SUFFIX)) {
@@ -178,10 +137,10 @@ fun jsFunctionSignature(declaration: IrFunction, context: JsIrBackendContext): S
     }
 
     val declarationSignature = (declaration as? IrSimpleFunction)?.resolveFakeOverride() ?: declaration
-    return calculateJsFunctionSignature(declarationSignature, context)
+    return calculateJsFunctionSignature(symbol, declarationSignature, context)
 }
 
-class LocalNameGenerator(val variableNames: NameTable<IrDeclaration>) : IrElementVisitorVoid {
+class LocalNameGenerator(val variableNames: NameTable<IrDeclaration>) : IrVisitorVoid() {
     val localLoopNames = NameTable<IrLoop>()
     val localReturnableBlockNames = NameTable<IrReturnableBlock>()
 
@@ -256,29 +215,6 @@ class LocalNameGenerator(val variableNames: NameTable<IrDeclaration>) : IrElemen
     }
 }
 
-fun sanitizeName(name: String, withHash: Boolean = true): String {
-    if (name.isValidES5Identifier()) return name
-    if (name.isEmpty()) return "_"
-
-    // 7 = _ + MAX_INT.toString(Character.MAX_RADIX)
-    val builder = StringBuilder(name.length + if (withHash) 7 else 0)
-
-    val first = name.first()
-
-    builder.append(first.mangleIfNot(Char::isES5IdentifierStart))
-
-    for (idx in 1..name.lastIndex) {
-        val c = name[idx]
-        builder.append(c.mangleIfNot(Char::isES5IdentifierPart))
-    }
-
-    return if (withHash) {
-        "${builder}_${abs(name.hashCode()).toString(Character.MAX_RADIX)}"
-    } else {
-        builder.toString()
-    }
-}
-
 fun IrDeclarationWithName.nameIfPropertyAccessor(): String? {
     if (this is IrSimpleFunction) {
         return when {
@@ -306,9 +242,6 @@ fun IrDeclarationWithName.nameIfPropertyAccessor(): String? {
     }
     return null
 }
-
-private inline fun Char.mangleIfNot(predicate: Char.() -> Boolean) =
-    if (predicate()) this else '_'
 
 private const val SYNTHETIC_LOOP_LABEL = "\$l\$loop"
 private const val SYNTHETIC_BLOCK_LABEL = "\$l\$block"

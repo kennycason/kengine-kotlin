@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VALUE
 
 fun foo(): Int {
@@ -9,3 +9,6 @@ fun foo(): Int {
     } while (j < 5)
     return i
 }
+
+/* GENERATED_FIR_TAGS: assignment, comparisonExpression, doWhileLoop, functionDeclaration, incrementDecrementExpression,
+integerLiteral, localProperty, propertyDeclaration */

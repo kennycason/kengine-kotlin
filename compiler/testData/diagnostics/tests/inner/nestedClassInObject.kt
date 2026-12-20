@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 object Object {
     class NestedClass {
         fun test() {
@@ -15,3 +15,6 @@ object Object {
     object OuterObject
     class OuterClass
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, nestedClass, objectDeclaration,
+propertyDeclaration */

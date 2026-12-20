@@ -8,7 +8,7 @@ package org.jetbrains.kotlin.backend.jvm
 import org.jetbrains.kotlin.backend.common.ScopeWithIr
 import org.jetbrains.kotlin.backend.common.descriptors.synthesizedString
 import org.jetbrains.kotlin.backend.common.lower.inline.SyntheticAccessorGenerator
-import org.jetbrains.kotlin.backend.jvm.ir.isJvmInterface
+import org.jetbrains.kotlin.backend.jvm.ir.*
 import org.jetbrains.kotlin.codegen.AsmUtil
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
@@ -17,15 +17,16 @@ import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildConstructor
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.impl.IrDelegatingConstructorCallImpl
-import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
+import org.jetbrains.kotlin.ir.expressions.IrConst
+import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
-import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.load.java.JvmAbi
+import org.jetbrains.kotlin.name.JvmStandardClassIds
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.org.objectweb.asm.Opcodes
 
 class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
@@ -35,7 +36,6 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
         const val SUPER_QUALIFIER_SUFFIX_MARKER = "s"
         const val JVM_DEFAULT_MARKER = "jd"
         const val COMPANION_PROPERTY_MARKER = "cp"
-        const val CONSTRUCTOR_MARKER_PARAMETER_NAME = "constructor_marker"
     }
 
     override fun IrConstructor.makeConstructorAccessor(originForConstructorAccessor: IrDeclarationOrigin): IrConstructor {
@@ -51,7 +51,7 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
             accessor.copyTypeParametersFrom(source, IrDeclarationOrigin.SYNTHETIC_ACCESSOR)
             accessor.copyValueParametersToStatic(source, IrDeclarationOrigin.SYNTHETIC_ACCESSOR)
             if (source.constructedClass.modality == Modality.SEALED) {
-                for (accessorValueParameter in accessor.valueParameters) {
+                for (accessorValueParameter in accessor.parameters) {
                     accessorValueParameter.annotations = emptyList()
                 }
             }
@@ -60,7 +60,7 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
 
             accessor.addValueParameter(
                 CONSTRUCTOR_MARKER_PARAMETER_NAME.synthesizedString,
-                context.ir.symbols.defaultConstructorMarker.defaultType.makeNullable(),
+                context.symbols.defaultConstructorMarker.defaultType.makeNullable(),
                 IrDeclarationOrigin.DEFAULT_CONSTRUCTOR_MARKER,
             )
 
@@ -71,16 +71,6 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
         }
     }
 
-    protected fun createDelegatingConstructorCall(accessor: IrFunction, targetSymbol: IrConstructorSymbol) =
-        IrDelegatingConstructorCallImpl.fromSymbolOwner(
-            UNDEFINED_OFFSET, UNDEFINED_OFFSET,
-            context.irBuiltIns.unitType,
-            targetSymbol, targetSymbol.owner.parentAsClass.typeParameters.size + targetSymbol.owner.typeParameters.size
-        ).also {
-            copyAllParamsToArgs(it, accessor)
-        }
-
-
     override fun accessorModality(parent: IrDeclarationParent): Modality =
         if (parent is IrClass && parent.isJvmInterface) Modality.OPEN else Modality.FINAL
 
@@ -88,7 +78,10 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
         parent: IrDeclarationParent,
         scopeInfo: List<ScopeWithIr>,
     ): IrDeclarationParent =
-        if (visibility == JavaDescriptorVisibilities.PROTECTED_STATIC_VISIBILITY) {
+        if (parent is IrClass && parent.origin == JvmLoweredDeclarationOrigin.INTERFACE_PRIVATE_FIELDS_CLASS) {
+            // For INTERFACE_PRIVATE_FIELDS_CLASS, place the accessor in the parent interface
+            parent.parentAsClass
+        } else if (visibility == JavaDescriptorVisibilities.PROTECTED_STATIC_VISIBILITY) {
             val classes = scopeInfo.map { it.irElement }.filterIsInstance<IrClass>()
             val companions = classes.mapNotNull(IrClass::companionObject)
             val objectsInScope =
@@ -151,6 +144,9 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
         contributeFieldAccessorSuffix(field, superQualifierSymbol)
     }
 
+    override fun createAccessorMarkerArgument(): IrConst =
+        IrConstImpl.constNull(UNDEFINED_OFFSET, UNDEFINED_OFFSET, context.symbols.defaultConstructorMarker.defaultType.makeNullable())
+
     /**
      * For both _reading_ and _writing_ field accessors, the suffix that includes some of [field]'s important properties.
      */
@@ -191,20 +187,32 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
                     accessor.metadata = declaration.metadata
                     declaration.metadata = null
                 }
-                accessor.annotations += declaration.annotations
-                declaration.annotations = emptyList()
-                declaration.valueParameters.forEach { it.annotations = emptyList() }
+                // @JvmExposeBoxed marks the exposed constructor, not the constructor with a marker
+                accessor.annotations += declaration.annotations.withoutJvmExposeBoxedAnnotation()
+                if (!declaration.isExposedByMakingPublic()) {
+                    declaration.annotations = emptyList()
+                    declaration.parameters.forEach { it.annotations = emptyList() }
+                }
             }
         }
 
     fun isOrShouldBeHiddenSinceHasMangledParams(constructor: IrConstructor): Boolean {
+        if (constructor.hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) &&
+            !constructor.isExposedByMakingPublic()
+        ) return false
         if (constructor.hiddenConstructorMangledParams != null) return true
         return constructor.isOrShouldBeHiddenDueToOrigin &&
                 !DescriptorVisibilities.isPrivate(constructor.visibility) &&
-                !constructor.constructedClass.isValue &&
-                (constructor.originalConstructorOfThisMfvcConstructorReplacement ?: constructor).hasMangledParameters() &&
+                !constructor.constructedClass.isInlineClass &&
+                constructor.hasMangledParameters() &&
+                !constructor.hasIntroducedAtAnnotatedParameter() &&
                 !constructor.constructedClass.isAnonymousObject
     }
+
+    // @IntroducedAt already creates default constructor if some parameters are inline classes
+    // no need to duplicate it.
+    private fun IrConstructor.hasIntroducedAtAnnotatedParameter(): Boolean =
+        parameters.any { it.hasAnnotation(StandardClassIds.Annotations.IntroducedAt) }
 
     fun isOrShouldBeHiddenAsSealedClassConstructor(constructor: IrConstructor): Boolean {
         if (constructor.hiddenConstructorOfSealedClass != null) return true
@@ -229,3 +237,12 @@ class JvmSyntheticAccessorGenerator(context: JvmBackendContext) :
             declaration.hiddenConstructorOfSealedClass = it
         }
 }
+
+// If ordinary class constructor accepts boxed inline classes, and none of non-boxed inline classes,
+// usually, we generate a private unmangled constructor, and a constructor with a marker to be called from Kotlin code.
+// So, when exposing the constructor to Java, we simply make the hidden constructor public.
+// Also, we keep the constructor with the marker to preserve binary compatibility.
+fun IrConstructor.isExposedByMakingPublic(): Boolean =
+    hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) &&
+            constructedClass.modality != Modality.SEALED &&
+            parameters.filter { it.type.isInlineClassType() }.all { it.type.isBoxedInlineClassType() }

@@ -6,18 +6,19 @@
 package org.jetbrains.kotlin.backend.konan.driver.phases
 
 import org.jetbrains.kotlin.backend.common.phaser.KotlinBackendIrHolder
+import org.jetbrains.kotlin.backend.common.phaser.PhaseEngine
 import org.jetbrains.kotlin.backend.common.phaser.createSimpleNamedCompilerPhase
 import org.jetbrains.kotlin.backend.konan.NativeGenerationState
 import org.jetbrains.kotlin.backend.konan.OutputFiles
-import org.jetbrains.kotlin.backend.konan.driver.PhaseContext
-import org.jetbrains.kotlin.backend.konan.driver.PhaseEngine
+import org.jetbrains.kotlin.backend.konan.driver.NativeBackendPhaseContext
 import org.jetbrains.kotlin.backend.konan.driver.utilities.getDefaultIrActions
-import org.jetbrains.kotlin.backend.konan.ir.KonanSymbols
-import org.jetbrains.kotlin.backend.konan.lower.ExpectToActualDefaultValueCopier
+import org.jetbrains.kotlin.backend.konan.ir.BackendNativeSymbols
 import org.jetbrains.kotlin.backend.konan.lower.SpecialBackendChecksTraversal
 import org.jetbrains.kotlin.backend.konan.makeEntryPoint
 import org.jetbrains.kotlin.backend.konan.objcexport.createTestBundle
+import org.jetbrains.kotlin.descriptors.ModuleDescriptor
 import org.jetbrains.kotlin.descriptors.impl.PackageFragmentDescriptorImpl
+import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrFileEntry
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -32,58 +33,32 @@ import org.jetbrains.kotlin.resolve.scopes.MemberScope
 
 internal data class SpecialBackendChecksInput(
         val irModule: IrModuleFragment,
-        val symbols: KonanSymbols,
+        val irBuiltIns: IrBuiltIns,
+        val symbols: BackendNativeSymbols,
 ) : KotlinBackendIrHolder {
     override val kotlinIr: IrElement
         get() = irModule
 }
 
-internal val SpecialBackendChecksPhase = createSimpleNamedCompilerPhase<PsiToIrContext, SpecialBackendChecksInput>(
+internal val SpecialBackendChecksPhase = createSimpleNamedCompilerPhase<NativeBackendPhaseContext, SpecialBackendChecksInput>(
         "SpecialBackendChecks",
-        "Special backend checks",
         preactions = getDefaultIrActions(),
         postactions = getDefaultIrActions(),
 ) { context, input ->
-    SpecialBackendChecksTraversal(context, input.symbols, input.irModule.irBuiltins).lower(input.irModule)
+    SpecialBackendChecksTraversal(context, input.symbols, input.irBuiltIns).lower(input.irModule)
 }
 
-internal val K2SpecialBackendChecksPhase = createSimpleNamedCompilerPhase<PhaseContext, Fir2IrOutput>(
-        "SpecialBackendChecks",
-        "Special backend checks",
-) { context, input ->
-    val moduleFragment = input.fir2irActualizedResult.irModuleFragment
-    SpecialBackendChecksTraversal(
-            context,
-            input.symbols,
-            moduleFragment.irBuiltins
-    ).lower(moduleFragment)
-}
-
-internal val CopyDefaultValuesToActualPhase = createSimpleNamedCompilerPhase<PhaseContext, IrModuleFragment>(
-        name = "CopyDefaultValuesToActual",
-        description = "Copy default values from expect to actual declarations",
-        preactions = getDefaultIrActions(),
-        postactions = getDefaultIrActions(),
-) { _, input ->
-    ExpectToActualDefaultValueCopier(input).process()
-}
-
-internal fun <T : PsiToIrContext> PhaseEngine<T>.runSpecialBackendChecks(irModule: IrModuleFragment, symbols: KonanSymbols) {
-    runPhase(SpecialBackendChecksPhase, SpecialBackendChecksInput(irModule, symbols))
-}
-
-internal fun <T : PhaseContext> PhaseEngine<T>.runK2SpecialBackendChecks(fir2IrOutput: Fir2IrOutput) {
-    runPhase(K2SpecialBackendChecksPhase, fir2IrOutput)
+internal fun <T : NativeBackendPhaseContext> PhaseEngine<T>.runSpecialBackendChecks(irModule: IrModuleFragment, irBuiltIns: IrBuiltIns, symbols: BackendNativeSymbols) {
+    runPhase(SpecialBackendChecksPhase, SpecialBackendChecksInput(irModule, irBuiltIns, symbols))
 }
 
 internal val EntryPointPhase = createSimpleNamedCompilerPhase<NativeGenerationState, IrModuleFragment>(
         name = "addEntryPoint",
-        description = "Add entry point for program",
         preactions = getDefaultIrActions(),
         postactions = getDefaultIrActions(),
 ) { context, module ->
     val parent = context.context
-    val entryPoint = parent.ir.symbols.entryPoint!!.owner
+    val entryPoint = parent.symbols.entryPoint!!.owner
     val file: IrFile = if (context.llvmModuleSpecification.containsDeclaration(entryPoint)) {
         entryPoint.file
     } else {
@@ -95,13 +70,12 @@ internal val EntryPointPhase = createSimpleNamedCompilerPhase<NativeGenerationSt
     file.addChild(makeEntryPoint(context))
 }
 
-internal val CreateTestBundlePhase = createSimpleNamedCompilerPhase<PhaseContext, FrontendPhaseOutput.Full>(
+internal val CreateTestBundlePhase = createSimpleNamedCompilerPhase<NativeBackendPhaseContext, ModuleDescriptor>(
         "CreateTestBundlePhase",
-        "Create XCTest bundle"
-) { context, input ->
+) { context, moduleDescriptor ->
     val config = context.config
     val output = OutputFiles(config.outputPath, config.target, config.produce).mainFile
-    createTestBundle(config, input.moduleDescriptor, output)
+    createTestBundle(config, moduleDescriptor, output)
 }
 
 private fun IrModuleFragment.addFile(fileEntry: IrFileEntry, packageFqName: FqName): IrFile {
@@ -109,5 +83,5 @@ private fun IrModuleFragment.addFile(fileEntry: IrFileEntry, packageFqName: FqNa
         override fun getMemberScope(): MemberScope = MemberScope.Empty
     }
 
-    return IrFileImpl(fileEntry, packageFragmentDescriptor).also(this::addFile)
+    return IrFileImpl(fileEntry, packageFragmentDescriptor, this).also(this::addFile)
 }

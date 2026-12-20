@@ -1,3 +1,4 @@
+// LANGUAGE: +NameBasedDestructuring +DeprecateNameMismatchInShortDestructuringWithParentheses +EnableNameBasedDestructuringShortForm
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 // WITH_STDLIB
 
@@ -12,7 +13,7 @@ fun runOnce(action: () -> Unit) {
 
 fun o(): String {
     var res = "FAIL1 "
-    ("O" to "").let { (a, _) ->
+    ("O" to "").let { [a, _] ->
         runOnce {
             res = a
         }

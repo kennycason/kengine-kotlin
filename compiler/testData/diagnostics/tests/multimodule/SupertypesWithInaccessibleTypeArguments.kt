@@ -1,4 +1,4 @@
-// LANGUAGE: -ForbidUsingSupertypesWithInaccessibleContentInTypeArguments
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: start
 // FILE: start.kt
@@ -20,3 +20,5 @@ interface BoxedGenericType : Box<InaccessibleGenericSuperType<Nothing>>
 interface BoxedConcreteTypeImplementation : BoxedConcreteType
 
 interface BoxedGenericTypeImplementation : BoxedGenericType
+
+/* GENERATED_FIR_TAGS: interfaceDeclaration, nullableType, typeParameter */

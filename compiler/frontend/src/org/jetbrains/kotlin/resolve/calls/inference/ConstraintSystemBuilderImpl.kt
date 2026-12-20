@@ -16,6 +16,7 @@
 
 package org.jetbrains.kotlin.resolve.calls.inference
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.*
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.descriptors.annotations.Annotations
@@ -23,6 +24,7 @@ import org.jetbrains.kotlin.resolve.calls.inference.ConstraintSystemBuilderImpl.
 import org.jetbrains.kotlin.resolve.calls.inference.ConstraintSystemBuilderImpl.ConstraintKind.SUB_TYPE
 import org.jetbrains.kotlin.resolve.calls.inference.TypeBounds.Bound
 import org.jetbrains.kotlin.resolve.calls.inference.TypeBounds.BoundKind.*
+import org.jetbrains.kotlin.resolve.calls.inference.components.ConstraintSystemMarker
 import org.jetbrains.kotlin.resolve.calls.inference.constraintPosition.ConstraintPosition
 import org.jetbrains.kotlin.resolve.calls.inference.constraintPosition.ConstraintPositionKind
 import org.jetbrains.kotlin.resolve.calls.inference.constraintPosition.ConstraintPositionKind.TYPE_BOUND_POSITION
@@ -44,6 +46,7 @@ import org.jetbrains.kotlin.types.typeUtil.defaultProjections
 import org.jetbrains.kotlin.types.typeUtil.isDefaultBound
 import java.util.*
 
+@K1Deprecation
 open class ConstraintSystemBuilderImpl(private val mode: Mode = ConstraintSystemBuilderImpl.Mode.INFERENCE) : ConstraintSystem.Builder {
     enum class Mode {
         INFERENCE,
@@ -89,16 +92,16 @@ open class ConstraintSystemBuilderImpl(private val mode: Mode = ConstraintSystem
                 typeParameters.toList(), TypeSubstitution.EMPTY, typeParameters.first().containingDeclaration, freshTypeParameters
             )
             freshTypeParameters.zip(typeParameters).map {
-                val (fresh, original) = it
+                val [fresh, original] = it
                 TypeVariable(call, fresh, original, external)
             }
         }
 
-        for ((_, typeVariable) in typeParameters.zip(typeVariables)) {
+        for ([_, typeVariable] in typeParameters.zip(typeVariables)) {
             allTypeParameterBounds.put(typeVariable, TypeBoundsImpl(typeVariable))
         }
 
-        for ((typeVariable, _) in allTypeParameterBounds) {
+        for ([typeVariable, _] in allTypeParameterBounds) {
             for (declaredUpperBound in typeVariable.freshTypeParameter.upperBounds) {
                 if (declaredUpperBound.isDefaultBound()) continue //todo remove this line (?)
                 val context = ConstraintContext(TYPE_BOUND_POSITION.position(typeVariable.originalTypeParameter.index))
@@ -416,7 +419,7 @@ open class ConstraintSystemBuilderImpl(private val mode: Mode = ConstraintSystem
 
     override fun fixVariables() {
         // todo variables should be fixed in the right order
-        val (external, functionTypeParameters) = allTypeParameterBounds.keys.partition { it.isExternal }
+        val [external, functionTypeParameters] = allTypeParameterBounds.keys.partition { it.isExternal }
         external.forEach { fixVariable(it) }
         functionTypeParameters.forEach { fixVariable(it) }
     }
@@ -430,6 +433,11 @@ open class ConstraintSystemBuilderImpl(private val mode: Mode = ConstraintSystem
             override val context: TypeSystemInferenceExtensionContext
                 get() = SimpleClassicTypeSystemContext
             var counter = 0
+
+            // This object is in 1:1 correspondence with this `SimpleConstraintSystem`, not just the `context`.
+            // But realistically, it only exists to satisfy the compiler.
+            override val constraintSystemMarker: ConstraintSystemMarker
+                get() = object : ConstraintSystemMarker, TypeSystemInferenceExtensionContext by context {}
 
             override fun registerTypeVariables(typeParameters: Collection<TypeParameterMarker>): TypeSubstitutor {
                 @Suppress("UNCHECKED_CAST")

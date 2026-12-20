@@ -1,13 +1,14 @@
-depends = ApplicationServices CFCGTypes CFNetwork CloudKit CoreData CoreFoundation CoreFoundationBase CoreGraphics CoreImage CoreLocation CoreServices CoreText CoreVideo DiskArbitration Foundation IOKit IOSurface ImageIO Metal OpenGLCommon QuartzCore Security Symbols cups darwin libkern osx posix
+depends = ApplicationServices CFCGTypes CFNetwork CloudKit CoreData CoreFoundation CoreFoundationBase CoreGraphics CoreImage CoreLocation CoreServices CoreText CoreVideo DiskArbitration Foundation IOKit IOSurface ImageIO Metal OpenGLCommon QuartzCore Security Symbols _LocationEssentials cups darwin libkern osx posix
 language = Objective-C
 package = platform.AppKit
 modules = AppKit
+apiNotesSwiftName = true
 
 compilerOpts = -framework AppKit
 linkerOpts = -framework AppKit
 
-strictEnums = NSBezierPathElement
-objcClassesIncludingCategories = NSImage NSProgressIndicator NSCursor NSDocument NSGraphicsContext NSMutableParagraphStyle NSParagraphStyle NSTextTab NSToolbar NSWindow NSTextContainer NSTextAttachment
+strictEnums = NSBezierPathElement NSWritingToolsCoordinatorTextReplacementReason
+objcClassesIncludingCategories = NSImage NSProgressIndicator NSCursor NSDocument NSGraphicsContext NSMutableParagraphStyle NSParagraphStyle NSTextTab NSToolbar NSWindow NSTextContainer NSTextAttachment NSTextStorage NSFont
 allowIncludingObjCCategoriesFromDefFile = true
 ---
 @interface NSTextAttachment(K)

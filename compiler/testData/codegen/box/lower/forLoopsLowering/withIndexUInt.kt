@@ -1,6 +1,4 @@
-// java.lang.ClassCastException: kotlin.UInt cannot be cast to java.lang.Number
-// IGNORE_BACKEND: JVM
-
+// LANGUAGE: +NameBasedDestructuring +DeprecateNameMismatchInShortDestructuringWithParentheses +EnableNameBasedDestructuringShortForm
 // WITH_STDLIB
 // FILECHECK_STAGE: CStubs
 import kotlin.test.*
@@ -10,7 +8,7 @@ import kotlin.test.*
 // CHECK-LABEL: epilogue:
 fun testUIntForWithIndex(): Int {
     var s = 0
-    for ((index, elem) in (1u..5u).withIndex()) {
+    for ([index, elem] in (1u..5u).withIndex()) {
         s = s * 10 + index * elem.toInt()
     }
     return s

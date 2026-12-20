@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 
 fun getArray(): Array<Int> = throw Exception()
@@ -17,3 +17,6 @@ fun fn() {
         nullable[1] += 1
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, equalityExpression, functionDeclaration, ifExpression,
+incrementDecrementExpression, integerLiteral, localProperty, nullableType, propertyDeclaration, smartcast */

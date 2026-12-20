@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // The type checker used to think that T is not null no matter what the upper bound
 
 fun <T, INDIRECT: T> nullableUpperBound(t: T, ind: INDIRECT) {
@@ -15,3 +15,5 @@ fun <T: Any, INDIRECT: T> notNullUpperBound(t: T, ind: INDIRECT) {
     if (<!SENSELESS_COMPARISON!>ind != null<!>) {} // still a warning
 }
 
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, ifExpression, nullableType, typeConstraint,
+typeParameter */

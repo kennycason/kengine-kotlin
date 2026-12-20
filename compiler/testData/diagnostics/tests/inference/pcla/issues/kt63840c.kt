@@ -1,10 +1,11 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63840
 // CHECK_TYPE_WITH_EXACT
 
 fun test() {
     val buildee = build {
         when {
-            true -> <!TYPE_MISMATCH("DifferentType; TargetType"), TYPE_MISMATCH("DifferentType; TargetType")!>replaceTypeVariable(TargetType())<!>
+            true -> replaceTypeVariable(TargetType())
             else -> DifferentType()
         }
     }
@@ -27,3 +28,7 @@ class Buildee<TV> {
 fun <PTV> build(instructions: Buildee<PTV>.() -> Unit): Buildee<PTV> {
     return Buildee<PTV>().apply(instructions)
 }
+
+/* GENERATED_FIR_TAGS: assignment, checkNotNullCall, classDeclaration, functionDeclaration, functionalType,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, stringLiteral, typeParameter, typeWithExtension,
+whenExpression */

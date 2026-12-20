@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: p/J.java
 
@@ -17,3 +17,5 @@ fun takeJ(j: J) {}
 fun test() {
     takeJ(J().j())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

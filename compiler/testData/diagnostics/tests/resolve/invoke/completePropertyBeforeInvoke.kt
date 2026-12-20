@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58142
 interface XTrackableLoading {
     val <X> Property<LoadingValue<X>>.liveLoaded: X
@@ -19,3 +19,7 @@ fun XTrackableLoading.foo(fooBar: Property<LoadingValue<AsyncModule>>) {
         bar()
     }
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, getter, interfaceDeclaration,
+lambdaLiteral, nullableType, operator, propertyDeclaration, propertyWithExtensionReceiver, typeConstraint, typeParameter,
+typeWithExtension */

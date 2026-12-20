@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 fun test() {
@@ -11,3 +11,7 @@ fun test() {
     }
     checkSubtype<Int>(x)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, comparisonExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, ifExpression, infix, integerLiteral, lambdaLiteral, localFunction, localProperty, nullableType,
+propertyDeclaration, stringLiteral, typeParameter, typeWithExtension */

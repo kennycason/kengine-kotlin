@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// JAVAC_EXPECTED_FILE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: B.java
 public interface B<T1, T2> {
     double put(int x, double y);
@@ -23,3 +22,5 @@ fun test(){
     val o = A()
     o.put(1, 2.0)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, javaFunction, javaType, localProperty, propertyDeclaration */

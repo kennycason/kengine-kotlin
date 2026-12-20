@@ -56,7 +56,6 @@ internal fun ObjCExportContext.translateToObjCReferenceType(type: KaType): ObjCR
 /**
  * [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportTranslatorImpl.mapReferenceTypeIgnoringNullability]
  */
-@OptIn(KaExperimentalApi::class)
 internal fun ObjCExportContext.mapToReferenceTypeIgnoringNullability(type: KaType): ObjCNonNullReferenceType {
     with(analysisSession) {
 
@@ -65,7 +64,7 @@ internal fun ObjCExportContext.mapToReferenceTypeIgnoringNullability(type: KaTyp
         val classId = (fullyExpandedType as? KaClassType)?.classId
 
         if (type.isError) {
-            return objCErrorType
+            return translateToObjCErrorType(type, moduleContext)
         }
 
         if (type.isAnyType) {
@@ -166,8 +165,17 @@ internal fun ObjCExportContext.mapToReferenceTypeIgnoringNullability(type: KaTyp
                  * 3.1 See detailed case doc at [ObjCExportContext.classifierContext]
                  * 3.2 When type parameter symbol is local
                  */
-                val upperBound = if (definingSymbol != null && classifierContext != null && definingSymbol != classifierContext) {
-                    findUpperBoundMatchingTypeParameter(definingSymbol as KaClassSymbol, fullyExpandedType)
+                val classifierContextIsNotContainingDeclaration = if (definingSymbol != null && classifierContext != null) {
+                    /**
+                     * Originally symbols were compared directly, but that triggered SOE
+                     * So it's changed to classId check
+                     * See details at KT-71780
+                     */
+                    (definingSymbol as? KaClassSymbol)?.classId != classifierContext.classId
+                } else false
+
+                val upperBound = if (classifierContextIsNotContainingDeclaration) {
+                    findUpperBoundMatchingTypeParameter(definingSymbol as KaClassSymbol, fullyExpandedType) ?: return ObjCIdType
                 } else if (isLocal) {
                     findUpperBoundMatchingTypeParameter(definingSymbol as KaClassSymbol, fullyExpandedType)
                 } else null
@@ -205,7 +213,7 @@ internal fun ObjCExportContext.translateTypeArgumentsToObjC(type: KaType): List<
         when (typeArgument) {
             is KaStarTypeProjection -> ObjCIdType
             is KaTypeArgumentWithVariance -> {
-                val isNullable = with(analysisSession) { typeArgument.type.canBeNull }
+                val isNullable = with(analysisSession) { typeArgument.type.isNullable }
                 /*
                 Kotlin `null` keys and values are represented as `NSNull` singleton in collections
                 */

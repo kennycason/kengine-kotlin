@@ -1,5 +1,7 @@
-// LATEST_LV_DIFFERENCE
+// RUN_PIPELINE_TILL: FRONTEND
 // RENDER_DIAGNOSTICS_FULL_TEXT
+
+// FILE: case1.kt
 internal open class My
 
 abstract class Your {
@@ -11,14 +13,14 @@ abstract class Your {
 interface His: <!EXPOSED_SUPER_INTERFACE!>List<My><!>
 
 // invalid, My is internal
-interface Generic<<!EXPOSED_TYPE_PARAMETER_BOUND!>E: My<!>>
+interface Generic<E: <!EXPOSED_TYPE_PARAMETER_BOUND!>My<!>>
 
 interface Our {
     // invalid, Generic<My> is effectively internal
     fun <!EXPOSED_FUNCTION_RETURN_TYPE!>foo<!>(): Generic<*>
 }
 
-// MODULE: a
+// FILE: case2.kt
 
 internal interface Inter {
     fun foo() = 10
@@ -26,12 +28,10 @@ internal interface Inter {
 
 class Wrapper<T>(val it: T)
 
-fun <T: Inter?> public(a: T & Any) = Wrapper(a)
+fun <T: <!EXPOSED_TYPE_PARAMETER_BOUND!>Inter?<!>> public(a: T & Any) = Wrapper(a)
 
 fun <!EXPOSED_FUNCTION_RETURN_TYPE!>other<!>() = public(object : Inter {})
 
-// MODULE: b(a)
-
-fun test() {
-    other().it.foo() // ok in K1, invisible reference in K2
-}
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, dnnType, functionDeclaration, integerLiteral,
+interfaceDeclaration, nullableType, outProjection, primaryConstructor, propertyDeclaration, starProjection,
+typeConstraint, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 const val u0 = 1u
 const val u1: UByte = 2u
@@ -13,3 +13,5 @@ const val u7 = 1uL
 const val u8 = 1UL
 const val u9 = 1UL
 const val u10 = 0xFFFF_FFFF_FFFFuL
+
+/* GENERATED_FIR_TAGS: const, propertyDeclaration, unsignedLiteral */

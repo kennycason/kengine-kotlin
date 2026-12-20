@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 interface In<in T>
 interface Out<out T>
 interface Inv<T>
@@ -24,3 +24,6 @@ class Test<in I, out O, P>(
         type14: In<I>,
         type15: In<O>
 )
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, functionDeclaration, in, interfaceDeclaration, nullableType,
+out, primaryConstructor, propertyDeclaration, typeParameter */

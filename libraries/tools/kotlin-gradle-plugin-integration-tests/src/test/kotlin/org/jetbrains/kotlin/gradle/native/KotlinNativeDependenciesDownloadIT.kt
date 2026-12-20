@@ -8,6 +8,8 @@ package org.jetbrains.kotlin.gradle.native
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.testbase.TestVersions.Kotlin.STABLE_RELEASE
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
+import org.jetbrains.kotlin.gradle.uklibs.include
 import org.jetbrains.kotlin.gradle.util.assertProcessRunResult
 import org.jetbrains.kotlin.gradle.util.runProcess
 import org.jetbrains.kotlin.konan.target.HostManager
@@ -15,9 +17,11 @@ import org.jetbrains.kotlin.konan.target.KonanTarget
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 // We temporarily disable it for windows until a proper fix is found for this issue: KT-62761
 @OsCondition(
@@ -69,14 +73,16 @@ class KotlinNativeDependenciesDownloadIT : KGPBaseTest() {
     // We temporarily disable both tests on intel macOS until networking issues are resolved: KT-68762
     @DisplayName("checks that native dependencies are not corrupted")
     @GradleTest
+    @Timeout(value = 25, unit = TimeUnit.MINUTES)
     fun testNativeDependencies(gradleVersion: GradleVersion) {
         if (HostManager.hostIsMac) Assumptions.assumeTrue(HostManager.host == KonanTarget.MACOS_ARM64)
         testNativeDependencies("native-simple-project", "assemble", gradleVersion)
     }
-    
+
     @DisplayName("checks that macos dependencies are not corrupted")
     @GradleTest
     @OsCondition(supportedOn = [OS.MAC], enabledOnCI = [OS.MAC])
+    @Timeout(value = 25, unit = TimeUnit.MINUTES)
     fun testMacosNativeDependencies(gradleVersion: GradleVersion) {
         if (HostManager.hostIsMac) Assumptions.assumeTrue(HostManager.host == KonanTarget.MACOS_ARM64)
         testNativeDependencies("KT-66982-macos-target", "compileKotlinMacosArm64", gradleVersion)
@@ -100,7 +106,7 @@ class KotlinNativeDependenciesDownloadIT : KGPBaseTest() {
                 dependencies.listFiles()?.filter { it.name != "cache" }?.forEach {
                     val processRunResult =
                         runProcess(listOf("clang", "-Werror", "-c", file.path, "-isysroot", it.absolutePath), workingDir.toFile())
-                    assertProcessRunResult(processRunResult) {
+                    processRunResult.assertProcessRunResult {
                         assertTrue(isSuccessful)
                     }
                 }
@@ -108,7 +114,7 @@ class KotlinNativeDependenciesDownloadIT : KGPBaseTest() {
         }
     }
 
-    @DisplayName("Test kotlin native prebuilt should not override `kotlin.native.version property`")
+    @DisplayName("Test kotlin native prebuilt should not override `kotlin.native.version` property")
     @GradleTest
     fun kotlinNativePrebuiltShouldNotOverrideNativeVersion(gradleVersion: GradleVersion) {
         nativeProject("native-simple-project", gradleVersion) {
@@ -131,6 +137,47 @@ class KotlinNativeDependenciesDownloadIT : KGPBaseTest() {
                 assertOutputContains(
                     "Kotlin Native bundle dependency was used. Please provide the corresponding version in 'kotlin.native.version' property instead of any other ways."
                 )
+            }
+        }
+    }
+
+    @DisplayName("Test kotlin native should be reinstalled only ones when `kotlin.native.reinstall` property is true")
+    @GradleTest
+    fun kotlinNativeReinstall(gradleVersion: GradleVersion) {
+        project("empty", gradleVersion) {
+            include(
+                project("empty", gradleVersion) {
+                    addKgpToBuildScriptCompilationClasspath()
+                    buildScriptInjection {
+                        project.applyMultiplatform {
+                            linuxArm64()
+                            sourceSets.commonMain.get().compileSource("class SomeClass")
+                        }
+                    }
+                },
+                "includedProject"
+            )
+            addKgpToBuildScriptCompilationClasspath()
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    linuxArm64()
+                    sourceSets.commonMain.dependencies {
+                        implementation(project(":includedProject"))
+                        sourceSets.commonMain.get().compileSource("class Main")
+                    }
+                }
+            }
+
+            build(
+                "compileKotlinLinuxArm64",
+                buildOptions = defaultBuildOptions.copy(
+                    nativeOptions = defaultBuildOptions.nativeOptions.copy(
+                        reinstall = true
+                    ),
+                )
+            ) {
+                assertOutputContainsExactlyTimes("Moving Kotlin/Native")
+                assertOutputContainsExactlyTimes("Removing Kotlin/Native bundle")
             }
         }
     }

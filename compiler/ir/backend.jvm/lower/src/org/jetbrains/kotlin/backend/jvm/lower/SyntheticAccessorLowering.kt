@@ -8,22 +8,22 @@ package org.jetbrains.kotlin.backend.jvm.lower
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.ScopeWithIr
-import org.jetbrains.kotlin.backend.common.lower.LoweredStatementOrigins
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
+import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin.JVM_STATIC_WRAPPER
 import org.jetbrains.kotlin.backend.jvm.JvmSyntheticAccessorGenerator
+import org.jetbrains.kotlin.backend.jvm.isExposedByMakingPublic
 import org.jetbrains.kotlin.backend.jvm.ir.IrInlineScopeResolver
 import org.jetbrains.kotlin.backend.jvm.ir.findInlineCallSites
-import org.jetbrains.kotlin.backend.jvm.ir.inlineDeclaration
 import org.jetbrains.kotlin.backend.jvm.ir.isAssertionsDisabledField
+import org.jetbrains.kotlin.backend.jvm.lower.IndyLambdaMetafactoryLowering.Companion.getLambdaMetafactoryIndyImplFunctionRefOrNull
 import org.jetbrains.kotlin.backend.jvm.lower.SyntheticAccessorLowering.Companion.isAccessible
 import org.jetbrains.kotlin.codegen.AsmUtil
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
@@ -33,11 +33,7 @@ import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.org.objectweb.asm.Opcodes
 
-@PhaseDescription(
-    name = "SyntheticAccessor",
-    description = "Introduce synthetic accessors",
-    prerequisite = [ObjectClassLowering::class, StaticDefaultFunctionLowering::class, InterfaceLowering::class]
-)
+@PhasePrerequisites(ObjectClassLowering::class, StaticDefaultFunctionLowering::class, InterfaceLowering::class)
 internal class SyntheticAccessorLowering(val context: JvmBackendContext) : FileLoweringPass {
     override fun lower(irFile: IrFile) {
         val pendingAccessorsToAdd = mutableSetOf<IrFunction>()
@@ -102,6 +98,9 @@ internal class SyntheticAccessorLowering(val context: JvmBackendContext) : FileL
             val scopeClassOrPackage = inlineScopeResolver.findContainer(currentScope!!.irElement) ?: return false
             val samePackage = ownerClass.getPackageFragment().packageFqName == scopeClassOrPackage.getPackageFragment()?.packageFqName
             return when {
+                // Prevent direct access to interface's PrivateFields from places other than PrivateFields or the interface itself
+                ownerClass.origin == JvmLoweredDeclarationOrigin.INTERFACE_PRIVATE_FIELDS_CLASS
+                    -> scopeClassOrPackage == ownerClass.parentAsClass || scopeClassOrPackage == ownerClass
                 jvmVisibility == Opcodes.ACC_PRIVATE -> ownerClass == scopeClassOrPackage
                 !withSuper && samePackage && jvmVisibility == 0 /* package only */ -> true
                 !withSuper && samePackage && !fromOtherClassLoader -> true
@@ -122,20 +121,9 @@ private class SyntheticAccessorTransformer(
 ) : IrElementTransformerVoidWithContext() {
     private val accessorGenerator = JvmSyntheticAccessorGenerator(context)
     private val inlineScopeResolver: IrInlineScopeResolver = irFile.findInlineCallSites(context)
-    private var processingIrInlinedFun = false
-
-    private inline fun <T> withinIrInlinedFun(block: () -> T): T {
-        val oldProcessingInline = processingIrInlinedFun
-        try {
-            processingIrInlinedFun = true
-            return block()
-        } finally {
-            processingIrInlinedFun = oldProcessingInline
-        }
-    }
 
     private fun <T : IrFunction> T.save(): T {
-        assert(fileOrNull == irFile || processingIrInlinedFun) {
+        assert(fileOrNull == irFile) {
             "SyntheticAccessorLowering should not attempt to modify other files!\n" +
                     "While lowering this file: ${irFile.render()}\n" +
                     "Trying to add this accessor: ${render()}"
@@ -163,8 +151,8 @@ private class SyntheticAccessorTransformer(
         val generateSpecialAccessWithoutSyntheticAccessor =
             shouldGenerateSpecialAccessWithoutSyntheticAccessor(expression, withSuper, thisSymbol)
 
-        if (expression is IrCall && callee.symbol == context.ir.symbols.indyLambdaMetafactoryIntrinsic) {
-            return super.visitExpression(handleLambdaMetafactoryIntrinsic(expression, thisSymbol))
+        if (expression is IrCall) {
+            handleIndyIntrinsic(expression, thisSymbol)?.let { return super.visitExpression(it) }
         }
 
         val accessor = when {
@@ -204,41 +192,16 @@ private class SyntheticAccessorTransformer(
     private fun IrSymbol.isDirectlyAccessible(withSuper: Boolean, thisObjReference: IrClassSymbol?): Boolean =
         isAccessible(context, currentScope, inlineScopeResolver, withSuper, thisObjReference, fromOtherClassLoader = true)
 
-    private fun handleLambdaMetafactoryIntrinsic(call: IrCall, thisSymbol: IrClassSymbol?): IrExpression {
-        val implFunRef = call.getValueArgument(1) as? IrFunctionReference
-            ?: throw AssertionError("'implMethodReference' is expected to be 'IrFunctionReference': ${call.dump()}")
-        val implFunSymbol = implFunRef.symbol
+    private fun handleIndyIntrinsic(call: IrCall, thisSymbol: IrClassSymbol?): IrExpression? {
+        val implFunctionRef = getLambdaMetafactoryIndyImplFunctionRefOrNull(context.symbols, call) ?: return null
+        val implFunctionSymbol = implFunctionRef.symbol
 
-        if (implFunSymbol.isAccessibleFromSyntheticProxy(thisSymbol))
+        if (implFunctionSymbol.isAccessibleFromSyntheticProxy(thisSymbol))
             return call
 
-        val accessor = accessorGenerator.getSyntheticFunctionAccessor(implFunRef, allScopes).save()
-        val accessorRef =
-            IrFunctionReferenceImpl(
-                implFunRef.startOffset, implFunRef.endOffset, implFunRef.type,
-                accessor.symbol,
-                accessor.typeParameters.size,
-                implFunRef.reflectionTarget, implFunRef.origin
-            )
+        val accessor = accessorGenerator.getSyntheticFunctionAccessor(implFunctionSymbol, allScopes).save()
+        implFunctionRef.symbol = accessor.symbol
 
-        accessorRef.copyTypeArgumentsFrom(implFunRef)
-
-        val implFun = implFunSymbol.owner
-        var accessorArgIndex = 0
-        if (implFun.dispatchReceiverParameter != null) {
-            accessorRef.putValueArgument(accessorArgIndex++, implFunRef.dispatchReceiver)
-        }
-        if (implFun.extensionReceiverParameter != null) {
-            accessorRef.putValueArgument(accessorArgIndex++, implFunRef.extensionReceiver)
-        }
-        for (implArgIndex in 0 until implFunRef.valueArgumentsCount) {
-            accessorRef.putValueArgument(accessorArgIndex++, implFunRef.getValueArgument(implArgIndex))
-        }
-        if (accessor is IrConstructor) {
-            accessorRef.putValueArgument(accessorArgIndex, accessorGenerator.createAccessorMarkerArgument())
-        }
-
-        call.putValueArgument(1, accessorRef)
         return call
     }
 
@@ -302,11 +265,30 @@ private class SyntheticAccessorTransformer(
         )
     }
 
+    override fun visitRawFunctionReference(expression: IrRawFunctionReference): IrExpression {
+        val function = expression.symbol.owner
+
+        if (function is IrConstructor) {
+            val generatedAccessor = when {
+                accessorGenerator.isOrShouldBeHiddenSinceHasMangledParams(function) -> accessorGenerator.getSyntheticConstructorWithMangledParams(function)
+                accessorGenerator.isOrShouldBeHiddenAsSealedClassConstructor(function) -> accessorGenerator.getSyntheticConstructorOfSealedClass(function)
+                else -> return super.visitRawFunctionReference(expression)
+            }
+            expression.symbol = generatedAccessor.symbol
+        }
+
+        return super.visitRawFunctionReference(expression)
+    }
+
     override fun visitConstructor(declaration: IrConstructor): IrStatement {
         when {
             accessorGenerator.isOrShouldBeHiddenSinceHasMangledParams(declaration) -> {
                 accessorGenerator.getSyntheticConstructorWithMangledParams(declaration).save()
-                declaration.visibility = DescriptorVisibilities.PRIVATE
+                // A constructor exposed by making it public has to stay public for Java callers.
+                // Its accessor is generated for binary compatibility.
+                if (!declaration.isExposedByMakingPublic()) {
+                    declaration.visibility = DescriptorVisibilities.PRIVATE
+                }
             }
             accessorGenerator.isOrShouldBeHiddenAsSealedClassConstructor(declaration) -> {
                 accessorGenerator.getSyntheticConstructorOfSealedClass(declaration).save()
@@ -314,50 +296,6 @@ private class SyntheticAccessorTransformer(
             }
         }
         return super.visitConstructor(declaration)
-    }
-
-    override fun visitFunctionReference(expression: IrFunctionReference): IrExpression {
-        val function = expression.symbol.owner
-
-        if (!expression.origin.isLambda && function is IrConstructor) {
-            val generatedAccessor = when {
-                accessorGenerator.isOrShouldBeHiddenSinceHasMangledParams(function) -> accessorGenerator.getSyntheticConstructorWithMangledParams(function)
-                accessorGenerator.isOrShouldBeHiddenAsSealedClassConstructor(function) -> accessorGenerator.getSyntheticConstructorOfSealedClass(function)
-                else -> return super.visitFunctionReference(expression)
-            }
-            expression.transformChildrenVoid()
-            return IrFunctionReferenceImpl(
-                expression.startOffset, expression.endOffset, expression.type,
-                generatedAccessor.symbol, generatedAccessor.typeParameters.size,
-                generatedAccessor.symbol, expression.origin
-            )
-        }
-
-        return super.visitFunctionReference(expression)
-    }
-
-    override fun visitInlinedFunctionBlock(inlinedBlock: IrInlinedFunctionBlock): IrExpression {
-        if (inlinedBlock.isFunctionInlining()) {
-            val callee = inlinedBlock.inlineDeclaration
-            val parentClass = callee.parentClassOrNull ?: return super.visitInlinedFunctionBlock(inlinedBlock)
-            return withinIrInlinedFun {
-                withinScope(parentClass) {
-                    withinScope(callee) {
-                        super.visitInlinedFunctionBlock(inlinedBlock)
-                    }
-                }
-            }
-        }
-        return super.visitInlinedFunctionBlock(inlinedBlock)
-    }
-
-    override fun visitBlock(expression: IrBlock): IrExpression {
-        if (expression.origin == LoweredStatementOrigins.INLINE_ARGS_CONTAINER) {
-            return withinIrInlinedFun {
-                super.visitBlock(expression)
-            }
-        }
-        return super.visitBlock(expression)
     }
 }
 

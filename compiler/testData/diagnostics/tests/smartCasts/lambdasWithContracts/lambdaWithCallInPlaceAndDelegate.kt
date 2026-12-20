@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-28806
-// FIR_IDENTICAL
 // WITH_STDLIB
 // DIAGNOSTICS: -ERROR_SUPPRESSION
 import kotlin.contracts.*
@@ -80,3 +80,7 @@ fun test6() {
         <!SMARTCAST_IMPOSSIBLE!>x<!>.length
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, contractCallsEffect, contracts, functionDeclaration, functionalType,
+isExpression, lambdaLiteral, localProperty, nullableType, operator, propertyDeclaration, propertyDelegate, setter,
+smartcast, starProjection, stringLiteral */

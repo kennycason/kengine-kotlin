@@ -33,8 +33,18 @@
 #import "Natives.h"
 #import "TypeInfoObjCExportAddition.hpp"
 #import "WritableTypeInfo.hpp"
+#include "ExternalRCRef.hpp"
+#include "swiftExportRuntime/SwiftExport.hpp"
 
 using namespace kotlin;
+
+@interface NSObject (KotlinBaseExtensions)
+// Implemented for KotlinBase
++ (instancetype)createRetainedWrapper:(struct ObjHeader*)obj;
+// Implemented for KotlinBase
++ (id)_createProtocolWrapperForExternalRCRef:(void*)ref
+                                  conformsTo:(NS_NOESCAPE BOOL (^)(Class candidate))conformsTo;
+@end
 
 namespace {
 
@@ -111,27 +121,43 @@ extern "C" id Kotlin_ObjCExport_convertUnitToRetained(ObjHeader* unitInstance) {
   static id instance = nullptr;
   dispatch_once(&onceToken, ^{
     Class unitClass = getOrCreateClass(unitInstance->type_info());
-    instance = [unitClass createRetainedWrapper:unitInstance];
+
+    if (compiler::swiftExport()) {
+      kotlin::AssertThreadState(kotlin::ThreadState::kRunnable);
+      void* ref = kotlin::mm::createRetainedExternalRCRef(unitInstance);
+      kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
+      instance = [unitClass _createProtocolWrapperForExternalRCRef:ref
+                                                       conformsTo:^BOOL(Class) { return YES; }];
+    } else {
+      instance = [unitClass createRetainedWrapper:unitInstance];
+    }
   });
-  return objc_retain(instance);
+  return Kotlin_objc_retain_inNative(instance);
+}
+
+static NSStringEncoding Kotlin_StringEncoding_ToNSStringEncoding(StringEncoding encoding) {
+    switch (encoding) {
+    case StringEncoding::kUTF16: return NSUTF16LittleEndianStringEncoding;
+    case StringEncoding::kLatin1: return NSISOLatin1StringEncoding;
+    }
 }
 
 extern "C" id Kotlin_ObjCExport_CreateRetainedNSStringFromKString(ObjHeader* str) {
-  KChar* utf16Chars = CharArrayAddressOfElementAt(str->array(), 0);
-  auto numBytes = str->array()->count_ * sizeof(KChar);
-
+  auto header = StringHeader::of(str);
   if (str->permanent()) {
-    return [[NSString alloc] initWithBytesNoCopy:utf16Chars
-        length:numBytes
-        encoding:NSUTF16LittleEndianStringEncoding
+    return [[NSString alloc] initWithBytesNoCopy:header->data()
+        length:header->size()
+        encoding:Kotlin_StringEncoding_ToNSStringEncoding(header->encoding())
         freeWhenDone:NO];
   } else {
     // TODO: consider making NSString subclass to avoid copying here.
-    NSString* candidate = [[NSString alloc] initWithBytes:utf16Chars
-      length:numBytes
-      encoding:NSUTF16LittleEndianStringEncoding];
+    NSString* candidate = [[NSString alloc] initWithBytes:header->data()
+      length:header->size()
+      encoding:Kotlin_StringEncoding_ToNSStringEncoding(header->encoding())];
 
-    if (id old = AtomicCompareAndSwapAssociatedObject(str, nullptr, candidate)) {
+    id old = AtomicCompareAndSwapAssociatedObject(str, nullptr, candidate);
+    NativeOrUnregisteredThreadGuard guard(/*reentrant=*/ true);
+    if (old) {
       objc_release(candidate);
       return objc_retain(old);
     }
@@ -221,11 +247,11 @@ extern "C" const TypeInfo* Kotlin_ObjCInterop_getTypeInfoForProtocol(Protocol* p
   return (typeAdapter != nullptr) ? typeAdapter->kotlinTypeInfo : nullptr;
 }
 
-static const TypeInfo* getOrCreateTypeInfo(Class clazz);
+extern "C" const TypeInfo* Kotlin_ObjCExport_getOrCreateTypeInfo(Class clazz);
 
 extern "C" const TypeInfo* Kotlin_ObjCInterop_getTypeInfoForObjCClassPtr(Class* clazz) {
   RuntimeAssert(clazz != nullptr, "Cannot be null");
-  return getOrCreateTypeInfo(*clazz);
+  return Kotlin_ObjCExport_getOrCreateTypeInfo(*clazz);
 }
 
 extern "C" void Kotlin_ObjCExport_initializeClass(Class clazz) {
@@ -237,7 +263,7 @@ extern "C" void Kotlin_ObjCExport_initializeClass(Class clazz) {
 
   const ObjCTypeAdapter* typeAdapter = findClassAdapter(clazz);
   if (typeAdapter == nullptr) {
-    getOrCreateTypeInfo(clazz);
+    Kotlin_ObjCExport_getOrCreateTypeInfo(clazz);
     return;
   }
 
@@ -260,10 +286,11 @@ extern "C" void Kotlin_ObjCExport_initializeClass(Class clazz) {
     // This is pretty much ok, and we shouldn't replace that method with our own.
   }
 
+  Class metaClazz = object_getClass(clazz);
   for (int i = 0; i < typeAdapter->classAdapterNum; ++i) {
     const ObjCToKotlinMethodAdapter* adapter = typeAdapter->classAdapters + i;
     SEL selector = sel_registerName(adapter->selector);
-    class_addMethod(object_getClass(clazz), selector, adapter->imp, adapter->encoding);
+    class_addMethod(metaClazz, selector, adapter->imp, adapter->encoding);
   }
 
   if (isClassForPackage) return;
@@ -275,8 +302,8 @@ extern "C" void Kotlin_ObjCExport_initializeClass(Class clazz) {
 }
 
 extern "C" PERFORMANCE_INLINE OBJ_GETTER(Kotlin_ObjCExport_convertUnmappedObjCObject, id obj) {
-  const TypeInfo* typeInfo = getOrCreateTypeInfo(object_getClass(obj));
-  RETURN_RESULT_OF(AllocInstanceWithAssociatedObject, typeInfo, objc_retain(obj));
+  const TypeInfo* typeInfo = Kotlin_ObjCExport_getOrCreateTypeInfo(object_getClass(obj));
+  RETURN_RESULT_OF(AllocInstanceWithAssociatedObject, typeInfo, Kotlin_objc_retain_inNative(obj));
 }
 
 // Initialized by [ObjCExportClasses.mm].
@@ -436,7 +463,7 @@ static OBJ_GETTER(blockToKotlinImp, id block, SEL cmd) {
   } else {
     // There is no function class for this arity, so resulting object will not be cast to FunctionN class,
     // and it is enough to convert block to arbitrary object conforming Function.
-    RETURN_RESULT_OF(AllocInstanceWithAssociatedObject, theOpaqueFunctionTypeInfo, objc_retainBlock(block));
+    RETURN_RESULT_OF(AllocInstanceWithAssociatedObject, theOpaqueFunctionTypeInfo, Kotlin_objc_retainBlock_inNative(block));
   }
 }
 
@@ -457,7 +484,7 @@ static PERFORMANCE_INLINE id Kotlin_ObjCExport_refToObjCImpl(ObjHeader* obj) {
 
   id associatedObject = GetAssociatedObject(obj);
   if (associatedObject != nullptr) {
-    return retain ? objc_retain(associatedObject) : associatedObject;
+    return retain ? Kotlin_objc_retain_inNative(associatedObject) : associatedObject;
   }
 
   // TODO: propagate [retainAutorelease] to the code below.
@@ -501,7 +528,7 @@ extern "C" PERFORMANCE_INLINE OBJ_GETTER(Kotlin_Interop_refFromObjC, id obj) noe
 extern "C" OBJ_GETTER(Kotlin_Interop_CreateObjCObjectHolder, id obj) {
   RuntimeAssert(obj != nullptr, "wrapped object must not be null");
   const TypeInfo* typeInfo = theForeignObjCObjectTypeInfo;
-  RETURN_RESULT_OF(AllocInstanceWithAssociatedObject, typeInfo, objc_retain(obj));
+  RETURN_RESULT_OF(AllocInstanceWithAssociatedObject, typeInfo, Kotlin_objc_retain_inNative(obj));
 }
 
 extern "C" OBJ_GETTER(Kotlin_ObjCExport_refFromObjC, id obj) {
@@ -515,7 +542,16 @@ extern "C" OBJ_GETTER(Kotlin_ObjCExport_refFromObjC, id obj) {
 static id convertKotlinObjectToRetained(ObjHeader* obj) {
   Class clazz = objCExport(obj->type_info()).objCClass;
   RuntimeAssert(clazz != nullptr, "");
-  return [clazz createRetainedWrapper:obj];
+
+  if (compiler::swiftExport()) {
+    kotlin::AssertThreadState(kotlin::ThreadState::kRunnable);
+    void* ref = kotlin::mm::createRetainedExternalRCRef(obj);
+    kotlin::ThreadStateGuard guard(kotlin::ThreadState::kNative);
+    return [clazz _createProtocolWrapperForExternalRCRef:ref
+                                             conformsTo:^BOOL(Class) { return YES; }];
+  } else {
+    return [clazz createRetainedWrapper:obj];
+  }
 }
 
 static convertReferenceToRetainedObjC findConvertToRetainedFromInterfaces(const TypeInfo* typeInfo) {
@@ -640,12 +676,16 @@ static const TypeInfo* createTypeInfo(
   const InterfaceTableRecord* superItable,
   int superItableSize,
   bool itableEqualsSuper,
+  bool isKotlinObjCClass,
   const TypeInfo* fieldsInfo
 ) {
   TypeInfo* result = (TypeInfo*)std::calloc(1, sizeof(TypeInfo) + vtable.size() * sizeof(void*));
   result->typeInfo_ = result;
 
   result->flags_ = TF_OBJC_DYNAMIC | TF_REFLECTION_SHOW_REL_NAME;
+  if (isKotlinObjCClass) {
+    result->flags_ |= TF_KOTLIN_OBJC_CLASS;
+  }
 
   result->superType_ = superType;
   if (fieldsInfo == nullptr) {
@@ -714,14 +754,14 @@ static void addDefinedSelectors(Class clazz, std::unordered_set<SEL>& result) {
   if (objcMethods != nullptr) free(objcMethods);
 }
 
-static std::vector<const TypeInfo*> getProtocolsAsInterfaces(Class clazz) {
+static std::vector<const TypeInfo*> getProtocolsAsInterfaces(Class clazz, Class stopBeforeClass) {
   std::vector<const TypeInfo*> result;
   std::unordered_set<Protocol*> handledProtocols;
   std::vector<Protocol*> protocolsToHandle;
 
-  {
+  for (Class current = clazz; current != nullptr && current != stopBeforeClass; current = class_getSuperclass(current)) {
     unsigned int protocolCount;
-    Protocol** protocols = class_copyProtocolList(clazz, &protocolCount);
+    Protocol** protocols = class_copyProtocolList(current, &protocolCount);
     if (protocols != nullptr) {
       protocolsToHandle.insert(protocolsToHandle.end(), protocols, protocols + protocolCount);
       free(protocols);
@@ -772,13 +812,15 @@ static void throwIfCantBeOverridden(Class clazz, const KotlinToObjCMethodAdapter
   }
 }
 
-static const TypeInfo* createTypeInfo(Class clazz, const TypeInfo* superType, const TypeInfo* fieldsInfo) {
+static const TypeInfo* createTypeInfo(Class clazz, const TypeInfo* superType, const TypeInfo* fieldsInfo, Class protocolSearchStopClass = nil) {
   kotlin::NativeOrUnregisteredThreadGuard threadStateGuard(/* reentrant = */ true);
 
-  if (compiler::swiftExport() && compiler::runtimeAssertsEnabled()) {
+  bool isSwiftExportSubclass = false;
+  if (compiler::swiftExport()) {
       auto kotlinBase = objc_getClass("KotlinBase");
       RuntimeAssert(kotlinBase != nullptr, "Couldn't find KotlinBase when Swift Export is enabled");
-      RuntimeAssert(![clazz isSubclassOfClass:kotlinBase], "Trying to createTypeInfo for KotlinBase-descendant with Swift Export");
+      isSwiftExportSubclass = [clazz isSubclassOfClass:kotlinBase];
+      // Swift Export subclasses are allowed when they have reverse bridge adapters.
   }
 
   std::unordered_set<SEL> definedSelectors;
@@ -828,7 +870,7 @@ static const TypeInfo* createTypeInfo(Class clazz, const TypeInfo* superType, co
     }
   }
 
-  std::vector<const TypeInfo*> addedInterfaces = getProtocolsAsInterfaces(clazz);
+  std::vector<const TypeInfo*> addedInterfaces = getProtocolsAsInterfaces(clazz, protocolSearchStopClass ?: class_getSuperclass(clazz));
 
   std::vector<const TypeInfo*> supers(
         superType->implementedInterfaces_,
@@ -870,7 +912,10 @@ static const TypeInfo* createTypeInfo(Class clazz, const TypeInfo* superType, co
 
     for (int i = 0; i < typeAdapter->reverseAdapterNum; ++i) {
       const KotlinToObjCMethodAdapter* adapter = &typeAdapter->reverseAdapters[i];
-      if (definedSelectors.find(sel_registerName(adapter->selector)) == definedSelectors.end()) continue;
+      // Swift Export subclasses patch unconditionally — Swift dynamic dispatch
+      // handles whether the method is actually overridden.
+      if ((!isSwiftExportSubclass || t == theAnyTypeInfo) &&
+          definedSelectors.find(sel_registerName(adapter->selector)) == definedSelectors.end()) continue;
 
       throwIfCantBeOverridden(clazz, adapter);
 
@@ -912,17 +957,25 @@ static const TypeInfo* createTypeInfo(Class clazz, const TypeInfo* superType, co
 
   // TODO: consider forbidding the class being abstract.
 
+  bool isKotlinObjCClass = IsKotlinObjCClass(clazz);
+
   const TypeInfo* result = createTypeInfo(class_getName(clazz), superType, addedInterfaces, vtable, interfaceVTables,
-                                          superITable, superITableSize, itableEqualsSuper, fieldsInfo);
+                                          superITable, superITableSize, itableEqualsSuper, isKotlinObjCClass, fieldsInfo);
 
   // TODO: it will probably never be requested, since such a class can't be instantiated in Kotlin.
   objCExport(result).objCClass = clazz;
+
+  // Propagate the super's typeAdapter so that protocolWrapperFor / classWrapperFor resolve to the
+  // bound-public wrapper class rather than falling through to an anonymous existential.
+  if (isSwiftExportSubclass && objCExport(result).typeAdapter == nullptr) {
+    objCExport(result).typeAdapter = objCExport(superType).typeAdapter;
+  }
   return result;
 }
 
 static kotlin::ThreadStateAware<kotlin::SpinLock> typeInfoCreationMutex;
 
-static const TypeInfo* getOrCreateTypeInfo(Class clazz) {
+extern "C" const TypeInfo* Kotlin_ObjCExport_getOrCreateTypeInfo(Class clazz) {
   const TypeInfo* result = Kotlin_ObjCExport_getAssociatedTypeInfo(clazz);
   if (result != nullptr) {
     return result;
@@ -932,7 +985,7 @@ static const TypeInfo* getOrCreateTypeInfo(Class clazz) {
 
   const TypeInfo* superType = superClass == nullptr ?
     theForeignObjCObjectTypeInfo :
-    getOrCreateTypeInfo(superClass);
+    Kotlin_ObjCExport_getOrCreateTypeInfo(superClass);
 
   std::lock_guard lockGuard(typeInfoCreationMutex);
 
@@ -945,11 +998,40 @@ static const TypeInfo* getOrCreateTypeInfo(Class clazz) {
   return result;
 }
 
+extern "C" const TypeInfo* Kotlin_SwiftExport_getOrCreateTypeInfoForSwiftSubclass(Class swiftSubclass, Class boundClass, const TypeInfo* kotlinSuperTypeInfo) {
+  const TypeInfo* result = Kotlin_ObjCExport_getAssociatedTypeInfo(swiftSubclass);
+  if (result != nullptr) {
+    return result;
+  }
+
+  std::lock_guard lockGuard(typeInfoCreationMutex);
+
+  result = Kotlin_ObjCExport_getAssociatedTypeInfo(swiftSubclass); // double-checking.
+  if (result == nullptr) {
+    result = createTypeInfo(swiftSubclass, kotlinSuperTypeInfo, nullptr, boundClass);
+    setAssociatedTypeInfo(swiftSubclass, result);
+  }
+
+  return result;
+}
+
+extern "C" const TypeInfo* Kotlin_SwiftExport_getBoundKotlinTypeInfoForClass(Class clazz) {
+  // objc_getClass below may instantiate Swift metadata and trigger +initialize.
+  kotlin::AssertThreadState(kotlin::ThreadState::kNative);
+  for (int i = 0; i < Kotlin_ObjCExport_sortedClassAdaptersNum; ++i) {
+    const ObjCTypeAdapter* adapter = Kotlin_ObjCExport_sortedClassAdapters[i];
+    if (adapter->objCName != nullptr && objc_getClass(adapter->objCName) == clazz) {
+      return adapter->kotlinTypeInfo;
+    }
+  }
+  return nullptr;
+}
+
 const TypeInfo* Kotlin_ObjCExport_createTypeInfoWithKotlinFieldsFrom(Class clazz, const TypeInfo* fieldsInfo) {
   Class superClass = class_getSuperclass(clazz);
   RuntimeCheck(superClass != nullptr, "");
 
-  const TypeInfo* superType = getOrCreateTypeInfo(superClass);
+  const TypeInfo* superType = Kotlin_ObjCExport_getOrCreateTypeInfo(superClass);
 
   return createTypeInfo(clazz, superType, fieldsInfo);
 }
@@ -966,11 +1048,13 @@ static void addVirtualAdapters(Class clazz, const ObjCTypeAdapter* typeAdapter) 
   }
 }
 
-static Class createClass(const TypeInfo* typeInfo, Class superClass) {
+static Class createClass(const TypeInfo* typeInfo, Class superClass, const TypeInfo* objCSuperType) {
+  // NOTE: in swift export, the generated class isn't used for direct instantiation, but rather serves the purpose of marker type
+  // - for kotlin existentials (_KotlinExistential, KotlinRuntimeSupport.swift). This relies on generated class conformance to
+  // - objc protocol counterparsts bound trough kotlin interface TypeInfo's
   RuntimeAssert(typeInfo->superType_ != nullptr, "");
-  RuntimeAssert(!compiler::swiftExport(), "Not available with Swift Export");
 
-  kotlin::NativeOrUnregisteredThreadGuard threadStateGuard(/* reentrant = */ true);
+  kotlin::AssertThreadState(kotlin::ThreadState::kNative);
 
   int classIndex = (anonymousClassNextId++);
   std::string className = Kotlin_ObjCInterop_getUniquePrefix();
@@ -994,8 +1078,8 @@ static Class createClass(const TypeInfo* typeInfo, Class superClass) {
   }
 
   std::unordered_set<const TypeInfo*> superImplementedInterfaces(
-          typeInfo->superType_->implementedInterfaces_,
-          typeInfo->superType_->implementedInterfaces_ + typeInfo->superType_->implementedInterfacesCount_
+          objCSuperType->implementedInterfaces_,
+          objCSuperType->implementedInterfaces_ + objCSuperType->implementedInterfacesCount_
   );
 
   for (int i = 0; i < typeInfo->implementedInterfacesCount_; ++i) {
@@ -1023,34 +1107,38 @@ static void setClassEnsureInitialized(const TypeInfo* typeInfo, Class cls) {
   RuntimeAssert(cls != nullptr, "");
 
   // ObjC runtime calls +initialize under a global lock on the first access to an object.
-  // `[result self]` below will ensure ahead of time initialization
-  // we only have to make it happen in the native state
-  kotlin::NativeOrUnregisteredThreadGuard threadStateGuard(true);
+  // `[result self]` below will ensure ahead of time initialization but it has to happen in the native state.
+  kotlin::AssertThreadState(kotlin::ThreadState::kNative);
   [cls self];
 
   objCExport(typeInfo).objCClass = cls;
 }
 
+// TODO: KT-76128 – With swift export, this method should return the best fitting swift class, while class creation facilities should be moved elsewhere
 static Class getOrCreateClass(const TypeInfo* typeInfo) {
   Class result = objCExport(typeInfo).objCClass;
   if (result != nullptr) {
     return result;
   }
 
-  RuntimeAssert(!compiler::swiftExport(), "Not available with Swift Export");
+  kotlin::NativeOrUnregisteredThreadGuard threadStateGuard(true);
 
   const ObjCTypeAdapter* typeAdapter = getTypeAdapter(typeInfo);
   if (typeAdapter != nullptr) {
     result = objc_getClass(typeAdapter->objCName);
     setClassEnsureInitialized(typeInfo, result);
   } else {
-    Class superClass = getOrCreateClass(typeInfo->superType_);
+    // Swift Export only: make sure a synthesized marker never inherits from a Swift class
+    const bool detachFromSwiftSuper = compiler::swiftExport() && getTypeAdapter(typeInfo->superType_) != nullptr;
+
+    const TypeInfo* objCSuperType = detachFromSwiftSuper ? theAnyTypeInfo : typeInfo->superType_;
+    Class superClass = getOrCreateClass(objCSuperType);
 
     std::lock_guard lockGuard(classCreationMutex); // Note: non-recursive
 
     result = objCExport(typeInfo).objCClass; // double-checking.
     if (result == nullptr) {
-        result = createClass(typeInfo, superClass);
+        result = createClass(typeInfo, superClass, objCSuperType);
         // Don't have to be a release store –
         // the operations above are synchronized and thus might not be reordered after this store.
         setClassEnsureInitialized(typeInfo, result);
@@ -1058,6 +1146,18 @@ static Class getOrCreateClass(const TypeInfo* typeInfo) {
   }
 
   return result;
+}
+
+extern "C" Class Kotlin_ObjCExport_GetOrCreateClass(const TypeInfo *typeInfo) {
+    if (compiler::swiftExport()) {
+        return swiftExportRuntime::classWrapperFor(typeInfo);
+    } else {
+        return getOrCreateClass(typeInfo);
+    }
+}
+
+extern "C" Class Kotlin_ObjCExport_GetOrCreateObjCClass(const TypeInfo *typeInfo) {
+    return getOrCreateClass(typeInfo);
 }
 
 extern "C" void Kotlin_ObjCExport_AbstractMethodCalled(id self, SEL selector) {
@@ -1091,6 +1191,16 @@ extern "C" ALWAYS_INLINE OBJ_GETTER(Kotlin_Interop_refFromObjC, void* obj) {
 }
 
 extern "C" ALWAYS_INLINE const TypeInfo* Kotlin_ObjCInterop_getTypeInfoForObjCClassPtr(Class* clazz) {
+  RuntimeAssert(false, "Unavailable operation");
+  return nullptr;
+}
+
+extern "C" const TypeInfo* Kotlin_ObjCInterop_getTypeInfoForProtocol(Protocol* protocol) {
+  RuntimeAssert(false, "Unavailable operation");
+  return nullptr;
+}
+
+extern "C" const TypeInfo* Kotlin_ObjCInterop_getTypeInfoForClass(Class clazz) {
   RuntimeAssert(false, "Unavailable operation");
   return nullptr;
 }

@@ -5,33 +5,39 @@
 
 package org.jetbrains.kotlin.compiler.plugin
 
-import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Disposer
-import org.jetbrains.annotations.TestOnly
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.CompilerConfigurationKey
-import org.jetbrains.kotlin.extensions.ProjectExtensionDescriptor
+import org.jetbrains.kotlin.extensions.ExtensionPointDescriptor
 
 @ExperimentalCompilerApi
 abstract class CompilerPluginRegistrar {
     companion object {
         val COMPILER_PLUGIN_REGISTRARS: CompilerConfigurationKey<MutableList<CompilerPluginRegistrar>> =
-            CompilerConfigurationKey.create("Compiler plugin registrars")
+            CompilerConfigurationKey.create("COMPILER_PLUGIN_REGISTRARS")
     }
+
+    /**
+     * Uniquely identifies the Kotlin compiler plugin. Must match the `pluginId` specified in [CommandLineProcessor].
+     * The ID can be used in combination with `-Xcompiler-plugin-order` to control execution order of compiler plugins.
+     */
+    abstract val pluginId: String
 
     abstract fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration)
 
     class ExtensionStorage {
-        private val _registeredExtensions = mutableMapOf<ProjectExtensionDescriptor<*>, MutableList<Any>>()
-        val registeredExtensions: Map<ProjectExtensionDescriptor<*>, List<Any>>
-            get() = _registeredExtensions
+        val registeredExtensions: Map<ExtensionPointDescriptor<*>, List<Any>>
+            field = mutableMapOf<ExtensionPointDescriptor<*>, MutableList<Any>>()
 
-        private val _disposables = mutableListOf<PluginDisposable>()
         val disposables: List<PluginDisposable>
-            get() = _disposables
+            field = mutableListOf<PluginDisposable>()
 
-        fun <T : Any> ProjectExtensionDescriptor<T>.registerExtension(extension: T) {
-            _registeredExtensions.getOrPut(this, ::mutableListOf).add(extension)
+        operator fun <T : Any> get(descriptor: ExtensionPointDescriptor<T>): List<T> {
+            @Suppress("UNCHECKED_CAST")
+            return registeredExtensions[descriptor] as List<T>? ?: emptyList()
+        }
+
+        fun <T : Any> ExtensionPointDescriptor<T>.registerExtension(extension: T) {
+            registeredExtensions.getOrPut(this, ::mutableListOf).add(extension)
         }
 
         /**
@@ -43,7 +49,7 @@ abstract class CompilerPluginRegistrar {
          */
         @Suppress("unused")
         fun registerDisposable(disposable: PluginDisposable) {
-            _disposables += disposable
+            disposables += disposable
         }
     }
 
@@ -52,39 +58,4 @@ abstract class CompilerPluginRegistrar {
     }
 
     abstract val supportsK2: Boolean
-}
-
-fun CompilerPluginRegistrar.ExtensionStorage.registerInProject(
-    project: Project,
-    errorMessage: (Any) -> String = { "Error while registering ${it.javaClass.name} "}
-) {
-    for ((extensionPoint, extensions) in registeredExtensions) {
-        for (extension in extensions) {
-            @Suppress("UNCHECKED_CAST")
-            try {
-                (extensionPoint as ProjectExtensionDescriptor<Any>).registerExtensionUnsafe(project, extension)
-            } catch (e: AbstractMethodError) {
-                throw IllegalStateException(errorMessage(extension), e)
-            }
-        }
-    }
-    for (disposable in disposables) {
-        Disposer.register(project) { disposable.dispose() }
-    }
-}
-
-private fun ProjectExtensionDescriptor<Any>.registerExtensionUnsafe(project: Project, extension: Any) {
-    this.registerExtension(project, extension)
-}
-
-@TestOnly
-fun registerExtensionsForTest(
-    project: Project,
-    configuration: CompilerConfiguration,
-    register: CompilerPluginRegistrar.ExtensionStorage.(CompilerConfiguration) -> Unit
-) {
-    val extensionStorage = CompilerPluginRegistrar.ExtensionStorage().apply {
-        register(configuration)
-    }
-    extensionStorage.registerInProject(project)
 }

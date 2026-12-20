@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ForbidSyntheticPropertiesWithoutBaseJavaGetter
+// RUN_PIPELINE_TILL: FRONTEND
+// LANGUAGE: +DontCreateSyntheticPropertiesWithoutBaseJavaGetter
 
 // FILE: Base.kt
 open class Base {
@@ -26,3 +26,5 @@ fun test_2(x: Impl) {
     x.<!UNRESOLVED_REFERENCE!>bar<!>
     x.<!UNRESOLVED_REFERENCE!>bar<!> = "a"
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, javaType, stringLiteral */

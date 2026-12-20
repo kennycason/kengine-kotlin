@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 class AllCollection2<T> {
@@ -133,3 +133,6 @@ fun box(): String {
 
     return if (all.all { it == "OK" }) "OK" else "NOK"
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, stringLiteral, typeParameter, vararg */

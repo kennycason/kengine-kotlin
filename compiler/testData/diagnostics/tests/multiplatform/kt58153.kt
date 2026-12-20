@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58153
 
 // MODULE: m1-common
@@ -16,3 +16,6 @@ class NodeList: LockFreeLinkedListNode() {
 actual open class LockFreeLinkedListNode {
     override fun toString(): String = ""
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, override, primaryConstructor,
+stringLiteral */

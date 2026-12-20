@@ -3,26 +3,23 @@
  * that can be found in the license/LICENSE.txt file.
  */
 
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.util.Properties
 
+import org.jetbrains.kotlin.buildtools.api.ExperimentalBuildToolsApi
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+
 buildscript {
-    val rootBuildDirectory by extra(project.file("../.."))
+    val rootBuildDirectory = project.file("../..")
+    extra["rootBuildDirectory"] = rootBuildDirectory
     apply(from = rootBuildDirectory.resolve("kotlin-native/gradle/loadRootProperties.gradle"))
 
     dependencies {
-        classpath("com.google.code.gson:gson:2.8.9")
+        classpath(libs.gson)
     }
 }
 
-repositories {
-    maven("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies")
-    mavenCentral()
-    gradlePluginPortal()
-}
-
 plugins {
-    kotlin("jvm")
+    id("org.jetbrains.kotlin.jvm")
     `kotlin-dsl`
 }
 
@@ -44,52 +41,20 @@ if (useLocalNativeUtils) {
 dependencies {
     api(gradleApi())
 
-    api("org.jetbrains.kotlin:kotlin-stdlib:${project.bootstrapKotlinVersion}")
-    implementation("org.jetbrains.kotlin:kotlin-reflect:${project.bootstrapKotlinVersion}") { isTransitive = false }
-    implementation("org.jetbrains.kotlin:kotlin-build-gradle-plugin:${kotlinBuildProperties.buildGradlePluginVersion}")
+    implementation("org.jetbrains.kotlin:kotlin-reflect:$embeddedKotlinVersion") { isTransitive = false }
+    implementation(kotlinBuildHelpers())
     if (useLocalNativeUtils) {
         implementation(files(localNativeUtilsJar))
+    } else {
+        implementation("org.jetbrains.kotlin:kotlin-native-utils:${project.bootstrapKotlinVersion}")
     }
 
     // To build Konan Gradle plugin
     implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:${project.bootstrapKotlinVersion}")
 
-    val versionProperties = Properties()
-    project.rootProject.projectDir.resolve("../../gradle/versions.properties").inputStream().use { propInput ->
-        versionProperties.load(propInput)
-    }
-    implementation("com.google.code.gson:gson:2.8.9")
-    configurations.all {
-        resolutionStrategy.eachDependency {
-            if (requested.group == "com.google.code.gson" && requested.name == "gson") {
-                useVersion(versionProperties["versions.gson"] as String)
-                because("Force using same gson version because of https://github.com/google/gson/pull/1991")
-            }
-        }
-    }
+    implementation(libs.gson)
 
     implementation("org.jetbrains.kotlin:kotlin-util-klib:${project.bootstrapKotlinVersion}")
-}
-
-java {
-    toolchain {
-        languageVersion.set(JavaLanguageVersion.of(8))
-    }
-}
-
-val compileKotlin: KotlinCompile by tasks
-
-compileKotlin.apply {
-    compilerOptions {
-        optIn.add("kotlin.ExperimentalStdlibApi")
-        freeCompilerArgs.addAll(
-            listOf(
-                "-Xskip-prerelease-check",
-                "-Xsuppress-version-warnings",
-                "-Xallow-unstable-dependencies"
-            )
-        )
-    }
 }
 
 kotlin {
@@ -98,6 +63,21 @@ kotlin {
             kotlin.srcDir("src/main/kotlin")
         }
     }
+    @OptIn(ExperimentalKotlinGradlePluginApi::class, ExperimentalBuildToolsApi::class)
+    compilerVersion = embeddedKotlinVersion
+    coreLibrariesVersion = embeddedKotlinVersion
+    jvmToolchain(17)
+
+    compilerOptions {
+        optIn.add("kotlin.ExperimentalStdlibApi")
+        freeCompilerArgs.addAll(
+                listOf(
+                        "-Xskip-prerelease-check",
+                        "-Xsuppress-version-warnings",
+                        "-Xallow-unstable-dependencies"
+                )
+        )
+    }
 }
 
 gradlePlugin {
@@ -105,10 +85,6 @@ gradlePlugin {
         create("compileToBitcode") {
             id = "compile-to-bitcode"
             implementationClass = "org.jetbrains.kotlin.bitcode.CompileToBitcodePlugin"
-        }
-        create("runtimeTesting") {
-            id = "runtime-testing"
-            implementationClass = "org.jetbrains.kotlin.testing.native.RuntimeTestingPlugin"
         }
         create("compilationDatabase") {
             id = "compilation-database"
@@ -133,6 +109,23 @@ gradlePlugin {
         create("platformManager") {
             id = "platform-manager"
             implementationClass = "org.jetbrains.kotlin.PlatformManagerPlugin"
+        }
+        create("gitClangFormat") {
+            id = "git-clang-format"
+            implementationClass = "org.jetbrains.kotlin.cpp.GitClangFormatPlugin"
+        }
+    }
+}
+
+listOf(
+        org.jetbrains.kotlin.gradle.plugin.PLUGIN_CLASSPATH_CONFIGURATION_NAME + "Main",
+        "compilePluginsBlocksPluginClasspathElements",
+).forEach { confName ->
+    project.configurations.named(confName) {
+        resolutionStrategy {
+            eachDependency {
+                if (this.requested.group == "org.jetbrains.kotlin") useVersion(embeddedKotlinVersion)
+            }
         }
     }
 }

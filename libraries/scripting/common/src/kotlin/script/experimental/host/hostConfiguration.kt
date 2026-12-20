@@ -6,6 +6,7 @@
 package kotlin.script.experimental.host
 
 import kotlin.reflect.KClass
+import kotlin.script.experimental.api.DependencyCoordinates
 import kotlin.script.experimental.api.KotlinType
 import kotlin.script.experimental.api.ScriptDependency
 import kotlin.script.experimental.api.ScriptEvaluationContextData
@@ -14,7 +15,8 @@ import kotlin.script.experimental.util.PropertiesCollection
 interface ScriptingHostConfigurationKeys
 
 /**
- * The container for script evaluation configuration
+ * The container for script evaluation configuration.
+ *
  * For usages see actual code examples
  */
 open class ScriptingHostConfiguration(baseScriptingConfigurations: Iterable<ScriptingHostConfiguration>, body: Builder.() -> Unit) :
@@ -28,7 +30,7 @@ open class ScriptingHostConfiguration(baseScriptingConfigurations: Iterable<Scri
     class Builder internal constructor(baseScriptingHostConfigurations: Iterable<ScriptingHostConfiguration>) :
         ScriptingHostConfigurationKeys,
         PropertiesCollection.Builder(baseScriptingHostConfigurations)
-    
+
     companion object : ScriptingHostConfigurationKeys
 }
 
@@ -67,6 +69,18 @@ val ScriptingHostConfigurationKeys.getScriptingClass by PropertiesCollection.key
  * Evaluation context getter, allows to provide data to the evaluation configuration refinement functions
  */
 val ScriptingHostConfigurationKeys.getEvaluationContext by PropertiesCollection.key<GetEvaluationContext>(isTransient = true)
+
+/**
+ * Host-provided key-value environment getter, allows to pass host-specific data to the script compilation
+ * configuration refinement functions
+ */
+val ScriptingHostConfigurationKeys.getRefinementEnvironment by PropertiesCollection.key<() -> Map<String, Any?>>(isTransient = true)
+
+/**
+ * Whether script definitions should resolve [DependencyCoordinates] entries themselves; if not, the entries
+ * are left in the compilation configuration for the host to resolve
+ */
+val ScriptingHostConfigurationKeys.shouldResolveDependencies by PropertiesCollection.key(true)
 
 /**
  * The interface to the generic "class loader" for the types used in the script configurations

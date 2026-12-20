@@ -26,6 +26,7 @@ import org.jetbrains.kotlin.incremental.components.NoLookupLocation
 import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.expressions.*
@@ -50,6 +51,7 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.*
 import org.jetbrains.kotlin.types.*
 import org.jetbrains.kotlin.types.typeUtil.isUnit
 import org.jetbrains.kotlin.util.OperatorNameConventions
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import kotlin.math.max
 import kotlin.math.min
 
@@ -405,16 +407,16 @@ private fun StatementGenerator.applySuspendConversionForValueArgumentIfRequired(
             valueParameterType
 
     val irAdapterRefType = suspendFunType.toIrType()
-    return IrBlockImpl(expression.startOffset, expression.endOffset, irAdapterRefType, IrStatementOrigin.SUSPEND_CONVERSION)
+    return IrBlockImpl(expression.startOffset, expression.endOffset, irAdapterRefType, IrStatementOrigin.FUNCTION_TYPE_EXPRESSION_CONVERSION)
         .apply {
             val irAdapterFunction = createFunctionForSuspendConversion(startOffset, endOffset, suspendConversionType, suspendFunType)
             // TODO add a bound receiver property to IrFunctionExpressionImpl?
             val irAdapterRef = IrFunctionReferenceImpl(
                 startOffset, endOffset, irAdapterRefType, irAdapterFunction.symbol, irAdapterFunction.typeParameters.size,
-                null, IrStatementOrigin.SUSPEND_CONVERSION
+                null, IrStatementOrigin.FUNCTION_TYPE_EXPRESSION_CONVERSION
             )
             statements.add(irAdapterFunction)
-            statements.add(irAdapterRef.apply { extensionReceiver = expression })
+            statements.add(irAdapterRef.apply { arguments[0] = expression })
         }
 }
 
@@ -447,11 +449,12 @@ private fun StatementGenerator.createFunctionForSuspendConversion(
 
     context.symbolTable.enterScope(irAdapterFun)
 
-    fun createValueParameter(name: String, type: IrType): IrValueParameter =
+    fun createValueParameter(kind: IrParameterKind, name: String, type: IrType): IrValueParameter =
         context.irFactory.createValueParameter(
             startOffset = startOffset,
             endOffset = endOffset,
             origin = IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_SUSPEND_CONVERSION,
+            kind = kind,
             name = Name.identifier(name),
             type = type,
             isAssignable = false,
@@ -462,12 +465,12 @@ private fun StatementGenerator.createFunctionForSuspendConversion(
             isHidden = false,
         )
 
-    irAdapterFun.extensionReceiverParameter = createValueParameter("\$callee", funType.toIrType())
-    irAdapterFun.valueParameters = suspendFunType.arguments
+    irAdapterFun.parameters += createValueParameter(IrParameterKind.ExtensionReceiver,"\$callee", funType.toIrType())
+    irAdapterFun.parameters += suspendFunType.arguments
         .take(suspendFunType.arguments.size - 1)
-        .mapIndexed { index, typeProjection -> createValueParameter("p$index", typeProjection.type.toIrType()) }
+        .mapIndexed { index, typeProjection -> createValueParameter(IrParameterKind.Regular, "p$index", typeProjection.type.toIrType()) }
 
-    val valueArgumentsCount = irAdapterFun.valueParameters.size
+    val valueArgumentsCount = irAdapterFun.parameters.size - 1
     val invokeDescriptor = funType.memberScope
         .getContributedFunctions(OperatorNameConventions.INVOKE, NoLookupLocation.FROM_BACKEND)
         .find { it.valueParameters.size == valueArgumentsCount }
@@ -485,14 +488,13 @@ private fun StatementGenerator.createFunctionForSuspendConversion(
             hasExtensionReceiver = false,
         )
 
-        irAdapteeCall.dispatchReceiver = irGet(irAdapterFun.extensionReceiverParameter!!)
+        irAdapteeCall.arguments.assignFrom(irAdapterFun.parameters) {
+            irGet(it)
+        }
 
         this@createFunctionForSuspendConversion.context
             .callToSubstitutedDescriptorMap[irAdapteeCall] = invokeDescriptor
 
-        for (irAdapterParameter in irAdapterFun.valueParameters) {
-            irAdapteeCall.putValueArgument(irAdapterParameter.index, irGet(irAdapterParameter))
-        }
         if (suspendFunType.arguments.last().type.isUnit()) {
             +irAdapteeCall
         } else {
@@ -600,7 +602,7 @@ private fun StatementGenerator.pregenerateExtensionInvokeCall(resolvedCall: Reso
             ExtensionInvokeCallReceiver(call, functionReceiverValue, extensionInvokeReceiverValue)
 
     call.irValueArgumentsByIndex[0] = null
-    for ((valueParameter, valueArgument) in resolvedCall.valueArguments) {
+    for ([valueParameter, valueArgument] in resolvedCall.valueArguments) {
         call.irValueArgumentsByIndex[valueParameter.index + 1] =
             generateValueArgument(valueArgument, valueParameter, resolvedCall)
     }
@@ -645,7 +647,7 @@ internal fun StatementGenerator.generateSamConversionForValueArgumentsIfRequired
                 "${resolvedCallArguments?.size} != ${underlyingValueParameters.size}"
     }
 
-    val substitutionContext = call.original.typeArguments.entries.associate { (typeParameterDescriptor, typeArgument) ->
+    val substitutionContext = call.original.typeArguments.entries.associate { [typeParameterDescriptor, typeArgument] ->
         underlyingDescriptor.typeParameters[typeParameterDescriptor.index].typeConstructor to TypeProjectionImpl(typeArgument)
     }
     val typeSubstitutor = TypeSubstitutor.create(substitutionContext)
@@ -685,7 +687,7 @@ internal fun StatementGenerator.generateSamConversionForValueArgumentsIfRequired
         val irSamType = substitutedSamType.toIrType()
 
         fun IrExpression.isFunctionReferenceAdapter() =
-            this is IrBlock && (origin == IrStatementOrigin.SUSPEND_CONVERSION || origin == IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE)
+            this is IrBlock && (origin == IrStatementOrigin.FUNCTION_TYPE_EXPRESSION_CONVERSION || origin == IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE)
 
         fun IrExpression.applySamConversion() =
             IrTypeOperatorCallImpl(
@@ -885,7 +887,7 @@ internal inline fun IrMemberAccessExpression<*>.putTypeArguments(
     toIrType: (KotlinType) -> IrType
 ) {
     if (typeArguments == null) return
-    for ((typeParameter, typeArgument) in typeArguments) {
-        putTypeArgument(typeParameter.index, toIrType(typeArgument))
+    for ([typeParameter, typeArgument] in typeArguments) {
+        this.typeArguments[typeParameter.index] = toIrType(typeArgument)
     }
 }

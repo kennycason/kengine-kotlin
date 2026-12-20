@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 import kotlin.reflect.KClass
 
 @Target(AnnotationTarget.CLASS, AnnotationTarget.TYPE)
@@ -10,3 +10,6 @@ object Outer {
     @Special(Nested::class)
     object Nested : @Special(Nested::class) Interface
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classReference, interfaceDeclaration, nestedClass, objectDeclaration,
+primaryConstructor, propertyDeclaration, starProjection */

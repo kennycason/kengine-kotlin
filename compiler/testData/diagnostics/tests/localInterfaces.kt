@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 fun foo() {
@@ -13,3 +13,6 @@ fun foo() {
         <!LOCAL_INTERFACE_NOT_ALLOWED!>interface e<!> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, interfaceDeclaration,
+lambdaLiteral, localClass, localProperty, nestedClass, propertyDeclaration */

@@ -2,61 +2,179 @@
  * Copyright 2010-2020 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
  * that can be found in the LICENSE file.
  */
-import org.jetbrains.kotlin.*
+import org.jetbrains.kotlin.PlatformInfo
 import org.jetbrains.kotlin.bitcode.CompileToBitcodeExtension
-import org.jetbrains.kotlin.cpp.ClangFrontend
+import org.jetbrains.kotlin.cacheFlavor
 import org.jetbrains.kotlin.cpp.CppUsage
+import org.jetbrains.kotlin.dependencies.NativeDependenciesExtension
 import org.jetbrains.kotlin.gradle.plugin.konan.tasks.KonanCacheTask
 import org.jetbrains.kotlin.gradle.plugin.konan.tasks.KonanCompileTask
-import org.jetbrains.kotlin.konan.properties.loadProperties
-import org.jetbrains.kotlin.konan.properties.saveProperties
 import org.jetbrains.kotlin.konan.target.*
-import org.jetbrains.kotlin.library.KLIB_PROPERTY_COMPILER_VERSION
-import org.jetbrains.kotlin.library.KLIB_PROPERTY_NATIVE_TARGETS
 import org.jetbrains.kotlin.library.KOTLIN_NATIVE_STDLIB_NAME
 import org.jetbrains.kotlin.nativeDistribution.nativeDistribution
-import org.jetbrains.kotlin.konan.file.File as KFile
+import org.jetbrains.kotlin.platformManager
 import org.jetbrains.kotlin.konan.target.Architecture as TargetArchitecture
 
-val kotlinVersion: String by rootProject.extra
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     id("base")
     id("compile-to-bitcode")
-    id("runtime-testing")
+}
+
+val breakpad = configurations.dependencyScope("breakpad")
+val breakpadClasspath = configurations.resolvable("breakpadClasspath") {
+    extendsFrom(breakpad.get())
+}
+val googletest = configurations.dependencyScope("googletest")
+val googletestClasspath = configurations.resolvable("googletestClasspath") {
+    extendsFrom(googletest.get())
+}
+dependencies {
+    breakpad("google:breakpad:2024.02.16@zip")
+    // GTest 1.10.0 doesn't properly register skipped tests in an XML-report.
+    // Therefore we use a fixed commit form the master branch where this problem is already fixed.
+    // https://github.com/google/googletest/commit/07f4869221012b16b7f9ee685d94856e1fc9f361
+    googletest("google:googletest:07f4869221012b16b7f9ee685d94856e1fc9f361@zip")
 }
 
 if (HostManager.host == KonanTarget.MACOS_ARM64) {
-    project.configureJvmToolchain(JdkMajorVersion.JDK_17_0)
+    project.jvmToolchains {
+        jdkVersion = JdkMajorVersion.JDK_17_0
+    }
 }
 
-googletest {
-    revision = project.property("gtestRevision") as String
-    refresh = project.hasProperty("refresh-gtest")
+val breakpadLocationNoDependency = layout.buildDirectory.dir("breakpad")
+
+val unpackBreakpad = tasks.register<Sync>("unpackBreakpad") {
+    from(breakpadClasspath.map { zipTree(it.singleFile) })
+    eachFile {
+        relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+    }
+    includeEmptyDirs = false
+    into(breakpadLocationNoDependency)
+}
+
+val breakpadSources = configurations.create("breakpadSources") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named("sources-directory"))
+        attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, ArtifactTypeDefinition.DIRECTORY_TYPE)
+    }
+}
+
+artifacts {
+    add(breakpadSources.name, unpackBreakpad)
+}
+
+val googletestLocationNoDependency = layout.buildDirectory.dir("googletest")
+
+val unpackGoogletest = tasks.register<Sync>("unpackGoogletest") {
+    from(googletestClasspath.map { zipTree(it.singleFile) })
+    eachFile {
+        relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+    }
+    includeEmptyDirs = false
+    into(googletestLocationNoDependency)
 }
 
 val targetList = enabledTargets(extensions.getByType<PlatformManager>())
 
+// NOTE: the list of modules is duplicated in `RuntimeModule.kt`
 bitcode {
+    // Cannot use output of `unpackGoogletest` to support Gradle Configuration Cache working before `unpackGoogletest`
+    // actually had a chance to run.
+    googleTestHeadersNoDependency.from(
+            googletestLocationNoDependency.map { it.dir("googletest/include") },
+            googletestLocationNoDependency.map { it.dir("googlemock/include") }
+    )
+    googleTestHeadersDependency.set(unpackGoogletest.name)
+
     allTargets {
-        module("main") {
-            headersDirs.from("src/externalCallsChecker/common/cpp", "src/objcExport/cpp")
+        val fixBrokenMacroExpansionInXcode15_3: List<String> = when (target) {
+            KonanTarget.MACOS_ARM64, KonanTarget.MACOS_X64 -> hashMapOf(
+                "TARGET_OS_OSX" to "1",
+            )
+            KonanTarget.IOS_ARM64 -> hashMapOf(
+                "TARGET_OS_EMBEDDED" to "1",
+                "TARGET_OS_IPHONE" to "1",
+                "TARGET_OS_IOS" to "1",
+            )
+            KonanTarget.TVOS_ARM64 -> hashMapOf(
+                "TARGET_OS_EMBEDDED" to "1",
+                "TARGET_OS_IPHONE" to "1",
+                "TARGET_OS_TV" to "1",
+            )
+            KonanTarget.WATCHOS_ARM64, KonanTarget.WATCHOS_DEVICE_ARM64 -> hashMapOf(
+                "TARGET_OS_EMBEDDED" to "1",
+                "TARGET_OS_IPHONE" to "1",
+                "TARGET_OS_WATCH" to "1",
+            )
+            else -> emptyMap()
+            }.map { "-D${it.key}=${it.value}" }
+
+        // todo: remove me when KT-87902 is done
+        val ignoreUnknownSdkAttributesInXcode27: List<String> =
+                if (target.family.isAppleFamily) listOf("-Wno-unknown-attributes") else emptyList()
+
+        val clangArgsSpecificForKonanSources: List<String> = run {
+            val konanOptions = listOfNotNull(
+                    target.architecture.name.takeIf { target != KonanTarget.WATCHOS_ARM64 },
+                    "ARM32".takeIf { target == KonanTarget.WATCHOS_ARM64 },
+                    target.family.name.takeIf { target.family != Family.MINGW },
+                    "WINDOWS".takeIf { target.family == Family.MINGW },
+                    "MACOSX".takeIf { target.family == Family.OSX },
+                    "APPLE".takeIf { target.family.isAppleFamily },
+
+                    "NO_64BIT_ATOMIC".takeUnless { target.supports64BitAtomics() },
+                    "NO_UNALIGNED_ACCESS".takeUnless { target.supportsUnalignedAccess() },
+                    "FORBID_BUILTIN_MUL_OVERFLOW".takeUnless { target.supports64BitMulOverflow() },
+
+                    "OBJC_INTEROP".takeIf { target.supportsObjcInterop() },
+                    "HAS_FOUNDATION_FRAMEWORK".takeIf { target.hasFoundationFramework() },
+                    "HAS_UIKIT_FRAMEWORK".takeIf { target.hasUIKitFramework() },
+                    "REPORT_BACKTRACE_TO_IOS_CRASH_LOG".takeIf { target.supportsIosCrashLog() },
+                    "SUPPORTS_GRAND_CENTRAL_DISPATCH".takeIf { target.supportsGrandCentralDispatch },
+                    "SUPPORTS_SIGNPOSTS".takeIf { target.supportsSignposts },
+            ).map { "KONAN_$it=1" }
+            val otherOptions = listOfNotNull(
+                    "USE_ELF_SYMBOLS=1".takeIf { target.binaryFormat() == BinaryFormat.ELF && target.family != Family.SWITCH && target.family != Family.N64 },
+                    "ELFSIZE=${target.pointerBits()}".takeIf { target.binaryFormat() == BinaryFormat.ELF },
+                    "MACHSIZE=${target.pointerBits()}".takeIf { target.binaryFormat() == BinaryFormat.MACH_O },
+                    "__ANDROID__".takeIf { target.family == Family.ANDROID },
+                    "USE_PE_COFF_SYMBOLS=1".takeIf { target.binaryFormat() == BinaryFormat.PE_COFF },
+                    "UNICODE".takeIf { target.family == Family.MINGW },
+                    "USE_WINAPI_UNWIND=1".takeIf { target.supportsWinAPIUnwind() },
+                    "USE_GCC_UNWIND=1".takeIf { target.supportsGccUnwind() }
+            )
+            (konanOptions + otherOptions).map { "-D$it" } + fixBrokenMacroExpansionInXcode15_3 + ignoreUnknownSdkAttributesInXcode27
+        }
+
+        defaultCompilerArgs.addAll(listOfNotNull(
+                "-gdwarf-2".takeIf { kotlinBuildProperties.isNativeRuntimeDebugInfoEnabled },
+                "-std=c++17",
+                "-Werror",
+                "-O2",
+                "-fno-aligned-allocation", // TODO: Remove when all targets support aligned allocation in C++ runtime.
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",  // False positives with polymorphic functions.
+        ) + clangArgsSpecificForKonanSources)
+
+        module("runtime") {
+            srcRoot.set(layout.projectDirectory.dir("src/main"))
+            headersDirs.from("src/utfcpp/cpp")
             sourceSets {
-                main {
-                    // TODO: Split out out `base` module and merge it together with `main` into `runtime.bc`
-                    if (sanitizer == null) {
-                        outputFile.set(layout.buildDirectory.file("bitcode/main/$target/runtime.bc"))
-                    }
-                }
+                main {}
                 testFixtures {}
                 test {}
             }
         }
 
-        testsGroup("main_test") {
-            testedModules.addAll("main")
-            // TODO(KT-53776): Some tests depend on allocator being legacy.
-            testSupportModules.addAll("mm", "noop_externalCallsChecker", "common_alloc", "legacy_alloc", "std_alloc", "common_gc", "noop_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
+        testsGroup("runtime_test") {
+            testedModules.addAll("runtime")
+            testSupportModules.addAll("noop_externalCallsChecker", "custom_alloc", "noop_gc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         // Headers from here get reused by Swift Export, so this module should not depend on anything in the runtime
@@ -65,37 +183,55 @@ bitcode {
             sourceSets {}
         }
 
-        module("mimalloc") {
+        module("utfcpp") {
+            // Header-only library
+            sourceSets {}
+        }
+
+        module("breakpad") {
+            srcRoot.fileProvider(unpackBreakpad.map { it.destinationDir })
+            val sources = listOf(
+                    "client/mac/crash_generation/crash_generation_client.cc",
+                    "client/mac/handler/breakpad_nlist_64.cc",
+                    "client/mac/handler/dynamic_images.cc",
+                    "client/mac/handler/exception_handler.cc",
+                    "client/mac/handler/minidump_generator.cc",
+                    "client/mac/handler/protected_memory_allocator.cc",
+                    "client/minidump_file_writer.cc",
+                    "common/mac/MachIPC.mm",
+                    "common/mac/arch_utilities.cc",
+                    "common/mac/file_id.cc",
+                    "common/mac/macho_id.cc",
+                    "common/mac/macho_utilities.cc",
+                    "common/mac/macho_walker.cc",
+                    "common/mac/string_utilities.cc",
+                    "common/mac/bootstrap_compat.cc",
+                    "common/convert_UTF.cc",
+                    "common/md5.cc",
+                    "common/string_conversion.cc",
+            )
             sourceSets {
                 main {
-                    inputFiles.from(srcRoot.dir("c"))
-                    inputFiles.include("**/*.c")
-                    inputFiles.exclude("**/alloc-override*.c", "**/page-queue.c", "**/static.c", "**/bitmap.inc.c")
-                    headersDirs.setFrom(srcRoot.dir("c/include"))
+                    inputFiles.from(srcRoot.dir("src"))
+                    inputFiles.setIncludes(sources)
+                    headersDirs.setFrom(project.layout.projectDirectory.dir("src/breakpad/cpp"))
                 }
             }
-
-            compiler.set("clang")
-            compilerArgs.set(listOfNotNull(
-                    "-std=gnu11",
-                    if (sanitizer == SanitizerKind.THREAD) { "-O1" } else { "-O3" },
-                    "-DKONAN_MI_MALLOC=1",
-                    "-Wno-unknown-pragmas",
-                    "-ftls-model=initial-exec",
-                    "-Wno-unused-function",
-                    "-Wno-error=atomic-alignment",
-                    "-Wno-unused-parameter", /* for windows 32 */
-                    "-DMI_TSAN=1".takeIf { sanitizer == SanitizerKind.THREAD },
+            // Make sure breakpad sources are downloaded when building the corresponding compilation database entry
+            dependencies.add(unpackBreakpad)
+            compilerArgs.set(listOf(
+                    "-std=c++17",
+                    "-DHAVE_MACH_O_NLIST_H",
+                    "-DHAVE_CONFIG_H",
             ))
 
-            onlyIf { it.supportsMimallocAllocator() }
+            onlyIf { it.family == Family.OSX }
         }
 
         module("libbacktrace") {
             val elfSize = when (target.architecture) {
                 TargetArchitecture.X64, TargetArchitecture.ARM64 -> 64
-                TargetArchitecture.X86, TargetArchitecture.ARM32 -> 32
-                else -> 32 // TODO(KT-66500): remove after the bootstrap
+                TargetArchitecture.X86, TargetArchitecture.ARM32, TargetArchitecture.MIPS32 -> 32
             }
             val useMachO = target.family.isAppleFamily
             val useElf = target.family in listOf(Family.LINUX, Family.ANDROID)
@@ -126,6 +262,7 @@ bitcode {
             compilerArgs.set(listOfNotNull(
                     "-std=gnu11",
                     "-funwind-tables",
+                    "-Werror",
                     "-W",
                     "-Wall",
                     "-Wwrite-strings",
@@ -143,43 +280,21 @@ bitcode {
         }
 
         module("compiler_interface") {
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
             }
         }
 
         module("launcher") {
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
             }
         }
 
         module("debug") {
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
-            sourceSets {
-                main {}
-            }
-        }
-
-        module("common_alloc") {
-            srcRoot.set(layout.projectDirectory.dir("src/alloc/common"))
-            headersDirs.from(files("src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-        }
-
-        testsGroup("common_alloc_test") {
-            testedModules.addAll("common_alloc")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "custom_alloc", "common_gc", "noop_gc_custom", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("std_alloc") {
-            srcRoot.set(layout.projectDirectory.dir("src/alloc/std"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/alloc/legacy/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
             }
@@ -187,35 +302,22 @@ bitcode {
 
         module("custom_alloc") {
             srcRoot.set(layout.projectDirectory.dir("src/alloc/custom"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
                 test {}
                 testFixtures {}
             }
-
-            compilerArgs.add("-DCUSTOM_ALLOCATOR")
         }
 
         testsGroup("custom_alloc_test") {
             testedModules.addAll("custom_alloc")
-            // TODO(KT-53776): Some tests depend on GC not being noop.
-            testSupportModules.addAll("main", "noop_externalCallsChecker", "mm", "common_alloc", "common_gc", "concurrent_ms_gc_custom", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("mimalloc_alloc") {
-            srcRoot.set(layout.projectDirectory.dir("src/alloc/mimalloc"))
-            headersDirs.from(files("src/mimalloc/c/include", "src/alloc/common/cpp", "src/alloc/legacy/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
-            sourceSets {
-                main {}
-            }
-
-            compilerArgs.add("-DKONAN_MI_MALLOC=1")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "noop_gc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         module("legacy_alloc") {
             srcRoot.set(layout.projectDirectory.dir("src/alloc/legacy"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
                 test {}
@@ -223,19 +325,14 @@ bitcode {
             }
         }
 
-        testsGroup("mimalloc_legacy_alloc_test") {
+        testsGroup("legacy_alloc_test") {
             testedModules.addAll("legacy_alloc")
-            testSupportModules.addAll("main", "noop_externalCallsChecker", "mm", "common_alloc", "mimalloc_alloc", "common_gc", "noop_gc", "common_gcScheduler", "manual_gcScheduler", "objc", "mimalloc")
-        }
-
-        testsGroup("std_legacy_alloc_test") {
-            testedModules.addAll("legacy_alloc")
-            testSupportModules.addAll("main", "noop_externalCallsChecker", "mm", "common_alloc", "std_alloc", "common_gc", "noop_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "noop_gc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         module("exceptionsSupport") {
             srcRoot.set(layout.projectDirectory.dir("src/exceptions_support"))
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
             }
@@ -243,7 +340,7 @@ bitcode {
 
         module("source_info_core_symbolication") {
             srcRoot.set(layout.projectDirectory.dir("src/source_info/core_symbolication"))
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
             }
@@ -253,7 +350,7 @@ bitcode {
 
         module("source_info_libbacktrace") {
             srcRoot.set(layout.projectDirectory.dir("src/source_info/libbacktrace"))
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/libbacktrace/c/include"))
+            headersDirs.from(files("src/main/cpp", "src/libbacktrace/c/include"))
             sourceSets {
                 main {}
             }
@@ -262,14 +359,69 @@ bitcode {
         }
 
         module("objc") {
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/objcExport/cpp", "src/main/cpp"))
             sourceSets {
                 main {}
             }
         }
 
+        module("googletest") {
+            srcRoot.fileProvider(unpackGoogletest.map { it.destinationDir.resolve("googletest") })
+            sourceSets {
+                testFixtures {
+                    inputFiles.from(srcRoot.dir("src"))
+                    // That's how googletest/CMakeLists.txt builds gtest library.
+                    inputFiles.include("gtest-all.cc")
+                    // Cannot use output of `unpackGoogletest` to support Gradle Configuration Cache working before `unpackGoogletest`
+                    // actually had a chance to run.
+                    headersDirs.setFrom(
+                            googletestLocationNoDependency.map { it.dir("googletest") },
+                            googletestLocationNoDependency.map { it.dir("googletest/include") },
+                    )
+                    // `inputFiles` above is a `ConfigurableFileTree`. It gets resolved into a `FileCollection` during configuration phase
+                    // in order to become an input for the `ClangFrontend` task. At configuration phase the result of `unpackGoogletest` is
+                    // not yet available. Therefore, `inputFiles` expands into an empty list. To make it work correctly, we have to manually
+                    // override the sources for the `ClangFrontend` task  here.
+                    compileTask.configure {
+                        inputFiles.setFrom(srcRoot.dir("src/gtest-all.cc"))
+                    }
+                }
+            }
+            compilerArgs.set(listOf("-std=c++17", "-O2"))
+            // Make sure googletest sources are downloaded when building the corresponding compilation database entry
+            dependencies.add(unpackGoogletest)
+        }
+
+        module("googlemock") {
+            srcRoot.fileProvider(unpackGoogletest.map { it.destinationDir.resolve("googlemock") })
+            sourceSets {
+                testFixtures {
+                    inputFiles.from(srcRoot.dir("src"))
+                    // That's how googlemock/CMakeLists.txt builds gtest library.
+                    inputFiles.include("gmock-all.cc")
+                    // Cannot use output of `unpackGoogletest` to support Gradle Configuration Cache working before `unpackGoogletest`
+                    // actually had a chance to run.
+                    headersDirs.setFrom(
+                            googletestLocationNoDependency.map { it.dir("googlemock") },
+                            googletestLocationNoDependency.map { it.dir("googlemock/include") },
+                            googletestLocationNoDependency.map { it.dir("googletest/include") },
+                    )
+                    // `inputFiles` above is a `ConfigurableFileTree`. It gets resolved into a `FileCollection` during configuration phase
+                    // in order to become an input for the `ClangFrontend` task. At configuration phase the result of `unpackGoogletest` is
+                    // not yet available. Therefore, `inputFiles` expands into an empty list. To make it work correctly, we have to manually
+                    // override the sources for the `ClangFrontend` task  here.
+                    compileTask.configure {
+                        inputFiles.setFrom(srcRoot.dir("src/gmock-all.cc"))
+                    }
+                }
+            }
+            compilerArgs.set(listOf("-std=c++17", "-O2"))
+            // Make sure googletest sources are downloaded when building the corresponding compilation database entry
+            dependencies.add(unpackGoogletest)
+        }
+
         module("test_support") {
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 testFixtures {
                     inputFiles.include("**/*.cpp", "**/*.mm")
@@ -277,8 +429,18 @@ bitcode {
             }
         }
 
-        module("mm") {
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+        module("noop_gc") {
+            srcRoot.set(layout.projectDirectory.dir("src/gc/noop"))
+            headersDirs.from(files("src/main/cpp"))
+            sourceSets {
+                main {}
+                testFixtures {}
+            }
+        }
+
+        module("same_thread_ms_gc") {
+            srcRoot.set(layout.projectDirectory.dir("src/gc/stms"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
                 testFixtures {}
@@ -286,150 +448,59 @@ bitcode {
             }
         }
 
-        testsGroup("mm_test") {
-            testedModules.addAll("mm")
-            testSupportModules.addAll("main", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "noop_gc_custom", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("common_gc") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/common"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-        }
-
-        testsGroup("common_gc_test") {
-            testedModules.addAll("common_gc")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "noop_gc_custom", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("noop_gc") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/noop"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/legacy/cpp"))
-            sourceSets {
-                main {}
-            }
-        }
-
-        module("noop_gc_custom") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/noop"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/custom/cpp"))
-            sourceSets {
-                main {}
-            }
-
-            compilerArgs.add("-DCUSTOM_ALLOCATOR")
-        }
-
-        module("same_thread_ms_gc") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/stms"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/legacy/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-        }
-
         testsGroup("stms_gc_test") {
             testedModules.addAll("same_thread_ms_gc")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "common_alloc", "legacy_alloc", "std_alloc", "common_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("same_thread_ms_gc_custom") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/stms"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/custom/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-
-            compilerArgs.add("-DCUSTOM_ALLOCATOR")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "legacy_alloc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         testsGroup("stms_gc_custom_test") {
-            testedModules.addAll("same_thread_ms_gc_custom")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
+            testedModules.addAll("same_thread_ms_gc")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "custom_alloc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         module("pmcs_gc") {
             srcRoot.set(layout.projectDirectory.dir("src/gc/pmcs"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/legacy/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
+                testFixtures {}
                 test {}
             }
         }
 
         testsGroup("pmcs_gc_test") {
             testedModules.addAll("pmcs_gc")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "common_alloc", "legacy_alloc", "std_alloc", "common_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("pmcs_gc_custom") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/pmcs"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/custom/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-
-            compilerArgs.add("-DCUSTOM_ALLOCATOR")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "legacy_alloc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         testsGroup("pmcs_gc_custom_test") {
-            testedModules.addAll("pmcs_gc_custom")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
+            testedModules.addAll("pmcs_gc")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "custom_alloc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         module("concurrent_ms_gc") {
             srcRoot.set(layout.projectDirectory.dir("src/gc/cms"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/legacy/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
+                testFixtures {}
                 test {}
             }
         }
 
         testsGroup("cms_gc_test") {
             testedModules.addAll("concurrent_ms_gc")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "common_alloc", "legacy_alloc", "std_alloc", "common_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("concurrent_ms_gc_custom") {
-            srcRoot.set(layout.projectDirectory.dir("src/gc/cms"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp", "src/alloc/custom/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-
-            compilerArgs.add("-DCUSTOM_ALLOCATOR")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "legacy_alloc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         testsGroup("cms_gc_custom_test") {
-            testedModules.addAll("concurrent_ms_gc_custom")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "common_gcScheduler", "manual_gcScheduler", "objc")
-        }
-
-        module("common_gcScheduler") {
-            srcRoot.set(layout.projectDirectory.dir("src/gcScheduler/common"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
-            sourceSets {
-                main {}
-                test {}
-            }
-        }
-
-        testsGroup("common_gcScheduler_test") {
-            testedModules.addAll("common_gcScheduler")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "noop_gc_custom", "manual_gcScheduler", "objc")
+            testedModules.addAll("concurrent_ms_gc")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "custom_alloc", "manual_gcScheduler", "objc", "noop_crashHandler")
         }
 
         module("manual_gcScheduler") {
             srcRoot.set(layout.projectDirectory.dir("src/gcScheduler/manual"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
             }
@@ -437,7 +508,7 @@ bitcode {
 
         module("adaptive_gcScheduler") {
             srcRoot.set(layout.projectDirectory.dir("src/gcScheduler/adaptive"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
                 test {}
@@ -446,12 +517,12 @@ bitcode {
 
         testsGroup("adaptive_gcScheduler_test") {
             testedModules.addAll("adaptive_gcScheduler")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "noop_gc_custom", "common_gcScheduler", "objc")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "custom_alloc", "noop_gc", "objc", "noop_crashHandler")
         }
 
         module("aggressive_gcScheduler") {
             srcRoot.set(layout.projectDirectory.dir("src/gcScheduler/aggressive"))
-            headersDirs.from(files("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
             sourceSets {
                 main {}
                 test {}
@@ -460,12 +531,12 @@ bitcode {
 
         testsGroup("aggressive_gcScheduler_test") {
             testedModules.addAll("aggressive_gcScheduler")
-            testSupportModules.addAll("main", "mm", "noop_externalCallsChecker", "common_alloc", "custom_alloc", "common_gc", "noop_gc_custom", "common_gcScheduler", "objc")
+            testSupportModules.addAll("runtime", "noop_externalCallsChecker", "custom_alloc", "noop_gc", "objc", "noop_crashHandler")
         }
 
         module("impl_externalCallsChecker") {
             srcRoot.set(layout.projectDirectory.dir("src/externalCallsChecker/impl"))
-            headersDirs.from("src/alloc/common/cpp", "src/gcScheduler/common/cpp", "src/gc/common/cpp", "src/mm/cpp", "src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp")
+            headersDirs.from("src/main/cpp")
             sourceSets {
                 main {}
             }
@@ -473,14 +544,38 @@ bitcode {
 
         module("noop_externalCallsChecker") {
             srcRoot.set(layout.projectDirectory.dir("src/externalCallsChecker/noop"))
-            headersDirs.from("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp")
+            headersDirs.from("src/main/cpp")
+            sourceSets {
+                main {}
+            }
+        }
+
+        module("impl_crashHandler") {
+            srcRoot.set(layout.projectDirectory.dir("src/crashHandler/impl"))
+            // Cannot use output of `unpackBreakpad` to support Gradle Configuration Cache working before `unpackBreakpad`
+            // actually had a chance to run.
+            headersDirs.from("src/main/cpp", "src/breakpad/cpp", breakpadLocationNoDependency.get().dir("src"))
+            sourceSets {
+                main {
+                    // This task depends on breakpad headers being present.
+                    compileTask.configure {
+                        dependsOn(unpackBreakpad)
+                    }
+                }
+            }
+            onlyIf { it.family == Family.OSX }
+        }
+
+        module("noop_crashHandler") {
+            srcRoot.set(layout.projectDirectory.dir("src/crashHandler/noop"))
+            headersDirs.from("src/main/cpp")
             sourceSets {
                 main {}
             }
         }
 
         module("xctest_launcher") {
-            headersDirs.from(files("src/externalCallsChecker/common/cpp", "src/objcExport/cpp", "src/main/cpp"))
+            headersDirs.from(files("src/main/cpp"))
 
             sourceSets {
                 main {}
@@ -490,15 +585,7 @@ bitcode {
     }
 }
 
-// See KT-73559.
-// As we use ClangArgs from the bootstrap compiler, we have to add workaround here.
-tasks.withType<ClangFrontend>().all {
-    if (targetName.get().lowercase() == "android_arm64") {
-        arguments.add("-mno-outline-atomics")
-    }
-}
-
-val objcExportApi by configurations.creating {
+val objcExportApi = configurations.create("objcExportApi") {
     isCanBeConsumed = true
     isCanBeResolved = false
     attributes {
@@ -513,7 +600,7 @@ artifacts {
     add(objcExportApi.name, layout.projectDirectory.dir("src/objcExport/cpp"))
 }
 
-val runtimeBitcode by configurations.creating {
+val runtimeBitcode = configurations.create("runtimeBitcode") {
     isCanBeConsumed = false
     isCanBeResolved = true
     attributes {
@@ -540,13 +627,13 @@ targetList.forEach { target ->
     }
 }
 
-val hostRuntime by tasks.registering {
+val hostRuntime = tasks.register("hostRuntime") {
     description = "Build all main runtime modules for host"
     group = CompileToBitcodeExtension.BUILD_TASK_GROUP
     dependsOn("${PlatformInfo.hostName}Runtime")
 }
 
-val hostRuntimeTests by tasks.registering {
+val hostRuntimeTests = tasks.register("hostRuntimeTests") {
     description = "Runs all runtime tests for host"
     group = CompileToBitcodeExtension.VERIFICATION_TASK_GROUP
     dependsOn("${PlatformInfo.hostName}RuntimeTests")
@@ -556,116 +643,120 @@ tasks.named("assemble") {
     dependsOn(targetList.map { "${it}Runtime" })
 }
 
-val hostAssemble by tasks.registering {
+val hostAssemble = tasks.register("hostAssemble") {
     dependsOn("${PlatformInfo.hostName}Runtime")
 }
 
 tasks.named("clean", Delete::class) {
     this.delete(layout.buildDirectory)
+
+    // Make sure `clean` always run, when requested.
+    this.outputs.upToDateWhen { false }
 }
 
 // region: Stdlib
 
-val stdlibBuildTask by tasks.registering(KonanCompileTask::class) {
+val stdlibBuildTask = tasks.register("stdlibBuildTask", KonanCompileTask::class) {
     group = BasePlugin.BUILD_GROUP
-    description = "Build the Kotlin/Native standard library '$name'"
+    description = "Build the Kotlin/Native standard library"
 
-    this.compilerDistribution.set(nativeDistribution)
+    // The upstream bootstrap compiler does not recognize the console targets.
+    this.compilerDistributionRoot.set(nativeDistribution.map { it.root })
     dependsOn(":kotlin-native:distCompiler")
 
-    this.konanTarget.set(HostManager.host)
     this.outputDirectory.set(
             layout.buildDirectory.dir("stdlib/${HostManager.hostName}/stdlib")
     )
 
     this.extraOpts.addAll(listOfNotNull(
             "-no-default-libs",
-            "-no-endorsed-libs",
             "-nostdlib",
             "-Werror".takeIf { !kotlinBuildProperties.disableWerror },
             "-Xallow-kotlin-package",
             "-Xexplicit-api=strict",
             "-Xexpect-actual-classes",
+            *dogfoodedExperimentalFeatures.toTypedArray(),
+            redundantCliArgWarningSuppression,
             "-module-name", KOTLIN_NATIVE_STDLIB_NAME,
             "-opt-in=kotlin.RequiresOptIn",
             "-opt-in=kotlin.contracts.ExperimentalContracts",
             "-opt-in=kotlin.ExperimentalMultiplatform",
             "-opt-in=kotlin.native.internal.InternalForKotlinNative",
-            "-language-version",
-            "2.1",
-            "-api-version",
-            "2.1",
             "-Xdont-warn-on-error-suppression",
             "-Xstdlib-compilation",
-            "-Xfragment-refines=nativeMain:nativeWasm,nativeMain:common,nativeWasm:common",
+            "-Xklib-relative-path-base=${rootDir.canonicalPath}",
+
+            // See libraries/stdlib/build.gradle.kts:
+            "-Xreturn-value-checker=full",
+            "-Xcompanion-blocks",
+
+            "-Xfragment-refines=nativeMain:nativeWasm,nativeMain:nativeWasmWasi,nativeMain:common,nativeWasmWasi:nativeWasm,nativeWasm:common,nativeWasm:commonNonJvm,commonNonJvm:common",
+            "-Xmanifest-native-targets=${platformManager.targetValues.filterNot { it.name in removedTargetNames }.joinToString(separator = ",") { it.visibleName }}",
     ))
 
-    val common by sourceSets.creating {
-        srcDir(project(":kotlin-stdlib").file("common/src/kotlin"))
-        srcDir(project(":kotlin-stdlib").file("common/src/generated"))
-        srcDir(project(":kotlin-stdlib").file("unsigned/src"))
-        srcDir(project(":kotlin-stdlib").file("src"))
-        srcDir(project(":kotlin-test").files("annotations-common/src/main/kotlin"))
-        srcDir(project(":kotlin-test").files("common/src/main/kotlin"))
+    val common = sourceSets.create("common") {
+        srcDir(project(":kotlin-stdlib").projectDir.resolve("common/src/kotlin"))
+        srcDir(project(":kotlin-stdlib").projectDir.resolve("common/src/generated"))
+        srcDir(project(":kotlin-stdlib").projectDir.resolve("unsigned/src"))
+        srcDir(project.files(project(":kotlin-stdlib").projectDir.resolve("src")).builtBy(":prepare:build.version:writeStdlibVersion"))
+        srcDir(project(":kotlin-test").projectDir.resolve("annotations-common/src/main/kotlin"))
+        srcDir(project(":kotlin-test").projectDir.resolve("common/src/main/kotlin"))
     }
 
-    val nativeWasm by sourceSets.creating {
-        srcDir(project(":kotlin-stdlib").file("native-wasm/src/"))
+    val commonNonJvm = sourceSets.create("commonNonJvm") {
+        srcDir(project(":kotlin-stdlib").projectDir.resolve("common-non-jvm/src"))
     }
 
-    val nativeMain by sourceSets.creating {
-        srcDir(project(":kotlin-native:Interop:Runtime").file("src/main/kotlin"))
-        srcDir(project(":kotlin-native:Interop:Runtime").file("src/native/kotlin"))
-        srcDir(project(":kotlin-native:Interop:JsRuntime").file("src/main/kotlin"))
+    val nativeWasm = sourceSets.create("nativeWasm") {
+        srcDir(project(":kotlin-stdlib").projectDir.resolve("native-wasm/src/"))
+    }
+
+    val nativeWasmWasi = sourceSets.create("nativeWasmWasi") {
+        srcDir(project(":kotlin-stdlib").projectDir.resolve("native-wasm/wasi/"))
+    }
+
+    val nativeMain = sourceSets.create("nativeMain") {
+        srcDir(project(":kotlin-native:Interop:Runtime").projectDir.resolve("src/main/kotlin"))
+        srcDir(project(":kotlin-native:Interop:Runtime").projectDir.resolve("src/native/kotlin"))
         srcDir(project.file("src/main/kotlin"))
     }
-
-    dependsOn(":prepare:build.version:writeStdlibVersion")
 }
 
-val stdlibTask = tasks.register<Copy>("nativeStdlib") {
-    from(stdlibBuildTask.map { it.outputs.files })
+val nativeStdlib = tasks.register("nativeStdlib", Sync::class) {
+    from(stdlibBuildTask)
     into(project.layout.buildDirectory.dir("nativeStdlib"))
-
-    val allPossibleTargets = (project.extensions.getByType<PlatformManager>().targetValues.map { it.name } +
-            "switch_arm64" + "n64_mips32").distinct()
-    val kotlinVersion = kotlinVersion
-    eachFile {
-        if (name == "manifest") {
-            // Stdlib is a common library that doesn't depend on anything target-specific.
-            // The current compiler can't create a library with manifest file that lists all targets.
-            // So, add all targets to the manifest file.
-            KFile(file.absolutePath).run {
-                val props = loadProperties()
-                props[KLIB_PROPERTY_NATIVE_TARGETS] = allPossibleTargets.joinToString(separator = " ")
-
-                // Check that we didn't get other than the requested version from cache, previous build or due to some other build issue
-                val versionFromManifest = props[KLIB_PROPERTY_COMPILER_VERSION]
-                check(versionFromManifest == kotlinVersion) {
-                    "Manifest file ($this) processing: $versionFromManifest was found while $kotlinVersion was expected"
-                }
-
-                saveProperties(props)
-            }
-        }
-    }
+}
+val nativeStdlibConf = configurations.consumable("nativeStdlib")
+artifacts {
+    add(nativeStdlibConf.name, nativeStdlib)
 }
 
 val cacheableTargetNames = platformManager.hostPlatform.cacheableTargets
 
 cacheableTargetNames.forEach { targetName ->
-    tasks.register("${targetName}StdlibCache", KonanCacheTask::class.java) {
-        notCompatibleWithConfigurationCache("project used in execution time")
-        target = targetName
-        originalKlib.fileProvider(stdlibTask.map { it.destinationDir })
-        klibUniqName = "stdlib"
-        cacheRoot = project.layout.buildDirectory.dir("cache/$targetName").get().asFile.absolutePath
+    for (withOptimizations in listOf(false, true)) {
+        val optSuffix = if (withOptimizations) "Opt" else ""
+        tasks.register("${targetName}StdlibCache${optSuffix}", KonanCacheTask::class.java) {
+            val dist = nativeDistribution
 
-        val dist = nativeDistribution
-        this.compilerDistribution.set(dist)
-        dependsOn(":kotlin-native:${targetName}CrossDistRuntime")
-        // stdlib cache links in runtime modules from the K/N distribution.
-        inputs.dir(dist.map { it.runtime(targetName) })
+            // Requires Native distribution with stdlib klib and runtime modules for `targetName`.
+            this.compilerDistributionRoot.set(dist.map { it.root })
+            dependsOn(":kotlin-native:distCompiler")
+            dependsOn(":kotlin-native:${targetName}CrossDistRuntime")
+            inputs.dir(dist.map { it.runtime(targetName) }) // manually depend on runtime modules (stdlib cache links these modules in)
+
+            this.klib.fileProvider(nativeStdlib.map { it.destinationDir })
+            this.target.set(targetName)
+            this.withOptimizations.set(withOptimizations)
+            this.makePerFileCache.set(!withOptimizations)
+            // This path is used in `:kotlin-native:${targetName}StdlibCache`
+            val cacheFlavor = cacheFlavor(targetName, withOptimizations)
+            this.cacheDirectory.set(layout.buildDirectory.dir("cache/$targetName/$cacheFlavor"))
+            this.cacheName.set(KOTLIN_NATIVE_STDLIB_NAME)
+            dependsOn(
+                    project.extensions.getByType<NativeDependenciesExtension>()
+                            .targetDependency(platformManager.targetByName(targetName)))
+        }
     }
 }
 

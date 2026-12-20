@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 
 interface I1<A : I1<A>>
@@ -13,7 +14,10 @@ class Box<T>
 
 fun test(c1: C1<Box<Box<Box<Int>>>>, c2: C2) {
     val v = select(c1, c2)
-    <!DEBUG_INFO_EXPRESSION_TYPE("{I1<*> & I2<*>}")!>v<!>
+    <!DEBUG_INFO_EXPRESSION_TYPE("I2<*> & I1<*>")!>v<!>
 }
 
 fun <S> select(vararg args: S): S = TODO()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, intersectionType, localProperty,
+nullableType, propertyDeclaration, typeConstraint, typeParameter, vararg */

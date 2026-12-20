@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Inv<T>
 
 fun <T> foo(x: Inv<T>, y: T) {}
@@ -13,3 +13,6 @@ fun test(x: Inv<String>) {
     foo(x, ::getOne)
     foo(x, ::getTwo)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, functionalType, integerLiteral,
+nullableType, stringLiteral, typeParameter */

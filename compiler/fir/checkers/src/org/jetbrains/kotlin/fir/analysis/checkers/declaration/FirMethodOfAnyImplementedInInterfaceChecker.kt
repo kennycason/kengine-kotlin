@@ -5,40 +5,27 @@
 
 package org.jetbrains.kotlin.fir.analysis.checkers.declaration
 
-import org.jetbrains.kotlin.builtins.StandardNames.HASHCODE_NAME
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
-import org.jetbrains.kotlin.fir.declarations.FirSimpleFunction
-import org.jetbrains.kotlin.fir.declarations.isEquals
-import org.jetbrains.kotlin.fir.declarations.utils.hasBody
+import org.jetbrains.kotlin.fir.declarations.isMethodOfAny
+import org.jetbrains.kotlin.fir.declarations.processAllDeclaredCallables
 import org.jetbrains.kotlin.fir.declarations.utils.isInterface
-import org.jetbrains.kotlin.fir.declarations.utils.isOverride
-import org.jetbrains.kotlin.util.OperatorNameConventions.TO_STRING
+import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
 
-// TODO: rewrite with declared member scope
 object FirMethodOfAnyImplementedInInterfaceChecker : FirRegularClassChecker(MppCheckerKind.Common) {
-    override fun check(declaration: FirRegularClass, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirRegularClass) {
         if (!declaration.isInterface) {
             return
         }
 
-        for (function in declaration.declarations) {
-            if (function !is FirSimpleFunction || !function.isOverride || !function.hasBody) continue
-            var methodOfAny = false
-            if (function.valueParameters.isEmpty() &&
-                (function.name == HASHCODE_NAME || function.name == TO_STRING)
-            ) {
-                methodOfAny = true
-            } else if (function.isEquals(context.session)) {
-                methodOfAny = true
-            }
-
-            if (methodOfAny) {
-                reporter.reportOn(function.source, FirErrors.METHOD_OF_ANY_IMPLEMENTED_IN_INTERFACE, context)
+        declaration.symbol.processAllDeclaredCallables(context.session) { function ->
+            if (function is FirNamedFunctionSymbol && function.hasBody && function.isMethodOfAny) {
+                reporter.reportOn(function.source, FirErrors.METHOD_OF_ANY_IMPLEMENTED_IN_INTERFACE)
             }
         }
     }

@@ -1,4 +1,4 @@
-// LANGUAGE: +WarnAboutNonExhaustiveWhenOnAlgebraicTypes
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -15,10 +15,10 @@ fun foo(a: Boolean, b: Boolean): Int {
     if (a) {
         x = 1
     }
-    <!DEBUG_INFO_IMPLICIT_EXHAUSTIVE!>when (b) {
+    when (b) {
         true -> x = 2
         false -> x = 3
-    }<!>
+    }
     return x
 }
 
@@ -32,3 +32,6 @@ fun bar(a: Boolean, b: Boolean): Int {
     }
     return <!UNINITIALIZED_VARIABLE!>x<!>
 }
+
+/* GENERATED_FIR_TAGS: assignment, equalityExpression, functionDeclaration, ifExpression, integerLiteral, localProperty,
+propertyDeclaration, smartcast, whenExpression, whenWithSubject */

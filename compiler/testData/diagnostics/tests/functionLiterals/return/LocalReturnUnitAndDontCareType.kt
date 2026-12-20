@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// NI_EXPECTED_FILE
+// RUN_PIPELINE_TILL: FRONTEND
 val flag = true
 
 // type of a was checked by txt
@@ -19,3 +18,5 @@ val c = run {
 
     return@run <!RETURN_TYPE_MISMATCH!>4<!>
 }
+
+/* GENERATED_FIR_TAGS: ifExpression, integerLiteral, lambdaLiteral, propertyDeclaration */

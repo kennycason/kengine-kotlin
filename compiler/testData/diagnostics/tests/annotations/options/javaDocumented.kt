@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: DocumentedAnnotations.java
 
 import java.lang.annotation.*;
@@ -19,3 +19,5 @@ public class DocumentedAnnotations {
 @DocumentedAnnotations.NotDocAnn class Your
 
 @DocumentedAnnotations.RunDocAnn class His
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

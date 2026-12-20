@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun foo(a: Any, f: ()->Int) = f()
@@ -10,3 +10,6 @@ fun test1() {
         <!NO_THIS!>this<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, integerLiteral, lambdaLiteral, thisExpression,
+typeWithExtension */

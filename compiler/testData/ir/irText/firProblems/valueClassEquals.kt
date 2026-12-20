@@ -1,6 +1,5 @@
 // TARGET_BACKEND: JVM
 // WITH_STDLIB
-// LANGUAGE: +ValueClasses
 
 import kotlin.jvm.JvmInline
 

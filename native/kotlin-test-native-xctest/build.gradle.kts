@@ -8,6 +8,8 @@ import java.io.ByteArrayOutputStream
 description = "XCTest wrapper of Native kotlin.test"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("multiplatform")
 }
 
@@ -87,6 +89,7 @@ fun registerCopyFrameworkTask(target: KonanTarget): TaskProvider<Sync> =
             }
         ) {
             include("XCTest.framework/**")
+            include("XCUIAutomation.framework/**")
         }
     }
 
@@ -103,15 +106,17 @@ fun MutableList<KotlinNativeTarget>.addIfEnabledOnHost(target: KotlinNativeTarge
 
 kotlin {
     with(nativeTargets) {
+        @Suppress("DEPRECATION_ERROR", "DEPRECATION")
         addIfEnabledOnHost(macosX64())
         addIfEnabledOnHost(macosArm64())
+        @Suppress("DEPRECATION")
         addIfEnabledOnHost(iosX64())
         addIfEnabledOnHost(iosArm64())
         addIfEnabledOnHost(iosSimulatorArm64())
 
         forEach {
             val copyTask = registerCopyFrameworkTask(it.konanTarget)
-            it.compilations.all {
+            it.compilations.named("main") {
                 cinterops {
                     register("XCTest") {
                         compilerOpts("-iframework", copyTask.map { it.destinationDir }.get().absolutePath)
@@ -124,13 +129,11 @@ kotlin {
             }
         }
     }
-    sourceSets.all {
-        languageSettings.apply {
-            // Oh, yeah! So much experimental, so wow!
-            optIn("kotlinx.cinterop.BetaInteropApi")
-            optIn("kotlinx.cinterop.ExperimentalForeignApi")
-            optIn("kotlin.experimental.ExperimentalNativeApi")
-        }
+
+    compilerOptions {
+        optIn.add("kotlinx.cinterop.BetaInteropApi")
+        optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
+        optIn.add("kotlin.experimental.ExperimentalNativeApi")
     }
 }
 
@@ -138,15 +141,15 @@ kotlin {
 
 // region Artifact collection for consumers
 
-val kotlinTestNativeXCTest by configurations.creating {
-    attributes {
-        attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_API))
-        attribute(KotlinPlatformType.attribute, KotlinPlatformType.native)
-    }
-}
-
 nativeTargets.forEach { target ->
     val targetName = target.konanTarget.name
+    val kotlinTestNativeXCTest = configurations.create("kotlinTestNativeXCTest$targetName") {
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_API))
+            attribute(KotlinPlatformType.attribute, KotlinPlatformType.native)
+            attribute(KotlinNativeTarget.konanTargetAttribute, targetName)
+        }
+    }
     val mainCompilation = target.compilations.getByName("main")
     val outputKlibTask = mainCompilation.compileTaskProvider
 

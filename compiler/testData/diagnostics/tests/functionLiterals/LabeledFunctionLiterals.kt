@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 package h
 
 //traits to make ambiguity with function literal as an argument
@@ -14,3 +14,6 @@ fun test(c: C) {
         c<!UNNECESSARY_NOT_NULL_ASSERTION!>!!<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral,
+nullableType, typeParameter */

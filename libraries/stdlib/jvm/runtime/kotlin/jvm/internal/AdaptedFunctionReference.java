@@ -5,10 +5,12 @@
 
 package kotlin.jvm.internal;
 
+import kotlin.ExperimentalContextParameters;
 import kotlin.SinceKotlin;
 import kotlin.reflect.KDeclarationContainer;
 
 import java.io.Serializable;
+import java.util.Arrays;
 
 import static kotlin.jvm.internal.CallableReference.NO_RECEIVER;
 
@@ -28,25 +30,63 @@ import static kotlin.jvm.internal.CallableReference.NO_RECEIVER;
 @SinceKotlin(version = "1.4")
 public class AdaptedFunctionReference implements FunctionBase, Serializable {
     protected final Object receiver;
+    @SinceKotlin(version = "2.5")
+    @ExperimentalContextParameters
+    protected Object[] boundContextArguments;
     private final Class owner;
     private final String name;
     private final String signature;
     private final boolean isTopLevel;
     private final int arity;
+
+    /**
+     * Bitmask where bits represent the following flags:<br/>
+     * <li>
+     *     <ul>0 - whether the vararg to element parameter type conversion happened:<pre>
+     *         fun target(vararg xs: Int) {}
+     *         fun use(f: (Int, Int, Int) -> Unit) {}
+     *         use(::target)
+     *     </pre></ul>
+     *     <ul>1 - whether coercion of return type to Unit happened:<pre>
+     *         fun target(): Boolean = true
+     *         fun use(f: () -> Unit) {}
+     *         use(::target)
+     *     </pre></ul>
+     *     <ul>2 - whether suspend conversion happened:<pre>
+     *         fun target() {}
+     *         fun useSuspend(f: suspend () -> Unit) {}
+     *         useSuspend(::target)
+     *     </pre></ul>
+     * </li>
+     */
     private final int flags;
 
-    public AdaptedFunctionReference(int arity, Class owner, String name, String signature, int flags) {
-        this(arity, NO_RECEIVER, owner, name, signature, flags);
+    public AdaptedFunctionReference(int arity, Class owner, String name, String signature, int flagsWithIsTopLevel) {
+        this(arity, NO_RECEIVER, owner, name, signature, flagsWithIsTopLevel);
     }
 
-    public AdaptedFunctionReference(int arity, Object receiver, Class owner, String name, String signature, int flags) {
+    public AdaptedFunctionReference(int arity, Object receiver, Class owner, String name, String signature, int flagsWithIsTopLevel) {
         this.receiver = receiver;
         this.owner = owner;
         this.name = name;
         this.signature = signature;
-        this.isTopLevel = (flags & 1) == 1;
+        this.isTopLevel = (flagsWithIsTopLevel & 1) == 1;
         this.arity = arity;
-        this.flags = flags >> 1;
+        this.flags = flagsWithIsTopLevel >> 1;
+    }
+
+    @SinceKotlin(version = "2.5")
+    @ExperimentalContextParameters
+    public AdaptedFunctionReference(int arity, Object[] contextArguments, Class owner, String name, String signature, int flagsWithIsTopLevel) {
+        this(arity, NO_RECEIVER, owner, name, signature, flagsWithIsTopLevel);
+        this.boundContextArguments = contextArguments;
+    }
+
+    @SinceKotlin(version = "2.5")
+    @ExperimentalContextParameters
+    public AdaptedFunctionReference(int arity, Object[] contextArguments, Object receiver, Class owner, String name, String signature, int flagsWithIsTopLevel) {
+        this(arity, receiver, owner, name, signature, flagsWithIsTopLevel);
+        this.boundContextArguments = contextArguments;
     }
 
     @Override
@@ -68,6 +108,7 @@ public class AdaptedFunctionReference implements FunctionBase, Serializable {
                arity == other.arity &&
                flags == other.flags &&
                Intrinsics.areEqual(receiver, other.receiver) &&
+               Arrays.equals(boundContextArguments, other.boundContextArguments) &&
                Intrinsics.areEqual(owner, other.owner) &&
                name.equals(other.name) &&
                signature.equals(other.signature);
@@ -76,6 +117,7 @@ public class AdaptedFunctionReference implements FunctionBase, Serializable {
     @Override
     public int hashCode() {
         int result = receiver != null ? receiver.hashCode() : 0;
+        result = result * 31 + Arrays.hashCode(boundContextArguments);
         result = result * 31 + (owner != null ? owner.hashCode() : 0);
         result = result * 31 + name.hashCode();
         result = result * 31 + signature.hashCode();

@@ -41,7 +41,7 @@ abstract class AbstractKotlinTargetConfigurator<KotlinTargetType : KotlinTarget>
 internal val KotlinTarget.testTaskName: String
     get() = lowerCamelCaseName(targetName, AbstractKotlinTargetConfigurator.testTaskNameSuffix)
 
-abstract class KotlinOnlyTargetConfigurator<KotlinCompilationType : KotlinCompilation<*>, KotlinTargetType : KotlinOnlyTarget<KotlinCompilationType>>(
+abstract class KotlinOnlyTargetConfigurator<KotlinCompilationType : KotlinCompilation<Any>, KotlinTargetType : KotlinOnlyTarget<KotlinCompilationType>>(
     createTestCompilation: Boolean,
 ) : AbstractKotlinTargetConfigurator<KotlinTargetType>(createTestCompilation)
 
@@ -56,8 +56,10 @@ internal inline fun <reified T : Named> Project.attributeValueByName(attributeVa
 
 fun Configuration.usesPlatformOf(target: KotlinTarget) = setUsesPlatformOf(target)
 
+internal const val NON_JVM_ENVIRONMENT = "non-jvm"
+
 internal fun <T : HasAttributes> T.setUsesPlatformOf(target: KotlinTarget): T {
-    attributes.setAttribute(KotlinPlatformType.attribute, target.platformType)
+    attributes.attribute(KotlinPlatformType.attribute, target.platformType)
 
     when (target.platformType) {
         KotlinPlatformType.jvm -> setJavaTargetEnvironmentAttribute(target.project, "standard-jvm")
@@ -73,14 +75,14 @@ internal fun <T : HasAttributes> T.setUsesPlatformOf(target: KotlinTarget): T {
          *  Note that this attribute is not published to avoid issues with older Kotlin versions combined with newer Gradle
          *  see [org.jetbrains.kotlin.gradle.plugin.mpp.DefaultKotlinUsageContext.filterOutNonPublishableAttributes]
          */
-        else -> setJavaTargetEnvironmentAttribute(target.project, "non-jvm")
+        else -> setJavaTargetEnvironmentAttribute(target.project, NON_JVM_ENVIRONMENT)
     }
 
     val publishJsCompilerAttribute = target.project.kotlinPropertiesProvider.publishJsCompilerAttribute
 
     if (publishJsCompilerAttribute && target is KotlinJsIrTarget) {
         if (target.platformType == KotlinPlatformType.js) {
-            attributes.setAttribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
+            attributes.attribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
         } else {
             attributes.setAttributeProvider<KotlinWasmTargetAttribute>(
                 target.project.providers,
@@ -90,7 +92,7 @@ internal fun <T : HasAttributes> T.setUsesPlatformOf(target: KotlinTarget): T {
     }
 
     if (target is KotlinNativeTarget) {
-        attributes.setAttribute(KotlinNativeTarget.konanTargetAttribute, target.konanTarget.name)
+        attributes.attribute(KotlinNativeTarget.konanTargetAttribute, target.konanTarget.name)
     }
     return this
 }
@@ -99,7 +101,7 @@ private fun HasAttributes.setJavaTargetEnvironmentAttribute(
     project: Project,
     value: String
 ) {
-    attributes.setAttribute(
+    attributes.attribute(
         TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
         project.objects.named(value)
     )

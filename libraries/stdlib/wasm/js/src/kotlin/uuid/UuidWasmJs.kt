@@ -3,15 +3,19 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
+@file:OptIn(ExperimentalWasmJsInterop::class)
+
 package kotlin.uuid
 
-@Suppress("ClassName")
-private external object crypto {
-    fun randomUUID(): String
-}
+private fun cryptoGetRandomValues(size: Int): JsAny =
+    js("crypto.getRandomValues(new Int8Array(size))")
 
-@ExperimentalUuidApi
-internal actual fun secureRandomUuid(): Uuid {
-    val uuidString = crypto.randomUUID()
-    return Uuid.parse(uuidString)
+private fun get(array: JsAny, index: Int): Byte =
+    js("array[index]")
+
+internal actual fun secureRandomBytes(destination: ByteArray): Unit {
+    val int8Array = cryptoGetRandomValues(destination.size)
+    for (idx in destination.indices) {
+        destination[idx] = get(int8Array, idx)
+    }
 }

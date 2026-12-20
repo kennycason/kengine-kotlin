@@ -1,6 +1,5 @@
-// LANGUAGE: +NonParenthesizedAnnotationsOnFunctionalTypes
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE -CAST_NEVER_SUCCEEDS -CANNOT_CHECK_FOR_ERASED -UNCHECKED_CAST -UNUSED_ANONYMOUS_PARAMETER
-// SKIP_TXT
 // Issue: KT-31734
 
 @Target(AnnotationTarget.TYPE, AnnotationTarget.CLASS)
@@ -15,7 +14,7 @@ fun foo1(x: @Foo () -> Unit) = x as Iterable<@Foo () -> Unit>?
 fun foo2() = null as @Foo () -> Unit
 
 fun foo3(x: Any?) {
-    if (x is (@<!DEBUG_INFO_MISSING_UNRESOLVED!>Foo<!> () -> Unit)?) {
+    if (x is (@Foo () -> Unit)?) {
 
     }
 }
@@ -65,3 +64,6 @@ val foo24: @Foo (@Foo () -> Unit, @Foo () -> Unit) -> Unit get() = {x, y -> }
 val foo25: @Foo (x: @Foo Any, @Foo Any) -> Unit get() = {x, y -> }
 
 val foo26: @Foo suspend () -> Unit = {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, asExpression, classDeclaration, functionDeclaration, functionalType,
+getter, ifExpression, isExpression, lambdaLiteral, localProperty, nullableType, propertyDeclaration, suspend */

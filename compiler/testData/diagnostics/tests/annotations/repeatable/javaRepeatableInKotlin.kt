@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FULL_JDK
-// LANGUAGE: +RepeatableAnnotations
 
 //import java.lang.annotation.*
 
@@ -11,3 +10,5 @@ annotation class RepeatableAnnotation
 annotation class RepeatableAnnotationContainer
 
 @RepeatableAnnotation class Annotated
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, typeAliasDeclaration */

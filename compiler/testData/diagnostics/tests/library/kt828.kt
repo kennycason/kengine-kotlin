@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun test() {
     var res : Boolean = true
     res = (res and false)
@@ -11,3 +11,6 @@ fun test() {
     res = (true && false)
     res = (true || false)
 }
+
+/* GENERATED_FIR_TAGS: andExpression, assignment, disjunctionExpression, functionDeclaration, localProperty,
+propertyDeclaration */

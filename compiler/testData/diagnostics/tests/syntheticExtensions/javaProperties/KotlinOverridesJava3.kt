@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: KotlinFile.kt
 abstract class KotlinClass : JavaInterface1, JavaInterface2 {
     override fun getSomething(): String = ""
@@ -24,3 +24,6 @@ public interface JavaInterface1 {
 public interface JavaInterface2 {
     void setSomething(String value);
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, equalityExpression, functionDeclaration, ifExpression, javaFunction,
+javaProperty, javaType, override, stringLiteral */

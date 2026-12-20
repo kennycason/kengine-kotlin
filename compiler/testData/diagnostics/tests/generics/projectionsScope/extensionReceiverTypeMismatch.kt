@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class A<T> {
     fun T.foo() {}
     fun Out<T>.bar() {}
@@ -16,3 +16,6 @@ fun test(x: A<out CharSequence>, y: Out<CharSequence>) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, lambdaLiteral, nullableType, out,
+outProjection, stringLiteral, typeParameter */

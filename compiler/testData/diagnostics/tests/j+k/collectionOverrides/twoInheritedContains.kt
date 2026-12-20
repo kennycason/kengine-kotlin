@@ -1,10 +1,10 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // SCOPE_DUMP: KB:contains
 // SCOPE_DUMP: B:contains
 
 // FILE: I.java
 public interface I {
-    public boolean contains(String x) {return false;}
+    public boolean contains(String x);
 }
 
 // FILE: A.java
@@ -17,3 +17,5 @@ public abstract class B extends A implements I {}
 
 // FILE: main.kt
 abstract class KB : B()
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

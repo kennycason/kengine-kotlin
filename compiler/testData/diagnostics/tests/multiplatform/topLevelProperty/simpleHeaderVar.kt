@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect var foo: String
@@ -7,6 +7,4 @@ expect var foo: String
 // FILE: jvm.kt
 actual var foo: String = "JVM"
 
-// MODULE: m3-js()()(m1-common)
-// FILE: js.kt
-actual var foo: String = "JS"
+/* GENERATED_FIR_TAGS: actual, expect, propertyDeclaration, stringLiteral */

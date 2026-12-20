@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // Issue: KT-37621
 
 class Inv<T>
@@ -33,3 +33,6 @@ inline fun <reified T : Out<T>> testOut(): T {
         throw Exception()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, in, inline, localProperty, nullableType, out,
+propertyDeclaration, reified, tryExpression, typeConstraint, typeParameter */

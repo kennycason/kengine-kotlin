@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-64840 (K2/PCLA difference)
 class Controller<T> {
     fun yield(t: T): Boolean = true
@@ -19,3 +19,7 @@ fun main(a: A<*>) {
         predicate(a, this) { it is B }
     }.a
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, functionDeclaration, functionalType, inProjection,
+interfaceDeclaration, isExpression, lambdaLiteral, nullableType, propertyDeclaration, starProjection, suspend,
+thisExpression, typeParameter, typeWithExtension */

@@ -1,4 +1,4 @@
-// LANGUAGE: +RestrictionOfValReassignmentViaBackingField
+// RUN_PIPELINE_TILL: FRONTEND
 
 class Outer {
     val i: Int = 1
@@ -26,9 +26,12 @@ class Outer {
         get() {
             fun local() {
                 <!VAL_REASSIGNMENT_VIA_BACKING_FIELD_ERROR!>field<!>++
-                field++
+                <!VAL_REASSIGNMENT_VIA_BACKING_FIELD_ERROR!>field<!>++
             }
             local()
             return field
         }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, getter, incrementDecrementExpression,
+integerLiteral, localClass, localFunction, propertyDeclaration */

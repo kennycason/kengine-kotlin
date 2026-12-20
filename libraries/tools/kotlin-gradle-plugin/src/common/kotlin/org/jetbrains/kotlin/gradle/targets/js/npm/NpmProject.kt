@@ -9,27 +9,24 @@ import org.gradle.api.Project
 import org.gradle.api.file.Directory
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
-import org.gradle.process.ExecSpec
-import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
-import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJsCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.disambiguateName
 import org.jetbrains.kotlin.gradle.plugin.mpp.fileExtension
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsTargetDsl
+import org.jetbrains.kotlin.gradle.targets.js.internal.jsToolingProject
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrCompilation
 import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsPlugin.Companion.kotlinNodeJsEnvSpec
 import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
+import org.jetbrains.kotlin.gradle.targets.js.npm.tasks.KotlinImportMapGenerateTask
 import org.jetbrains.kotlin.gradle.targets.js.npm.tasks.KotlinPackageJsonTask
+import org.jetbrains.kotlin.gradle.targets.js.webTargetVariant
 import org.jetbrains.kotlin.gradle.utils.getFile
-import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
-import java.io.File
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import java.io.Serializable
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin.Companion.kotlinNodeJsEnvSpec as wasmKotlinNodeJsEnvSpec
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin.Companion.kotlinNodeJsRootExtension as wasmKotlinNodeJsRootExtension
 
 val KotlinJsIrCompilation.npmProject: NpmProject
     get() = NpmProject(this)
-
-@Deprecated("Use npmProject for KotlinJsIrCompilation")
-val KotlinJsCompilation.npmProject: NpmProject
-    get() = NpmProject(this as KotlinJsIrCompilation)
 
 /**
  * Basic info for [NpmProject] created from [compilation].
@@ -42,30 +39,35 @@ open class NpmProject(@Transient val compilation: KotlinJsIrCompilation) : Seria
 
     private val extension: Provider<String> = compilation.fileExtension
 
-    val name: String by lazy {
-        buildNpmProjectName()
-    }
+    val name: Provider<String> = compilation.outputModuleName
 
     @delegate:Transient
     val nodeJsRoot by lazy {
-        project.rootProject.kotlinNodeJsRootExtension
+        compilation.webTargetVariant(
+            { project.jsToolingProject().kotlinNodeJsRootExtension },
+            { project.jsToolingProject().wasmKotlinNodeJsRootExtension },
+        )
     }
 
     @delegate:Transient
     val nodeJs by lazy {
-        project.kotlinNodeJsEnvSpec
+        compilation.webTargetVariant(
+            { project.kotlinNodeJsEnvSpec },
+            { project.wasmKotlinNodeJsEnvSpec },
+        )
     }
 
-    val dir: Provider<Directory> = nodeJsRoot.projectPackagesDirectory.map { it.dir(name) }
+    val dir: Provider<Directory> = nodeJsRoot.projectPackagesDirectory.zip(name) { directory, name ->
+        directory.dir(name)
+    }
 
     val target: KotlinJsTargetDsl
-        get() = compilation.target as KotlinJsTargetDsl
+        get() = compilation.target
 
     val project: Project
         get() = target.project
 
-    val nodeModulesDir
-        get() = dir.map { it.dir(NODE_MODULES) }
+    val nodeModulesDir: Provider<Directory> = nodeJsRoot.rootPackageDirectory.map { it.dir(NODE_MODULES) }
 
     val packageJsonFile: Provider<RegularFile>
         get() = dir.map { it.file(PACKAGE_JSON) }
@@ -82,95 +84,50 @@ open class NpmProject(@Transient val compilation: KotlinJsIrCompilation) : Seria
     val dist: Provider<Directory>
         get() = dir.map { it.dir(DIST_FOLDER) }
 
-    val main: Provider<String> = extension.map { "${DIST_FOLDER}/$name.$it" }
+    val main: Provider<String> = extension.zip(name) { ext, name ->
+        "${DIST_FOLDER}/$name.$ext"
+    }
+
+    private val typesFileExtension = extension
+        .zip(compilation.target.shouldGenerateTypeScriptDefinitions) { extension, shouldGenerateTypeScriptDefinitions ->
+            runIf(shouldGenerateTypeScriptDefinitions) {
+                when (extension) {
+                    "mjs" -> "d.mts"
+                    "js" -> "d.ts"
+                    else -> error("Illegal JS-file extension provided: $extension")
+                }
+            }
+        }
+
+    val typesFileName: Provider<String> = name.zip(typesFileExtension) { name, extension ->
+        "$name.$extension"
+    }
+
+    val typesFilePath: Provider<String> = typesFileName.map { "$DIST_FOLDER/$it" }
 
     val publicPackageJsonTaskName: String
         get() = compilation.disambiguateName(PublicPackageJsonTask.NAME)
+
+    val generateImportMapTaskName: String
+        get() = compilation.disambiguateName(KotlinImportMapGenerateTask.NAME + "Server")
+
+    val generateImportMapDistTaskName: String
+        get() = compilation.disambiguateName(KotlinImportMapGenerateTask.NAME + "Dist")
 
     internal val modules by lazy {
         NpmProjectModules(dir.getFile())
     }
 
-    private val nodeExecutable by lazy {
-        nodeJs.produceEnv(project.providers).get().executable
+    @Deprecated("Use nodeJsToolchainService instead")
+    internal val nodeExecutable by lazy {
+        nodeJs.executable.get()
     }
 
-    fun useTool(
-        exec: ExecSpec,
-        tool: String,
-        nodeArgs: List<String> = listOf(),
-        args: List<String>
-    ) {
-        exec.workingDir(dir)
-        exec.executable(nodeExecutable)
-        exec.args = nodeArgs + require(tool) + args
-    }
-
-    /**
-     * Require [request] nodejs module and return canonical path to it's main js file.
-     */
-    fun require(request: String): String {
-//        nodeJs.npmResolutionManager.requireAlreadyInstalled(project)
-        return modules.require(request)
-    }
-
-    /**
-     * Find node module according to https://nodejs.org/api/modules.html#modules_all_together,
-     * with exception that instead of traversing parent folders, we are traversing parent projects
-     */
-    internal fun resolve(name: String): File? = modules.resolve(name)
-
-    private fun buildNpmProjectName(): String {
-        compilation.outputModuleName?.let {
-            return it
-        }
-
-        val project = target.project
-
-        val moduleName = target.moduleName
-
-        val compilationName = if (compilation.name != KotlinCompilation.MAIN_COMPILATION_NAME) {
-            compilation.name
-        } else null
-
-        if (moduleName != null) {
-            return sequenceOf(moduleName, compilationName)
-                .filterNotNull()
-                .joinToString("-")
-        }
-
-        val rootProjectName = project.rootProject.name
-
-        val localName = if (project != project.rootProject) {
-            (rootProjectName + project.path).replace(":", "-")
-        } else rootProjectName
-
-        val targetName = if (target.name.isNotEmpty() && target.name.toLowerCaseAsciiOnly() != "js") {
-            target.name
-                .replace(DECAMELIZE_REGEX) {
-                    it.groupValues
-                        .drop(1)
-                        .joinToString(prefix = "-", separator = "-")
-                }
-                .toLowerCaseAsciiOnly()
-        } else null
-
-        return sequenceOf(
-            localName,
-            targetName,
-            compilationName
-        )
-            .filterNotNull()
-            .joinToString("-")
-    }
-
-    override fun toString() = "NpmProject($name)"
+    override fun toString() = "NpmProject(${name.get()})"
 
     companion object {
         const val PACKAGE_JSON = "package.json"
         const val NODE_MODULES = "node_modules"
         const val DIST_FOLDER = "kotlin"
-
-        private val DECAMELIZE_REGEX = "([A-Z])".toRegex()
     }
 }

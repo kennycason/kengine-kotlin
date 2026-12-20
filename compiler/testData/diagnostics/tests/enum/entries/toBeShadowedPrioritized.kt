@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +EnumEntries +PrioritizedEnumEntries
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +PrioritizedEnumEntries
 // WITH_STDLIB
 // FIR_DUMP
 // ISSUE: KT-56587
@@ -46,3 +46,6 @@ enum class E10 : I01 {
         println(entries)
     }
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, functionDeclaration, getter, interfaceDeclaration, nestedClass,
+objectDeclaration, primaryConstructor, propertyDeclaration, secondaryConstructor, stringLiteral */

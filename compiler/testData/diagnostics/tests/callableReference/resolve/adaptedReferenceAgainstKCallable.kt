@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KCallable
@@ -10,3 +10,5 @@ fun foo(x: Int = 0) {}
 fun test() {
     take(::foo)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, integerLiteral, starProjection */

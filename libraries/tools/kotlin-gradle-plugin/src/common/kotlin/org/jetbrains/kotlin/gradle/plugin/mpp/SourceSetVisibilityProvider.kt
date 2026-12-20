@@ -5,19 +5,19 @@
 
 package org.jetbrains.kotlin.gradle.plugin.mpp
 
-import org.gradle.api.Project
-import org.gradle.api.artifacts.component.ComponentIdentifier
-import org.gradle.api.artifacts.component.ModuleComponentIdentifier
-import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.component.ComponentSelector
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
-import org.jetbrains.kotlin.gradle.dsl.multiplatformExtensionOrNull
-import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
+import org.gradle.api.attributes.Attribute
+import org.jetbrains.kotlin.gradle.cache.KotlinGradleTaskExecutionCache
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
-import org.jetbrains.kotlin.gradle.plugin.mpp.SourceSetVisibilityProvider.PlatformCompilationData
-import org.jetbrains.kotlin.gradle.utils.LazyResolvedConfiguration
+import org.jetbrains.kotlin.gradle.utils.LazyResolvedConfigurationComponent
+import org.jetbrains.kotlin.gradle.utils.LazyResolvedConfigurationWithArtifacts
 import org.jetbrains.kotlin.gradle.utils.dependencyArtifactsOrNull
-import org.jetbrains.kotlin.gradle.utils.projectStoredProperty
+import org.jetbrains.kotlin.gradle.utils.resolvedDependenciesByKmpModuleId
+import org.jetbrains.kotlin.gradle.utils.resolvedDependenciesByRequested
 import java.io.File
+import kotlin.collections.contains
+import kotlin.collections.ifEmpty
 
 private typealias KotlinSourceSetName = String
 
@@ -34,44 +34,160 @@ internal data class SourceSetVisibilityResult(
     val hostSpecificMetadataArtifactBySourceSet: Map<String, File>,
 )
 
-private val Project.allPlatformCompilationData: List<PlatformCompilationData> by projectStoredProperty {
-    collectAllPlatformCompilationData()
-}
-
-private fun Project.collectAllPlatformCompilationData(): List<PlatformCompilationData> {
-    val multiplatformExtension = multiplatformExtensionOrNull ?: return emptyList()
-    return multiplatformExtension
-        .targets
-        .filter { it.platformType != KotlinPlatformType.common }
-        .flatMap { target -> target.compilations.map { it.toPlatformCompilationData() } }
-}
-
-private fun KotlinCompilation<*>.toPlatformCompilationData() = PlatformCompilationData(
-    allSourceSets = allKotlinSourceSets.map { it.name }.toSet(),
-    resolvedDependenciesConfiguration = LazyResolvedConfiguration(internal.configurations.compileDependencyConfiguration),
-    hostSpecificMetadataConfiguration = internal
-        .configurations
-        .hostSpecificMetadataConfiguration
-        ?.let(::LazyResolvedConfiguration)
-)
-
 internal class SourceSetVisibilityProvider(
-    private val platformCompilations: List<PlatformCompilationData>,
+    private val projectId: String,
+    private val resolveWithLenientPSMResolutionScheme: Boolean,
+    private val allowMatchingByRequestedCoordinates: Boolean,
+    private val cache: KotlinGradleTaskExecutionCache,
 ) {
-    constructor(project: Project) : this(
-        platformCompilations = project.allPlatformCompilationData
-    )
-
     class PlatformCompilationData(
         val allSourceSets: Set<KotlinSourceSetName>,
-        val resolvedDependenciesConfiguration: LazyResolvedConfiguration,
-        val hostSpecificMetadataConfiguration: LazyResolvedConfiguration?,
-    )
+        val resolvedDependenciesConfiguration: LazyResolvedConfigurationComponent,
+        val hostSpecificMetadataConfiguration: LazyResolvedConfigurationWithArtifacts?,
+        val compilationName: String,
+        val targetName: String,
+    ) {
+        val compilationId: String get() = "$targetName/$compilationName"
+        override fun toString(): String = "PlatformCompilationData($compilationId)"
+    }
 
     /**
-     * Determine which source sets of the [resolvedRootMppDependency] are visible in the [visibleFromSourceSet] source set.
+     * Returns resolved Gradle variant names to which [resolvedRootMppDependencyIdentifier] dependency was resolved to
+     * as part of [this]. Usually returns set of one element.
+     * Multiple elements is possible when dependency resolved in multiple variants. i.e. apiElements + fixtures.
+     * Or kotlin(test) can get resolved to kotlin-test-common and kotlin-test-junit
      *
-     * This requires resolving dependencies of the compilations which [visibleFromSourceSet] takes part in, in order to find which variants the
+     * Returns null when [resolvedRootMppDependencyIdentifier] was not resolved for given [compilation][this].
+     * It can happen when consumer tries to consume dependency that was not published for its target.
+     *
+     * **Legacy Behavior**
+     * When [allowMatchingByRequestedCoordinates] is enabled, the [requestedDependency] will be attempted to find platform variant.
+     *
+     * For example:
+     * * [this] = jvm/main compilation, i.e. [resolvedDependenciesConfiguration] = jvmCompileClasspath
+     * * [resolvedRootMppDependencyIdentifier] = o.j.kotlinx:coroutines-core
+     * Returns `setOf("jvmApiElements-published")`
+     */
+    private fun PlatformCompilationData.resolveToPlatformVariantNames(
+        resolvedRootMppDependencyIdentifier: KmpModuleIdentifier,
+        requestedDependency: ComponentSelector,
+    ): Set<String>? {
+        val resolvedPlatformDependencies = buildList {
+            resolvedDependenciesConfiguration
+                .resolvedDependenciesByKmpModuleId(cache, projectId)
+                .get(resolvedRootMppDependencyIdentifier)
+                .orEmpty()
+                .let(::addAll)
+
+            if (allowMatchingByRequestedCoordinates) {
+                resolvedDependenciesConfiguration
+                    .resolvedDependenciesByRequested(cache, projectId)
+                    .get(requestedDependency)
+                    .orEmpty()
+                    .let(::addAll)
+            }
+        }.filter {
+            // Pre lenient resolve logic
+            if (!resolveWithLenientPSMResolutionScheme) return@filter true
+            /**
+             * Detect that platform compilation's resolvedDependenciesConfiguration resolved metadata variant as a fallback
+             *
+             * This likely means that the dependency is missing the target of the platform compilation and we must therefore not
+             * see this dependency in the resulting list.
+             *
+             * @see [UklibResolutionTestsWithMockComponents] and [KmpResolutionIT]
+             */
+            val platformCompilationResolvedToMetadataJarVariant = it.resolvedVariant.attributes.getAttribute(
+                KotlinPlatformType.attribute
+            ) == KotlinPlatformType.common || it.resolvedVariant.attributes.getAttribute(
+                Attribute.of(KotlinPlatformType.attribute.name, String::class.java)
+            ) == KotlinPlatformType.common.name
+
+            return@filter !platformCompilationResolvedToMetadataJarVariant
+        }.ifEmpty { return null }
+
+        return resolvedPlatformDependencies.map { resolvedPlatformDependency ->
+            val resolvedVariant = kotlinVariantNameFromPublishedVariantName(
+                resolvedPlatformDependency.resolvedVariant.displayName
+            )
+
+            resolvedVariant
+        }.toSet()
+    }
+
+    /**
+     * Associates host-specific source sets with host-metadata artifact
+     * coming from one of source set's platform variants.
+     *
+     * Context:
+     * Metadata klib for shared host-specific source set (e.g. iosMain shared between iosX64 and iosArm64)
+     * is published as separate variant in all its underlying targets.
+     * There will be metadataApiElements -- for non host-specific source sets. i.e. commonMain
+     * And two more: iosX64MetadataApiElements and iosArm64MetadataApiElements
+     * both containing the same metadata klib of iosMain.
+     *
+     * For example:
+     * * [resolvedRootMppDependencyIdentifier] == o.j.k:kotlinx-coroutines-core
+     * * [dependencyProjectStructureMetadata.hostSpecificSourceSets][KotlinProjectStructureMetadata.hostSpecificSourceSets] = `listOf("iosMain")`
+     * * [dependencyProjectStructureMetadata] == PSM of coroutines
+     * * [platformCompilationsByResolvedVariantName] ==
+     *      iosX64ApiElements   -> IosX64MainCompilationData
+     *      iosArm64ApiElements -> IosArm64MainCompilationData
+     *
+     * Can return the following valid responses:
+     * `mapOf("iosMain" to File("iosX64-metadata.klib"))`
+     * `mapOf("iosMain" to File("iosArm64-metadata.klib"))`
+     */
+    private fun resolveHostSpecificArtifactsBySourceSet(
+        visibleSourceSetNames: Set<String>,
+        resolvedRootMppDependencyIdentifier: KmpModuleIdentifier,
+        dependencyProjectStructureMetadata: KotlinProjectStructureMetadata,
+        platformCompilationsByResolvedVariantName: Map<String, PlatformCompilationData>,
+    ): Map<String, File> {
+        val hostSpecificSourceSets = dependencyProjectStructureMetadata.hostSpecificSourceSets.intersect(visibleSourceSetNames)
+        if (hostSpecificSourceSets.isEmpty()) return emptyMap()
+
+        val res = mutableMapOf<String, File>()
+        hostSpecificSourceSets.forEach { hostSpecificSourceSet ->
+            val cacheKey = "hostSpecificMetadataJarFile/$projectId/${resolvedRootMppDependencyIdentifier.componentId}/$hostSpecificSourceSet"
+            val hostSpecificMetadataJarFile = cache.getOrCompute(cacheKey) {
+                val resolvedHostSpecificMetadataConfiguration = dependencyProjectStructureMetadata
+                    .sourceSetNamesByVariantName
+                    .firstNotNullOfOrNull { (variantName, variantSourceSets) ->
+                        if (!variantSourceSets.contains(hostSpecificSourceSet)) return@firstNotNullOfOrNull null
+                        platformCompilationsByResolvedVariantName[variantName]?.hostSpecificMetadataConfiguration
+                    } ?: return@getOrCompute null
+
+                val dependency = resolvedHostSpecificMetadataConfiguration
+                    .allResolvedDependencies
+                    .find { KmpModuleIdentifier.from(it.selected) == resolvedRootMppDependencyIdentifier }
+                    ?: return@getOrCompute null
+
+                val metadataArtifact = resolvedHostSpecificMetadataConfiguration
+                    // it can happen that related host-specific metadata artifact doesn't exist
+                    // for example on linux machines, then just gracefully return null
+                    .dependencyArtifactsOrNull(dependency)
+                    ?.singleOrNull()
+                    ?: return@getOrCompute null
+
+                // It can happen that host-specific artifact is mentioned in resolve but it doesn't exist physically
+                // then again gracefully return null
+                val metadataArtifactFile = metadataArtifact.file
+                if (!metadataArtifactFile.exists()) return@getOrCompute null
+
+                metadataArtifactFile
+            }
+
+            if (hostSpecificMetadataJarFile != null) res[hostSpecificSourceSet] = hostSpecificMetadataJarFile
+        }
+
+        return res
+    }
+
+    /**
+     * Determine which source sets of the [resolvedRootMppDependency] are visible.
+     *
+     * This requires resolving dependencies of the compilations ([dependingPlatformCompilations]) to find which variants the
      * [resolvedRootMppDependency] got resolved to for those compilations.
      *
      * Once the variants are known, they are checked against the [dependencyProjectStructureMetadata], and the
@@ -81,50 +197,46 @@ internal class SourceSetVisibilityProvider(
      * the Gradle API for dependency variants behaves differently for project dependencies and published ones.
      */
     fun getVisibleSourceSets(
-        visibleFromSourceSet: KotlinSourceSetName,
         resolvedRootMppDependency: ResolvedDependencyResult,
+        dependingPlatformCompilations: List<PlatformCompilationData>,
         dependencyProjectStructureMetadata: KotlinProjectStructureMetadata,
         resolvedToOtherProject: Boolean,
     ): SourceSetVisibilityResult {
-        val resolvedRootMppDependencyId = resolvedRootMppDependency.selected.id
+        if (dependingPlatformCompilations.isEmpty())
+            return SourceSetVisibilityResult(emptySet(), emptyMap())
+
+        val resolvedRootMppDependencyIdentifier = KmpModuleIdentifier.from(
+            resolvedRootMppDependency.selected,
+        )
 
         val platformCompilationsByResolvedVariantName = mutableMapOf<String, PlatformCompilationData>()
-
-        val visiblePlatformVariantNames: List<Set<String>> = platformCompilations
-            .filter { visibleFromSourceSet in it.allSourceSets }
+        val visiblePlatformVariantNames: List<Set<String>> = dependingPlatformCompilations
             .mapNotNull { platformCompilationData ->
-                val resolvedPlatformDependencies = platformCompilationData
-                    .resolvedDependenciesConfiguration
-                    .allResolvedDependencies
-                    .filter { it.selected.id isEqualsIgnoringVersion resolvedRootMppDependencyId }
-                    /*
-                    Returning null if we can't find the given dependency in a certain platform compilations dependencies.
-                    This is not expected, since this means the dependency does not support the given targets which will
-                    lead to a dependency resolution error.
 
-                    Esoteric cases can still get into this branch: e.g. broken publications (or broken .m2 and mavenLocal()).
-                    In this case we just return null, effectively ignoring this situation for this algorithm.
+                val resolvedVariants = platformCompilationData.resolveToPlatformVariantNames(
+                    resolvedRootMppDependencyIdentifier, resolvedRootMppDependency.requested,
+                )
 
-                    Ignoring this will still lead to a more graceful behaviour in the IDE.
-                    A broken publication will potentially lead to 'too many' source sets being visible, which is
-                    more desirable than having none.
-                    */
-                    .ifEmpty { return@mapNotNull null }
-
-                resolvedPlatformDependencies.map { resolvedPlatformDependency ->
-                    val resolvedVariant = kotlinVariantNameFromPublishedVariantName(
-                        resolvedPlatformDependency.resolvedVariant.displayName
-                    )
-
+                resolvedVariants?.forEach { resolvedVariant ->
                     if (resolvedVariant !in platformCompilationsByResolvedVariantName) {
                         platformCompilationsByResolvedVariantName[resolvedVariant] = platformCompilationData
                     }
+                }
 
-                    resolvedVariant
-                }.toSet()
+                resolvedVariants
             }
 
         if (visiblePlatformVariantNames.isEmpty()) {
+            return SourceSetVisibilityResult(emptySet(), emptyMap())
+        }
+
+        /**
+         * [resolvedRootMppDependency] must be found in classpath's of ALL [dependingPlatformCompilations]
+         * If it can't be found in at least one, it is pointless to continue sourceSet visibility inference,
+         * and no symbols from this dependency can be used in a common source set
+         * that participates in [dependingPlatformCompilations]
+         */
+        if (dependingPlatformCompilations.size > visiblePlatformVariantNames.size) {
             return SourceSetVisibilityResult(emptySet(), emptyMap())
         }
 
@@ -148,48 +260,12 @@ internal class SourceSetVisibilityProvider(
                  */
                 emptyMap()
             } else {
-                val hostSpecificSourceSets = visibleSourceSetNames.intersect(dependencyProjectStructureMetadata.hostSpecificSourceSets)
-
-                /**
-                 * As all of the variants normally contain the same metadata for each of the relevant host-specific source sets,
-                 * any of the variants that we resolved can be used, so choose the first one that satisfies both:
-                 *
-                 *  - it contains the host-specific source set, and
-                 *  - we have resolved it for some compilation
-                 */
-                val someVariantByHostSpecificSourceSet =
-                    hostSpecificSourceSets.associate { sourceSetName ->
-                        sourceSetName to dependencyProjectStructureMetadata.sourceSetNamesByVariantName
-                            .filterKeys { it in platformCompilationsByResolvedVariantName }
-                            .filterValues { sourceSetName in it }
-                            .keys.first()
-                    }
-
-                someVariantByHostSpecificSourceSet.entries.mapNotNull { (sourceSetName, variantName) ->
-                    val resolvedHostSpecificMetadataConfiguration = platformCompilationsByResolvedVariantName
-                        .getValue(variantName)
-                        .hostSpecificMetadataConfiguration
-                        ?: return@mapNotNull null
-
-                    val dependency = resolvedHostSpecificMetadataConfiguration
-                        .allResolvedDependencies
-                        .find { it.selected.id == resolvedRootMppDependencyId }
-                        ?: return@mapNotNull null
-
-                    val metadataArtifact = resolvedHostSpecificMetadataConfiguration
-                        // it can happen that related host-specific metadata artifact doesn't exist
-                        // for example on linux machines, then just gracefully return null
-                        .dependencyArtifactsOrNull(dependency)
-                        ?.singleOrNull()
-                        ?: return@mapNotNull null
-
-                    // It can happen that host-specific artifact is mentioned in resolve but it doesn't exist physically
-                    // then again gracefully return null
-                    val metadataArtifactFile = metadataArtifact.file
-                    if (!metadataArtifactFile.exists()) return@mapNotNull null
-
-                    sourceSetName to metadataArtifact.file
-                }.toMap()
+                resolveHostSpecificArtifactsBySourceSet(
+                    visibleSourceSetNames = visibleSourceSetNames,
+                    resolvedRootMppDependencyIdentifier = resolvedRootMppDependencyIdentifier,
+                    dependencyProjectStructureMetadata = dependencyProjectStructureMetadata,
+                    platformCompilationsByResolvedVariantName = platformCompilationsByResolvedVariantName,
+                )
             }
 
         /**
@@ -264,13 +340,3 @@ internal fun sortSourceSetsByDependsOnRelation(
 
 internal fun kotlinVariantNameFromPublishedVariantName(resolvedToVariantName: String): String =
     originalVariantNameFromPublished(resolvedToVariantName) ?: resolvedToVariantName
-
-/**
- * Returns true when two components identifiers are from the same maven module (group + name)
- * Gradle projects can't be resolved into multiple versions since there is only one version of a project in gradle build
- */
-private infix fun ComponentIdentifier.isEqualsIgnoringVersion(that: ComponentIdentifier): Boolean {
-    if (this is ProjectComponentIdentifier && that is ProjectComponentIdentifier) return this == that
-    if (this is ModuleComponentIdentifier && that is ModuleComponentIdentifier) return this.moduleIdentifier == that.moduleIdentifier
-    return false
-}

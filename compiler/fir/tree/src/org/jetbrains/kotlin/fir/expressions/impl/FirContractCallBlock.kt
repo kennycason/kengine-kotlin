@@ -7,13 +7,10 @@ package org.jetbrains.kotlin.fir.expressions.impl
 
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
-import org.jetbrains.kotlin.fakeElement
 import org.jetbrains.kotlin.fir.MutableOrEmptyList
 import org.jetbrains.kotlin.fir.builder.toMutableOrEmpty
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
-import org.jetbrains.kotlin.fir.types.impl.FirImplicitTypeRefImplWithoutSource
-import org.jetbrains.kotlin.fir.types.FirTypeRef
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.fir.visitors.transformInplace
@@ -27,11 +24,13 @@ class FirContractCallBlock(var call: FirFunctionCall) : FirBlock() {
     override val statements: List<FirStatement>
         get() = listOf(call)
 
-
     override var annotations: MutableOrEmptyList<FirAnnotation> = MutableOrEmptyList.empty()
 
     @UnresolvedExpressionTypeAccess
     override var coneTypeOrNull: ConeKotlinType? = null
+
+    override val isUnitCoerced: Boolean
+        get() = true
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {
         call.accept(visitor, data)
@@ -65,5 +64,5 @@ class FirContractCallBlock(var call: FirFunctionCall) : FirBlock() {
         return this
     }
 
-
+    override fun replaceIsUnitCoerced(newIsUnitCoerced: Boolean) {}
 }

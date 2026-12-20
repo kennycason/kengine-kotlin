@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// LANGUAGE: +NameBasedDestructuring +DeprecateNameMismatchInShortDestructuringWithParentheses +EnableNameBasedDestructuringShortForm
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 package one.two
 
@@ -13,7 +14,7 @@ fun main() {
     val copy = data.copy(value)
     val prop: Alias<Alias<Int>> = data.prop
     val component1: Alias<Alias<Int>> = data.component1()
-    val (destructuring: Alias<Alias<Int>>) = (data)
+    val [destructuring: Alias<Alias<Int>>] = (data)
 }
 
 const val constant = ""
@@ -26,3 +27,7 @@ data class MyDataClass(val prop: @Anno(0 + constant) MyClass<@Anno(1 + constant)
         const val constant = 0
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, annotationDeclaration, classDeclaration, companionObject, const, data,
+destructuringDeclaration, functionDeclaration, integerLiteral, localProperty, nestedClass, nullableType,
+objectDeclaration, primaryConstructor, propertyDeclaration, stringLiteral, typeParameter */

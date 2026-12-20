@@ -5,7 +5,10 @@
 
 package org.jetbrains.kotlin.types.model
 
+import org.jetbrains.kotlin.builtins.functions.AllowedToUsedOnlyInK1
 import org.jetbrains.kotlin.builtins.functions.FunctionTypeKind
+import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.checkers.EmptyIntersectionTypeChecker
 import org.jetbrains.kotlin.resolve.checkers.EmptyIntersectionTypeInfo
 import org.jetbrains.kotlin.types.TypeCheckerState
@@ -57,6 +60,14 @@ fun Variance.convertVariance(): TypeVariance {
     }
 }
 
+fun TypeVariance.convertVariance(): Variance {
+    return when (this) {
+        TypeVariance.INV -> Variance.INVARIANT
+        TypeVariance.IN -> Variance.IN_VARIANCE
+        TypeVariance.OUT -> Variance.OUT_VARIANCE
+    }
+}
+
 interface TypeSystemOptimizationContext {
     /**
      *  @return true is a.arguments == b.arguments, or false if not supported
@@ -77,14 +88,30 @@ interface TypeSystemBuiltInsContext {
 /**
  * Context that allow construction of types
  */
-interface TypeSystemTypeFactoryContext: TypeSystemBuiltInsContext {
+interface TypeSystemTypeFactoryContext : TypeSystemContext, TypeSystemBuiltInsContext {
     fun createFlexibleType(lowerBound: RigidTypeMarker, upperBound: RigidTypeMarker): KotlinTypeMarker
+
+    fun createTrivialFlexibleTypeOrSelf(lowerBound: KotlinTypeMarker): KotlinTypeMarker {
+        if (lowerBound.isFlexible()) return lowerBound
+        return createFlexibleType(lowerBound.lowerBoundIfFlexible(), lowerBound.lowerBoundIfFlexible().withNullability(true))
+    }
+
+    fun isTriviallyFlexible(flexibleType: FlexibleTypeMarker): Boolean = false
+
+    fun makeLowerBoundDefinitelyNotNullOrNotNull(flexibleType: FlexibleTypeMarker): KotlinTypeMarker {
+        return createFlexibleType(
+            flexibleType.lowerBound().makeDefinitelyNotNullOrNotNull(),
+            flexibleType.upperBound()
+        )
+    }
+
     fun createSimpleType(
         constructor: TypeConstructorMarker,
         arguments: List<TypeArgumentMarker>,
         nullable: Boolean,
         isExtensionFunction: Boolean = false,
-        attributes: List<AnnotationMarker>? = null
+        contextParameterCount: Int = 0,
+        attributes: List<AnnotationMarker>? = null,
     ): SimpleTypeMarker
 
     fun createTypeArgument(type: KotlinTypeMarker, variance: TypeVariance): TypeArgumentMarker
@@ -99,10 +126,31 @@ interface TypeSystemTypeFactoryContext: TypeSystemBuiltInsContext {
  * Implementation is recommended to be [TypeSystemContext]
  */
 interface TypeCheckerProviderContext {
+    /**
+     * This one is expected to be the actual factory method implementation
+     */
+    fun newTypeCheckerState(
+        typeSystemContext: TypeSystemContext,
+        errorTypesEqualToAnything: Boolean,
+        stubTypesEqualToAnything: Boolean,
+        dnnTypesEqualToFlexible: Boolean = false,
+    ): TypeCheckerState
+
+    // TODO: This method is likely to be moved as a helper into TypeSystemContext (KT-84895)
     fun newTypeCheckerState(
         errorTypesEqualToAnything: Boolean,
-        stubTypesEqualToAnything: Boolean
-    ): TypeCheckerState
+        stubTypesEqualToAnything: Boolean,
+        dnnTypesEqualToFlexible: Boolean = false,
+    ): TypeCheckerState {
+        check(this is TypeSystemContext) {
+            "All current implementations are expected to be TypeSystemContext, but ${this::class.qualifiedName} found"
+        }
+
+        return newTypeCheckerState(
+            typeSystemContext = this,
+            errorTypesEqualToAnything, stubTypesEqualToAnything, dnnTypesEqualToFlexible,
+        )
+    }
 }
 
 /**
@@ -122,6 +170,7 @@ interface TypeSystemCommonSuperTypesContext : TypeSystemContext, TypeSystemTypeF
 
     fun RigidTypeMarker.isExtensionFunction(): Boolean
 
+    // TODO: KT-71905: consider removing all typeDepth() and typeDepthForApproximation() functions
     fun RigidTypeMarker.typeDepth(): Int
 
     fun KotlinTypeMarker.typeDepth(): Int = when (this) {
@@ -129,6 +178,9 @@ interface TypeSystemCommonSuperTypesContext : TypeSystemContext, TypeSystemTypeF
         is FlexibleTypeMarker -> maxOf(lowerBound().typeDepth(), upperBound().typeDepth())
         else -> error("Type should be rigid or flexible: $this")
     }
+
+    fun KotlinTypeMarker.typeDepthForApproximation(): Int =
+        typeDepth()
 
     fun findCommonIntegerLiteralTypesSuperType(explicitSupertypes: List<RigidTypeMarker>): RigidTypeMarker?
 
@@ -156,8 +208,6 @@ interface TypeSystemInferenceExtensionContextDelegate : TypeSystemInferenceExten
  */
 interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBuiltInsContext, TypeSystemCommonSuperTypesContext {
     fun KotlinTypeMarker.contains(predicate: (KotlinTypeMarker) -> Boolean): Boolean
-
-    fun TypeConstructorMarker.isUnitTypeConstructor(): Boolean
 
     fun TypeConstructorMarker.getApproximatedIntegerLiteralType(expectedType: KotlinTypeMarker?): KotlinTypeMarker
 
@@ -224,16 +274,16 @@ interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBui
 
     fun TypeConstructorMarker.isFinalClassConstructor(): Boolean
 
-    fun TypeVariableMarker.freshTypeConstructor(): TypeConstructorMarker
+    fun TypeVariableMarker.freshTypeConstructor(): TypeVariableTypeConstructorMarker
 
     fun CapturedTypeMarker.typeConstructorProjection(): TypeArgumentMarker
     fun CapturedTypeMarker.typeParameter(): TypeParameterMarker?
+
+    @AllowedToUsedOnlyInK1
     fun CapturedTypeMarker.withNotNullProjection(): KotlinTypeMarker
 
-    /**
-     * Only for K2.
-     */
-    fun CapturedTypeMarker.hasRawSuperType(): Boolean
+    @K2Only
+    fun CapturedTypeMarker.hasRawSuperTypeRecursive(): Boolean
 
     fun TypeVariableMarker.defaultType(): SimpleTypeMarker
 
@@ -245,9 +295,12 @@ interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBui
     /**
      * Only for K2
      */
-    fun KotlinTypeMarker.getUpperBoundForApproximationOfIntersectionType() : KotlinTypeMarker? = null
+    fun RigidTypeMarker.getUpperBoundForApproximationOfIntersectionType() : KotlinTypeMarker? = null
 
     fun KotlinTypeMarker.isSpecial(): Boolean
+
+    @K2Only
+    fun KotlinTypeMarker.hasEnhancedNullability(): Boolean
 
     fun TypeConstructorMarker.isTypeVariable(): Boolean
     fun TypeVariableTypeConstructorMarker.isContainedInInvariantOrContravariantPositions(): Boolean
@@ -261,6 +314,8 @@ interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBui
     fun KotlinTypeMarker.functionTypeKind(): FunctionTypeKind?
 
     fun KotlinTypeMarker.isExtensionFunctionType(): Boolean
+
+    fun KotlinTypeMarker.contextParameterCount(): Int
 
     fun KotlinTypeMarker.extractArgumentsForFunctionTypeOrSubtype(): List<KotlinTypeMarker>
 
@@ -302,22 +357,6 @@ interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBui
         }
 
     /**
-     * For case Foo <: (T..T?) return LowerConstraint for new constraint LowerConstraint <: T
-     * In K1, in case nullable it was just Foo?, so constraint was Foo? <: T
-     * But it's not 100% correct because prevent having not-nullable upper constraint on T while initial (Foo? <: (T..T?)) is not violated
-     *
-     * In K2 (with +JavaTypeParameterDefaultRepresentationWithDNN), we try to have a correct one: (Foo & Any..Foo?) <: T
-     *
-     * The same logic applies for T! <: UpperConstraint, as well
-     * In K1, it was reduced to T <: UpperConstraint..UpperConstraint?
-     * In K2 (with +JavaTypeParameterDefaultRepresentationWithDNN), we use UpperConstraint & Any..UpperConstraint?
-     *
-     * In future once we have only K2 (or FE 1.0 behavior is fixed) this method should be inlined to the use-site
-     * TODO: Get rid of this function once KT-59138 is fixed and the relevant feature for disabling it will be removed
-     */
-    fun useRefinedBoundsForTypeVariableInFlexiblePosition(): Boolean
-
-    /**
      * It's only relevant for K2 (and is not expected to be implemented properly in other contexts)
      */
     fun KotlinTypeMarker.convertToNonRaw(): KotlinTypeMarker
@@ -334,8 +373,11 @@ interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBui
         val superType = intersectTypes(
             typesForRecursiveTypeParameters.map { type ->
                 type.replaceArgumentsDeeply {
-                    val constructor = it.getType()?.typeConstructor()
-                    if (constructor is TypeVariableTypeConstructorMarker && constructor == typeVariable) starProjection else it
+                    when (val typeConstructor = it.getType()?.typeConstructor()) {
+                        typeVariable -> starProjection
+                        is TypeVariableTypeConstructorMarker -> createTypeArgument(createUninferredType(typeConstructor), it.getVariance())
+                        else -> it
+                    }
                 }
             }
         )
@@ -346,9 +388,13 @@ interface TypeSystemInferenceExtensionContext : TypeSystemContext, TypeSystemBui
     fun createSubstitutorForSuperTypes(baseType: KotlinTypeMarker): TypeSubstitutorMarker?
 
     fun computeEmptyIntersectionTypeKind(types: Collection<KotlinTypeMarker>): EmptyIntersectionTypeInfo? =
-        EmptyIntersectionTypeChecker.computeEmptyIntersectionEmptiness(this, types)
+        EmptyIntersectionTypeChecker.computeEmptyIntersectionEmptiness(types)
 
     val isK2: Boolean
+
+    val allowSemiFixationToOtherTypeVariables: Boolean get() = false
+
+    val lexicographicVariableReadinessCalculation: Boolean get() = false
 }
 
 
@@ -414,6 +460,8 @@ interface TypeSystemContext : TypeSystemOptimizationContext {
     fun CapturedTypeMarker.isOldCapturedType(): Boolean
     fun CapturedTypeMarker.typeConstructor(): CapturedTypeConstructorMarker
     fun CapturedTypeMarker.captureStatus(): CaptureStatus
+
+    @AllowedToUsedOnlyInK1
     fun CapturedTypeMarker.isProjectionNotNull(): Boolean
     fun CapturedTypeConstructorMarker.projection(): TypeArgumentMarker
 
@@ -449,6 +497,7 @@ interface TypeSystemContext : TypeSystemOptimizationContext {
     fun TypeConstructorMarker.getParameters(): List<TypeParameterMarker>
     fun TypeConstructorMarker.supertypes(): Collection<KotlinTypeMarker>
     fun TypeConstructorMarker.isIntersection(): Boolean
+    fun TypeConstructorMarker.isUnion(): Boolean = false
     fun TypeConstructorMarker.isClassTypeConstructor(): Boolean
     fun TypeConstructorMarker.isInterface(): Boolean
     fun TypeConstructorMarker.isIntegerLiteralTypeConstructor(): Boolean
@@ -458,6 +507,8 @@ interface TypeSystemContext : TypeSystemOptimizationContext {
     fun TypeConstructorMarker.isAnonymous(): Boolean
     fun TypeConstructorMarker.getTypeParameterClassifier(): TypeParameterMarker?
     fun TypeConstructorMarker.isTypeParameterTypeConstructor(): Boolean
+    fun TypeConstructorMarker.getPrimaryTypeOfUnion(): KotlinTypeMarker? = null
+    fun TypeConstructorMarker.getRichErrorsOfUnion(): List<KotlinTypeMarker> = emptyList()
 
     val TypeVariableTypeConstructorMarker.typeParameter: TypeParameterMarker?
 
@@ -503,6 +554,10 @@ interface TypeSystemContext : TypeSystemOptimizationContext {
     fun KotlinTypeMarker.typeConstructor(): TypeConstructorMarker =
         (asRigidType() ?: lowerBoundIfFlexible()).typeConstructor()
 
+    /**
+     * [considerTypeVariableBounds] is only relevant in K2.
+     */
+    fun KotlinTypeMarker.isNullableType(considerTypeVariableBounds: Boolean): Boolean = isNullableType()
     fun KotlinTypeMarker.isNullableType(): Boolean
 
     fun KotlinTypeMarker.isNullableAny() = this.typeConstructor().isAnyConstructor() && this.isNullableType()
@@ -559,9 +614,18 @@ interface TypeSystemContext : TypeSystemOptimizationContext {
         }
     }
 
-    fun TypeConstructorMarker.isAnyConstructor(): Boolean
-    fun TypeConstructorMarker.isNothingConstructor(): Boolean
-    fun TypeConstructorMarker.isArrayConstructor(): Boolean
+    fun TypeConstructorMarker.isClassWithId(classId: ClassId): Boolean
+
+    fun TypeConstructorMarker.isAnyConstructor(): Boolean = isClassWithId(StandardClassIds.Any)
+    fun TypeConstructorMarker.isNonErrorConstructor(): Boolean = isClassWithId(StandardClassIds.NonError)
+    fun TypeConstructorMarker.isRichErrorConstructor(): Boolean = isClassWithId(StandardClassIds.RichError)
+    fun TypeConstructorMarker.isNothingConstructor(): Boolean = isClassWithId(StandardClassIds.Nothing)
+    fun TypeConstructorMarker.isArrayConstructor(): Boolean = isClassWithId(StandardClassIds.Array)
+
+    fun TypeConstructorMarker.isRichErrorClass(): Boolean = false
+
+    // TODO: Consider making `LanguageFeature` accessible from this module.
+    fun KotlinTypeMarker.withNewTypeSince(languageFeature: Any, newType: KotlinTypeMarker): KotlinTypeMarker = this
 
     /**
      *
@@ -595,7 +659,20 @@ interface TypeSystemContext : TypeSystemOptimizationContext {
      * @returns substituted type or [type] if there were no substitution
      */
     fun TypeSubstitutorMarker.safeSubstitute(type: KotlinTypeMarker): KotlinTypeMarker
+
+    fun TypeSubstitutorMarker.substituteOrNull(type: KotlinTypeMarker): KotlinTypeMarker? = safeSubstitute(type).takeIf { it !== type }
+
+    /** See [CustomSubtypingCallback] */
+    val customSubtypingCallback: CustomSubtypingCallback? get() = null
 }
+
+/**
+ * A callback which is being called on each subtyping to override the regular algorithm.
+ * Being called also for recursive subtyping, e.g., when comparing type arguments.
+ *
+ * `null` returned means that the regular algorithm should be used.
+ */
+typealias CustomSubtypingCallback = (subType: KotlinTypeMarker, superType: KotlinTypeMarker) -> Boolean?
 
 enum class CaptureStatus {
     FOR_SUBTYPING,

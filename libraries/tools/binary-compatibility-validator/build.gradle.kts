@@ -1,19 +1,29 @@
+import org.jetbrains.kotlin.testFederation.testFederation
+
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
 }
 
-val testArtifacts by configurations.creating
+val testArtifacts = configurations.create("testArtifacts")
 
 dependencies {
-    api("org.jetbrains.kotlinx:binary-compatibility-validator:0.15.1")
-    api(libs.kotlinx.metadataJvm)
-    if (kotlinBuildProperties.isKotlinNativeEnabled) {
+    api(libs.kotlinx.bcv)
+    runtimeOnly("org.ow2.asm:asm-tree:9.7")
+    runtimeOnly("org.jetbrains.kotlin:kotlin-metadata-jvm:${project.bootstrapKotlinVersion}")
+    if (kotlinBuildProperties.isKotlinNativeEnabled.get()) {
         runtimeOnly(project(":kotlin-compiler-embeddable"))
     } else {
         runtimeOnly(kotlin("compiler-embeddable", bootstrapKotlinVersion))
     }
 
-    testApi(kotlinTest("junit"))
+    testImplementation(kotlinTest("junit5"))
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testImplementation(kotlinStdlib())
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 
     testArtifacts(project(":kotlin-stdlib"))
     testArtifacts(project(":kotlin-stdlib-jdk7"))
@@ -29,16 +39,21 @@ sourceSets {
     }
 }
 
-val test by tasks.existing(Test::class) {
+val test = tasks.named("test", Test::class) {
+    useJUnitPlatform()
     dependsOn(testArtifacts)
     dependsOn(":kotlin-stdlib:assemble")
-    if (kotlinBuildProperties.isKotlinNativeEnabled) {
+    if (kotlinBuildProperties.isKotlinNativeEnabled.get()) {
         dependsOn(":kotlin-native:runtime:nativeStdlib")
     }
 
-    systemProperty("native.enabled", kotlinBuildProperties.isKotlinNativeEnabled)
+    systemProperty("native.enabled", kotlinBuildProperties.isKotlinNativeEnabled.get())
     systemProperty("overwrite.output", project.providers.gradleProperty("overwrite.output").orNull ?: System.getProperty("overwrite.output", "false"))
     systemProperty("kotlinVersion", project.version)
     systemProperty("testCasesClassesDirs", sourceSets["test"].output.classesDirs.asPath)
     jvmArgs("-ea")
+
+    testFederation {
+        smokeTests { includeAll() }
+    }
 }

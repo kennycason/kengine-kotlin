@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-5200 Mark unreachable code in lambdas
 
 fun test1(): String {
@@ -24,3 +24,5 @@ fun test2(nonLocal: String, b: Boolean): String {
 }
 
 inline fun doCall(block: ()-> String) = block()
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, ifExpression, inline, lambdaLiteral, stringLiteral */

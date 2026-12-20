@@ -3,23 +3,21 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-package org.jetbrains.kotlin.buildtools.api.tests.compilation.model
+package org.jetbrains.kotlin.buildtools.tests.compilation.model
 
-import org.jetbrains.kotlin.buildtools.api.CompilationResult
-import org.jetbrains.kotlin.buildtools.api.CompilerExecutionStrategyConfiguration
-import org.jetbrains.kotlin.buildtools.api.SourcesChanges
-import org.jetbrains.kotlin.buildtools.api.jvm.IncrementalJvmCompilationConfiguration
-import org.jetbrains.kotlin.buildtools.api.jvm.JvmCompilationConfiguration
+import org.jetbrains.kotlin.buildtools.api.*
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.Module.Companion.EXECUTION_TIMEOUT_SECONDS
 import java.nio.file.Path
 
-interface Module : Dependency {
+interface Module<O : BaseCompilationOperation, B : BaseCompilationOperation.Builder, IC : BaseIncrementalCompilationConfiguration.Builder> :
+    Dependency {
     val project: Project
     val moduleName: String
 
     /**
-     * Compiler arguments in the format of the Kotlin compiler CLI
+     * Hook for any additional configuration for the compilation operations within this module.
      */
-    val additionalCompilationArguments: List<String>
+    val moduleCompilationConfigAction: (B) -> Unit
 
     /**
      * Directory containing all the source (.kt) files of the module
@@ -46,22 +44,52 @@ interface Module : Dependency {
      */
     val icCachesDir: Path
 
-    val defaultStrategyConfig: CompilerExecutionStrategyConfiguration
+    val defaultStrategyConfig: ExecutionPolicy
+
+    fun compileAndThrow(
+        strategyConfig: ExecutionPolicy = defaultStrategyConfig,
+        forceOutput: LogLevel? = null,
+        compilationConfigAction: (B) -> Unit = {},
+        compilationAction: (O) -> Unit = {},
+        assertions: context(ModuleContext) CompilationOutcome.(Throwable) -> Unit = {},
+    ): Throwable
 
     fun compile(
-        strategyConfig: CompilerExecutionStrategyConfiguration = defaultStrategyConfig,
+        strategyConfig: ExecutionPolicy = defaultStrategyConfig,
         forceOutput: LogLevel? = null,
-        compilationConfigAction: (JvmCompilationConfiguration) -> Unit = {},
-        assertions: CompilationOutcome.(Module) -> Unit = {},
+        compilationConfigAction: (B) -> Unit = {},
+        compilationAction: (O) -> Unit = {},
+        assertions: context(ModuleContext) CompilationOutcome.() -> Unit = {},
     ): CompilationResult
 
     fun compileIncrementally(
         sourcesChanges: SourcesChanges,
-        strategyConfig: CompilerExecutionStrategyConfiguration = defaultStrategyConfig,
+        strategyConfig: ExecutionPolicy = defaultStrategyConfig,
         forceOutput: LogLevel? = null,
         forceNonIncrementalCompilation: Boolean = false,
-        compilationConfigAction: (JvmCompilationConfiguration) -> Unit = {},
-        incrementalCompilationConfigAction: (IncrementalJvmCompilationConfiguration<*>) -> Unit = {},
-        assertions: CompilationOutcome.(module: Module) -> Unit = {},
+        compilationConfigAction: (B) -> Unit = {},
+        compilationAction: (O) -> Unit = {},
+        icOptionsConfigAction: (IC) -> Unit = {},
+        assertions: context(Module<*, *, *>) CompilationOutcome.() -> Unit = {},
     ): CompilationResult
+
+    /**
+     * Executes the currently compiled code in a separate process.
+     * In JVM terms, dependencies are automatically added to classpath, based on module configuration.
+     * Default timeout is [EXECUTION_TIMEOUT_SECONDS]
+     *
+     * [mainClassFqn] is used to select the entry point.
+     *
+     * Use this to assert that the compiled code behaves as expected (no runtime exceptions, correct output)
+     */
+    fun executeCompiledClass(
+        mainClassFqn: String,
+        assertions: ExecutionOutcome.() -> Unit = {},
+    ): ExecutionOutcome
+
+    companion object {
+        const val EXECUTION_TIMEOUT_SECONDS = 10L
+    }
 }
+
+typealias ModuleContext = Module<*, *, *>

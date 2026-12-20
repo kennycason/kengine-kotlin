@@ -17,18 +17,28 @@ import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusIm
 import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusWithAlteredDefaults
 import org.jetbrains.kotlin.fir.declarations.utils.isEnumClass
 import org.jetbrains.kotlin.fir.declarations.utils.isStatic
+import org.jetbrains.kotlin.fir.diagnostics.ConeSimpleDiagnostic
+import org.jetbrains.kotlin.fir.diagnostics.DiagnosticKind
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.expressions.builder.buildWhenSubjectExpression
+import org.jetbrains.kotlin.fir.references.builder.buildErrorNamedReference
+import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
 import org.jetbrains.kotlin.fir.renderer.FirRenderer
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirFileSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertyAccessorSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirReplSnippetSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirScriptSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.*
 import org.jetbrains.kotlin.fir.types.impl.*
 import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.packageName
+import org.jetbrains.kotlin.name.SpecialNames
+import org.jetbrains.kotlin.resolve.ReturnValueStatus
 import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.util.OperatorNameConventions.STATEMENT_LIKE_OPERATORS
 import org.jetbrains.kotlin.util.wrapIntoFileAnalysisExceptionIfNeeded
@@ -38,14 +48,14 @@ val FirBlock.lastExpression: FirExpression?
     get() = statements.lastOrNull() as? FirExpression
 
 fun <R : FirTypeRef> R.copyWithNewSourceKind(newKind: KtFakeSourceElementKind): R {
-    if (source == null) return this
-    if (source?.kind == newKind) return this
-    return copyWithNewSource(source?.fakeElement(newKind))
+    val source = source ?: return this
+    if (source.kind == newKind) return this
+    return copyWithNewSource(source.fakeElement(newKind))
 }
 
 // do we need a deep copy here ?
-fun <R : FirTypeRef> R.copyWithNewSource(newSource: KtSourceElement?): R {
-    if (source?.kind == newSource?.kind) return this
+fun <R : FirTypeRef> R.copyWithNewSource(newSource: KtSourceElement): R {
+    if (source?.kind == newSource.kind) return this
 
     @Suppress("UNCHECKED_CAST")
     return when (val typeRef = this) {
@@ -54,6 +64,7 @@ fun <R : FirTypeRef> R.copyWithNewSource(newSource: KtSourceElement?): R {
         }
         is FirErrorTypeRef -> buildErrorTypeRefCopy(typeRef) {
             source = newSource
+            partiallyResolvedTypeRef = typeRef.partiallyResolvedTypeRef?.copyWithNewSource(newSource)
         }
         is FirUserTypeRefImpl -> buildUserTypeRef {
             source = newSource
@@ -76,6 +87,12 @@ fun <R : FirTypeRef> R.copyWithNewSource(newSource: KtSourceElement?): R {
             leftType = typeRef.leftType
             rightType = typeRef.rightType
         }
+        is FirUnionTypeRef -> buildUnionTypeRef {
+            source = newSource
+            isMarkedNullable = typeRef.isMarkedNullable
+            annotations += typeRef.annotations
+            types += typeRef.types
+        }
         else -> TODO("Not implemented for ${typeRef::class}")
     } as R
 }
@@ -83,10 +100,11 @@ fun <R : FirTypeRef> R.copyWithNewSource(newSource: KtSourceElement?): R {
 val FirFile.packageFqName: FqName
     get() = packageDirective.packageFqName
 
+val FirFileSymbol.packageFqName: FqName
+    get() = fir.packageFqName
+
 val FirElement.psi: PsiElement? get() = (source as? KtPsiSourceElement)?.psi
 val FirElement.realPsi: PsiElement? get() = (source as? KtRealPsiSourceElement)?.psi
-
-val FirContextReceiver.labelName: Name? get() = customLabelName ?: labelNameFromTypeRef
 
 fun FirElement.renderWithType(): String =
     FirRenderer().renderElementWithTypeAsString(this)
@@ -103,6 +121,7 @@ fun FirDeclarationStatus.copy(
     isOperator: Boolean = this.isOperator,
     isInfix: Boolean = this.isInfix,
     isInline: Boolean = this.isInline,
+    isValue: Boolean = this.isValue,
     isTailRec: Boolean = this.isTailRec,
     isExternal: Boolean = this.isExternal,
     isConst: Boolean = this.isConst,
@@ -115,7 +134,9 @@ fun FirDeclarationStatus.copy(
     isFromSealedClass: Boolean = this.isFromSealedClass,
     isFromEnumClass: Boolean = this.isFromEnumClass,
     isFun: Boolean = this.isFun,
+    isRichError: Boolean = this.isRichError,
     hasStableParameterNames: Boolean = this.hasStableParameterNames,
+    returnValueStatus: ReturnValueStatus = this.returnValueStatus
 ): FirDeclarationStatus {
     val newVisibility = visibility ?: this.visibility
     val newModality = modality ?: this.modality
@@ -133,6 +154,7 @@ fun FirDeclarationStatus.copy(
         isOperator = isOperator,
         isInfix = isInfix,
         isInline = isInline,
+        isValue = isValue,
         isTailRec = isTailRec,
         isExternal = isExternal,
         isConst = isConst,
@@ -145,7 +167,9 @@ fun FirDeclarationStatus.copy(
         isFromSealedClass = isFromSealedClass,
         isFromEnumClass = isFromEnumClass,
         isFun = isFun,
+        isRichError = isRichError,
         hasStableParameterNames = hasStableParameterNames,
+        returnValueStatus = returnValueStatus,
     )
     return newStatus
 }
@@ -182,6 +206,7 @@ private fun copyStatusAttributes(
     isOperator: Boolean = from.isOperator,
     isInfix: Boolean = from.isInfix,
     isInline: Boolean = from.isInline,
+    isValue: Boolean = from.isValue,
     isTailRec: Boolean = from.isTailRec,
     isExternal: Boolean = from.isExternal,
     isConst: Boolean = from.isConst,
@@ -194,7 +219,9 @@ private fun copyStatusAttributes(
     isFromSealedClass: Boolean = from.isFromSealedClass,
     isFromEnumClass: Boolean = from.isFromEnumClass,
     isFun: Boolean = from.isFun,
+    isRichError: Boolean = from.isRichError,
     hasStableParameterNames: Boolean = from.hasStableParameterNames,
+    returnValueStatus: ReturnValueStatus = from.returnValueStatus,
 ) {
     to.isExpect = isExpect
     to.isActual = isActual
@@ -202,6 +229,7 @@ private fun copyStatusAttributes(
     to.isOperator = isOperator
     to.isInfix = isInfix
     to.isInline = isInline
+    to.isValue = isValue
     to.isTailRec = isTailRec
     to.isExternal = isExternal
     to.isConst = isConst
@@ -215,6 +243,8 @@ private fun copyStatusAttributes(
     to.isFromEnumClass = isFromEnumClass
     to.isFun = isFun
     to.hasStableParameterNames = hasStableParameterNames
+    to.returnValueStatus = returnValueStatus
+    to.isRichError = isRichError
 }
 
 inline fun <R> whileAnalysing(session: FirSession, element: FirElement, block: () -> R): R {
@@ -242,10 +272,20 @@ val FirSession.exceptionHandler: FirExceptionHandler by FirSession.sessionCompon
 
 object FirCliExceptionHandler : FirExceptionHandler() {
     override fun handleExceptionOnElementAnalysis(element: FirElement, throwable: Throwable): Nothing {
+        /*
+         * If exception was caused by lack of static memory (e.g. `StackOverflowError`), the memory
+         * would be not sufficient to load the `AnalysisExceptionsKt.class` containing the
+         * `wrapIntoSourceCodeAnalysisExceptionIfNeeded` utility, which would lead to overriding
+         * the original exception with `NoClassDefFoundError`.
+         * So, considering that `wrapIntoSourceCodeAnalysisExceptionIfNeeded` skips VM errors anyway,
+         * is's ok to check for it earlier.
+         */
+        if (throwable is VirtualMachineError) throw throwable
         throw throwable.wrapIntoSourceCodeAnalysisExceptionIfNeeded(element.source)
     }
 
     override fun handleExceptionOnFileAnalysis(file: FirFile, throwable: Throwable): Nothing {
+        if (throwable is VirtualMachineError) throw throwable
         throw throwable.wrapIntoFileAnalysisExceptionIfNeeded(
             file.sourceFile?.path,
             file.source,
@@ -331,9 +371,36 @@ fun <T> List<T>.smartPlus(other: List<T>): List<T> = when {
 }
 
 // Source element may be missing if the class came from a library
-fun FirVariable.isEnumEntries(containingClass: FirClass) = isStatic && name == StandardNames.ENUM_ENTRIES && containingClass.isEnumClass
+fun FirVariable.isEnumEntries(containingClass: FirClass): Boolean {
+    return name == StandardNames.ENUM_ENTRIES && isSimpleStaticMemberOfEnumClass(containingClass)
+}
+
 fun FirVariable.isEnumEntries(containingClassSymbol: FirClassSymbol<*>): Boolean {
-    return isStatic && name == StandardNames.ENUM_ENTRIES && containingClassSymbol.isEnumClass
+    return isEnumEntries(containingClassSymbol.fir)
+}
+
+fun FirCallableDeclaration.isGeneratedStaticEnumMember(containingClass: FirClass): Boolean {
+    return when (this) {
+        is FirVariable -> isEnumEntries(containingClass)
+        is FirNamedFunction -> when (name) {
+            StandardNames.ENUM_VALUES ->
+                isSimpleStaticMemberOfEnumClass(containingClass) &&
+                        valueParameters.isEmpty()
+            StandardNames.ENUM_VALUE_OF ->
+                isSimpleStaticMemberOfEnumClass(containingClass) &&
+                        valueParameters.singleOrNull()?.returnTypeRef?.coneType?.isString == true
+            else -> false
+        }
+        else -> false
+    }
+}
+
+private fun FirCallableDeclaration.isSimpleStaticMemberOfEnumClass(containingClass: FirClass): Boolean {
+    return isStatic &&
+            containingClass.isEnumClass &&
+            contextParameters.isEmpty() &&
+            // Currently, companion block members can't have receivers, but maybe in the future they will.
+            receiverParameter == null
 }
 
 val FirExpression.isArraySet: Boolean
@@ -356,11 +423,13 @@ fun FirBasedSymbol<*>.packageFqName(): FqName {
         is FirClassLikeSymbol<*> -> classId.packageFqName
         is FirPropertyAccessorSymbol -> propertySymbol.packageFqName()
         is FirCallableSymbol<*> -> callableId.packageName
+        is FirScriptSymbol -> this.fqName.parent()
+        is FirReplSnippetSymbol -> FqName.ROOT // TODO: add package FQN to snippet symbol (KT-74126)
         else -> error("No package fq name for $this")
     }
 }
 
-fun FirOperation.toAugmentedAssignSourceKind() = when (this) {
+fun FirOperation.toAugmentedAssignSourceKind(): KtFakeSourceElementKind.DesugaredAugmentedAssign = when (this) {
     FirOperation.PLUS_ASSIGN -> KtFakeSourceElementKind.DesugaredPlusAssign
     FirOperation.MINUS_ASSIGN -> KtFakeSourceElementKind.DesugaredMinusAssign
     FirOperation.TIMES_ASSIGN -> KtFakeSourceElementKind.DesugaredTimesAssign
@@ -369,22 +438,42 @@ fun FirOperation.toAugmentedAssignSourceKind() = when (this) {
     else -> error("Unexpected operator: $name")
 }
 
+fun buildWhenSubjectAccess(conditionSource: KtSourceElement, subjectVariable: FirVariable?): FirPropertyAccessExpression {
+    return buildWhenSubjectExpression {
+        source = conditionSource
+        calleeReference = when (subjectVariable) {
+            null -> buildErrorNamedReference {
+                source = conditionSource.fakeElement(KtFakeSourceElementKind.UnresolvedWhenConditionSubject)
+                name = SpecialNames.WHEN_SUBJECT
+                diagnostic = ConeSimpleDiagnostic("No subject in when", DiagnosticKind.Other)
+            }
+            else -> buildResolvedNamedReference {
+                source = conditionSource.fakeElement(KtFakeSourceElementKind.WhenCondition)
+                resolvedSymbol = subjectVariable.symbol
+                name = subjectVariable.name
+            }
+        }
+    }
+}
+
 fun ConeKotlinType.toFirResolvedTypeRef(
     source: KtSourceElement? = null,
     delegatedTypeRef: FirTypeRef? = null
 ): FirResolvedTypeRef {
-    return if (this is ConeErrorType) {
-        buildErrorTypeRef {
+    return when (val lowerBoundIfFlexible = lowerBoundIfFlexible()) {
+        is ConeErrorType -> buildErrorTypeRef {
             this.source = source
-            diagnostic = this@toFirResolvedTypeRef.diagnostic
-            coneType = this@toFirResolvedTypeRef
+            this.diagnostic = lowerBoundIfFlexible.diagnostic
+            this.coneType = this@toFirResolvedTypeRef
             this.delegatedTypeRef = delegatedTypeRef
         }
-    } else {
-        buildResolvedTypeRef {
+        else -> buildResolvedTypeRef {
             this.source = source
-            coneType = this@toFirResolvedTypeRef
+            this.coneType = this@toFirResolvedTypeRef
             this.delegatedTypeRef = delegatedTypeRef
         }
     }
 }
+
+val FirResolvedQualifier.ownTypeArguments: List<FirTypeProjection>
+    get() = typeArguments.subList(0, typeArguments.size - (explicitParent?.typeArguments?.size ?: 0))

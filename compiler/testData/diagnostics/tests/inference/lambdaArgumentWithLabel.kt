@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 val x1: (String) -> Unit = run {
@@ -27,3 +27,6 @@ val x4: (String) -> Unit = run {
 
 fun bar(s: String) {}
 fun <R> run(block: () -> R): R = block()
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, nullableType, propertyDeclaration,
+typeParameter */

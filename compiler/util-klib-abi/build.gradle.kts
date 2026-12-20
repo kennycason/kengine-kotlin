@@ -1,6 +1,9 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
@@ -8,37 +11,34 @@ dependencies {
     implementation(project(":kotlin-util-klib"))
     implementation(project(":core:compiler.common"))
     implementation(project(":compiler:ir.serialization.common"))
-    compileOnly(commonDependency("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil"))
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    compileOnly(libs.intellij.fastutil)
+    testImplementation(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testImplementation(libs.junit.jupiter.params)
-    testImplementation(intellijCore())
-    testImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testImplementation(projectTests(":compiler:tests-common-new"))
-    testImplementation(projectTests(":generators:test-generator"))
-    testImplementation(projectTests(":js:js.tests"))
+    testFixturesApi(libs.junit.jupiter.params)
+    testFixturesApi(intellijCore())
+    testFixturesApi(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":generators:test-generator")))
+    testFixturesApi(testFixtures(project(":js:js.tests")))
 }
 
 sourceSets {
     "main" { projectDefault() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
+    "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
+}
+
+projectTests {
+    testData(project(":compiler").isolated, "testData/klib/dump-abi/content")
+    testData(project(":compiler").isolated, "testData/klib/dump-abi/malformed")
+    withJsRuntime()
+
+    testTask {
+        outputs.dir(layout.buildDirectory.dir("t"))
+        useJUnitPlatform()
     }
+
+    testGenerator("org.jetbrains.kotlin.library.abi.GenerateLibraryAbiReaderTestsKt", generateTestsInBuildDirectory = true)
 }
 
-val testDataDir = project(":compiler").projectDir.resolve("testData/klib/dump-abi/content")
-
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    inputs.dir(testDataDir)
-    outputs.dir(layout.buildDirectory.dir("t"))
-
-    dependsOn(":dist")
-    workingDir = rootDir
-    useJUnitPlatform()
-}
-
-val generateTests by generator("org.jetbrains.kotlin.library.abi.GenerateLibraryAbiReaderTestsKt")
-
-testsJar()

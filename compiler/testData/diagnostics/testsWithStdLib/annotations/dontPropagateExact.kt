@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
-// SKIP_TXT
 package test
 import kotlin.reflect.KClass
 
@@ -14,3 +13,6 @@ private fun <T : Annotation> foo(annotationClass: Class<T>) = w1.getAnnotation(a
 fun main() {
     val x: Any = foo(RunsInActiveStoreMode::class.java)
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, capturedType, classReference, elvisExpression, flexibleType,
+functionDeclaration, localProperty, outProjection, propertyDeclaration, stringLiteral, typeConstraint, typeParameter */

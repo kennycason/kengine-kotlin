@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 @RequiresOptIn
 annotation class Boom
@@ -20,3 +20,5 @@ fun test() {
     }
 }
 
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, functionDeclaration, inner,
+lambdaLiteral, localClass */

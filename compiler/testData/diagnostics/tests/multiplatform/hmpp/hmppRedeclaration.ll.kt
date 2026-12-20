@@ -1,12 +1,14 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
+// LATEST_LV_DIFFERENCE
+
 // MODULE: common
-// TARGET_PLATFORM: Common
 
 class A
 
 class C
 
 // MODULE: intermediate()()(common)
-// TARGET_PLATFORM: Common
 
 class A
 
@@ -17,3 +19,5 @@ class B
 class B
 
 class C
+
+/* GENERATED_FIR_TAGS: classDeclaration */

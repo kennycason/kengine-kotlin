@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58579
 // FILE: Invariant.java
 public class Invariant<T> {}
@@ -18,3 +18,6 @@ fun main() {
 }
 
 fun <T> T.bar() {}
+
+/* GENERATED_FIR_TAGS: flexibleType, funWithExtensionReceiver, functionDeclaration, javaFunction, localProperty,
+nullableType, outProjection, propertyDeclaration, typeParameter */

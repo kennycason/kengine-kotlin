@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface A<T> {
     operator fun getValue(x: Any?, y: Any?): T = TODO()
@@ -15,3 +15,6 @@ fun bar2() {
 
     val x: String by foo()
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, interfaceDeclaration, localFunction, localProperty,
+nullableType, operator, propertyDeclaration, propertyDelegate, typeConstraint, typeParameter */

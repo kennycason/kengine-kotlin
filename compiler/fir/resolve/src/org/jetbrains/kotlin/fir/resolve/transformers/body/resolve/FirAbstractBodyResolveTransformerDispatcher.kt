@@ -5,17 +5,20 @@
 
 package org.jetbrains.kotlin.fir.resolve.transformers.body.resolve
 
-import org.jetbrains.kotlin.fir.*
+import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.FirTargetElement
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.resolve.ResolutionMode
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
+import org.jetbrains.kotlin.fir.resolve.TypeResolutionConfiguration
 import org.jetbrains.kotlin.fir.resolve.calls.ResolutionContext
 import org.jetbrains.kotlin.fir.resolve.createCurrentScopeList
 import org.jetbrains.kotlin.fir.resolve.dfa.DataFlowAnalyzerContext
 import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculator
 import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculatorForFullBodyResolve
-import org.jetbrains.kotlin.fir.resolve.transformers.ScopeClassDeclaration
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
@@ -36,7 +39,7 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
     open val buildCfgForFiles: Boolean get() = !implicitTypeOnly
 
     final override val context: BodyResolveContext =
-        outerBodyResolveContext ?: BodyResolveContext(returnTypeCalculator, DataFlowAnalyzerContext(session))
+        outerBodyResolveContext ?: BodyResolveContext(returnTypeCalculator, DataFlowAnalyzerContext(session), isContextCollectorMode = false)
     final override val components: BodyResolveTransformerComponents =
         BodyResolveTransformerComponents(session, scopeSession, this, context, expandTypeAliases)
 
@@ -75,6 +78,15 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         FirDeclarationsResolveTransformer::transformCodeFragment,
     )
 
+    override fun transformReplSnippet(
+        replSnippet: FirReplSnippet,
+        data: ResolutionMode,
+    ): FirReplSnippet = declarationTransformation(
+        replSnippet,
+        data,
+        FirDeclarationsResolveTransformer::transformReplSnippet,
+    )
+
     override fun <E : FirElement> transformElement(element: E, data: ResolutionMode): E {
         @Suppress("UNCHECKED_CAST")
         return (element.transformChildren(this, data) as E)
@@ -82,22 +94,26 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
 
     override fun transformTypeRef(typeRef: FirTypeRef, data: ResolutionMode): FirResolvedTypeRef {
         val resolvedTypeRef = if (typeRef is FirResolvedTypeRef) {
+            if (typeRef is FirErrorTypeRef) {
+                // partially resolved type also has to be transformed to be properly resolved
+                typeRef.transformPartiallyResolvedTypeRef(this, data)
+            }
+
             typeRef
         } else {
-            typeResolverTransformer.withFile(context.file) {
-                transformTypeRef(
-                    typeRef,
-                    ScopeClassDeclaration(
-                        components.createCurrentScopeList(),
-                        context.containingClassDeclarations,
-                        context.containers.lastOrNull { it is FirTypeParameterRefsOwner && it !is FirAnonymousFunction }
-                    )
+            typeResolverTransformer.transformTypeRef(
+                typeRef,
+                TypeResolutionConfiguration(
+                    components.createCurrentScopeList(),
+                    context.containingClassDeclarations,
+                    context.file,
+                    context.topContainerForTypeResolution,
                 )
-            }
+            )
         }
 
         resolvedTypeRef.coneType.forEachType {
-            it.customAnnotations.forEach { typeArgumentAnnotation ->
+            it.typeAnnotations.forEach { typeArgumentAnnotation ->
                 typeArgumentAnnotation.accept(this, data)
             }
         }
@@ -106,14 +122,14 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
     }
 
     override fun transformImplicitTypeRef(implicitTypeRef: FirImplicitTypeRef, data: ResolutionMode): FirTypeRef {
-        if (data !is ResolutionMode.WithExpectedType)
+        if (data !is ResolutionMode.UpdateImplicitTypeRef)
             return implicitTypeRef
 
         /**
          * We should transform a provided type to process such references in [transformAnnotationCall] by [transformForeignAnnotationCall]
          * because usually we do not run such transformations on replaced types explicitly
          */
-        return data.expectedTypeRef.transformSingle(this, data)
+        return data.newTypeRef.transformSingle(this, data)
     }
 
     // ------------------------------------- Expressions -------------------------------------
@@ -146,6 +162,17 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         FirExpressionsResolveTransformer::transformQualifiedAccessExpression,
     )
 
+    override fun transformQualifiedErrorAccessExpression(
+        qualifiedErrorAccessExpression: FirQualifiedErrorAccessExpression,
+        data: ResolutionMode
+    ): FirStatement {
+        return expressionTransformation(
+            qualifiedErrorAccessExpression,
+            data,
+            FirExpressionsResolveTransformer::transformQualifiedErrorAccessExpression,
+        )
+    }
+
     override fun transformPropertyAccessExpression(
         propertyAccessExpression: FirPropertyAccessExpression,
         data: ResolutionMode,
@@ -153,6 +180,24 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         propertyAccessExpression,
         data,
         FirExpressionsResolveTransformer::transformQualifiedAccessExpression,
+    )
+
+    override fun transformSuperReceiverExpression(
+        superReceiverExpression: FirSuperReceiverExpression,
+        data: ResolutionMode,
+    ): FirStatement = expressionTransformation(
+        superReceiverExpression,
+        data,
+        FirExpressionsResolveTransformer::transformSuperReceiverExpression,
+    )
+
+    override fun transformComponentCall(
+        componentCall: FirComponentCall,
+        data: ResolutionMode,
+    ): FirStatement = expressionTransformation(
+        componentCall,
+        data,
+        FirExpressionsResolveTransformer::transformComponentCall,
     )
 
     override fun transformFunctionCall(
@@ -388,13 +433,13 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         FirExpressionsResolveTransformer::transformCheckedSafeCallSubject,
     )
 
-    override fun transformArrayLiteral(
-        arrayLiteral: FirArrayLiteral,
+    override fun transformCollectionLiteral(
+        collectionLiteral: FirCollectionLiteral,
         data: ResolutionMode,
     ): FirStatement = expressionTransformation(
-        arrayLiteral,
+        collectionLiteral,
         data,
-        FirExpressionsResolveTransformer::transformArrayLiteral,
+        FirExpressionsResolveTransformer::transformCollectionLiteral,
     )
 
     override fun transformSmartCastExpression(
@@ -467,6 +512,10 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         FirDeclarationsResolveTransformer::transformProperty,
     )
 
+    override fun transformErrorProperty(errorProperty: FirErrorProperty, data: ResolutionMode): FirStatement {
+        return transformProperty(errorProperty, data)
+    }
+
     override fun transformPropertyAccessor(
         propertyAccessor: FirPropertyAccessor,
         data: ResolutionMode,
@@ -483,6 +532,15 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         backingField,
         data,
         FirDeclarationsResolveTransformer::transformBackingField,
+    )
+
+    override fun transformReceiverParameter(
+        receiverParameter: FirReceiverParameter,
+        data: ResolutionMode,
+    ): FirReceiverParameter = declarationTransformation(
+        receiverParameter,
+        data,
+        FirDeclarationsResolveTransformer::transformReceiverParameter,
     )
 
     override fun transformField(
@@ -521,13 +579,13 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         FirExpressionsResolveTransformer::transformAnonymousObjectExpression,
     )
 
-    override fun transformSimpleFunction(
-        simpleFunction: FirSimpleFunction,
+    override fun transformNamedFunction(
+        namedFunction: FirNamedFunction,
         data: ResolutionMode,
-    ): FirSimpleFunction = declarationTransformation(
-        simpleFunction,
+    ): FirNamedFunction = declarationTransformation(
+        namedFunction,
         data,
-        FirDeclarationsResolveTransformer::transformSimpleFunction,
+        FirDeclarationsResolveTransformer::transformNamedFunction,
     )
 
     override fun transformFunction(
@@ -651,11 +709,11 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
     override fun transformWhenSubjectExpression(
         whenSubjectExpression: FirWhenSubjectExpression,
         data: ResolutionMode,
-    ): FirStatement = controlFlowStatementsTransformation(
-        whenSubjectExpression,
-        data,
-        FirControlFlowStatementsResolveTransformer::transformWhenSubjectExpression,
-    )
+    ): FirStatement {
+        return transformPropertyAccessExpression(whenSubjectExpression, data).also {
+            dataFlowAnalyzer.exitWhenSubjectExpression(whenSubjectExpression)
+        }
+    }
 
     override fun transformTryExpression(
         tryExpression: FirTryExpression,
@@ -709,6 +767,42 @@ abstract class FirAbstractBodyResolveTransformerDispatcher(
         elvisExpression,
         data,
         FirControlFlowStatementsResolveTransformer::transformElvisExpression,
+    )
+
+    override fun transformReplDeclarationReference(
+        replDeclarationReference: FirReplDeclarationReference,
+        data: ResolutionMode,
+    ): FirStatement = expressionTransformation(
+        replDeclarationReference,
+        data,
+        FirExpressionsResolveTransformer::transformReplDeclarationReference,
+    )
+
+    override fun transformReplExpressionReference(
+        replExpressionReference: FirReplExpressionReference,
+        data: ResolutionMode,
+    ): FirStatement = expressionTransformation(
+        replExpressionReference,
+        data,
+        FirExpressionsResolveTransformer::transformReplExpressionReference,
+    )
+
+    override fun transformReplPropertyInitializer(
+        replPropertyInitializer: FirReplPropertyInitializer,
+        data: ResolutionMode,
+    ): FirStatement = expressionTransformation(
+        replPropertyInitializer,
+        data,
+        FirExpressionsResolveTransformer::transformReplPropertyInitializer,
+    )
+
+    override fun transformReplPropertyDelegate(
+        replPropertyDelegate: FirReplPropertyDelegate,
+        data: ResolutionMode,
+    ): FirStatement = expressionTransformation(
+        replPropertyDelegate,
+        data,
+        FirExpressionsResolveTransformer::transformReplPropertyDelegate,
     )
 
     // --------------------------------------------------------------------------

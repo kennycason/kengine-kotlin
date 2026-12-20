@@ -1,67 +1,165 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.symbols
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.base.KaContextReceiver
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
 
-public sealed class KaPropertyAccessorSymbol :
-    KaFunctionSymbol(),
-    @Suppress("DEPRECATION") org.jetbrains.kotlin.analysis.api.symbols.markers.KaSymbolWithKind {
-
-    override val isExtension: Boolean get() = withValidityAssertion { false }
-
-    override val isExpect: Boolean get() = withValidityAssertion { false }
+/**
+ * [KaPropertyAccessorSymbol] represents a [getter or setter declaration](https://kotlinlang.org/docs/properties.html#getters-and-setters)
+ * of a property.
+ */
+public sealed class KaPropertyAccessorSymbol : KaFunctionSymbol() {
+    /**
+     * Whether the accessor is implicitly generated.
+     */
+    @Deprecated("Use `!isNotDefault` instead", ReplaceWith("!isNotDefault"), level = DeprecationLevel.ERROR)
+    public abstract val isDefault: Boolean
 
     /**
-     * Property accessors cannot have `actual` modifier in valid code
-     * as this modifier is not propagated from containing declarations as it done
-     * for `expect` modifier.
+     * Whether the accessor is [not default](https://kotlinlang.org/docs/properties.html#getters-and-setters).
+     *
+     * See also: [kotlin-metadata](https://kotlinlang.org/api/kotlinx-metadata-jvm/kotlin-metadata-jvm/kotlin.metadata/is-not-default.html).
+     *
+     * #### Example
+     *
+     * The following properties have implicitly declared accessors without a body:
+     *
+     * ```kotlin
+     * class Foo(
+     *   val bar: String // The generated property symbol has the default getter
+     * )
+     * ```
+     *
+     * The following properties have explicitly declared accessors without a body:
+     *
+     * ```kotlin
+     * val foo: String = "Foo"
+     *     @Throws(RuntimeException::class) get // The default getter annotated with `@Throws`.
+     *
+     * var bar: String = "Bar"
+     *     private set // The default setter with private visibility.
+     * ```
+     *
+     * The following properties have implicitly declared accessors with a body:
+     *
+     * ```kotlin
+     * // The generated property accessor has a body
+     * val foo by lazy { // not default
+     *   0
+     * }
+     * ```
+     *
+     * The following properties have explicitly declared accessors with a body:
+     *
+     * ```kotlin
+     * val foo
+     *   // The getter has an expression body
+     *   get() = "Foo" // not default
+     *
+     * var baz: Int = 0
+     *   // The setter has a block body
+     *   set(value) { // not default
+     *     println(value)
+     *   }
+     * ```
+     *
+     * Property accessors from [KaSyntheticJavaPropertySymbol] are also not default.
+     */
+    public abstract val isNotDefault: Boolean
+
+    /**
+     * Whether the accessor is an [inline accessor](https://kotlinlang.org/docs/inline-functions.html#inline-properties).
+     */
+    public abstract val isInline: Boolean
+
+    /**
+     * Whether the accessor belongs to an [overriding property](https://kotlinlang.org/docs/inheritance.html#overriding-properties).
+     */
+    public abstract val isOverride: Boolean
+
+    /**
+     * Whether the accessor has a body. Declaring an accessor without a body allows to annotate it and to change its visibility, without
+     * changing its default implementation.
+     *
+     * #### Example
+     *
+     * The following properties have explicit accessors without a body:
+     *
+     * ```kotlin
+     * val foo: String = "Foo"
+     *     @Throws(RuntimeException::class) get // The default getter annotated with `@Throws`.
+     *
+     * var bar: String = "Bar"
+     *     private set // The default setter with private visibility.
+     * ```
+     */
+    @Deprecated("Use `isNotDefault` instead", ReplaceWith("isNotDefault"), level = DeprecationLevel.ERROR)
+    public abstract val hasBody: Boolean
+
+    abstract override fun createPointer(): KaSymbolPointer<KaPropertyAccessorSymbol>
+
+    //region Implementation details
+    @KaExperimentalApi
+    final override val isCompanion: Boolean get() = withValidityAssertion { false }
+
+    /**
+     * Property accessors cannot have the `actual` modifier in valid code. This modifier is not propagated from containing declarations (the
+     * associated property) as for `expect` modifiers.
      */
     final override val isActual: Boolean get() = withValidityAssertion { false }
 
     @KaExperimentalApi
     final override val contextReceivers: List<KaContextReceiver> get() = withValidityAssertion { emptyList() }
 
-    public abstract val isDefault: Boolean
-    public abstract val isInline: Boolean
-    public abstract val isOverride: Boolean
-    public abstract val hasBody: Boolean
+    final override val contextParameters: List<KaContextParameterSymbol> get() = withValidityAssertion { emptyList() }
+
+    final override val typeParameters: List<KaTypeParameterSymbol> get() = withValidityAssertion { emptyList() }
 
     final override val location: KaSymbolLocation get() = withValidityAssertion { KaSymbolLocation.PROPERTY }
-
-    abstract override fun createPointer(): KaSymbolPointer<KaPropertyAccessorSymbol>
+    //endregion
 }
 
-@Deprecated("Use 'KaPropertyAccessorSymbol' instead", ReplaceWith("KaPropertyAccessorSymbol"))
-public typealias KtPropertyAccessorSymbol = KaPropertyAccessorSymbol
-
+/**
+ * [KaPropertyGetterSymbol] represents a property getter.
+ *
+ * @see KaPropertyAccessorSymbol
+ */
+@SubclassOptInRequired(KaImplementationDetail::class)
 public abstract class KaPropertyGetterSymbol : KaPropertyAccessorSymbol() {
+    abstract override fun createPointer(): KaSymbolPointer<KaPropertyGetterSymbol>
+
+    //region Implementation details
     final override val valueParameters: List<KaValueParameterSymbol>
         get() = withValidityAssertion { emptyList() }
 
     final override val hasStableParameterNames: Boolean
         get() = withValidityAssertion { true }
-
-    abstract override fun createPointer(): KaSymbolPointer<KaPropertyGetterSymbol>
+    //endregion
 }
 
-@Deprecated("Use 'KaPropertyGetterSymbol' instead", ReplaceWith("KaPropertyGetterSymbol"))
-public typealias KtPropertyGetterSymbol = KaPropertyGetterSymbol
-
+/**
+ * [KaPropertyGetterSymbol] represents a property setter.
+ *
+ * @see KaPropertyAccessorSymbol
+ */
+@SubclassOptInRequired(KaImplementationDetail::class)
 public abstract class KaPropertySetterSymbol : KaPropertyAccessorSymbol() {
+    /**
+     * The single parameter of the setter representing the incoming value.
+     */
     public abstract val parameter: KaValueParameterSymbol
 
+    abstract override fun createPointer(): KaSymbolPointer<KaPropertySetterSymbol>
+
+    //region Implementation details
     final override val valueParameters: List<KaValueParameterSymbol>
         get() = withValidityAssertion { listOf(parameter) }
-
-    abstract override fun createPointer(): KaSymbolPointer<KaPropertySetterSymbol>
+    //endregion
 }
-
-@Deprecated("Use 'KaPropertySetterSymbol' instead", ReplaceWith("KaPropertySetterSymbol"))
-public typealias KtPropertySetterSymbol = KaPropertySetterSymbol

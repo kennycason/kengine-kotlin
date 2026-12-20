@@ -1,13 +1,12 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // LANGUAGE: +MultiPlatformProjects
-// IGNORE_NON_REVERSED_RESOLVE
-// IGNORE_REVERSED_RESOLVE
 // WITH_STDLIB
 // FULL_JDK
 
 // MODULE: common
 // FILE: Common.kt
-expect abstract class <!NO_ACTUAL_FOR_EXPECT!>B<!>() {
-    fun get(index: Int): Char
+expect abstract class B() {
+    fun <!AMBIGUOUS_ACTUALS{JVM}!>get<!>(index: Int): Char
 }
 
 // MODULE: jvm()()(common)
@@ -39,3 +38,6 @@ fun foo(a: A, ka: B) {
 }
 
 fun box() = "OK"
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral, javaFunction, javaType,
+primaryConstructor, stringLiteral */

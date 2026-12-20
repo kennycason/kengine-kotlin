@@ -1,12 +1,15 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
-    api(project(":compiler:resolution"))
-    api(project(":core:deserialization"))
+    implementation(project(":compiler:resolution"))
+    implementation(project(":core:deserialization"))
+    implementation(project(":core:descriptors"))
     api(project(":compiler:util"))
+    api(project(":compiler:serialization.common"))
 
     compileOnly(intellijCore())
 }
@@ -15,3 +18,5 @@ sourceSets {
     "main" { projectDefault() }
     "test" {}
 }
+
+optInToK1Deprecation()

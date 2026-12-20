@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 const val byte: Byte = 1
@@ -52,3 +52,5 @@ val floatModFloat = float.mod(float)
 val floatModDouble = float.mod(double)
 val doubleModFloat = double.mod(float)
 val doubleModDouble = double.mod(double)
+
+/* GENERATED_FIR_TAGS: const, integerLiteral, propertyDeclaration */

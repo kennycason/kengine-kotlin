@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface CollectorMock<A, R>
@@ -16,3 +16,6 @@ class KotlinCollectionUser1 {
         accept(ofK("").collect(toSetK<String>()))
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, functionDeclaration, interfaceDeclaration, nullableType,
+starProjection, stringLiteral, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
@@ -27,3 +27,7 @@ fun test() {
     val foo2 = foo1.copy { y = 3 } // this doesn't work
     foo2 checkType { _<Foo>() }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, integerLiteral, interfaceDeclaration, lambdaLiteral, localProperty, nestedClass, nullableType, out, override,
+primaryConstructor, propertyDeclaration, typeConstraint, typeParameter, typeWithExtension */

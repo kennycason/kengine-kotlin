@@ -6,14 +6,18 @@
 package org.jetbrains.kotlin.fir.resolve.calls.stages
 
 import org.jetbrains.kotlin.config.LanguageFeature
-import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.expressions.ExplicitTypeArgumentIfMadeFlexibleSyntheticallyTypeAttribute
+import org.jetbrains.kotlin.fir.isEnabled
 import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.renderWithType
 import org.jetbrains.kotlin.fir.resolve.calls.InapplicableCandidate
 import org.jetbrains.kotlin.fir.resolve.calls.InferenceError
 import org.jetbrains.kotlin.fir.resolve.calls.ResolutionContext
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.*
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.Candidate
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.CheckerSink
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.yieldDiagnostic
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.yieldIfNeed
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.inference.ConeTypeParameterBasedTypeVariable
 import org.jetbrains.kotlin.fir.resolve.inference.model.ConeDeclaredUpperBoundConstraintPosition
@@ -21,18 +25,23 @@ import org.jetbrains.kotlin.fir.resolve.inference.model.ConeExplicitTypeParamete
 import org.jetbrains.kotlin.fir.resolve.substitution.ChainedSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.substitutorByMap
+import org.jetbrains.kotlin.fir.resolve.symbol
+import org.jetbrains.kotlin.fir.resolve.toClassLikeSymbol
 import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.scopes.impl.toConeType
-import org.jetbrains.kotlin.fir.scopes.impl.typeAliasConstructorSubstitutor
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.scopes.impl.typeAliasConstructorInfo
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.unwrapSubstitutionOverrides
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.calls.inference.ConstraintSystemOperation
 import org.jetbrains.kotlin.resolve.calls.inference.model.SimpleConstraintSystemConstraintPosition
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
 
 internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
-    override suspend fun check(candidate: Candidate, callInfo: CallInfo, sink: CheckerSink, context: ResolutionContext) {
+    context(sink: CheckerSink, context: ResolutionContext)
+    override suspend fun check(candidate: Candidate) {
         val declaration = candidate.symbol.fir
         candidate.symbol.lazyResolveToPhase(FirResolvePhase.STATUS)
         if (declaration !is FirTypeParameterRefsOwner || declaration.typeParameters.isEmpty()) {
@@ -40,8 +49,8 @@ internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
             return
         }
         val csBuilder = candidate.system.getBuilder()
-        val (substitutor, freshVariables) =
-            createToFreshVariableSubstitutorAndAddInitialConstraints(declaration, csBuilder, context.session)
+        val [substitutor, freshVariables] =
+            createToFreshVariableSubstitutorAndAddInitialConstraints(declaration, csBuilder)
         candidate.initializeSubstitutorAndVariables(substitutor, freshVariables)
 
         // bad function -- error on declaration side
@@ -66,8 +75,7 @@ internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
                     getTypePreservingFlexibilityWrtTypeVariable(
                         typeArgument.typeRef.coneType,
                         typeParameter,
-                        context.session
-                    ).fullyExpandedType(context.session),
+                    ).fullyExpandedType(),
                     ConeExplicitTypeParameterConstraintPosition(typeArgument)
                 )
                 is FirStarProjection -> csBuilder.addEqualityConstraint(
@@ -90,7 +98,6 @@ internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
     }
 
     /**
-     * TODO: Get rid of this function once KT-59138 is fixed and the relevant feature for disabling it will be removed
      * This function provides a type for a newly created EQUALS constraint on a fresh type variable,
      * for a situation when we have an explicit type argument and type parameter is a Java type parameter without known nullability.
      *
@@ -133,19 +140,19 @@ internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
      * }
      * ```
      *
+     * See also KDoc for [shouldExplicitArgumentBeFlexibleForGivenParameter] below.
+     *
      * @return type which is chosen for EQUALS constraint
      */
+    context(context: ResolutionContext)
     private fun getTypePreservingFlexibilityWrtTypeVariable(
         type: ConeKotlinType,
         typeParameter: FirTypeParameterRef,
-        session: FirSession,
     ): ConeKotlinType {
-        return if (typeParameter.shouldBeFlexible(session.typeContext)) {
+        val session = context.session
+        return if (type.shouldExplicitArgumentBeFlexibleForGivenParameter(typeParameter)) {
             when (type) {
-                is ConeRigidType -> ConeFlexibleType(
-                    type.withNullability(nullable = false, session.typeContext),
-                    type.withNullability(nullable = true, session.typeContext)
-                )
+                is ConeRigidType -> type.withNullability(nullable = false, session.typeContext).toTrivialFlexibleType(session.typeContext)
                 /*
                  * ConeFlexibleTypes have to be handled here
                  * at least because MapTypeArguments special-cases ConeRawTypes without explicit arguments (KT-54666)
@@ -157,7 +164,22 @@ internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
                  */
                 is ConeFlexibleType -> ConeFlexibleType(
                     type.lowerBound.withNullability(nullable = false, session.typeContext),
-                    type.upperBound.withNullability(nullable = true, session.typeContext)
+                    type.upperBound.withNullability(nullable = true, session.typeContext),
+                    isTrivial = false,
+                )
+            }.run {
+                if (LanguageFeature.DontMakeExplicitNullableJavaTypeArgumentsFlexible.isEnabled()) {
+                    return@run this
+                }
+                if (!type.isMarkedNullable) {
+                    return@run this
+                }
+                withAttributes(
+                    attributes.add(
+                        ExplicitTypeArgumentIfMadeFlexibleSyntheticallyTypeAttribute(
+                            type, relevantFeature = LanguageFeature.DontMakeExplicitNullableJavaTypeArgumentsFlexible
+                        )
+                    )
                 )
             }
         } else {
@@ -165,91 +187,171 @@ internal object CreateFreshTypeVariableSubstitutorStage : ResolutionStage() {
         }
     }
 
-    private fun FirTypeParameterRef.shouldBeFlexible(context: ConeTypeContext): Boolean {
-        if (context.session.languageVersionSettings.supportsFeature(LanguageFeature.JavaTypeParameterDefaultRepresentationWithDNN)) {
+    /**
+     * In case a explicit type argument is given, this function returns true if its type should be converted to a nullability-flexible type.
+     *
+     * In pre-2.4 language versions, this function returns true if the corresponding [typeParameter] has at least one flexible upper bound.
+     * In particular, it's applicable for all java type parameters without explicit bounds, as by default the bound is Any!
+     * Shortly, this allows to achieve more flexible rules for Java functions accepting or returning generic types.
+     *
+     * During K2 stabilization and cleanup after its release, we made several attempts to switch it off at all,
+     * as it seems that such a flexibility allows too much. As it causes too much breaking changes, beginning from language version 2.4
+     * we apply the feature [LanguageFeature.DontMakeExplicitNullableJavaTypeArgumentsFlexible].
+     * According to its name, beginning from 2.4 this function returns true only for NOT_NULL explicit type arguments.
+     * Of course, the requirement about at least one flexible upper bound for the [typeParameter] is still intact.
+     */
+    context(context: ResolutionContext)
+    private fun ConeKotlinType.shouldExplicitArgumentBeFlexibleForGivenParameter(typeParameter: FirTypeParameterRef): Boolean {
+        if (context.session.languageVersionSettings.supportsFeature(LanguageFeature.DontMakeExplicitNullableJavaTypeArgumentsFlexible) &&
+            with(context.typeContext) { isNullableType() }
+        ) {
             return false
         }
-        return symbol.resolvedBounds.any {
+        return mayExplicitArgumentBeFlexibleForGivenParameter(typeParameter)
+    }
+
+    context(context: ResolutionContext)
+    private fun mayExplicitArgumentBeFlexibleForGivenParameter(typeParameter: FirTypeParameterRef): Boolean {
+        return typeParameter.symbol.resolvedBounds.any {
             val type = it.coneType
-            type is ConeFlexibleType || with(context) {
-                (type.typeConstructor() as? ConeTypeParameterLookupTag)?.symbol?.fir?.shouldBeFlexible(context) ?: false
+            type is ConeFlexibleType || with(context.typeContext) {
+                val boundingTypeParameter = (type.typeConstructor() as? ConeTypeParameterLookupTag)?.symbol?.fir ?: return@any false
+                mayExplicitArgumentBeFlexibleForGivenParameter(boundingTypeParameter)
             }
         }
     }
-}
 
-private fun createToFreshVariableSubstitutorAndAddInitialConstraints(
-    declaration: FirTypeParameterRefsOwner,
-    csBuilder: ConstraintSystemOperation,
-    session: FirSession,
-): Pair<ConeSubstitutor, List<ConeTypeVariable>> {
+    context(context: ResolutionContext)
+    private fun createToFreshVariableSubstitutorAndAddInitialConstraints(
+        declaration: FirTypeParameterRefsOwner,
+        csBuilder: ConstraintSystemOperation,
+    ): Pair<ConeSubstitutor, List<ConeTypeVariable>> {
+        val typeParameters = declaration.typeParameters
+        val freshTypeVariables = typeParameters.map { ConeTypeParameterBasedTypeVariable(it.symbol) }
 
-    val typeParameters = declaration.typeParameters
+        val toFreshVariables = substitutorByMap(freshTypeVariables.associate { it.typeParameterSymbol to it.defaultType }, context.session)
+            .let {
+                val typeAliasConstructorSubstitutor = (declaration as? FirConstructor)?.typeAliasConstructorInfo?.substitutor
+                if (typeAliasConstructorSubstitutor != null) {
+                    ChainedSubstitutor(typeAliasConstructorSubstitutor, it)
+                } else {
+                    it
+                }
+            }
 
-    val freshTypeVariables = typeParameters.map { ConeTypeParameterBasedTypeVariable(it.symbol) }
+        for (freshVariable in freshTypeVariables) {
+            csBuilder.registerVariable(freshVariable)
+        }
 
-    val toFreshVariables = substitutorByMap(freshTypeVariables.associate { it.typeParameterSymbol to it.defaultType }, session)
-        .let {
-            val typeAliasConstructorSubstitutor = (declaration as? FirConstructor)?.typeAliasConstructorSubstitutor
-            if (typeAliasConstructorSubstitutor != null) {
-                ChainedSubstitutor(typeAliasConstructorSubstitutor, it)
-            } else {
-                it
+        val constraints = if (LanguageFeature.ProperlyCheckUpperBoundsViolationsWhenCreatingFreshVariables.isEnabled()) {
+            addConstraintsProperly(declaration, toFreshVariables, freshTypeVariables)
+        } else {
+            @OptIn(OnlyForDefaultLanguageFeatureDisabled::class)
+            addConstraintsTheOldWay(toFreshVariables, freshTypeVariables, typeParameters)
+        }
+
+        for ([lower, upper] in constraints) {
+            csBuilder.addSubtypeConstraint(lower, upper, ConeDeclaredUpperBoundConstraintPosition())
+        }
+
+        return toFreshVariables to freshTypeVariables
+    }
+
+    context(context: ResolutionContext)
+    private fun addConstraintsProperly(
+        declaration: FirTypeParameterRefsOwner,
+        toFreshVariables: ConeSubstitutor,
+        freshTypeVariables: List<ConeTypeParameterBasedTypeVariable>,
+    ): List<Pair<ConeKotlinType, ConeKotlinType>> {
+        val typeAliasConstructorInfo = (declaration as? FirConstructor)?.typeAliasConstructorInfo
+        val isTypealiasConstructor = typeAliasConstructorInfo != null
+
+        val [typeArgumentsForConstraining, typeParametersForConstraining] = when {
+            isTypealiasConstructor -> {
+                val fullyExpandedType = declaration.unwrapSubstitutionOverrides().returnTypeRef.coneType.fullyExpandedType()
+                val arguments = fullyExpandedType.let(toFreshVariables::substituteOrSelf).typeArguments.toList()
+                val parameters = fullyExpandedType.toClassLikeSymbol()?.fir?.typeParameters ?: emptyList()
+                arguments to parameters
+            }
+            else -> {
+                freshTypeVariables.map { it.defaultType.toTypeProjection(ProjectionKind.INVARIANT) } to declaration.typeParameters
             }
         }
 
-    for (freshVariable in freshTypeVariables) {
-        csBuilder.registerVariable(freshVariable)
+        val constraints = mutableListOf<Pair<ConeKotlinType, ConeKotlinType>>()
+
+        for ([index, parameter] in typeParametersForConstraining.withIndex()) {
+            val argumentType = typeArgumentsForConstraining.getOrNull(index)?.type?.let(toFreshVariables::substituteOrSelf) ?: continue
+
+            for (bound in parameter.symbol.resolvedBounds) {
+                val substitutedBound = toFreshVariables.substituteOrSelf(bound.coneType)
+                val isRedundant = substitutedBound.lowerBoundIfFlexible().classLikeLookupTagIfAny?.classId == StandardClassIds.Any
+                        && substitutedBound.upperBoundIfFlexible().isMarkedNullable
+
+                if (!isRedundant) {
+                    constraints += argumentType to substitutedBound
+                }
+            }
+        }
+
+        return constraints
     }
 
-    fun ConeTypeParameterBasedTypeVariable.addSubtypeConstraint(
-        upperBound: ConeKotlinType//,
-        //position: DeclaredUpperBoundConstraintPosition
-    ) {
-        if (upperBound.lowerBoundIfFlexible().classLikeLookupTagIfAny?.classId == StandardClassIds.Any &&
-            upperBound.upperBoundIfFlexible().isMarkedNullable
+    @OnlyForDefaultLanguageFeatureDisabled(LanguageFeature.ProperlyCheckUpperBoundsViolationsWhenCreatingFreshVariables)
+    context(context: ResolutionContext)
+    private fun addConstraintsTheOldWay(
+        toFreshVariables: ConeSubstitutor,
+        freshTypeVariables: List<ConeTypeParameterBasedTypeVariable>,
+        typeParameters: List<FirTypeParameterRef>,
+    ): MutableList<Pair<ConeKotlinType, ConeKotlinType>> {
+        val constraints = mutableListOf<Pair<ConeKotlinType, ConeKotlinType>>()
+
+        fun ConeTypeParameterBasedTypeVariable.addSubtypeConstraint(
+            upperBound: ConeKotlinType//,
+            //position: DeclaredUpperBoundConstraintPosition
         ) {
-            return
-        }
-
-        csBuilder.addSubtypeConstraint(
-            defaultType,
-            toFreshVariables.substituteOrSelf(upperBound),
-            ConeDeclaredUpperBoundConstraintPosition()
-        )
-    }
-
-    for (index in typeParameters.indices) {
-        val typeParameter = typeParameters[index]
-        val freshVariable = freshTypeVariables[index]
-
-        val parameterSymbolFromExpandedClass = typeParameter.symbol.fir.getTypeParameterFromExpandedClass(index, session)
-
-        for (upperBound in parameterSymbolFromExpandedClass.symbol.resolvedBounds) {
-            freshVariable.addSubtypeConstraint(upperBound.coneType/*, position*/)
-        }
-    }
-
-    return toFreshVariables to freshTypeVariables
-}
-
-private fun FirTypeParameter.getTypeParameterFromExpandedClass(index: Int, session: FirSession): FirTypeParameter {
-    val containingDeclaration = containingDeclarationSymbol.fir
-    if (containingDeclaration is FirRegularClass) {
-        return containingDeclaration.typeParameters.elementAtOrNull(index)?.symbol?.fir ?: this
-    } else if (containingDeclaration is FirTypeAlias) {
-        val typeParameterConeType = toConeType()
-        val expandedConeType = containingDeclaration.expandedTypeRef.coneType
-        val typeArgumentIndex = expandedConeType.typeArguments.indexOfFirst { it.type == typeParameterConeType }
-        val expandedTypeFir = expandedConeType.toSymbol(session)?.fir
-        if (expandedTypeFir is FirTypeParameterRefsOwner) {
-            val typeParameterFir = expandedTypeFir.typeParameters.elementAtOrNull(typeArgumentIndex)?.symbol?.fir ?: return this
-            if (expandedTypeFir is FirTypeAlias) {
-                return typeParameterFir.getTypeParameterFromExpandedClass(typeArgumentIndex, session)
+            if (upperBound.lowerBoundIfFlexible().classLikeLookupTagIfAny?.classId == StandardClassIds.Any &&
+                upperBound.upperBoundIfFlexible().isMarkedNullable
+            ) {
+                return
             }
-            return typeParameterFir
+
+            constraints += defaultType to toFreshVariables.substituteOrSelf(upperBound)
         }
+
+        for (index in typeParameters.indices) {
+            val typeParameter = typeParameters[index]
+            val freshVariable = freshTypeVariables[index]
+
+            val parameterSymbolFromExpandedClass = typeParameter.symbol.fir.getTypeParameterFromExpandedClass(index)
+
+            for (upperBound in parameterSymbolFromExpandedClass.symbol.resolvedBounds) {
+                freshVariable.addSubtypeConstraint(upperBound.coneType/*, position*/)
+            }
+        }
+
+        return constraints
     }
 
-    return this
+    context(context: ResolutionContext)
+    private fun FirTypeParameter.getTypeParameterFromExpandedClass(index: Int): FirTypeParameter {
+        val containingDeclaration = containingDeclarationSymbol.fir
+        if (containingDeclaration is FirRegularClass) {
+            return containingDeclaration.typeParameters.elementAtOrNull(index)?.symbol?.fir ?: this
+        } else if (containingDeclaration is FirTypeAlias) {
+            val typeParameterConeType = toConeType()
+            val expandedConeType = containingDeclaration.expandedTypeRef.coneType
+            val typeArgumentIndex = expandedConeType.typeArguments.indexOfFirst { it.type == typeParameterConeType }
+            val expandedTypeFir = expandedConeType.toSymbol()?.fir
+            if (expandedTypeFir is FirTypeParameterRefsOwner) {
+                val typeParameterFir = expandedTypeFir.typeParameters.elementAtOrNull(typeArgumentIndex)?.symbol?.fir ?: return this
+                if (expandedTypeFir is FirTypeAlias) {
+                    return typeParameterFir.getTypeParameterFromExpandedClass(typeArgumentIndex)
+                }
+                return typeParameterFir
+            }
+        }
+
+        return this
+    }
 }

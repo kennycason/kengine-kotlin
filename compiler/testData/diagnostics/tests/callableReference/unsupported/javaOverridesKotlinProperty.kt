@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: -ReferencesToSyntheticJavaProperties
-// FIR_IDENTICAL
 
 // FILE: Foo.java
 public class Foo extends Base {
@@ -15,3 +15,5 @@ open class Base {
 }
 
 val prop = Foo::foo
+
+/* GENERATED_FIR_TAGS: classDeclaration, integerLiteral, javaCallableReference, javaType, propertyDeclaration */

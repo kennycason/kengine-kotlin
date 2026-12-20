@@ -7,10 +7,8 @@ package org.jetbrains.kotlin.fir.diagnostics
 
 interface ConeDiagnostic {
     val reason: String
-}
 
-interface ConeDiagnosticWithNullability : ConeDiagnostic {
-    val isNullable: Boolean
+    val readableDescriptionAsTypeConstructor: String get() = reason
 }
 
 /**

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface Controller<F> {
     fun yield(t: F)
@@ -20,3 +20,6 @@ fun <L : Any, K> messageBusFlow(
         subscribe(topic, listener())
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral, nullableType, safeCall,
+suspend, typeConstraint, typeParameter, typeWithExtension */

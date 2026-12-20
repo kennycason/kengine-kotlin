@@ -1,5 +1,6 @@
 import org.gradle.api.logging.LogLevel
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
@@ -24,7 +25,9 @@ kotlin {
     }
     jvm("jvm8") {
         attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 8)
-        compilations["main"].kotlinOptions.jvmTarget = "1.8"
+        compilations["main"].compileTaskProvider.configure {
+            compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8)
+        }
     }
 
 
@@ -40,21 +43,21 @@ kotlin {
     }
 
     sourceSets {
-        val commonMain by getting {
+        val commonMain = getByName("commonMain") {
             dependencies {
                 implementation("com.example:sample-lib:1.0")
             }
         }
-        val allJvm by creating {
+        val allJvm = create("allJvm") {
             dependsOn(commonMain)
             dependencies {
                 implementation("org.jetbrains.kotlin:kotlin-stdlib")
             }
         }
-        val jvm6Main by getting {
+        val jvm6Main = getByName("jvm6Main") {
             dependsOn(allJvm)
         }
-        val jvm8Main by getting {
+        val jvm8Main = getByName("jvm8Main") {
             dependsOn(allJvm)
             dependencies {
                 implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk8")
@@ -64,10 +67,12 @@ kotlin {
 }
 
 tasks.register("resolveRuntimeDependencies") {
+    val configName = kotlin.jvm("jvm6").compilations["main"].runtimeDependencyConfigurationName
+    val runtimeDependencies = configurations[configName].incoming.files
+    inputs.files(runtimeDependencies).withPropertyName("runtimeDependencies")
     doFirst {
         // KT-26301
-        val configName = kotlin.jvm("jvm6").compilations["main"].runtimeDependencyConfigurationName
-        configurations[configName].resolve()
+        runtimeDependencies.files
     }
 }
 

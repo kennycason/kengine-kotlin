@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: JavaInterfaceDefaultGetter.java
 
 public interface JavaInterfaceDefaultGetter {
@@ -35,18 +36,18 @@ public class JavaClassFields {
 
 class KotlinSubclassOfInterfaceGetter1 : JavaClassFields(), JavaInterfaceDefaultGetter {
     fun testPublicField() {
-        <!SUPER_CANT_BE_EXTENSION_RECEIVER!>super<JavaInterfaceDefaultGetter><!>.publicField
+        super<JavaInterfaceDefaultGetter>.publicField
         super<JavaClassFields>.publicField
     }
 
     fun testProtectedField() {
-        <!SUPER_CANT_BE_EXTENSION_RECEIVER!>super<JavaInterfaceDefaultGetter><!>.protectedField
+        super<JavaInterfaceDefaultGetter>.protectedField
         super<JavaClassFields>.protectedField
     }
 
     fun testInterfacePrivateField() {
-        <!SUPER_CANT_BE_EXTENSION_RECEIVER!>super<JavaInterfaceDefaultGetter><!>.privateField
-        super<JavaClassFields>.<!INVISIBLE_MEMBER!>privateField<!>
+        super<JavaInterfaceDefaultGetter>.privateField
+        super<JavaClassFields>.<!INVISIBLE_REFERENCE!>privateField<!>
     }
 }
 
@@ -59,16 +60,18 @@ class KotlinSubclassOfInterfaceGetter2 : JavaClassImplementsInterfaceGetter() {
 
     fun testPublicField() {
         consumeString(super.publicField)
-        consumeInt(<!TYPE_MISMATCH!>super.publicField<!>)
+        consumeInt(<!ARGUMENT_TYPE_MISMATCH!>super.publicField<!>)
     }
 
     fun testProtectedField() {
         consumeString(super.protectedField)
-        consumeInt(<!TYPE_MISMATCH!>super.protectedField<!>)
+        consumeInt(<!ARGUMENT_TYPE_MISMATCH!>super.protectedField<!>)
     }
 
     fun testPrivateField() {
-        consumeString(super.<!INVISIBLE_MEMBER!>privateField<!>)
-        consumeInt(<!TYPE_MISMATCH!>super.<!INVISIBLE_MEMBER!>privateField<!><!>)
+        consumeString(<!ARGUMENT_TYPE_MISMATCH!>super.privateField<!>)
+        consumeInt(super.privateField)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, javaProperty, javaType, superExpression */

@@ -6,79 +6,99 @@
 package org.jetbrains.kotlin.backend.common.serialization
 
 import org.jetbrains.kotlin.backend.common.serialization.encodings.BinarySymbolData
+import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
 import org.jetbrains.kotlin.ir.symbols.IrFileSymbol
 import org.jetbrains.kotlin.ir.symbols.IrPropertySymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrAnonymousInitializerSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrLocalDelegatedPropertySymbolImpl
+import org.jetbrains.kotlin.ir.symbols.impl.IrReturnableBlockSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrValueParameterSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrVariableSymbolImpl
 import org.jetbrains.kotlin.ir.util.IdSignature
 import org.jetbrains.kotlin.ir.util.ReferenceSymbolTable
 
 class IrSymbolDeserializer(
-    val symbolTable: ReferenceSymbolTable,
-    val libraryFile: IrLibraryFile,
-    val fileSymbol: IrFileSymbol,
-    val enqueueLocalTopLevelDeclaration: (IdSignature) -> Unit,
+    private val symbolTable: ReferenceSymbolTable,
+    private val libraryFile: IrLibraryFile,
+    private val fileSymbol: IrFileSymbol,
+    private val enqueueLocalTopLevelDeclaration: (IdSignature) -> Unit,
     irInterner: IrInterningService,
-    val symbolProcessor: IrSymbolDeserializer.(IrSymbol, IdSignature) -> IrSymbol = { s, _ -> s },
+    private val deserializedSymbolPostProcessor: (IrSymbol, IdSignature, IrFileSymbol) -> IrSymbol = { s, _, _ -> s },
     fileSignature: IdSignature.FileSignature = IdSignature.FileSignature(fileSymbol),
-    val deserializePublicSymbol: (IdSignature, BinarySymbolData.SymbolKind) -> IrSymbol
+    private val deserializePublicSymbolWithOwnerInUnknownFile: (IdSignature, BinarySymbolData.SymbolKind) -> IrSymbol
 ) {
-    val deserializedSymbols: MutableMap<IdSignature, IrSymbol> = hashMapOf()
+    /** The deserialized symbols of declarations belonging only to the current file, [libraryFile]. */
+    val deserializedSymbolsWithOwnersInCurrentFile: Map<IdSignature, IrSymbol>
+        field = hashMapOf()
 
-    fun deserializeIrSymbol(idSig: IdSignature, symbolKind: BinarySymbolData.SymbolKind): IrSymbol {
-        return deserializedSymbols.getOrPut(idSig) {
-            referenceDeserializedSymbol(symbolKind, idSig)
+    private val symbolCache = HashMap<Int, IrSymbol>()
+
+    /** Deserializes a symbol known to belong to the current file, [libraryFile]. */
+    fun deserializeSymbolWithOwnerInCurrentFile(signature: IdSignature, symbolKind: BinarySymbolData.SymbolKind): IrSymbol {
+        return deserializedSymbolsWithOwnersInCurrentFile.getOrPut(signature) {
+            referenceDeserializedSymbol(symbolKind, signature)
         }
     }
 
-    private fun referenceDeserializedSymbol(symbolKind: BinarySymbolData.SymbolKind, idSig: IdSignature): IrSymbol {
-        return symbolProcessor(referenceDeserializedSymbol(symbolTable, fileSymbol, symbolKind, idSig), idSig)
+    /**
+     * This function helps [IrDeclarationDeserializer] to deserialize symbols of deserialized declarations.
+     * So, it is always called for the symbols belonging to the current file, [libraryFile].
+     */
+    fun deserializeSymbolToDeclareInCurrentFile(code: Long): Pair<IrSymbol, IdSignature> {
+        val symbolData = parseSymbolData(code)
+        val signature = deserializeIdSignature(symbolData.signatureId)
+        val symbol = deserializeSymbolWithOwnerInCurrentFile(signature, symbolData.kind)
+
+        symbolCache[symbolData.signatureId] = symbol
+
+        return symbol to signature
     }
 
-    fun referenceLocalIrSymbol(symbol: IrSymbol, signature: IdSignature) {
-        deserializedSymbols.put(signature, symbol)
+    /**
+     * Deserializes a symbol that may belong to the current file (typically that's a symbol of a declaration being deserialized right now),
+     * or belongs to another file (e.g., a symbol in a [IrMemberAccessExpression] being deserialized right now).
+     */
+    fun deserializeSymbolWithOwnerMaybeInOtherFile(code: Long): IrSymbol {
+        val symbolData = parseSymbolData(code)
+        return symbolCache.getOrPut(symbolData.signatureId) {
+            val signature = deserializeIdSignature(symbolData.signatureId)
+            deserializeSymbolWithOwnerMaybeInOtherFile(signature, symbolData.kind)
+        }
     }
 
-    fun referenceSimpleFunctionByLocalSignature(idSignature: IdSignature) : IrSimpleFunctionSymbol =
-        deserializeIrSymbolData(idSignature, BinarySymbolData.SymbolKind.FUNCTION_SYMBOL) as IrSimpleFunctionSymbol
-
-    fun referencePropertyByLocalSignature(idSignature: IdSignature): IrPropertySymbol =
-        deserializeIrSymbolData(idSignature, BinarySymbolData.SymbolKind.PROPERTY_SYMBOL) as IrPropertySymbol
-
-    private fun deserializeIrSymbolData(idSignature: IdSignature, symbolKind: BinarySymbolData.SymbolKind): IrSymbol {
-        if (!idSignature.isPubliclyVisible) {
-            return deserializedSymbols.getOrPut(idSignature) {
-                if (idSignature.hasTopLevel) {
-                    enqueueLocalTopLevelDeclaration(idSignature.topLevelSignature())
+    private fun deserializeSymbolWithOwnerMaybeInOtherFile(signature: IdSignature, symbolKind: BinarySymbolData.SymbolKind): IrSymbol {
+        if (!signature.isPubliclyVisible) {
+            return deserializedSymbolsWithOwnersInCurrentFile.getOrPut(signature) {
+                if (signature.hasTopLevel) {
+                    enqueueLocalTopLevelDeclaration(signature.topLevelSignature())
                 }
-                referenceDeserializedSymbol(symbolKind, idSignature)
+                referenceDeserializedSymbol(symbolKind, signature)
             }
         }
 
-        return deserializePublicSymbol(idSignature, symbolKind)
+        return deserializePublicSymbolWithOwnerInUnknownFile(signature, symbolKind)
     }
 
-    fun deserializeIrSymbolToDeclare(code: Long): Pair<IrSymbol, IdSignature> {
-        val symbolData = parseSymbolData(code)
-        val signature = deserializeIdSignature(symbolData.signatureId)
-        return Pair(deserializeIrSymbolData(signature, symbolData.kind), signature)
+    private fun referenceDeserializedSymbol(symbolKind: BinarySymbolData.SymbolKind, signature: IdSignature): IrSymbol {
+        val referencedSymbol = referenceDeserializedSymbol(symbolTable, fileSymbol, symbolKind, signature)
+        val postProcessedSymbol = deserializedSymbolPostProcessor(referencedSymbol, signature, fileSymbol)
+        return postProcessedSymbol
     }
+
+    /** Notify [IrSymbolDeserializer] about a known symbol that belongs to the current file, [libraryFile]. */
+    fun referenceLocalIrSymbol(symbol: IrSymbol, signature: IdSignature) {
+        deserializedSymbolsWithOwnersInCurrentFile.put(signature, symbol)
+    }
+
+    fun referenceSimpleFunctionByLocalSignature(signature: IdSignature): IrSimpleFunctionSymbol =
+        deserializeSymbolWithOwnerMaybeInOtherFile(signature, BinarySymbolData.SymbolKind.FUNCTION_SYMBOL) as IrSimpleFunctionSymbol
+
+    fun referencePropertyByLocalSignature(signature: IdSignature): IrPropertySymbol =
+        deserializeSymbolWithOwnerMaybeInOtherFile(signature, BinarySymbolData.SymbolKind.PROPERTY_SYMBOL) as IrPropertySymbol
 
     fun parseSymbolData(code: Long): BinarySymbolData = BinarySymbolData.decode(code)
-
-    private val symbolCache = HashMap<Long, IrSymbol>()
-
-    fun deserializeIrSymbol(code: Long): IrSymbol {
-        return symbolCache.getOrPut(code) {
-            val symbolData = parseSymbolData(code)
-            val signature = deserializeIdSignature(symbolData.signatureId)
-            deserializeIrSymbolData(signature, symbolData.kind)
-        }
-    }
 
     val signatureDeserializer = IdSignatureDeserializer(libraryFile, fileSignature, irInterner)
 
@@ -87,7 +107,7 @@ class IrSymbolDeserializer(
     }
 }
 
-internal fun referenceDeserializedSymbol(
+fun referenceDeserializedSymbol(
     symbolTable: ReferenceSymbolTable,
     fileSymbol: IrFileSymbol?,
     symbolKind: BinarySymbolData.SymbolKind,
@@ -108,7 +128,7 @@ internal fun referenceDeserializedSymbol(
         BinarySymbolData.SymbolKind.VALUE_PARAMETER_SYMBOL -> IrValueParameterSymbolImpl()
         BinarySymbolData.SymbolKind.RECEIVER_PARAMETER_SYMBOL -> IrValueParameterSymbolImpl()
         BinarySymbolData.SymbolKind.LOCAL_DELEGATED_PROPERTY_SYMBOL -> IrLocalDelegatedPropertySymbolImpl()
+        BinarySymbolData.SymbolKind.RETURNABLE_BLOCK_SYMBOL -> IrReturnableBlockSymbolImpl()
         BinarySymbolData.SymbolKind.FILE_SYMBOL -> fileSymbol ?: error("File symbol is not provided")
-        else -> error("Unexpected classifier symbol kind: $symbolKind for signature $idSig")
     }
 }

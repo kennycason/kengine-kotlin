@@ -42,7 +42,11 @@ class KotlinDaemonIT : KGPDaemonsBaseTest() {
     @DisplayName("Kotlin daemon is reused in multiproject")
     @GradleTest
     fun testDaemonMultiproject(gradleVersion: GradleVersion) {
-        project("multiprojectWithDependency", gradleVersion) {
+        project(
+            "multiprojectWithDependency",
+            gradleVersion,
+            kotlinDaemonIdleTimeout = null,
+        ) {
             gradleProperties.append(
                 "\nkotlin.compiler.execution.strategy=daemon"
             )
@@ -76,7 +80,11 @@ class KotlinDaemonIT : KGPDaemonsBaseTest() {
     @DisplayName("Client file is deleted on exit")
     @GradleTest
     fun testClientFileIsDeletedOnExit(gradleVersion: GradleVersion) {
-        project("kotlinProject", gradleVersion) {
+        project(
+            "kotlinProject",
+            gradleVersion,
+            kotlinDaemonIdleTimeout = null,
+        ) {
             build("assemble") {
                 val regex = "(?m)($CREATED_CLIENT_FILE_PREFIX|$EXISTING_CLIENT_FILE_PREFIX)(.+)$".toRegex()
                 val clientFiles = regex.findAll(output).map { Paths.get(it.groupValues[2]) }.toList()
@@ -104,6 +112,7 @@ class KotlinDaemonIT : KGPDaemonsBaseTest() {
 
     @DisplayName("On Kotlin daemon OOM helpful message is displayed")
     @GradleTest
+    @Disabled("KTI-2127 Flaky test displaySpecialMessageOnOOM")
     fun displaySpecialMessageOnOOM(gradleVersion: GradleVersion) {
         project(
             "kotlinProject",
@@ -112,7 +121,7 @@ class KotlinDaemonIT : KGPDaemonsBaseTest() {
             buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.INFO)
         ) {
             gradleProperties.append(
-                "\nkotlin.daemon.jvmargs=-Xmx16m"
+                "\nkotlin.daemon.jvmargs=-Xmx20m"
             )
 
             buildAndFail("assemble") {
@@ -123,13 +132,16 @@ class KotlinDaemonIT : KGPDaemonsBaseTest() {
     }
 
     @DisplayName("Kotlin daemon should be reused in mixed Kotlin JVM/JS project")
-    @JdkVersions(versions = [JavaVersion.VERSION_1_8, JavaVersion.VERSION_11])
+    @JdkVersions(versions = [JavaVersion.VERSION_17])
     @GradleWithJdkTest
     fun jsAndJvmCompatibleDaemons(gradleVersion: GradleVersion, jdk: JdkVersions.ProvidedJdk) {
         project(
             "jvmAndJsProject",
             gradleVersion,
-            buildJdk = jdk.location
+            buildJdk = jdk.location,
+            buildOptions = defaultBuildOptions
+                .suppressDeprecatedJdkWarningWithGradle814(gradleVersion, jdk)
+                .disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
         ) {
             build(":jsLib:assemble")
             build("jvmLib:assemble") {

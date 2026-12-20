@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 // Issue: KT-36254
@@ -16,3 +16,5 @@ fun takeConvertor(c: Convertor<String, String>) {}
 fun main() {
     takeConvertor(Convertor { null })
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaType, lambdaLiteral */

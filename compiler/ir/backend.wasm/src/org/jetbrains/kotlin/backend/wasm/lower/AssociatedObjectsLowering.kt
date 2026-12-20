@@ -6,42 +6,39 @@
 package org.jetbrains.kotlin.backend.wasm.lower
 
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
-import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.common.lower.irIfThen
+import org.jetbrains.kotlin.backend.common.lower.LocalDeclarationPopupLowering
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.wasm.WasmBackendContext
-import org.jetbrains.kotlin.backend.wasm.WasmSymbols
-import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.IrElement
-import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.backend.js.utils.associatedObject
-import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrFile
-import org.jetbrains.kotlin.ir.expressions.*
-import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
-import org.jetbrains.kotlin.ir.types.defaultType
-import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.util.isEffectivelyExternal
+import org.jetbrains.kotlin.ir.util.parentClassOrNull
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 
 /**
- * Adding associated objects into objects dictionary
+ * Adds associated objects into the objects dictionary.
  *
  * For code like this:
- * annotation class Key(klass: KClass<*>)
- * object OBJ
  *
- * @Key(OBJ::class)
- * class C
+ *     annotation class Key(klass: KClass<*>)
+ *     object OBJ
  *
- * add getter expression into tryGetAssociatedObject body:
- * internal fun tryGetAssociatedObject(klassId: Int, keyId: Int): Any? {
- *   ...
- *   if (C.klassId == klassId) if (Key.klassId == keyId) return OBJ
- *   ...
- *   return null
- * }
+ *     @Key(OBJ::class)
+ *     class C
+ *
+ * Adds getter expression into `tryGetAssociatedObject` body:
+ *
+ *     internal fun tryGetAssociatedObject(klassId: Long, keyId: Long): Any? {
+ *         ...
+ *         if (C.klassId == klassId) if (Key.klassId == keyId) return OBJ
+ *         ...
+ *         return null
+ *     }
  */
+@PhasePrerequisites(LocalDeclarationPopupLowering::class)
 class AssociatedObjectsLowering(val context: WasmBackendContext) : FileLoweringPass {
     lateinit var currentFile: IrFile
 
@@ -50,7 +47,7 @@ class AssociatedObjectsLowering(val context: WasmBackendContext) : FileLoweringP
         irFile.acceptChildrenVoid(visitor)
     }
 
-    private val visitor = object : IrElementVisitorVoid {
+    private val visitor = object : IrVisitorVoid() {
         override fun visitElement(element: IrElement) {
             if (element is IrClass) {
                 element.acceptChildrenVoid(this)
@@ -62,8 +59,8 @@ class AssociatedObjectsLowering(val context: WasmBackendContext) : FileLoweringP
 
             val associatedObjects = mutableListOf<Pair<IrClass, IrClass>>()
             for (klassAnnotation in declaration.annotations) {
-                val annotationClass = klassAnnotation.symbol.owner.parentClassOrNull ?: continue
-                if (klassAnnotation.valueArgumentsCount != 1) continue
+                val annotationClass = klassAnnotation.classSymbol.owner
+                if (klassAnnotation.argumentMapping.size != 1) continue
                 if (declaration.isEffectivelyExternal()) continue
                 val associatedObject = klassAnnotation.associatedObject() ?: continue
                 associatedObjects += Pair(annotationClass, associatedObject)

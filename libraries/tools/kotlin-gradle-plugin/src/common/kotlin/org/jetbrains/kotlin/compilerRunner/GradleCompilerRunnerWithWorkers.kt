@@ -10,12 +10,14 @@ import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.logging.Logging
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.workers.WorkAction
 import org.gradle.workers.WorkParameters
 import org.gradle.workers.WorkQueue
 import org.gradle.workers.WorkerExecutor
 import org.jetbrains.kotlin.build.report.metrics.*
 import org.jetbrains.kotlin.gradle.logging.GradleKotlinLogger
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.UsesKotlinToolingDiagnosticsParameters
 import org.jetbrains.kotlin.gradle.tasks.*
 import org.jetbrains.kotlin.statistics.metrics.StatisticsValuesConsumer
 import java.io.File
@@ -28,25 +30,27 @@ internal class GradleCompilerRunnerWithWorkers(
     taskProvider: GradleCompileTaskProvider,
     jdkToolsJar: File?,
     compilerExecutionSettings: CompilerExecutionSettings,
-    buildMetrics: BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>,
+    buildMetrics: BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>,
     private val workerExecutor: WorkerExecutor,
-    fusMetricsConsumer: StatisticsValuesConsumer?,
+    fusMetricsConsumer: Provider<StatisticsValuesConsumer>,
 ) : GradleCompilerRunner(taskProvider, jdkToolsJar, compilerExecutionSettings, buildMetrics, fusMetricsConsumer) {
     override fun runCompilerAsync(
         workArgs: GradleKotlinCompilerWorkArguments,
         taskOutputsBackup: TaskOutputsBackup?,
+        diagnostics: UsesKotlinToolingDiagnosticsParameters,
     ): WorkQueue {
 
-        buildMetrics.addTimeMetric(GradleBuildPerformanceMetric.CALL_WORKER)
+        buildMetrics.addTimeMetric(CALL_WORKER)
         val workQueue = workerExecutor.noIsolation()
         workQueue.submit(GradleKotlinCompilerWorkAction::class.java) { params ->
             params.compilerWorkArguments.set(workArgs)
             if (taskOutputsBackup != null) {
                 params.taskOutputsToRestore.set(taskOutputsBackup.outputsToRestore)
-                params.buildDir.set(taskOutputsBackup.buildDirectory)
                 params.snapshotsDir.set(taskOutputsBackup.snapshotsDir)
                 params.metricsReporter.set(buildMetrics)
             }
+            params.toolingDiagnosticsContext.set(diagnostics.toolingDiagnosticsContext)
+            params.toolingDiagnosticsCollector.set(diagnostics.toolingDiagnosticsCollector)
         }
         return workQueue
     }
@@ -61,7 +65,6 @@ internal class GradleCompilerRunnerWithWorkers(
             val taskOutputsBackup = if (parameters.snapshotsDir.isPresent) {
                 TaskOutputsBackup(
                     fileSystemOperations,
-                    parameters.buildDir,
                     parameters.snapshotsDir,
                     parameters.taskOutputsToRestore.get(),
                     logger,
@@ -72,7 +75,8 @@ internal class GradleCompilerRunnerWithWorkers(
 
             try {
                 GradleKotlinCompilerWork(
-                    parameters.compilerWorkArguments.get()
+                    parameters.compilerWorkArguments.get(),
+                    parameters
                 ).run()
             } catch (e: FailedCompilationException) {
                 // Restore outputs only in cases where we expect that the user will make some changes to their project:
@@ -82,7 +86,7 @@ internal class GradleCompilerRunnerWithWorkers(
                 // Otherwise, the next build(s) will likely fail in exactly the same way as this build because their inputs and outputs are
                 // the same.
                 taskOutputsBackup?.tryRestoringOnRecoverableException(e) { restoreAction ->
-                    parameters.metricsReporter.get().measure(GradleBuildTime.RESTORE_OUTPUT_FROM_BACKUP) {
+                    parameters.metricsReporter.get().measure(RESTORE_OUTPUT_FROM_BACKUP) {
                         logger.info(DEFAULT_BACKUP_RESTORE_MESSAGE)
                         restoreAction()
                     }
@@ -94,11 +98,10 @@ internal class GradleCompilerRunnerWithWorkers(
         }
     }
 
-    internal interface GradleKotlinCompilerWorkParameters : WorkParameters {
+    internal interface GradleKotlinCompilerWorkParameters : WorkParameters, UsesKotlinToolingDiagnosticsParameters {
         val compilerWorkArguments: Property<GradleKotlinCompilerWorkArguments>
         val taskOutputsToRestore: ListProperty<File>
         val snapshotsDir: DirectoryProperty
-        val buildDir: DirectoryProperty
-        val metricsReporter: Property<BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>>
+        val metricsReporter: Property<BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>>
     }
 }

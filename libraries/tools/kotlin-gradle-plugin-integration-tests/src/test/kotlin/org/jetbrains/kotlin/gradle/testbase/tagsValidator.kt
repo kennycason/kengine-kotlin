@@ -55,10 +55,12 @@ class TagsCountValidatorInterceptor : InvocationInterceptor {
         it is JvmGradlePluginTests ||
                 it is DaemonsGradlePluginTests ||
                 it is JsGradlePluginTests ||
+                it is JsBrowserGradlePluginTests ||
                 it is NativeGradlePluginTests ||
                 it is MppGradlePluginTests ||
                 it is AndroidGradlePluginTests ||
                 it is OtherGradlePluginTests ||
-                it is SwiftExportGradlePluginTests
+                it is SwiftExportGradlePluginTests ||
+                it is SwiftPMImportGradlePluginTests
     }
 }

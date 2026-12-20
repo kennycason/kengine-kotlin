@@ -1,3 +1,7 @@
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 @Target(AnnotationTarget.FUNCTION, AnnotationTarget.CLASS)
@@ -31,3 +35,5 @@ actual annotation class RepeatedTargetsInExpect
 
 @Target(AnnotationTarget.FUNCTION)
 actual annotation class EmptyTargetsActual
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, collectionLiteral, expect */

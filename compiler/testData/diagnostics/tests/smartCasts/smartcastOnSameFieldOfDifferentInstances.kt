@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION
 // See KT-27260
 
@@ -10,3 +10,6 @@ class A(val x: String?) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, classDeclaration, comparisonExpression, equalityExpression, functionDeclaration,
+integerLiteral, nullableType, primaryConstructor, propertyDeclaration, stringLiteral, whenExpression */

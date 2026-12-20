@@ -6,13 +6,16 @@
 package org.jetbrains.kotlin.gradle.android
 
 import org.gradle.api.logging.LogLevel
+import org.gradle.kotlin.dsl.kotlin
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.testbase.*
-import org.jetbrains.kotlin.gradle.util.checkedReplace
 import org.junit.jupiter.api.DisplayName
 import java.nio.file.Files
 import kotlin.io.path.appendText
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createDirectory
 import kotlin.io.path.readLines
 import kotlin.io.path.writeText
 import kotlin.test.assertContains
@@ -28,9 +31,9 @@ class KotlinAndroidIT : KGPBaseTest() {
         agpVersion: String,
         jdkVersion: JdkVersions.ProvidedJdk,
     ) {
-        fun BuildResult.assertKotlinGradleBuildServicesAreInitialized() {
-            assertOutputContainsExactlyTimes("Initialized KotlinGradleBuildServices", expectedCount = 1)
-            assertOutputContainsExactlyTimes("Disposed KotlinGradleBuildServices", expectedCount = 1)
+        fun BuildResult.assertKotlinGradleBuildServicesAreInitialized(times: Int = 1) {
+            assertOutputContainsExactlyTimes("Initialized KotlinGradleBuildServices", expectedCount = times)
+            assertOutputContainsExactlyTimes("Disposed KotlinGradleBuildServices", expectedCount = times)
         }
 
         project(
@@ -56,12 +59,17 @@ class KotlinAndroidIT : KGPBaseTest() {
                 val pattern = ":Android:compile[\\w\\d]+Kotlin".toRegex()
                 assertTasksExecuted(expectedTasks + tasks.map { it.path }.filter { it.matches(pattern) })
                 assertOutputContains("InternalDummyTest PASSED")
-                assertKotlinGradleBuildServicesAreInitialized()
+                // In Gradle 8, `KotlinGradleBuildServices` is instantiated twice on the first run:
+                // once during the configuration phase, and again during the execution phase
+                // when the stored configuration cache entry is deserialized
+                val times = 2
+                assertKotlinGradleBuildServicesAreInitialized(times)
             }
 
             // Run the a build second time, assert everything is up-to-date
             build("assembleDebug") {
                 assertTasksUpToDate(expectedTasks)
+                // Since the configuration cache is already stored, `KotlinGradleBuildServices` will be instantiated only once
                 assertKotlinGradleBuildServicesAreInitialized()
             }
         }
@@ -78,7 +86,7 @@ class KotlinAndroidIT : KGPBaseTest() {
             "AndroidProject",
             gradleVersion,
             buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
-            buildJdk = jdkVersion.location
+            buildJdk = jdkVersion.location,
         ) {
             build("assembleAndroidTest")
         }
@@ -168,7 +176,6 @@ class KotlinAndroidIT : KGPBaseTest() {
         agpVersion: String,
         jdkVersion: JdkVersions.ProvidedJdk,
     ) {
-        disabledOnWindowsWhenAgpVersionIsLowerThan(agpVersion, "7.4.0", "Lint leaves opened file descriptors")
         project(
             "AndroidProject",
             gradleVersion,
@@ -221,7 +228,7 @@ class KotlinAndroidIT : KGPBaseTest() {
             }
 
             // Gradle 6 + AGP 4 produce a deprecation warning on parallel executions about resolving a configuration from another project
-            build(":Lib:lintFlavor1Debug", buildOptions = buildOptions.copy(parallel = gradleVersion >= GradleVersion.version("7.0"))) {
+            build(":Lib:lintFlavor1Debug", buildOptions = buildOptions.copy(parallel = true)) {
                 assertOutputDoesNotContain("as an external dependency and not analyze it.")
             }
         }
@@ -241,15 +248,16 @@ class KotlinAndroidIT : KGPBaseTest() {
             buildJdk = jdkVersion.location
         ) {
             subProject("Lib").buildGradle.modify {
-                it.checkedReplace(
-                    "kotlin-stdlib:\$kotlin_version",
-                    "kotlin-stdlib"
-                ) +
+                it +
                         //language=Gradle
                         """
-
+                        
                         apply plugin: 'maven-publish'
-        
+                            
+                        dependencies {
+                             implementation 'org.jetbrains.kotlin:kotlin-stdlib'
+                        }
+                        
                         android {
                             defaultPublishConfig 'flavor1Debug'
                         }
@@ -282,6 +290,289 @@ class KotlinAndroidIT : KGPBaseTest() {
                 val stdlibVersionLineNumber = pomLines.indexOfFirst { "<artifactId>kotlin-stdlib</artifactId>" in it } + 1
                 val versionLine = pomLines[stdlibVersionLineNumber]
                 assertContains(versionLine, "<version>${buildOptions.kotlinVersion}</version>")
+            }
+        }
+    }
+
+    @DisplayName("KT-77288: android.kotlinOptions should not cause generated accessors compilation error")
+    @GradleAndroidTest
+    // Precompiled plugin in buildSrc; AGP 9+ stub compilation refuses kotlin-android + com.android.library.
+    @AndroidTestVersions(maxVersion = TestVersions.AGP.AGP_813)
+    fun testKotlinOptionsDeprecation(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "AndroidSimpleApp",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+        ) {
+            val buildSrcDir = projectPath.resolve("buildSrc").also { it.createDirectory() }
+            buildSrcDir.resolve("build.gradle.kts").writeText(
+                """
+                |plugins {
+                |   `kotlin-dsl`
+                |}
+                |
+                |repositories {
+                |    mavenLocal()
+                |    google()
+                |    mavenCentral()
+                |}
+                |
+                |dependencies {
+                |    implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:${buildOptions.kotlinVersion}")
+                |    implementation("com.android.library:com.android.library.gradle.plugin:$agpVersion")
+                |}
+                """.trimMargin()
+            )
+            val buildSrcSourcesDir = buildSrcDir.resolve("src/main/kotlin").also { it.createDirectories() }
+            buildSrcSourcesDir.resolve("my-utils.gradle.kts").writeText(
+                """
+                |plugins {
+                |    id("org.jetbrains.kotlin.android")
+                |    id("com.android.library")
+                |}
+                |
+                |fun test() = println("hello")
+                """.trimMargin()
+            )
+
+            build("help")
+        }
+    }
+
+    @DisplayName("KT-80785: AGP 9.0 with disabled built-in Kotlin fails with actionable diagnostic because of the new AGP DSL")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_90)
+    fun testNewAgpDslDiagnostic(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+                enableLegacyAgpDsl = false,
+            ),
+        ) {
+            plugins {
+                kotlin("android")
+                id("com.android.library")
+            }
+            gradleProperties.appendText(
+                //language=properties
+                """
+                |
+                |android.builtInKotlin=false
+                """.trimMargin()
+            )
+            buildAndFail("help") {
+                assertHasDiagnostic(KotlinToolingDiagnostics.KotlinAndroidIsIncompatibleWithTheNewAgpDsl)
+                assertNoDiagnostic(KotlinToolingDiagnostics.KMPIsIncompatibleWithTheNewAgpDsl)
+                assertNoDiagnostic(KotlinToolingDiagnostics.DeprecatedKotlinAndroidPlugin)
+            }
+        }
+    }
+
+    @DisplayName("AGP 9.0 with disabled built-in Kotlin and enabled Variants API produces deprecation warnings for 'org.jetbrains.kotlin.android' plugin")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_90)
+    fun testKotlinAndroidDeprecationDiagnostic(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+        ) {
+            plugins {
+                kotlin("android")
+                id("com.android.library")
+            }
+
+            buildScriptInjection {
+                with(androidLibrary) {
+                    compileSdk = 36
+                    namespace = "com.example"
+                }
+            }
+            build("help") {
+                assertNoDiagnostic(KotlinToolingDiagnostics.KotlinAndroidIsIncompatibleWithTheNewAgpDsl)
+                assertNoDiagnostic(KotlinToolingDiagnostics.KMPIsIncompatibleWithTheNewAgpDsl)
+                assertHasDiagnostic(KotlinToolingDiagnostics.DeprecatedKotlinAndroidPlugin)
+            }
+        }
+    }
+
+    @DisplayName("'org.jetbrains.kotlin.android' plugin deprecation warning on AGP <9.0")
+    @GradleAndroidTest
+    @AndroidTestVersions(
+        minVersion = TestVersions.AGP.AGP_811,
+        maxVersion = TestVersions.AGP.AGP_811,
+    )
+    fun testKotlinAndroidAGP8DeprecationDiagnostic(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+        ) {
+            plugins {
+                kotlin("android")
+                id("com.android.library")
+            }
+
+            buildScriptInjection {
+                with(androidLibrary) {
+                    compileSdk = 36
+                    namespace = "com.example"
+                }
+            }
+            build("help") {
+                assertHasDiagnostic(KotlinToolingDiagnostics.DeprecatedKotlinAndroidPlugin)
+                assertNoDiagnostic(KotlinToolingDiagnostics.KotlinAndroidIsIncompatibleWithTheNewAgpDsl)
+                assertNoDiagnostic(KotlinToolingDiagnostics.KMPIsIncompatibleWithTheNewAgpDsl)
+            }
+        }
+    }
+
+    @DisplayName("KT-81601: KMP plus AGP 9.0 with disabled built-in Kotlin fails with actionable diagnostic because of the new AGP DSL ")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_90)
+    fun testNewAgpDslDiagnosticInKmp(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+                enableLegacyAgpDsl = false,
+            ),
+        ) {
+            plugins {
+                kotlin("multiplatform")
+                id("com.android.library")
+            }
+
+            buildScriptInjection {
+                @Suppress("DEPRECATION")
+                kotlinMultiplatform.androidTarget()
+
+                with(androidLibrary) {
+                    compileSdk = 36
+                    namespace = "com.example"
+                }
+            }
+
+            gradleProperties.appendText(
+                //language=properties
+                """
+                |
+                |android.builtInKotlin=false
+                """.trimMargin()
+            )
+            buildAndFail("help") {
+                assertHasDiagnostic(KotlinToolingDiagnostics.KMPIsIncompatibleWithTheNewAgpDsl)
+                assertNoDiagnostic(KotlinToolingDiagnostics.KotlinAndroidIsIncompatibleWithTheNewAgpDsl)
+                assertNoDiagnostic(KotlinToolingDiagnostics.DeprecatedKotlinAndroidPlugin)
+            }
+        }
+    }
+
+    @DisplayName("KT-81117: Diagnostic is triggerred when AGP 9+ plugin is applied before KMP plugin")
+    @GradleAndroidTest
+    @AndroidTestVersions(
+        minVersion = TestVersions.AGP.AGP_813,
+        maxVersion = TestVersions.AGP.AGP_90,
+    )
+    fun testKmpWithBuiltInKotlinDiagnostic(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+                enableLegacyAgpDsl = false,
+            ),
+        ) {
+            plugins {
+                /*
+                 * Plugin ordering matters: AGP applied first triggers the builtInKotlin conflict.
+                 * If reversed, AGP itself gives its own error.
+                 */
+                id("com.android.library")
+                kotlin("multiplatform")
+            }
+
+            buildScriptInjection {
+                with(androidLibrary) {
+                    compileSdk = 36
+                    namespace = "com.example"
+                }
+
+                kotlinMultiplatform.androidTarget()
+            }
+
+            if (TestVersions.AgpCompatibilityMatrix.fromVersion(agpVersion) >= TestVersions.AgpCompatibilityMatrix.AGP_90) {
+                buildAndFail("help") {
+                    assertHasDiagnostic(KotlinToolingDiagnostics.KMPIsIncompatibleWithTheNewAgpDsl)
+                }
+            } else {
+                build("help") {
+                    assertNoDiagnostic(KotlinToolingDiagnostics.KMPIsIncompatibleWithTheNewAgpDsl)
+                }
+            }
+        }
+    }
+
+    @DisplayName("KT-80785: usage of new AGP DSL does not hide AgpWithBuiltInKotlinIsAlreadyApplied")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_90)
+    fun testNewAgpDslDiagnosticWithBuiltInKotlin(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildJdk = jdkVersion.location,
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+                enableLegacyAgpDsl = false,
+            ),
+        ) {
+            plugins {
+                /*
+                 * The plugin ordering matters here.
+                 * If the order is reversed, a similar diagnostic is reported by AGP failing the build.
+                 */
+                id("com.android.library")
+                kotlin("android")
+            }
+            buildAndFail("help") {
+                assertHasDiagnostic(KotlinToolingDiagnostics.AgpWithBuiltInKotlinIsAlreadyApplied)
             }
         }
     }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun <T> myRun(runnable: () -> T): T = TODO()
 
@@ -18,3 +18,6 @@ fun foo(x: List<String>) {
 
     y.length
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral, localProperty,
+nullableType, propertyDeclaration, stringLiteral, suspend, typeParameter, typeWithExtension */

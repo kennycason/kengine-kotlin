@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FIR2IR
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // MODULE: m1-common
 // FILE: common.kt
@@ -22,7 +24,7 @@ fun foo1(x: String) {}
 fun foo2(x: Int, y: Int) {}
 fun foo2(x: String) {}
 
-actual fun <!ACTUAL_WITHOUT_EXPECT!>foo3<!>(): String = ""
+actual fun <!EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE!>foo3<!>(): String = ""
 fun foo4(x: Int): String = ""
 
 actual class NoArgConstructor {
@@ -30,3 +32,6 @@ actual class NoArgConstructor {
     <!ACTUAL_WITHOUT_EXPECT!>actual constructor(x: Int)<!>
     constructor(x: String)
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, primaryConstructor, secondaryConstructor,
+stringLiteral */

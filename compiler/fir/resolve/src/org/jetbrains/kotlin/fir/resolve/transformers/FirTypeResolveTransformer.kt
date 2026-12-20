@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,30 +11,42 @@ import kotlinx.collections.immutable.toPersistentList
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.config.AnalysisFlags
+import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.*
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.utils.isFromVararg
-import org.jetbrains.kotlin.fir.declarations.utils.isInner
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
+import org.jetbrains.kotlin.fir.declarations.utils.*
+import org.jetbrains.kotlin.fir.diagnostics.ConeCannotResolveEqualityBoundType
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
+import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationCallCopy
+import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationCopy
 import org.jetbrains.kotlin.fir.expressions.builder.buildExpressionStub
+import org.jetbrains.kotlin.fir.extensions.replSnippetResolveExtension
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
+import org.jetbrains.kotlin.fir.resolve.TypeResolutionConfiguration
+import org.jetbrains.kotlin.fir.resolve.typeResolver
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeAmbiguouslyResolvedAnnotationFromPlugin
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeCyclicTypeBound
 import org.jetbrains.kotlin.fir.resolve.lookupSuperTypes
+import org.jetbrains.kotlin.fir.resolve.symbol
+import org.jetbrains.kotlin.fir.resolve.typeParameterSymbol
 import org.jetbrains.kotlin.fir.scopes.FirScope
 import org.jetbrains.kotlin.fir.scopes.createImportingScopes
 import org.jetbrains.kotlin.fir.scopes.getNestedClassifierScope
 import org.jetbrains.kotlin.fir.scopes.impl.FirMemberTypeParameterScope
 import org.jetbrains.kotlin.fir.scopes.impl.nestedClassifierScope
 import org.jetbrains.kotlin.fir.scopes.impl.wrapNestedClassifierScopeWithSubstitutionForSuperType
+import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildErrorTypeRef
+import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.transformSingle
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.util.PrivateForInline
+import org.jetbrains.kotlin.utils.DFS
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
 class FirTypeResolveProcessor(
@@ -120,6 +132,25 @@ open class FirTypeResolveTransformer(
         }
     }
 
+    override fun transformReplSnippet(replSnippet: FirReplSnippet, data: Any?): FirReplSnippet {
+        whileAnalysing(session, replSnippet) {
+            return withReplSnippetScope(replSnippet) {
+                transformElement(replSnippet, data)
+            }
+        }
+    }
+
+    inline fun <R> withReplSnippetScope(replSnippet: FirReplSnippet, crossinline action: () -> R): R {
+        return withScopeCleanup {
+            // TODO: robuster matching and error reporting on no extension (KT-72969)
+            session.replSnippetResolveExtension?.getSnippetScope(replSnippet, session)?.let {
+                addScopes(listOf(it))
+            }
+
+            action()
+        }
+    }
+
     override fun transformRegularClass(regularClass: FirRegularClass, data: Any?): FirStatement {
         whileAnalysing(session, regularClass) {
             withClassDeclarationCleanup(regularClass) {
@@ -129,17 +160,16 @@ open class FirTypeResolveTransformer(
         }
     }
 
-    fun transformClassTypeParameters(regularClass: FirRegularClass, data: Any?) {
+    fun transformClassTypeParameters(firClass: FirClass, data: Any?) {
         withScopeCleanup {
             // Remove type parameter scopes for classes that are neither inner nor local
-            if (removeOuterTypeParameterScope(regularClass)) {
+            if (removeOuterTypeParameterScope(firClass)) {
                 this.scopes = staticScopes
             }
-            addTypeParametersScope(regularClass)
-            regularClass.typeParameters.forEach {
-                it.accept(this, data)
-            }
-            unboundCyclesInTypeParametersSupertypes(regularClass)
+            addTypeParametersScope(firClass)
+
+            resolveTypeParameterBounds(firClass)
+            unboundCyclesInTypeParametersSupertypes(firClass)
         }
     }
 
@@ -149,6 +179,8 @@ open class FirTypeResolveTransformer(
 
     override fun transformAnonymousObject(anonymousObject: FirAnonymousObject, data: Any?): FirStatement {
         withClassDeclarationCleanup(classDeclarationsStack, anonymousObject) {
+            // Anonymous objects can declare type parameters only in red code, they are visible in their own bounds only
+            transformClassTypeParameters(anonymousObject, data)
             return resolveClassContent(anonymousObject, data)
         }
     }
@@ -200,17 +232,25 @@ open class FirTypeResolveTransformer(
     }
 
     override fun transformReceiverParameter(receiverParameter: FirReceiverParameter, data: Any?): FirReceiverParameter {
-        return receiverParameter.transformAnnotations(this, data).transformTypeRef(this, data)
+        val transformedAnnotations = receiverParameter.transformAnnotations(this, data)
+        return typeResolverTransformer.withBareTypes(receiverParameter.containingDeclarationSymbol.let { it is FirCallableSymbol && it.isCompanionExtension }) {
+            transformedAnnotations.transformTypeRef(this, data)
+        }
     }
 
     override fun transformProperty(property: FirProperty, data: Any?): FirProperty = whileAnalysing(session, property) {
         withScopeCleanup {
+            if (property.isStatic) {
+                scopes = staticScopes
+            }
+
             withDeclaration(property) {
                 addTypeParametersScope(property)
-                property.transformTypeParameters(this, data)
+                resolveTypeParameterBounds(property)
+                property
                     .transformReturnTypeRef(this, data)
                     .transformReceiverParameter(this, data)
-                    .transformContextReceivers(this, data)
+                    .transformContextParameters(this, data)
                     .transformGetter(this, data)
                     .transformSetter(this, data)
                     .transformBackingField(this, data)
@@ -253,7 +293,7 @@ open class FirTypeResolveTransformer(
 
     private fun setAccessorTypesByPropertyType(property: FirProperty) {
         property.getter?.replaceReturnTypeRef(property.returnTypeRef)
-        property.setter?.valueParameters?.map { it.replaceReturnTypeRef(property.returnTypeRef) }
+        property.setter?.valueParameters?.forEach { it.replaceReturnTypeRef(property.returnTypeRef) }
     }
 
     override fun transformField(field: FirField, data: Any?): FirField = whileAnalysing(session, field) {
@@ -268,29 +308,89 @@ open class FirTypeResolveTransformer(
         super.transformBackingField(backingField, data)
     }
 
-    override fun transformSimpleFunction(
-        simpleFunction: FirSimpleFunction,
+    override fun transformNamedFunction(
+        namedFunction: FirNamedFunction,
         data: Any?,
-    ): FirSimpleFunction = whileAnalysing(session, simpleFunction) {
+    ): FirNamedFunction = whileAnalysing(session, namedFunction) {
         withScopeCleanup {
-            withDeclaration(simpleFunction) {
-                addTypeParametersScope(simpleFunction)
-                val result = transformDeclaration(simpleFunction, data).also {
-                    unboundCyclesInTypeParametersSupertypes(it as FirTypeParametersOwner)
-                }
+            if (namedFunction.isStatic) {
+                scopes = staticScopes
+            }
 
-                if (result.source?.kind == KtFakeSourceElementKind.DataClassGeneratedMembers &&
-                    result is FirSimpleFunction &&
-                    result.name == StandardNames.DATA_CLASS_COPY
+            withDeclaration(namedFunction) {
+                addTypeParametersScope(namedFunction)
+
+                resolveTypeParameterBounds(namedFunction)
+
+                namedFunction
+                    .transformReturnTypeRef(this, data)
+                    .transformReceiverParameter(this, data)
+                    .transformContextParameters(this, data)
+                    .transformValueParameters(this, data)
+                    .transformBody(this, data)
+                    .transformAnnotations(this, data)
+                    .also {
+                        unboundCyclesInTypeParametersSupertypes(it as FirTypeParametersOwner)
+                    }
+
+                if (namedFunction.source?.kind == KtFakeSourceElementKind.DataClassGeneratedMembers.CopyFunction &&
+                    namedFunction.name == StandardNames.DATA_CLASS_COPY
                 ) {
-                    for (valueParameter in result.valueParameters) {
+                    for (valueParameter in namedFunction.valueParameters) {
                         valueParameter.moveOrDeleteIrrelevantAnnotations()
                     }
                 }
 
-                result
+                namedFunction
             }
-        } as FirSimpleFunction
+        }
+    }
+
+    /** Recursively replaces all resolved type refs with their delegated type refs */
+    private object UnresolveTypeRefs : FirTransformer<Nothing?>() {
+        override fun <E : FirElement> transformElement(element: E, data: Nothing?): E {
+            @Suppress("UNCHECKED_CAST")
+            return element.transformChildren(this, data) as E
+        }
+
+        override fun transformResolvedTypeRef(resolvedTypeRef: FirResolvedTypeRef, data: Nothing?): FirTypeRef {
+            return resolvedTypeRef.delegatedTypeRef?.transformSingle(this, data) ?: resolvedTypeRef
+        }
+    }
+
+    private fun <T> resolveTypeParameterBounds(declaration: T) where T : FirTypeParameterRefsOwner, T : FirDeclaration {
+        if (declaration.typeParameters.isEmpty()) return
+
+        // Type parameter bounds can contain union types which can depend on other type parameters.
+        // When resolving these union types, we have to inspect the dependency's bounds which might not be resolved yet.
+        // Example: T : List<F | Foo>, F : Value
+        // As a solution, we resolve the bounds once where we can encounter unresolved bounds in the "bounded by error type" check.
+        // Then we sort the type parameters topologically (reversed) and resolve them again. This time, unresolved bounds can only be
+        // encountered in illegal loops like `T : T | RichError`.
+
+        declaration.transformTypeParameters(this, null)
+
+        val sorted = DFS.topologicalOrder(
+            declaration.typeParameters.filterIsInstance<FirTypeParameter>()
+        ) { typeParameter ->
+            buildList {
+                typeParameter.bounds.forEach { bound ->
+                    bound.coneType.forEachType { type ->
+                        if (type is ConeTypeParameterType) {
+                            val symbol = type.lookupTag.symbol
+                            if (symbol.containingDeclarationSymbol == declaration.symbol) {
+                                add(symbol.fir)
+                            }
+                        }
+                    }
+                }
+            }
+        }.asReversed()
+
+        for (typeParameter in sorted) {
+            typeParameter.transformBounds(UnresolveTypeRefs, null)
+            typeParameter.transformBounds(this, null)
+        }
     }
 
     private fun unboundCyclesInTypeParametersSupertypes(typeParametersOwner: FirTypeParameterRefsOwner) {
@@ -299,6 +399,7 @@ open class FirTypeResolveTransformer(
             if (hasSupertypePathToParameter(typeParameter, typeParameter, mutableSetOf())) {
                 val errorType = buildErrorTypeRef {
                     diagnostic = ConeCyclicTypeBound(typeParameter.symbol, typeParameter.bounds.toImmutableList())
+                    source = typeParameter.bounds.first().source
                 }
                 typeParameter.replaceBounds(
                     listOf(errorType)
@@ -315,16 +416,24 @@ open class FirTypeResolveTransformer(
         if (visited.isNotEmpty() && currentTypeParameter == typeParameter) return true
         if (!visited.add(currentTypeParameter)) return false
 
-        fun ConeKotlinType.toNextTypeParameter(): FirTypeParameter? = when (this) {
-            is ConeTypeParameterType -> lookupTag.typeParameterSymbol.fir
-            is ConeDefinitelyNotNullType -> original.toNextTypeParameter()
-            else -> null
+        fun ConeKotlinType.nextTypeParameters(): List<FirTypeParameter> = when (this) {
+            is ConeTypeParameterType -> [lookupTag.typeParameterSymbol.fir]
+            is ConeDefinitelyNotNullType -> original.nextTypeParameters()
+            is ConeUnionType -> buildList {
+                addAll(primaryType.nextTypeParameters())
+                richErrorTypes.flatMapTo(this) { it.nextTypeParameters() }
+            }
+            is ConeFlexibleType, is ConeCapturedType, is ConeIntersectionType, is ConeClassLikeType,
+            is ConeIntegerLiteralType, is ConeStubType, is ConeTypeVariableType,
+                -> emptyList()
         }
 
-        return currentTypeParameter.bounds.any {
-            val nextTypeParameter = it.coneTypeOrNull?.toNextTypeParameter() ?: return@any false
+        return currentTypeParameter.bounds.any { bound ->
+            val nextTypeParameters = bound.coneTypeOrNull?.nextTypeParameters() ?: return@any false
 
-            hasSupertypePathToParameter(nextTypeParameter, typeParameter, visited)
+            nextTypeParameters.any {
+                hasSupertypePathToParameter(it, typeParameter, visited)
+            }
         }
     }
 
@@ -333,12 +442,20 @@ open class FirTypeResolveTransformer(
     }
 
     override fun transformTypeRef(typeRef: FirTypeRef, data: Any?): FirResolvedTypeRef {
-        return typeResolverTransformer.withFile(currentFile) {
-            typeRef.transform(
-                typeResolverTransformer,
-                ScopeClassDeclaration(scopes.asReversed(), classDeclarationsStack, containerDeclaration = currentDeclaration)
-            )
+        return typeRef.transform(
+            typeResolverTransformer,
+            TypeResolutionConfiguration(scopes.asReversed(), classDeclarationsStack, currentFile)
+        )
+    }
+
+    private fun FirValueParameter.setEqualityBoundType() {
+        val equalityBoundAnnotation = annotations.getAnnotationByClassId(StandardClassIds.Annotations.EqualityBound, session) ?: return
+        val boundArgument = equalityBoundAnnotation.findArgumentByName(StandardClassIds.Annotations.ParameterNames.equalityBound)
+        val resolvedType = (boundArgument as? FirGetClassCall)?.argument?.let { getClassLhs ->
+            val configuration = TypeResolutionConfiguration(scopes.asReversed(), classDeclarationsStack, currentFile)
+            session.typeResolver.resolveEqualityBoundTypeOrNull(getClassLhs, configuration)
         }
+        equalityBoundType = resolvedType ?: ConeErrorType(ConeCannotResolveEqualityBoundType)
     }
 
     override fun transformValueParameter(
@@ -347,6 +464,9 @@ open class FirTypeResolveTransformer(
     ): FirStatement = whileAnalysing(session, valueParameter) {
         withDeclaration(valueParameter) {
             valueParameter.transformReturnTypeRef(this, data)
+            if (LanguageFeature.StrictEquals.isEnabled()) {
+                valueParameter.setEqualityBoundType()
+            }
             valueParameter.transformAnnotations(this, data)
             valueParameter.transformVarargTypeToArrayType(session)
             valueParameter
@@ -539,7 +659,7 @@ open class FirTypeResolveTransformer(
 
     fun addTypeParametersScope(firMemberDeclaration: FirMemberDeclaration) {
         if (firMemberDeclaration.typeParameters.isNotEmpty()) {
-            scopes = scopes.add(FirMemberTypeParameterScope(firMemberDeclaration))
+            scopes = scopes.adding(FirMemberTypeParameterScope(firMemberDeclaration))
         }
     }
 
@@ -547,8 +667,8 @@ open class FirTypeResolveTransformer(
         // small optimization to skip unnecessary allocations
         val scopesAreTheSame = scopes === staticScopes
 
-        scopes = scopes.addAll(list)
-        staticScopes = if (scopesAreTheSame) scopes else staticScopes.addAll(list)
+        scopes = scopes.addingAll(list)
+        staticScopes = if (scopesAreTheSame) scopes else staticScopes.addingAll(list)
     }
 
     /**
@@ -563,31 +683,136 @@ open class FirTypeResolveTransformer(
      */
     private fun FirVariable.moveOrDeleteIrrelevantAnnotations() {
         if (annotations.isEmpty()) return
-        val backingFieldAnnotations by lazy(LazyThreadSafetyMode.NONE) { backingField?.annotations?.toMutableList() ?: mutableListOf() }
-        var replaceBackingFieldAnnotations = false
         replaceAnnotations(annotations.filter { annotation ->
             when (annotation.useSiteTarget) {
-                null -> {
-                    val allowedTargets = annotation.useSiteTargetsFromMetaAnnotation(session)
-                    when {
-                        this is FirValueParameter -> CONSTRUCTOR_PARAMETER in allowedTargets
-                        this.source?.kind == KtFakeSourceElementKind.PropertyFromParameter && CONSTRUCTOR_PARAMETER in allowedTargets -> false
-                        this is FirProperty && backingField != null && annotationShouldBeMovedToField(allowedTargets) -> {
-                            backingFieldAnnotations += annotation
-                            replaceBackingFieldAnnotations = true
-                            false
-                        }
-                        else -> true
-                    }
-                }
+                null -> annotation.multiplexWithoutUseSiteTarget(this)
+                ALL -> annotation.multiplexWithAllUseSiteTarget(this)
                 else -> true
             }
         })
-        if (replaceBackingFieldAnnotations) {
-            backingField?.replaceAnnotations(backingFieldAnnotations)
+    }
+
+    private fun FirAnnotation.multiplexWithoutUseSiteTarget(
+        annotated: FirDeclaration
+    ): Boolean {
+        val allowedTargets = useSiteTargetsFromMetaAnnotation(session)
+        return when (annotated) {
+            // If parameter is allowed, we apply annotation to it in the first turn, independent of the targeting mode
+            is FirValueParameter -> {
+                CONSTRUCTOR_PARAMETER in allowedTargets
+            }
+            is FirProperty if annotated.fromPrimaryConstructor == true && CONSTRUCTOR_PARAMETER in allowedTargets -> {
+                when {
+                    LanguageFeature.PropertyParamAnnotationDefaultTargetMode.isDisabled() -> {
+                        false
+                    }
+                    // In the property-param mode,
+                    // we should apply annotation also to the property (or to the field) if it's allowed
+                    PROPERTY in allowedTargets -> {
+                        // Because
+                        // useSiteTarget == null && annotated is FirProperty && annotated.fromPrimaryConstructor == true && CONSTRUCTOR_PARAMETER in allowedTargets
+                        // we know that the annotation is also on the constructor parameter, so this annotation gets a fake source kind
+                        setFakeSourceKind()
+                        true
+                    }
+                    annotated.backingField != null && propertyAnnotationShouldBeMovedToField(allowedTargets) -> {
+                        if (classDeclarationsStack.lastOrNull()?.classKind != ClassKind.ANNOTATION_CLASS) {
+                            val backingField = annotated.backingField!!
+                            // Same as above,
+                            // we know that the annotation is also on the constructor parameter, so this one gets a fake source kind
+                            setFakeSourceKind()
+                            backingField.replaceAnnotations(backingField.annotations + this)
+                        }
+                        false
+                    }
+                    else -> false
+                }
+            }
+            // Otherwise (for a regular property or for a constructor property if annotation isn't applicable to parameter),
+            // we simply choose between a property and a field
+            is FirProperty if annotated.backingField != null && propertyAnnotationShouldBeMovedToField(allowedTargets) -> {
+                val backingField = annotated.backingField!!
+                backingField.replaceAnnotations(backingField.annotations + this)
+                false
+            }
+            // Here we can come with a regular (non-constructor) property without a backing field,
+            // or with some other non-parameter variable
+            else -> {
+                true
+            }
         }
     }
 
-    private fun annotationShouldBeMovedToField(allowedTargets: Set<AnnotationUseSiteTarget>): Boolean =
+    private fun FirAnnotation.multiplexWithAllUseSiteTarget(
+        annotated: FirDeclaration
+    ): Boolean {
+        if (LanguageFeature.AnnotationAllUseSiteTarget.isDisabled()) {
+            return true
+        }
+        val allowedTargets = useSiteTargetsFromMetaAnnotation(session)
+        return when (annotated) {
+            is FirValueParameter -> {
+                CONSTRUCTOR_PARAMETER in allowedTargets
+            }
+            is FirProperty -> {
+                var addedSomewhere = false
+
+                fun FirCallableDeclaration.addAnnotationWithoutUseSiteTarget(annotation: FirAnnotation) {
+                    val copy = if (annotation is FirAnnotationCall) {
+                        buildAnnotationCallCopy(annotation) {
+                            useSiteTarget = null
+                        }
+                    } else {
+                        buildAnnotationCopy(annotation) {
+                            useSiteTarget = null
+                        }
+                    }
+                    replaceAnnotations(annotations + copy)
+
+                    if (addedSomewhere || PROPERTY in allowedTargets) {
+                        // This is definitely not the only instance of the annotation, so we apply the fake source kind
+                        copy.setFakeSourceKind()
+                    }
+
+                    addedSomewhere = true
+                }
+
+                if (FIELD in allowedTargets && annotated.delegate == null) {
+                    annotated.backingField?.addAnnotationWithoutUseSiteTarget(this)
+                }
+                if (PROPERTY_GETTER in allowedTargets) {
+                    annotated.getter?.addAnnotationWithoutUseSiteTarget(this)
+                }
+                if (annotated.isVar && SETTER_PARAMETER in allowedTargets) {
+                    annotated.setter?.valueParameters?.firstOrNull()?.addAnnotationWithoutUseSiteTarget(this)
+                }
+                if (CONSTRUCTOR_PARAMETER in allowedTargets && annotated.fromPrimaryConstructor == true) {
+                    // It's already on a constructor parameter, but we set the flag to prevent reporting an error
+                    addedSomewhere = true
+                    // Because
+                    // useSiteTarget == ALL && annotated is FirProperty && annotated.fromPrimaryConstructor == true && CONSTRUCTOR_PARAMETER in allowedTargets
+                    // we know that the annotation is also on the constructor parameter, so this annotation gets a fake source kind
+                    setFakeSourceKind()
+                }
+                // If annotation isn't applicable anywhere or the property is delegated, we keep it at property to report an error later
+                PROPERTY in allowedTargets || !addedSomewhere || annotated.delegate != null
+            }
+            else -> {
+                true
+            }
+        }
+    }
+
+    @OptIn(FirImplementationDetail::class)
+    private fun FirAnnotation.setFakeSourceKind() {
+        replaceSource(source?.fakeElement(KtFakeSourceElementKind.AnnotationCopyFromConstructorParameter))
+    }
+
+    /**
+     * @param allowedTargets allowed use-site targets of a given property annotation
+     * @return true if the given annotation on a property (initially placed there during raw FIR building)
+     * is in fact inapplicable to properties, but applicable to fields.
+     */
+    private fun propertyAnnotationShouldBeMovedToField(allowedTargets: Set<AnnotationUseSiteTarget>): Boolean =
         (FIELD in allowedTargets || PROPERTY_DELEGATE_FIELD in allowedTargets) && PROPERTY !in allowedTargets
 }

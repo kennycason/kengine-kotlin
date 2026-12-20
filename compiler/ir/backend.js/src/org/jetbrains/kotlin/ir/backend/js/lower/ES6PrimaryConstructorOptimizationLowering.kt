@@ -8,40 +8,57 @@ package org.jetbrains.kotlin.ir.backend.js.lower
 import org.jetbrains.kotlin.backend.common.BodyLoweringPass
 import org.jetbrains.kotlin.backend.common.DeclarationTransformer
 import org.jetbrains.kotlin.backend.common.ir.ValueRemapper
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.ir.IrStatement
-import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
-import org.jetbrains.kotlin.ir.backend.js.export.isExported
+import org.jetbrains.kotlin.ir.backend.js.*
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
-import org.jetbrains.kotlin.ir.backend.js.utils.*
+import org.jetbrains.kotlin.ir.backend.js.ir.isExported
+import org.jetbrains.kotlin.ir.backend.js.utils.MutableReference
+import org.jetbrains.kotlin.ir.backend.js.utils.findDefaultConstructorForReflection
+import org.jetbrains.kotlin.ir.backend.js.utils.irEmpty
+import org.jetbrains.kotlin.ir.backend.js.utils.mutableReferenceOf
 import org.jetbrains.kotlin.ir.builders.declarations.buildConstructor
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
+import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.IrValueSymbol
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import org.jetbrains.kotlin.utils.filterIsInstanceAnd
 import org.jetbrains.kotlin.utils.newHashMapWithExpectedSize
 
 const val CREATE_EXTERNAL_THIS_CONSTRUCTOR_PARAMETERS = 2
 
-class ES6PrimaryConstructorOptimizationLowering(private val context: JsIrBackendContext) : DeclarationTransformer {
+private var IrClass.possibilityToOptimizeForEsClass: MutableReference<Boolean>? by irAttribute(copyByDefault = false)
+
+/**
+ * Optimization: replaces synthetically generated static factory method with a plain old ES6 constructor whenever it's possible.
+ */
+@PhasePrerequisites(ES6CollectPrimaryConstructorsWhichCouldBeOptimizedLowering::class)
+internal class ES6PrimaryConstructorOptimizationLowering(private val context: JsIrOptimizationContext) : DeclarationTransformer {
+
+    private val backendContext = context.backendContext
+
     override fun transformFlat(declaration: IrDeclaration): List<IrDeclaration>? {
-        if (!context.es6mode || declaration !is IrFunction || !declaration.shouldBeConvertedToPlainConstructor(context)) {
+        if (!backendContext.es6mode || declaration !is IrFunction || !declaration.shouldBeConvertedToPlainConstructor) {
             return null
         }
 
         val irClass = declaration.parentAsClass
-        val defaultConstructor = context.findDefaultConstructorFor(irClass)
+        val defaultConstructor = irClass.findDefaultConstructorForReflection()
 
-        if (irClass.isExported(context)) {
-            irClass.removeConstructorForExport()
-        }
+        irClass.removeInteropConstructor()
 
         val constructorReplacement = declaration.convertToRegularConstructor(irClass)
 
         if (declaration == defaultConstructor) {
-            context.mapping.classToItsDefaultConstructor[irClass] = constructorReplacement
+            irClass.defaultConstructorForReflection = constructorReplacement
+        }
+
+        if (constructorReplacement.isExported(backendContext)) {
+            context.dceRoots.add(constructorReplacement)
         }
 
         return listOf(constructorReplacement)
@@ -55,36 +72,37 @@ class ES6PrimaryConstructorOptimizationLowering(private val context: JsIrBackend
         return factory.buildConstructor {
             updateFrom(original)
             isPrimary = true
-            returnType = original.returnType
             origin = IrDeclarationOrigin.DEFINED
         }.also { constructor ->
             constructor.copyAnnotationsFrom(original)
-            constructor.copyParameterDeclarationsFrom(original)
+            constructor.copyFunctionSignatureFrom(original)
+            constructor.parameters = nonDispatchParameters
             constructor.parent = irClass
 
-            if (irClass.isExported(context)) {
-                constructor.annotations = original.annotations.withoutFirst { it.isAnnotation(JsAnnotations.jsExportIgnoreFqn) }
+            if (irClass.isExported(backendContext)) {
+                constructor.annotations = original.annotations.withoutFirst {
+                    it.classSymbol == backendContext.symbols.jsExportIgnoreAnnotationSymbol
+                }
             }
 
             val boxParameter = constructor.boxParameter
-            val body = (original.body?.deepCopyWithSymbols(constructor) as IrBlockBody)
-                .also { constructor.body = it }
+            val body = (original.body as IrBlockBody).also { constructor.body = it }
 
             body.transformChildrenVoid(object : ValueRemapper(emptyMap()) {
-                override val map = original.valueParameters.zip(constructor.valueParameters)
-                    .associateTo(newHashMapWithExpectedSize<IrValueSymbol, IrValueSymbol>(original.valueParameters.size)) { it.first.symbol to it.second.symbol }
+                override val map = original.nonDispatchParameters.zip(constructor.nonDispatchParameters)
+                    .associateTo(newHashMapWithExpectedSize<IrValueSymbol, IrValueSymbol>(original.parameters.size - 1)) { it.first.symbol to it.second.symbol }
 
                 override fun visitReturn(expression: IrReturn): IrExpression {
                     return if (expression.returnTargetSymbol == original.symbol) {
-                        return irEmpty(context)
+                        irEmpty(backendContext)
                     } else {
                         super.visitReturn(expression)
                     }
                 }
 
                 override fun visitCall(expression: IrCall): IrExpression {
-                    return if (expression.symbol == context.intrinsics.jsBoxApplySymbol) {
-                        irEmpty(context)
+                    return if (expression.symbol == backendContext.symbols.jsBoxApplySymbol) {
+                        irEmpty(backendContext)
                     } else {
                         super.visitCall(expression)
                     }
@@ -99,32 +117,32 @@ class ES6PrimaryConstructorOptimizationLowering(private val context: JsIrBackend
                                 map[declaration.symbol] = classThisSymbol
                                 return super.visitCall(initializer)
                             }
-                            initializer.symbol == context.intrinsics.jsCreateThisSymbol -> {
+                            initializer.symbol == backendContext.symbols.jsCreateThisSymbol -> {
                                 map[declaration.symbol] = classThisSymbol
 
                                 return if (boxParameter != null && superClass == null) {
-                                    super.visitCall(JsIrBuilder.buildCall(context.intrinsics.jsBoxApplySymbol).apply {
-                                        putValueArgument(0, JsIrBuilder.buildGetValue(irClass.thisReceiver!!.symbol))
-                                        putValueArgument(1, JsIrBuilder.buildGetValue(boxParameter.symbol))
+                                    super.visitCall(JsIrBuilder.buildCall(backendContext.symbols.jsBoxApplySymbol).apply {
+                                        arguments[0] = JsIrBuilder.buildGetValue(irClass.thisReceiver!!.symbol)
+                                        arguments[1] = JsIrBuilder.buildGetValue(boxParameter.symbol)
                                     })
                                 } else {
-                                    irEmpty(context)
+                                    irEmpty(backendContext)
                                 }
                             }
-                            initializer.symbol == context.intrinsics.jsCreateExternalThisSymbol -> {
+                            initializer.symbol == backendContext.symbols.jsCreateExternalThisSymbol -> {
                                 map[declaration.symbol] = classThisSymbol
 
-                                val externalConstructor =
-                                    superClass?.primaryConstructor?.symbol ?: irError("Expect to have external constructor here") {
+                                val externalConstructor = (initializer.originalConstructor ?: superClass?.primaryConstructor)?.symbol
+                                    ?: irError("Expect to have external constructor here") {
                                         superClass?.let { withIrEntry("superClass", it) }
                                     }
-                                val parameters = initializer.getValueArgument(CREATE_EXTERNAL_THIS_CONSTRUCTOR_PARAMETERS) as? IrVararg
+                                val parameters = initializer.arguments[CREATE_EXTERNAL_THIS_CONSTRUCTOR_PARAMETERS] as? IrVararg
                                     ?: irError("Wrong type of argument was provided") {
                                         withIrEntry("initializer", initializer)
                                     }
 
                                 return JsIrBuilder.buildDelegatingConstructorCall(externalConstructor).apply {
-                                    parameters.elements.forEachIndexed { i, it -> putValueArgument(i, it as IrExpression) }
+                                    arguments.assignFrom(parameters.elements) { it as IrExpression }
                                 }
                             }
                         }
@@ -136,8 +154,12 @@ class ES6PrimaryConstructorOptimizationLowering(private val context: JsIrBackend
         }
     }
 
-    private fun IrClass.removeConstructorForExport() {
-        declarations.removeIf { it is IrConstructor }
+    private fun IrClass.removeInteropConstructor() {
+        val constructorIndex = declarations.indexOfFirst { it is IrConstructor && it.origin == ES6_SYNTHETIC_INTEROP_CONSTRUCTOR }
+        if (constructorIndex != -1) {
+            context.dceRoots.remove(declarations[constructorIndex])
+            declarations.removeAt(constructorIndex)
+        }
     }
 
     private inline fun <T> Iterable<T>.withoutFirst(predicate: (T) -> Boolean): List<T> {
@@ -155,38 +177,56 @@ class ES6PrimaryConstructorOptimizationLowering(private val context: JsIrBackend
     }
 }
 
+/**
+ * Optimization: replaces usages of synthetically generated static factory method with a plain old ES6 constructor whenever it's possible.
+ */
+@PhasePrerequisites(ES6ConstructorBoxParameterOptimizationLowering::class, ES6PrimaryConstructorOptimizationLowering::class)
 class ES6PrimaryConstructorUsageOptimizationLowering(private val context: JsIrBackendContext) : BodyLoweringPass {
+    internal constructor(context: JsIrOptimizationContext) : this(context.backendContext)
+
     override fun lower(irBody: IrBody, container: IrDeclaration) {
         irBody.transformChildrenVoid(object : IrElementTransformerVoid() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val callee = expression.symbol.owner
-                return when {
-                    !callee.shouldBeConvertedToPlainConstructor(context) -> super.visitCall(expression)
-                    expression.isSyntheticDelegatingReplacement -> {
-                        super.visitDelegatingConstructorCall(JsIrBuilder.buildDelegatingConstructorCall(callee.parentAsClass.primaryConstructor!!.symbol)
-                                                                 .apply { copyTypeAndValueArgumentsFrom(expression) })
-                    }
-                    else -> {
-                        super.visitConstructorCall(JsIrBuilder.buildConstructorCall(callee.parentAsClass.primaryConstructor!!.symbol)
-                                                       .apply { copyTypeAndValueArgumentsFrom(expression) })
-                    }
+                if (!callee.shouldBeConvertedToPlainConstructor) return super.visitCall(expression)
+                val primaryConstructorSymbol = callee.parentAsClass.primaryConstructor?.symbol ?: return super.visitCall(expression)
+                return if (expression.isSyntheticDelegatingReplacement) {
+                    super.visitDelegatingConstructorCall(
+                        JsIrBuilder.buildDelegatingConstructorCall(primaryConstructorSymbol)
+                            .copyTypeAndValueArgumentsFromConstructorReplacement(expression)
+                    )
+                } else {
+                    super.visitConstructorCall(
+                        JsIrBuilder.buildConstructorCall(primaryConstructorSymbol)
+                            .copyTypeAndValueArgumentsFromConstructorReplacement(expression)
+                    )
                 }
             }
         })
     }
+
+    private fun <E : IrMemberAccessExpression<*>> E.copyTypeAndValueArgumentsFromConstructorReplacement(expression: IrCall): E {
+        copyTypeArgumentsFrom(expression)
+        // Skip the first argument of the replacement function call because it's always jsClassIntrinsic(),
+        // which is not needed when calling a constructor
+        for (i in arguments.indices) {
+            arguments[i] = expression.arguments[i + 1]
+        }
+        return this
+    }
 }
 
 /**
+ * Optimization: collects all constructors which could be translated into a regular constructor.
+ *
  * When we can't optimize class hierarchy chain if there is a class inside which:
  * 1. Has primary constructor which delegates to a secondary
  * 2. Has secondary constructor which delegates to a primary
  * 3. Has a constructor with a box parameter, and it has an external superclass
- * 4. Is a subtype for Throwable, because we replace the super call inside constructors with `setPropertiesToThrowableInstance` call
  * Otherwise, we can generate a simple ES-class constructor in each class of the hierarchy
  */
 class ES6CollectPrimaryConstructorsWhichCouldBeOptimizedLowering(private val context: JsIrBackendContext) : DeclarationTransformer {
-    private val IrClass.needsOfBoxParameter by context.mapping.esClassWhichNeedBoxParameters
-    private var IrClass.possibilityToOptimizeForEsClass by context.mapping.esClassToPossibilityForOptimization
+    internal constructor(context: JsIrOptimizationContext) : this(context.backendContext)
 
     override fun transformFlat(declaration: IrDeclaration): List<IrDeclaration>? {
         if (
@@ -234,8 +274,7 @@ class ES6CollectPrimaryConstructorsWhichCouldBeOptimizedLowering(private val con
     }
 
     private fun IrClass.canBeOptimized(): Boolean {
-        return superClass?.symbol != context.throwableClass &&
-                !isSubclassOfExternalClassWithRequiredBoxParameter() &&
+        return !isSubclassOfExternalClassWithRequiredBoxParameter() &&
                 !hasPrimaryDelegatedToSecondaryOrSecondaryToPrimary()
     }
 
@@ -259,10 +298,9 @@ class ES6CollectPrimaryConstructorsWhichCouldBeOptimizedLowering(private val con
     }
 
     private fun IrClass.isSubclassOfExternalClassWithRequiredBoxParameter(): Boolean {
-        return superClass?.isExternal == true && needsOfBoxParameter == true
+        return superClass?.isExternal == true && needsBoxParameter
     }
 }
 
-private fun IrFunction.shouldBeConvertedToPlainConstructor(context: JsIrBackendContext): Boolean {
-    return isEs6PrimaryConstructorReplacement && context.mapping.esClassToPossibilityForOptimization[parentAsClass]?.value == true
-}
+private val IrFunction.shouldBeConvertedToPlainConstructor: Boolean
+    get() = isEs6PrimaryConstructorReplacement && parentAsClass.possibilityToOptimizeForEsClass?.value == true

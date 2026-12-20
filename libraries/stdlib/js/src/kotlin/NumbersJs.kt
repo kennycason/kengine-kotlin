@@ -1,21 +1,23 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package kotlin
 
-/**
- * Returns `true` if the specified number is a
- * Not-a-Number (NaN) value, `false` otherwise.
- */
-public actual fun Double.isNaN(): Boolean = this != this
+import kotlin.js.internal.boxedLong.BoxedLongApi
 
 /**
  * Returns `true` if the specified number is a
  * Not-a-Number (NaN) value, `false` otherwise.
  */
-public actual fun Float.isNaN(): Boolean = this != this
+public actual fun Double.isNaN(): Boolean = JsNumberObject.isNaN(this)
+
+/**
+ * Returns `true` if the specified number is a
+ * Not-a-Number (NaN) value, `false` otherwise.
+ */
+public actual fun Float.isNaN(): Boolean = JsNumberObject.isNaN(this)
 
 /**
  * Returns `true` if this value is infinitely large in magnitude.
@@ -30,12 +32,12 @@ public actual fun Float.isInfinite(): Boolean = this == Float.POSITIVE_INFINITY 
 /**
  * Returns `true` if the argument is a finite floating-point value; returns `false` otherwise (for `NaN` and infinity arguments).
  */
-public actual fun Double.isFinite(): Boolean = !isInfinite() && !isNaN()
+public actual fun Double.isFinite(): Boolean = JsNumberObject.isFinite(this)
 
 /**
  * Returns `true` if the argument is a finite floating-point value; returns `false` otherwise (for `NaN` and infinity arguments).
  */
-public actual fun Float.isFinite(): Boolean = !isInfinite() && !isNaN()
+public actual fun Float.isFinite(): Boolean = JsNumberObject.isFinite(this)
 
 
 /**
@@ -153,7 +155,6 @@ public actual fun Int.takeLowestOneBit(): Int =
  * `number.rotateLeft(n) == number.rotateLeft(n % 32)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 public actual fun Int.rotateLeft(bitCount: Int): Int =
     shl(bitCount) or ushr(Int.SIZE_BITS - bitCount)
 
@@ -169,7 +170,6 @@ public actual fun Int.rotateLeft(bitCount: Int): Int =
  * `number.rotateRight(n) == number.rotateRight(n % 32)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 public actual fun Int.rotateRight(bitCount: Int): Int =
     shl(Int.SIZE_BITS - bitCount) or ushr(bitCount)
 
@@ -178,6 +178,7 @@ public actual fun Int.rotateRight(bitCount: Int): Int =
  * Counts the number of set bits in the binary representation of this [Long] number.
  */
 @SinceKotlin("1.4")
+@OptIn(BoxedLongApi::class) // Long `high` and `low` properties are intrinsified when BigInt-backed Longs are enabled.
 public actual fun Long.countOneBits(): Int =
     high.countOneBits() + low.countOneBits()
 
@@ -185,6 +186,7 @@ public actual fun Long.countOneBits(): Int =
  * Counts the number of consecutive most significant bits that are zero in the binary representation of this [Long] number.
  */
 @SinceKotlin("1.4")
+@OptIn(BoxedLongApi::class) // Long `high` and `low` properties are intrinsified when BigInt-backed Longs are enabled.
 public actual fun Long.countLeadingZeroBits(): Int =
     when (val high = this.high) {
         0 -> Int.SIZE_BITS + low.countLeadingZeroBits()
@@ -195,6 +197,7 @@ public actual fun Long.countLeadingZeroBits(): Int =
  * Counts the number of consecutive least significant bits that are zero in the binary representation of this [Long] number.
  */
 @SinceKotlin("1.4")
+@OptIn(BoxedLongApi::class)
 public actual fun Long.countTrailingZeroBits(): Int =
     when (val low = this.low) {
         0 -> Int.SIZE_BITS + high.countTrailingZeroBits()
@@ -206,6 +209,7 @@ public actual fun Long.countTrailingZeroBits(): Int =
  * or zero, if this number is zero.
  */
 @SinceKotlin("1.4")
+@OptIn(BoxedLongApi::class) // Long constructor and properties are intrinsified when BigInt-backed Longs are enabled.
 public actual fun Long.takeHighestOneBit(): Long =
     when (val high = this.high) {
         0 -> Long(low.takeHighestOneBit(), 0)
@@ -217,6 +221,7 @@ public actual fun Long.takeHighestOneBit(): Long =
  * or zero, if this number is zero.
  */
 @SinceKotlin("1.4")
+@OptIn(BoxedLongApi::class) // Long constructor and properties are intrinsified when BigInt-backed Longs are enabled.
 public actual fun Long.takeLowestOneBit(): Long =
     when (val low = this.low) {
         0 -> Long(0, high.takeLowestOneBit())
@@ -234,7 +239,7 @@ public actual fun Long.takeLowestOneBit(): Long =
  * `number.rotateLeft(n) == number.rotateLeft(n % 64)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
+@OptIn(BoxedLongApi::class) // Long constructor and properties are intrinsified when BigInt-backed Longs are enabled.
 public actual fun Long.rotateLeft(bitCount: Int): Long {
     if ((bitCount and 31) != 0) {
         val low = this.low
@@ -259,6 +264,5 @@ public actual fun Long.rotateLeft(bitCount: Int): Long {
  * `number.rotateRight(n) == number.rotateRight(n % 64)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
 public actual inline fun Long.rotateRight(bitCount: Int): Long = rotateLeft(-bitCount)

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: api.kt
@@ -78,3 +78,6 @@ fun use() {
     val s: <!OPT_IN_USAGE!>Typealias<!> = ""
     <!OPT_IN_USAGE!>s<!>.hashCode()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, functionDeclaration, lambdaLiteral,
+localProperty, propertyDeclaration, stringLiteral, typeAliasDeclaration */

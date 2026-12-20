@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 
@@ -18,6 +19,16 @@ val myProp = 8
 inline fun case_8(block: () -> Unit) {
     myProp
     <!CONTRACT_NOT_ALLOWED!>contract<!> {
-        callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        callsInPlace(<!USAGE_IS_NOT_INLINABLE!>block<!>, InvocationKind.EXACTLY_ONCE)
     }
 }
+
+fun builder(): ContractBuilder.() -> Unit = {}
+
+// TESTCASE NUMBER: 9
+inline fun case_9(block: () -> Unit) {
+    (<!CONTRACT_NOT_ALLOWED!>contract<!>(builder()))
+}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, inline, integerLiteral, lambdaLiteral, propertyDeclaration,
+typeWithExtension */

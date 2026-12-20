@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-53982
-// FIR_IDENTICAL
 // LANGUAGE: +KeepNullabilityWhenApproximatingLocalType
 
 interface I
@@ -21,3 +21,6 @@ object J {
 fun foo5() = J.id(object : I {})
 
 fun bar3() = foo5()?.toString()
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, functionDeclaration, ifExpression, interfaceDeclaration, nullableType,
+objectDeclaration, propertyDeclaration, safeCall, typeParameter */

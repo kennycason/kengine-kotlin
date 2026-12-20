@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: KotlinFile.kt
 fun foo(javaInterface: JavaInterface) {
     javaInterface.doIt(null, null) { }
@@ -9,3 +9,6 @@ fun foo(javaInterface: JavaInterface) {
 public interface JavaInterface {
     void doIt(String s, Runnable runnable1, Runnable runnable2);
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, lambdaLiteral, nullableType, samConversion,
+stringLiteral */

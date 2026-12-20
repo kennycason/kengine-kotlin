@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // API_VERSION: 1.5
-// LANGUAGE: +JvmRecordSupport
 // SCOPE_DUMP: MyRecord:x
 
 // FILE: MyRecord.java
@@ -19,3 +18,5 @@ fun foo(mr: MyRecord) {
     takeString(mr.x)
     takeString(mr.x())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaProperty, javaType */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Test(protected var prop1: Int = 1) {
     protected var prop2: Int = 2
 
@@ -7,3 +7,6 @@ class Test(protected var prop1: Int = 1) {
         prop2 = 4
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, primaryConstructor,
+propertyDeclaration */

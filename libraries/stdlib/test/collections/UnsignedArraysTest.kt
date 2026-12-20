@@ -231,12 +231,39 @@ class UnsignedArraysTest {
             assertTrue(ulongArrayOf() contentEquals ULongArray(3) { it.toULong() }.copyOfRange(pos, pos))
         }
 
-        for ((start, end) in listOf(-1 to 0, 0 to 2, 2 to 2, 1 to 0)) {
+        for ([start, end] in listOf(-1 to 0, 0 to 2, 2 to 2, 1 to 0)) {
             val bounds = "start: $start, end: $end"
             val exClass = if (start > end) IllegalArgumentException::class else IndexOutOfBoundsException::class
             assertFailsWith(exClass, bounds) { uintArrayOf(1u).copyOfRange(start, end) }
             assertFailsWith(exClass, bounds) { ulongArrayOf(1uL).copyOfRange(start, end) }
         }
+    }
+
+    @Test
+    fun copyOfWithInitializer() {
+        assertArrayContentEquals(uintArrayOf(), uintArrayOf(1u, 2u, 3u).copyOf(0) { 4u })
+        assertArrayContentEquals(uintArrayOf(1u, 2u, 3u), uintArrayOf(1u, 2u, 3u).copyOf(3) { 4u })
+        assertArrayContentEquals(uintArrayOf(1u, 2u, 3u, 4u, 4u), uintArrayOf(1u, 2u, 3u).copyOf(5) { 4u })
+        assertArrayContentEquals(uintArrayOf(0u, 1u, 2u), uintArrayOf().copyOf(3) { it.toUInt() })
+        assertFailsWith<IllegalArgumentException> { uintArrayOf(1u, 2u, 3u).copyOf(-1) { 0u } }
+
+        assertArrayContentEquals(ulongArrayOf(), ulongArrayOf(1uL, 2uL, 3uL).copyOf(0) { 4uL })
+        assertArrayContentEquals(ulongArrayOf(1uL, 2uL, 3uL), ulongArrayOf(1uL, 2uL, 3uL).copyOf(3) { 4uL })
+        assertArrayContentEquals(ulongArrayOf(1uL, 2uL, 3uL, 4uL, 4uL), ulongArrayOf(1uL, 2uL, 3uL).copyOf(5) { 4uL })
+        assertArrayContentEquals(ulongArrayOf(0uL, 1uL, 2uL), ulongArrayOf().copyOf(3) { it.toULong() })
+        assertFailsWith<IllegalArgumentException> { ulongArrayOf(1uL, 2uL, 3uL).copyOf(-1) { 0uL } }
+
+        assertArrayContentEquals(ushortArrayOf(), ushortArrayOf(1u, 2u, 3u).copyOf(0) { 4u })
+        assertArrayContentEquals(ushortArrayOf(1u, 2u, 3u), ushortArrayOf(1u, 2u, 3u).copyOf(3) { 4u })
+        assertArrayContentEquals(ushortArrayOf(1u, 2u, 3u, 4u, 4u), ushortArrayOf(1u, 2u, 3u).copyOf(5) { 4u })
+        assertArrayContentEquals(ushortArrayOf(0u, 1u, 2u), ushortArrayOf().copyOf(3) { it.toUShort() })
+        assertFailsWith<IllegalArgumentException> { ushortArrayOf(1u, 2u, 3u).copyOf(-1) { 0u } }
+
+        assertArrayContentEquals(ubyteArrayOf(), ubyteArrayOf(1u, 2u, 3u).copyOf(0) { 4u })
+        assertArrayContentEquals(ubyteArrayOf(1u, 2u, 3u), ubyteArrayOf(1u, 2u, 3u).copyOf(3) { 4u })
+        assertArrayContentEquals(ubyteArrayOf(1u, 2u, 3u, 4u, 4u), ubyteArrayOf(1u, 2u, 3u).copyOf(5) { 4u })
+        assertArrayContentEquals(ubyteArrayOf(0u, 1u, 2u), ubyteArrayOf().copyOf(3) { it.toUByte() })
+        assertFailsWith<IllegalArgumentException> { ubyteArrayOf(1u, 2u, 3u).copyOf(-1) { 0u } }
     }
 
     @Test
@@ -1030,6 +1057,7 @@ class UnsignedArraysTest {
     }
 
     @Test
+    @Suppress("RETURN_VALUE_NOT_USED_COERCION")
     fun onEach() {
         assertEquals(listOf<UInt>(1u, 2u, 3u), mutableListOf<UInt>().apply { uintArrayOf(1u, 2u, 3u).onEach { add(it) } })
         assertEquals(listOf<UByte>(1u, 2u, 3u), mutableListOf<UByte>().apply { ubyteArrayOf(1u, 2u, 3u).onEach { add(it) } })
@@ -1038,6 +1066,7 @@ class UnsignedArraysTest {
     }
 
     @Test
+    @Suppress("RETURN_VALUE_NOT_USED_COERCION")
     fun onEachIndexed() {
         assertEquals(listOf<UInt>(1u, 3u, 5u), mutableListOf<UInt>().apply { uintArrayOf(1u, 2u, 3u).onEachIndexed { i, e -> add(i.toUInt() + e) } })
         assertEquals(listOf<UInt>(1u, 3u, 5u), mutableListOf<UInt>().apply { ubyteArrayOf(1u, 2u, 3u).onEachIndexed { i, e -> add(i.toUByte() + e) } })

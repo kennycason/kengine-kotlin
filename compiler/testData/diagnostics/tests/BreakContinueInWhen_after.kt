@@ -1,4 +1,4 @@
-// LANGUAGE: +AllowBreakAndContinueInsideWhen
+// RUN_PIPELINE_TILL: FRONTEND
 
 fun breakContinueInWhen(i: Int) {
     for (y in 0..10) {
@@ -75,8 +75,8 @@ fun testBreakContinueInWhenInDoWhileCondition() {
         ++i
     } while (
         when (i) {
-            1 -> <!BREAK_OR_CONTINUE_OUTSIDE_A_LOOP!>break<!>
-            2 -> <!BREAK_OR_CONTINUE_OUTSIDE_A_LOOP!>continue<!>
+            1 -> break
+            2 -> continue
             else -> true
         }
     )
@@ -90,3 +90,7 @@ fun testBreakContinueInWhenInForIteratorExpression(xs: List<Any>, i: Int) {
     }) {
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, break, comparisonExpression, continue, doWhileLoop, equalityExpression, forLoop,
+functionDeclaration, ifExpression, incrementDecrementExpression, integerLiteral, localProperty, propertyDeclaration,
+rangeExpression, whenExpression, whenWithSubject, whileLoop */

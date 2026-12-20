@@ -15,18 +15,19 @@ import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget
 import org.jetbrains.kotlin.fir.tree.generator.util.generatedType
 import org.jetbrains.kotlin.fir.tree.generator.util.type
-import org.jetbrains.kotlin.fir.types.ConeClassLikeType
 import org.jetbrains.kotlin.fir.types.ConeErrorType
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.ConeSimpleKotlinType
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.generators.tree.TypeKind
 import org.jetbrains.kotlin.generators.tree.TypeRef
+import org.jetbrains.kotlin.generators.tree.toAnnotation
 import org.jetbrains.kotlin.generators.tree.withArgs
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.resolve.ReturnValueStatus
 import org.jetbrains.kotlin.types.SmartcastStability
 import org.jetbrains.kotlin.types.Variance
 
@@ -46,6 +47,7 @@ val nameType = type<Name>()
 val visibilityType = type<Visibility>()
 val effectiveVisibilityType = type("descriptors", "EffectiveVisibility")
 val modalityType = type<Modality>()
+val returnValueStatusType = type<ReturnValueStatus>()
 val smartcastStabilityType = type<SmartcastStability>()
 val fqNameType = type<FqName>()
 val classIdType = type<ClassId>()
@@ -54,12 +56,10 @@ val operationKindType = type("contracts.description", "LogicOperationKind")
 val coneKotlinTypeType = type<ConeKotlinType>()
 val coneErrorTypeType = type<ConeErrorType>()
 val coneSimpleKotlinTypeType = type<ConeSimpleKotlinType>()
-val coneClassLikeTypeType = type<ConeClassLikeType>()
 val coneClassLikeTypeImplType = type<ConeClassLikeTypeImpl>()
 val standardClassIdsType = type<StandardClassIds>()
+val standardTypes = type("fir", "StandardTypes")
 
-val whenRefType = generatedType("", "FirExpressionRef")
-    .withArgs(FirTree.whenExpression)
 val referenceToSimpleExpressionType = generatedType("", "FirExpressionRef")
     .withArgs(FirTree.expression)
 val safeCallCheckedSubjectReferenceType = generatedType("", "FirExpressionRef")
@@ -81,6 +81,7 @@ val propertyBodyResolveStateType = type("fir.declarations", "FirPropertyBodyReso
 val stubReferenceType = generatedType("references.impl", "FirStubReference")
 
 val firBasedSymbolType = type("fir.symbols", "FirBasedSymbol")
+val firThisOwnerSymbolType = type("fir.symbols.impl", "FirThisOwnerSymbol")
 val callableSymbolType = type("fir.symbols.impl", "FirCallableSymbol")
 val constructorSymbolType = type("fir.symbols.impl", "FirConstructorSymbol")
 val functionSymbolType = type("fir.symbols.impl", "FirFunctionSymbol")
@@ -89,6 +90,7 @@ val errorFunctionSymbolType = type("fir.symbols.impl", "FirErrorFunctionSymbol")
 val anonymousFunctionSymbolType = type("fir.symbols.impl", "FirAnonymousFunctionSymbol")
 val variableSymbolType = type("fir.symbols.impl", "FirVariableSymbol")
 val valueParameterSymbolType = type("fir.symbols.impl", "FirValueParameterSymbol")
+val receiverParameterSymbolType = type("fir.symbols.impl", "FirReceiverParameterSymbol")
 val fieldSymbolType = type("fir.symbols.impl", "FirFieldSymbol")
 val propertySymbolType = type("fir.symbols.impl", "FirPropertySymbol")
 val errorPropertySymbolType = type("fir.symbols.impl", "FirErrorPropertySymbol")
@@ -106,6 +108,7 @@ val anonymousInitializerSymbolType = type("fir.symbols.impl", "FirAnonymousIniti
 val danglingModifierSymbolType = type("fir.symbols.impl", "FirDanglingModifierSymbol")
 val fileSymbolType = type("fir.symbols.impl", "FirFileSymbol")
 val scriptSymbolType = type("fir.symbols.impl", "FirScriptSymbol")
+val replSnippetSymbolType = type("fir.symbols.impl", "FirReplSnippetSymbol")
 val codeFragmentSymbolType = type("fir.symbols.impl", "FirCodeFragmentSymbol")
 val emptyArgumentListType = type("fir.expressions", "FirEmptyArgumentList")
 val firScopeProviderType = type("fir.scopes", "FirScopeProvider")
@@ -116,15 +119,19 @@ val coneEffectDeclarationType = type("fir.contracts.description", "ConeEffectDec
 val coneDiagnosticType = generatedType("diagnostics", "ConeDiagnostic", kind = TypeKind.Interface)
 val coneUnreportedDuplicateDiagnosticType = generatedType("diagnostics", "ConeUnreportedDuplicateDiagnostic")
 
-val firImplementationDetailType = generatedType("FirImplementationDetail")
+val firImplementationDetailType = generatedType("FirImplementationDetail").toAnnotation()
 val declarationOriginType = generatedType("declarations", "FirDeclarationOrigin")
 val declarationAttributesType = generatedType("declarations", "FirDeclarationAttributes")
+val valueParameterKindType = generatedType("declarations", "FirValueParameterKind")
+
+val dfaType = generatedType("", "DfaType")
 
 val exhaustivenessStatusType = generatedType("expressions", "ExhaustivenessStatus")
 
 val callableReferenceMappedArgumentsType = type("fir.resolve.calls", "CallableReferenceMappedArguments")
 
 val functionCallOrigin = type("fir.expressions", "FirFunctionCallOrigin")
+val resolvedSymbolOrigin = type("fir.resolve", "FirResolvedSymbolOrigin")
 
 val resolvedDeclarationStatusImplType = type("fir.declarations.impl", "FirResolvedDeclarationStatusImpl")
 
@@ -145,10 +152,16 @@ val firDefaultVisitorType = generatedType("visitors", "FirDefaultVisitor")
 val firDefaultVisitorVoidType = generatedType("visitors", "FirDefaultVisitorVoid")
 val firTransformerType = generatedType("visitors", "FirTransformer")
 
-val resolveStateAccessAnnotation = type("fir.declarations", "ResolveStateAccess", kind = TypeKind.Class)
-val unresolvedExpressionTypeAccessAnnotation = type("fir.expressions", "UnresolvedExpressionTypeAccess", kind = TypeKind.Class)
-val rawFirApi = type("fir.expressions", "RawFirApi", kind = TypeKind.Class)
-val firBuilderDslAnnotation = type("fir.builder", "FirBuilderDsl", kind = TypeKind.Class)
+val resolveStateAccessAnnotation = type("fir.declarations", "ResolveStateAccess", kind = TypeKind.Class).toAnnotation()
+val directDeclarationsAccessAnnotation = type("fir.declarations", "DirectDeclarationsAccess", kind = TypeKind.Class).toAnnotation()
+val unresolvedExpressionTypeAccessAnnotation = type("fir.expressions", "UnresolvedExpressionTypeAccess", kind = TypeKind.Class).toAnnotation()
+val rawFirApi = type("fir.expressions", "RawFirApi", kind = TypeKind.Class).toAnnotation()
+val firBuilderDslAnnotation = type("fir.builder", "FirBuilderDsl", kind = TypeKind.Class).toAnnotation()
+val firIdeOnlyAnnotation = type("fir", "FirIdeOnly", kind = TypeKind.Class).toAnnotation()
 val firResolvedArgumentListType = type("fir.expressions.impl", "FirResolvedArgumentList", kind = TypeKind.Class)
 
 val toSymbolUtilityFunction = type("fir.types", "toLookupTag")
+
+val inaccessibleReceiverKindType = type("fir.expressions", "InaccessibleReceiverKind")
+val functionConversionKindType = generatedType("expressions", "FirFunctionConversionKind")
+val safeCallKind = generatedType("expressions", "FirSafeCallKind")

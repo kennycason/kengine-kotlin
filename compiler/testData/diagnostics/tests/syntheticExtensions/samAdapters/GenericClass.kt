@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// JAVAC_EXPECTED_FILE
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: KotlinFile.kt
 fun foo(javaClass: JavaClass<String>): String {
@@ -15,3 +14,6 @@ public class JavaClass<T> {
 interface I<T> {
     T doIt(T t);
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, integerLiteral, javaType, lambdaLiteral, samConversion,
+stringLiteral */

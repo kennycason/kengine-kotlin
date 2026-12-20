@@ -1,7 +1,6 @@
 package org.jetbrains.kotlin.gradle.plugin
 
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
-import org.jetbrains.kotlin.konan.target.REMOVED_TARGET_MESSAGE
 
 /**
  * Provides a DSL to define the structure of [KotlinSourceSets][KotlinSourceSet] inside the [KotlinSourceSetTree].
@@ -145,18 +144,6 @@ interface KotlinHierarchyBuilder {
     fun excludeCompilations(predicate: (KotlinCompilation<*>) -> Boolean)
 
     /**
-     * @suppress
-     */
-    @Deprecated("Use 'excludeCompilations' instead", ReplaceWith("excludeCompilations(predicate)"))
-    fun withoutCompilations(predicate: (KotlinCompilation<*>) -> Boolean) = excludeCompilations(predicate)
-
-    /**
-     * @suppress
-     */
-    @Deprecated("Use plain 'withoutCompilations(!predicate) instead'", ReplaceWith("withoutCompilations { !predicate(it) }"))
-    fun filterCompilations(predicate: (KotlinCompilation<*>) -> Boolean) = excludeCompilations { !predicate(it) }
-
-    /**
      * Only includes targets for Kotlin/Native in this [group].
      *
      * For more information, see [Native targets overview](https://kotlinlang.org/docs/native-target-support.html).
@@ -225,12 +212,6 @@ interface KotlinHierarchyBuilder {
     fun withJs()
 
     /**
-     * @suppress
-     */
-    @Deprecated("Renamed to 'withWasmJs''", replaceWith = ReplaceWith("withWasmJs()"))
-    fun withWasm()
-
-    /**
      * Only includes Kotlin's Wasm/JS targets in this [group].
      */
     fun withWasmJs()
@@ -244,12 +225,6 @@ interface KotlinHierarchyBuilder {
      * Only includes targets for Kotlin/JVM in this [group].
      */
     fun withJvm()
-
-    /**
-     * @suppress
-     */
-    @Deprecated("Renamed to 'withAndroidTarget''", replaceWith = ReplaceWith("withAndroidTarget()"))
-    fun withAndroid()
 
     /**
      * Only includes Kotlin's Android targets in this [group].
@@ -304,13 +279,6 @@ interface KotlinHierarchyBuilder {
      * For more information, see [Native targets overview](https://kotlinlang.org/docs/native-target-support.html).
      */
     fun withIosSimulatorArm64()
-
-    /**
-     * Only includes Kotlin's Apple/watchosArm32 target in this [group].
-     *
-     * For more information, see [Native targets overview](https://kotlinlang.org/docs/native-target-support.html).
-     */
-    fun withWatchosArm32()
 
     /**
      * Only includes Kotlin's Apple/watchosArm64 target in this [group].
@@ -395,46 +363,4 @@ interface KotlinHierarchyBuilder {
      * For more information, see [Native targets overview](https://kotlinlang.org/docs/native-target-support.html).
      */
     fun withLinuxArm64()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withIosArm32()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withWatchosX86()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withMingwX86()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withLinuxArm32Hfp()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withLinuxMips32()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withLinuxMipsel32()
-
-    /**
-     * @suppress
-     */
-    @Deprecated(REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    fun withWasm32()
 }

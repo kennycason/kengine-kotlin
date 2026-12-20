@@ -5,8 +5,8 @@
 
 package org.jetbrains.kotlin.incremental.classpathDiff
 
-import org.jetbrains.kotlin.incremental.KotlinClassInfo
 import org.jetbrains.kotlin.buildtools.api.jvm.ClassSnapshotGranularity.CLASS_MEMBER_LEVEL
+import org.jetbrains.kotlin.incremental.KotlinClassInfo
 import org.jetbrains.kotlin.load.kotlin.header.KotlinClassHeader.Kind.*
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.resolve.jvm.JvmClassName
@@ -76,8 +76,15 @@ class PackageFacadeKotlinClassSnapshot(
     override val classId: ClassId,
     override val classAbiHash: Long,
     override val classMemberLevelSnapshot: KotlinClassInfo?,
-    val packageMemberNames: Set<String>
+    val packageMemberNames: Set<String>,
+    val typeAliases: List<TypeAliasSnapshot>?
 ) : KotlinClassSnapshot()
+
+/** Snapshot of a Kotlin type alias: its own [ClassId] and the [ClassId] of the class it expands to. */
+data class TypeAliasSnapshot(
+    val aliasClassId: ClassId,
+    val expandedClassId: ClassId
+)
 
 /**
  * [KotlinClassSnapshot] where class kind == [MULTIFILE_CLASS].
@@ -136,4 +143,3 @@ class JavaElementSnapshot(
  * require recompilation of other source files).
  */
 data object InaccessibleClassSnapshot : ClassSnapshot()
-

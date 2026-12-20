@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests
 
 import org.gradle.api.Project
@@ -18,9 +16,12 @@ import org.jetbrains.kotlin.gradle.plugin.ide.kotlinIdeMultiplatformImport
 import org.jetbrains.kotlin.gradle.plugin.kotlinToolingVersion
 import org.jetbrains.kotlin.gradle.plugin.mpp.resolvableMetadataConfiguration
 import org.jetbrains.kotlin.gradle.plugin.sources.internal
-import org.jetbrains.kotlin.gradle.util.*
-import kotlin.test.Ignore
+import org.jetbrains.kotlin.gradle.util.applyMultiplatformPlugin
+import org.jetbrains.kotlin.gradle.util.buildProject
+import org.jetbrains.kotlin.gradle.util.enableDefaultStdlibDependency
+import org.jetbrains.kotlin.gradle.util.kotlin
 import kotlin.test.Test
+import org.junit.jupiter.api.Disabled
 import kotlin.test.assertEquals
 import kotlin.test.fail
 
@@ -37,8 +38,8 @@ class ResolvableMetadataConfigurationTest : SourceSetDependenciesResolution() {
 
         /* Define simple targets */
         kotlin.jvm()
-        kotlin.linuxArm64()
         kotlin.linuxX64()
+        kotlin.iosArm64()
 
         kotlin.applyDefaultHierarchyTemplate()
 
@@ -76,7 +77,7 @@ class ResolvableMetadataConfigurationTest : SourceSetDependenciesResolution() {
         project.kotlinIdeMultiplatformImport.resolveDependencies("commonMain")
             .assertMatches(
                 binaryCoordinates(Regex("com.squareup.okio:okio(-.*)?:.*:3.3.0")),
-                binaryCoordinates("org.jetbrains.kotlin:kotlin-stdlib:commonMain:${project.kotlinToolingVersion}")
+                binaryCoordinates("org.jetbrains.kotlin:kotlin-stdlib:commonMain:${project.kotlinToolingVersion}"),
             )
 
         /* Check IDE resolution for nativeMain */
@@ -108,7 +109,7 @@ class ResolvableMetadataConfigurationTest : SourceSetDependenciesResolution() {
     }
 
     @Test
-    @Ignore("TODO: KT-66375")
+    @Disabled("TODO: KT-66375")
     fun jvmMainWithHigherVersion() {
         assertSourceSetDependenciesResolution("leafSourceSetWithHigherVersion.txt") { project ->
             project.defaultTargets()
@@ -124,7 +125,7 @@ class ResolvableMetadataConfigurationTest : SourceSetDependenciesResolution() {
     }
 
     @Test
-    @Ignore("TODO: KT-66375")
+    @Disabled("TODO: KT-66375")
     fun nativeMainWithHigherVersion() {
         assertSourceSetDependenciesResolution("leafSourceSetWithHigherVersion.txt") { project ->
             project.defaultTargets()
@@ -137,7 +138,7 @@ class ResolvableMetadataConfigurationTest : SourceSetDependenciesResolution() {
     }
 
     @Test
-    @Ignore("TODO: KT-66375")
+    @Disabled("TODO: KT-66375")
     fun jsMainWithHigherVersion() {
         assertSourceSetDependenciesResolution("leafSourceSetWithHigherVersion.txt") { project ->
             project.defaultTargets()
@@ -163,7 +164,7 @@ class ResolvableMetadataConfigurationTest : SourceSetDependenciesResolution() {
     }
 
     @Test
-    @Ignore("TODO: KT-66375")
+    @Disabled("TODO: KT-66375")
     fun leafSourceSetsDependsOnDifferentVersionsAndCommonCodeDoesNot() {
         assertSourceSetDependenciesResolution("leafSourceSetsDependsOnDifferentVersionsAndCommonCodeDoesNot.txt") { project ->
             project.defaultTargets()

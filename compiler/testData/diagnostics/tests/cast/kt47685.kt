@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-47685
 interface KtFunction {
     fun foo() {}
@@ -22,8 +23,12 @@ fun test_1(namedFunction: KtNamedFunction, functionLiteral: KtFunctionLiteral, c
     function.bar()
 
     if (function is KtNamedFunction) {
-        <!DEBUG_INFO_SMARTCAST!>function<!>.baz()
+        function.baz()
     }
 
     val myNamedFunction = function as KtNamedFunction
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, equalityExpression, functionDeclaration, ifExpression,
+interfaceDeclaration, intersectionType, isExpression, localProperty, propertyDeclaration, smartcast, whenExpression,
+whenWithSubject */

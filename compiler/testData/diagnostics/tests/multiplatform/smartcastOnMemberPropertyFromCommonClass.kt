@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: common
 class Some {
     val e: SomeEnum? = null
@@ -10,8 +11,12 @@ enum class SomeEnum {
 // MODULE: main()()(common)
 fun Some.test() {
     if (e == null) return
-    val x = when (<!DEBUG_INFO_SMARTCAST!>e<!>) {
+    val x = when (e) {
         SomeEnum.A -> "a"
         SomeEnum.B -> "B"
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, enumDeclaration, enumEntry, equalityExpression, funWithExtensionReceiver,
+functionDeclaration, ifExpression, localProperty, nullableType, propertyDeclaration, smartcast, stringLiteral,
+whenExpression, whenWithSubject */

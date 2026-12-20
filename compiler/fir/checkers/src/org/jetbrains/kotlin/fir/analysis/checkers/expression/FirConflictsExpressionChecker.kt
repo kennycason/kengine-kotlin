@@ -11,32 +11,38 @@ import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
 import org.jetbrains.kotlin.fir.analysis.checkers.checkForLocalRedeclarations
 import org.jetbrains.kotlin.fir.analysis.checkers.collectConflictingLocalFunctionsFrom
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
-import org.jetbrains.kotlin.fir.analysis.checkers.getDestructuredParameter
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
-import org.jetbrains.kotlin.fir.declarations.FirVariable
+import org.jetbrains.kotlin.fir.declarations.utils.isDestructuredParameter
 import org.jetbrains.kotlin.fir.expressions.FirBlock
-import org.jetbrains.kotlin.fir.expressions.FirStatement
 
 object FirConflictsExpressionChecker : FirBlockChecker(MppCheckerKind.Common) {
-    private fun FirStatement.isDestructuredParameter() = this is FirVariable && getDestructuredParameter() != null
-
-    override fun check(expression: FirBlock, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirBlock) {
         val elements =
             if (expression.statements.none { it.isDestructuredParameter() }) expression.statements // optimization
             else expression.statements.filterNot { it.isDestructuredParameter() }
-        checkForLocalRedeclarations(elements, context, reporter)
-        checkForLocalConflictingFunctions(expression, context, reporter)
+        checkForLocalRedeclarations(elements)
+        checkForLocalConflictingFunctions(expression)
     }
 
-    private fun checkForLocalConflictingFunctions(expression: FirBlock, context: CheckerContext, reporter: DiagnosticReporter) {
-        val conflictingFunctions = collectConflictingLocalFunctionsFrom(expression, context)
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkForLocalConflictingFunctions(
+        expression: FirBlock,
+    ) {
+        val inspector = collectConflictingLocalFunctionsFrom(expression) ?: return
 
-        for ((function, otherFunctionsThatConflictWithIt) in conflictingFunctions) {
+        for ([function, otherFunctionsThatConflictWithIt] in inspector.declarationConflictingSymbols) {
             if (otherFunctionsThatConflictWithIt.isEmpty()) {
                 continue
             }
 
-            reporter.reportOn(function.source, FirErrors.CONFLICTING_OVERLOADS, otherFunctionsThatConflictWithIt, context)
+            reporter.reportOn(function.source, FirErrors.CONFLICTING_OVERLOADS, otherFunctionsThatConflictWithIt)
+        }
+
+        for ([conflictingDeclaration, symbols] in inspector.declarationShadowedViaContextParameters) {
+            if (symbols.isNotEmpty()) {
+                reporter.reportOn(conflictingDeclaration.source, FirErrors.CONTEXTUAL_OVERLOAD_SHADOWED, symbols)
+            }
         }
     }
 }

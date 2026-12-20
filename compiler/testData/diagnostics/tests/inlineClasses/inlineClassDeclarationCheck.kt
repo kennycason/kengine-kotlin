@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +InlineClasses
 // DIAGNOSTICS: -UNUSED_PARAMETER, -INLINE_CLASS_DEPRECATED
 
@@ -16,7 +17,7 @@ inline class A9(final val x: Int)
 class B1 {
     companion object {
         inline class C1(val x: Int)
-        <!WRONG_MODIFIER_CONTAINING_DECLARATION!>inner<!> inline class C11(val x: Int)
+        <!WRONG_MODIFIER_CONTAINING_DECLARATION!>inner<!> <!VALUE_CLASS_NOT_TOP_LEVEL!>inline<!> class C11(val x: Int)
     }
 
     inline class C2(val x: Int)
@@ -25,7 +26,7 @@ class B1 {
 
 object B2 {
     inline class C3(val x: Int)
-    <!WRONG_MODIFIER_CONTAINING_DECLARATION!>inner<!> inline class C31(val x: Int)
+    <!WRONG_MODIFIER_CONTAINING_DECLARATION!>inner<!> <!VALUE_CLASS_NOT_TOP_LEVEL!>inline<!> class C31(val x: Int)
 }
 
 fun foo() {
@@ -38,3 +39,6 @@ final inline class D0(val x: Int)
 <!VALUE_CLASS_NOT_FINAL!>sealed<!> inline class D3(val x: Int)
 
 <!INCOMPATIBLE_MODIFIERS!>inline<!> <!INCOMPATIBLE_MODIFIERS!>data<!> class D4(val x: String)
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, data, functionDeclaration, inner, localClass, nestedClass,
+objectDeclaration, primaryConstructor, propertyDeclaration, sealed, vararg */

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -620,6 +620,7 @@ public actual fun CharArray?.contentToString(): String {
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun <T> Array<out T>.copyInto(destination: Array<T>, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): Array<T> {
@@ -644,6 +645,7 @@ public actual inline fun <T> Array<out T>.copyInto(destination: Array<T>, destin
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun ByteArray.copyInto(destination: ByteArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): ByteArray {
@@ -668,6 +670,7 @@ public actual inline fun ByteArray.copyInto(destination: ByteArray, destinationO
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun ShortArray.copyInto(destination: ShortArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): ShortArray {
@@ -692,6 +695,7 @@ public actual inline fun ShortArray.copyInto(destination: ShortArray, destinatio
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun IntArray.copyInto(destination: IntArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): IntArray {
@@ -716,6 +720,7 @@ public actual inline fun IntArray.copyInto(destination: IntArray, destinationOff
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun LongArray.copyInto(destination: LongArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): LongArray {
@@ -740,6 +745,7 @@ public actual inline fun LongArray.copyInto(destination: LongArray, destinationO
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun FloatArray.copyInto(destination: FloatArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): FloatArray {
@@ -764,6 +770,7 @@ public actual inline fun FloatArray.copyInto(destination: FloatArray, destinatio
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun DoubleArray.copyInto(destination: DoubleArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): DoubleArray {
@@ -788,6 +795,7 @@ public actual inline fun DoubleArray.copyInto(destination: DoubleArray, destinat
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun BooleanArray.copyInto(destination: BooleanArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): BooleanArray {
@@ -812,6 +820,7 @@ public actual inline fun BooleanArray.copyInto(destination: BooleanArray, destin
  * @return the [destination] array.
  */
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 @kotlin.internal.InlineOnly
 @Suppress("ACTUAL_FUNCTION_WITH_DEFAULT_ARGUMENTS")
 public actual inline fun CharArray.copyInto(destination: CharArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = size): CharArray {
@@ -875,8 +884,9 @@ public actual inline fun IntArray.copyOf(): IntArray {
  * 
  * @sample samples.collections.Arrays.CopyOfOperations.copyOf
  */
+@OptIn(JsIntrinsic::class)
 public actual fun LongArray.copyOf(): LongArray {
-    return withType("LongArray", this.asDynamic().slice())
+    return longCopyOfRange(this, VOID, VOID)
 }
 
 /**
@@ -940,7 +950,14 @@ public fun <T> Array<out T>.copyOf(newSize: Int): Array<T?> {
  */
 public actual fun ByteArray.copyOf(newSize: Int): ByteArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return fillFrom(this, ByteArray(newSize))
+    val size = this.size
+    return when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, ByteArray(newSize))
+        newSize > size -> ByteArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
 }
 
 /**
@@ -954,7 +971,14 @@ public actual fun ByteArray.copyOf(newSize: Int): ByteArray {
  */
 public actual fun ShortArray.copyOf(newSize: Int): ShortArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return fillFrom(this, ShortArray(newSize))
+    val size = this.size
+    return when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, ShortArray(newSize))
+        newSize > size -> ShortArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
 }
 
 /**
@@ -968,7 +992,14 @@ public actual fun ShortArray.copyOf(newSize: Int): ShortArray {
  */
 public actual fun IntArray.copyOf(newSize: Int): IntArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return fillFrom(this, IntArray(newSize))
+    val size = this.size
+    return when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, IntArray(newSize))
+        newSize > size -> IntArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
 }
 
 /**
@@ -980,9 +1011,18 @@ public actual fun IntArray.copyOf(newSize: Int): IntArray {
  * 
  * @sample samples.collections.Arrays.CopyOfOperations.resizedPrimitiveCopyOf
  */
+@OptIn(JsIntrinsic::class)
 public actual fun LongArray.copyOf(newSize: Int): LongArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return withType("LongArray", arrayCopyResize(this, newSize, 0L))
+    if (!isLongCompiledToBigInt()) return fillFrom(this, LongArray(newSize))
+    val size = this.size
+    return when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, LongArray(newSize))
+        newSize > size -> LongArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
 }
 
 /**
@@ -996,7 +1036,14 @@ public actual fun LongArray.copyOf(newSize: Int): LongArray {
  */
 public actual fun FloatArray.copyOf(newSize: Int): FloatArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return fillFrom(this, FloatArray(newSize))
+    val size = this.size
+    return when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, FloatArray(newSize))
+        newSize > size -> FloatArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
 }
 
 /**
@@ -1010,7 +1057,14 @@ public actual fun FloatArray.copyOf(newSize: Int): FloatArray {
  */
 public actual fun DoubleArray.copyOf(newSize: Int): DoubleArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return fillFrom(this, DoubleArray(newSize))
+    val size = this.size
+    return when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, DoubleArray(newSize))
+        newSize > size -> DoubleArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
 }
 
 /**
@@ -1038,7 +1092,15 @@ public actual fun BooleanArray.copyOf(newSize: Int): BooleanArray {
  */
 public actual fun CharArray.copyOf(newSize: Int): CharArray {
     require(newSize >= 0) { "Invalid new array size: $newSize." }
-    return withType("CharArray", fillFrom(this, CharArray(newSize)))
+    val size = this.size
+    val copy = when {
+        newSize < OPTIMAL_LOOP_COPY_THRESHOLD || size < OPTIMAL_LOOP_COPY_THRESHOLD -> fillFrom(this, CharArray(newSize))
+        newSize > size -> CharArray(newSize).also { copy ->
+            copy.asDynamic().set(this)
+        }
+        else -> this.asDynamic().slice(0, newSize)
+    }
+    return withType("CharArray", copy)
 }
 
 /**
@@ -1136,9 +1198,10 @@ public actual fun IntArray.copyOfRange(fromIndex: Int, toIndex: Int): IntArray {
  * @throws IndexOutOfBoundsException if [fromIndex] is less than zero or [toIndex] is greater than the size of this array.
  * @throws IllegalArgumentException if [fromIndex] is greater than [toIndex].
  */
+@OptIn(JsIntrinsic::class)
 public actual fun LongArray.copyOfRange(fromIndex: Int, toIndex: Int): LongArray {
     AbstractList.checkRangeIndexes(fromIndex, toIndex, size)
-    return withType("LongArray", this.asDynamic().slice(fromIndex, toIndex))
+    return longCopyOfRange(this, fromIndex, toIndex)
 }
 
 /**
@@ -1473,7 +1536,10 @@ public actual operator fun IntArray.plus(elements: Collection<Int>): IntArray {
  * Returns an array containing all elements of the original array and then all elements of the given [elements] collection.
  */
 public actual operator fun LongArray.plus(elements: Collection<Long>): LongArray {
-    return arrayPlusCollection(this, elements)
+    var index = size
+    val result = this.copyOf(size + elements.size)
+    for (element in elements) result[index++] = element
+    return result
 }
 
 /**
@@ -1500,7 +1566,10 @@ public actual operator fun DoubleArray.plus(elements: Collection<Double>): Doubl
  * Returns an array containing all elements of the original array and then all elements of the given [elements] collection.
  */
 public actual operator fun BooleanArray.plus(elements: Collection<Boolean>): BooleanArray {
-    return arrayPlusCollection(this, elements)
+    var index = size
+    val result = this.copyOf(size + elements.size)
+    for (element in elements) result[index++] = element
+    return result
 }
 
 /**

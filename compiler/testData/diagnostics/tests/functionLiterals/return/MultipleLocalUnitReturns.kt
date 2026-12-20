@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun <T> execute(block: () -> T): T = block()
 
@@ -9,3 +9,5 @@ fun main() {
         execute { Any() }
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, ifExpression, lambdaLiteral, nullableType, typeParameter */

@@ -45,8 +45,8 @@ class ComposerIntrinsicTransformer(
     private fun currentComposerFqName(): FqName =
         ComposeFqNames.CurrentComposerIntrinsic
 
-    override fun lower(module: IrModuleFragment) {
-        module.transformChildrenVoid(this)
+    override fun lower(irModule: IrModuleFragment) {
+        irModule.transformChildrenVoid(this)
     }
 
     override fun lower(irFile: IrFile) {
@@ -60,15 +60,15 @@ class ComposerIntrinsicTransformer(
             // argument expression and we are good.
             val expectedArgumentsCount = 1 + // composer parameter
                     1 // changed parameter
-            assert(expression.valueArgumentsCount == expectedArgumentsCount) {
+            assert(expression.arguments.size == expectedArgumentsCount) {
                 """
                     Composer call doesn't match expected argument count:
                         expected: $expectedArgumentsCount,
-                        actual: ${expression.valueArgumentsCount},
+                        actual: ${expression.arguments.size},
                         expression: ${expression.dump()}
                 """.trimIndent()
             }
-            return expression.getValueArgument(0)
+            return expression.arguments[0]
                 ?: error("Expected non-null composer argument")
         }
         return super.visitCall(expression)

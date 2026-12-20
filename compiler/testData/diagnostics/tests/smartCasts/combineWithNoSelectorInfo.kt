@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package foo
 
 fun dispatch(request: Request) {
@@ -12,3 +12,6 @@ interface Request {
     fun getRequestURI(): String?
     fun getMethod(): String?
 }
+
+/* GENERATED_FIR_TAGS: asExpression, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+interfaceDeclaration, localProperty, nullableType, propertyDeclaration, safeCall */

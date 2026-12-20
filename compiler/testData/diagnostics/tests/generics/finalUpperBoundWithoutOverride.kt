@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// SKIP_TXT
 // Issues: KT-25105
 
 class Message1
@@ -81,3 +80,7 @@ object MessageManager15 : Manager<Int> {
         get() = 10
         set(value) {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, enumDeclaration, functionDeclaration, getter, integerLiteral,
+interfaceDeclaration, nullableType, objectDeclaration, primaryConstructor, propertyDeclaration,
+propertyWithExtensionReceiver, sealed, setter, typeConstraint, typeParameter */

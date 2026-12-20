@@ -6,19 +6,23 @@
 package org.jetbrains.kotlin.fir.lightTree.fir
 
 import com.intellij.lang.LighterASTNode
+import com.intellij.util.diff.FlyweightCapableTreeStructure
+import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.fir.builder.buildBalancedOrExpressionTree
 import org.jetbrains.kotlin.fir.diagnostics.ConeSyntaxDiagnostic
 import org.jetbrains.kotlin.fir.expressions.FirBlock
 import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.buildErrorExpression
+import org.jetbrains.kotlin.toKtLightSourceElement
 
-data class WhenEntry(
+class WhenEntry<Node : Any>(
     val conditions: List<FirExpression>,
     val guard: FirExpression?,
     val firBlock: FirBlock,
-    val node: LighterASTNode,
+    val node: Node,
     val isElse: Boolean = false,
     val shouldBindSubject: Boolean = false,
+    val sourceElement: KtSourceElement? = null,
 ) {
     fun toFirWhenCondition(): FirExpression {
         require(conditions.isNotEmpty())
@@ -27,7 +31,7 @@ data class WhenEntry(
 
     fun toFirWhenConditionWithoutSubject(): FirExpression {
         return when (conditions.size) {
-            0 -> buildErrorExpression(null, ConeSyntaxDiagnostic("No expression in condition with expression"))
+            0 -> buildErrorExpression(sourceElement, ConeSyntaxDiagnostic("No expression in condition with expression"))
             else -> buildBalancedOrExpressionTree(conditions)
         }
     }

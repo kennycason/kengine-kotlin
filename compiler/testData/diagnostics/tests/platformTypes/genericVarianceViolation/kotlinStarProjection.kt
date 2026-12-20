@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: A.java
 
@@ -35,3 +35,5 @@ fun test(a: A) {
 
 fun bar(): MutableList<*> = TODO()
 fun bar2(): MutableList<MutableList<*>> = TODO()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, nullableType, starProjection */

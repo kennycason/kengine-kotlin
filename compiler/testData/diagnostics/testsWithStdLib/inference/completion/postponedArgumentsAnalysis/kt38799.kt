@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_ANONYMOUS_PARAMETER
 
 fun main() {
@@ -9,3 +9,5 @@ fun main() {
         "mergeSort" to { a: Array<Int> -> }
     ))
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, lambdaLiteral, localFunction, stringLiteral */

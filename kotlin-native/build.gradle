@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import org.jetbrains.kotlin.DeletingSync
 import org.jetbrains.kotlin.NativeFullCrossDistKt
 import org.jetbrains.kotlin.konan.target.*
 import org.jetbrains.kotlin.CopySamples
@@ -22,27 +23,22 @@ import org.jetbrains.kotlin.cpp.CompilationDatabasePlugin
 import org.jetbrains.kotlin.cpp.CppUsage
 import org.jetbrains.kotlin.cpp.GitClangFormatPlugin
 import org.jetbrains.kotlin.CompareDistributionSignatures
+import org.jetbrains.kotlin.nativeDistribution.InvalidateStaleCaches
+import org.jetbrains.kotlin.nativeDistribution.LLVMDistributionKind
+import org.jetbrains.kotlin.nativeDistribution.LLVMDistributionSourceKt
 import org.jetbrains.kotlin.nativeDistribution.NativeDistributionKt
+import org.jetbrains.kotlin.nativeDistribution.NativeDistribution
+import org.jetbrains.kotlin.nativeDistribution.NativeProtoDistributionKt
+import org.jetbrains.kotlin.nativeDistribution.PrepareDistributionFingerprint
+import org.jetbrains.kotlin.nativeDistribution.PrepareKonanProperties
 import org.jetbrains.kotlin.xcode.XcodeOverridePlugin
-import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
-import org.apache.tools.ant.filters.ReplaceTokens
 import org.jetbrains.kotlin.UtilsKt
 import plugins.KotlinBuildPublishingPluginKt
 import java.security.MessageDigest
 
-import static BuildPropertiesKt.getKotlinBuildProperties
-
-buildscript {
-    apply from: "gradle/kotlinGradlePlugin.gradle"
-
-    repositories {
-        mavenCentral()
-        gradlePluginPortal()
-    }
-
-    dependencies {
-        classpath libs.shadow.gradlePlugin
-    }
+plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
 }
 
 defaultTasks 'clean', 'dist'
@@ -57,15 +53,7 @@ apply plugin: "kotlin.native.build-tools-conventions"
 apply plugin: "platform-manager"
 apply plugin: "java"
 
-allprojects {
-    repositories {
-        mavenCentral()
-        maven {
-            url project.bootstrapKotlinRepo
-        }
-    }
-}
-
+def kotlinBuildProperties = BuildPropertiesKt.getKotlinBuildProperties(project)
 def platformManager = project.extensions.platformManager
 def hostName = PlatformInfo.hostName
 def targetList = EnabledTargetsKt.enabledTargets(platformManager).collect { it.visibleName } as List
@@ -73,8 +61,7 @@ def cacheableTargetNames = platformManager.hostPlatform.cacheableTargets
 def nativeDistribution = NativeDistributionKt.getNativeDistribution(project)
 
 configurations {
-    distPack
-    commonSources
+    register("commonSources")
 
     runtimeBitcode {
         canBeConsumed = false
@@ -100,35 +87,34 @@ configurations {
     nativeLibs {
         canBeConsumed = false
         canBeResolved = true
-    }
-
-    trove4j_jar {
-        canBeConsumed = false
-        canBeResolved = true
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, CppUsage.LIBRARY_RUNTIME))
+        }
     }
 }
 
 apply plugin: CompilationDatabasePlugin
 
 dependencies {
-    distPack project(':kotlin-native:Interop:Skia')
-    distPack project(path: ':kotlin-native:utilities:cli-runner', configuration: 'runtimeElements')
     commonSources project(path: ':kotlin-stdlib', configuration: 'metadataSourcesElements')
     commonSources project(path: ':kotlin-test', configuration: 'metadataSourcesElements')
-    compilationDatabase project(":kotlin-native:common")
+    compilationDatabase project(":kotlin-native:Interop:Runtime")
+    compilationDatabase project(":kotlin-native:libclangext")
+    compilationDatabase project(":kotlin-native:libllvmext")
+    compilationDatabase project(":kotlin-native:llvmDebugInfoC")
     compilationDatabase project(":kotlin-native:runtime")
+    compilationDatabase project(":kotlin-native:tools:minidump-analyzer")
     runtimeBitcode project(":kotlin-native:runtime")
     objcExportApi project(":kotlin-native:runtime")
     embeddableJar project(path: ':kotlin-native:prepare:kotlin-native-compiler-embeddable', configuration: 'runtimeElements')
-    nativeLibs project(path: ':kotlin-native:common', configuration: 'nativeLibs')
-    nativeLibs project(path: ':kotlin-native:llvmInterop', configuration: 'nativeLibs')
-    use(RepoDependencies) {
-        trove4j_jar commonDependency("org.jetbrains.intellij.deps:trove4j")
-    }
+    nativeLibs project(':kotlin-native:common:env')
+    nativeLibs project(':kotlin-native:common:files')
+    nativeLibs project(':kotlin-native:llvmInterop')
+    nativeLibs project(':kotlin-native:libclangInterop')
+    nativeLibs project(':kotlin-native:Interop:Runtime')
 
     // declared to be included in verification-metadata.xml
     implicitDependencies("org.jetbrains.kotlin:kotlin-native-prebuilt:$bootstrapKotlinVersion:macos-aarch64@tar.gz")
-    implicitDependencies("org.jetbrains.kotlin:kotlin-native-prebuilt:$bootstrapKotlinVersion:macos-x86_64@tar.gz")
     implicitDependencies("org.jetbrains.kotlin:kotlin-native-prebuilt:$bootstrapKotlinVersion:linux-x86_64@tar.gz")
     implicitDependencies("org.jetbrains.kotlin:kotlin-native-prebuilt:$bootstrapKotlinVersion:windows-x86_64@zip")
 }
@@ -169,15 +155,15 @@ tasks.register("distNativeSources", Zip) {
                 .inject { t1, t2 -> t1 + t2 }
     }
     into('nativeWasmMain') {
-        from(project(":kotlin-stdlib").file('native-wasm/src/'))
+        from(project.project(":kotlin-stdlib").isolated.projectDirectory.dir('native-wasm/src/'))
+    }
+    into('nativeWasmWasiMain') {
+        from(project.project(":kotlin-stdlib").isolated.projectDirectory.dir('native-wasm/wasi/'))
     }
     into('nativeMain') {
-        from(project(':kotlin-native:runtime').file('src/main/kotlin'))
-        from(project(':kotlin-native:Interop:Runtime').file('src/main/kotlin'))
-        from(project(':kotlin-native:Interop:Runtime').file('src/native/kotlin'))
-        from(project(':kotlin-native:Interop:JsRuntime').file('src/main/kotlin')) {
-            into('kotlinx/wasm/jsinterop')
-        }
+        from(project.project(':kotlin-native:runtime').isolated.projectDirectory.dir('src/main/kotlin'))
+        from(project.project(':kotlin-native:Interop:Runtime').isolated.projectDirectory.dir('src/main/kotlin'))
+        from(project.project(':kotlin-native:Interop:Runtime').isolated.projectDirectory.dir('src/native/kotlin'))
     }
 }
 
@@ -185,22 +171,7 @@ tasks.register("distSources") {
     dependsOn(distNativeSources)
 }
 
-tasks.register("shadowJar", ShadowJar) {
-    mergeServiceFiles()
-    destinationDirectory.set(nativeDistribution.map { it.compilerJars })
-    archiveBaseName.set("kotlin-native")
-    archiveVersion.set("")
-    archiveClassifier.set("")
-    // Exclude trove4j because of license agreement.
-    exclude "*trove4j*"
-    exclude("META-INF/versions/9/module-info.class")
-    configurations = [project.configurations.distPack]
-    outputs.upToDateWhen {
-        archiveFile.getOrNull()?.asFile?.exists() ?: false
-    }
-}
-
-tasks.register("distCompiler", Copy) {
+tasks.register("distCompiler") {
     // Workaround: make distCompiler no-op if we are using custom dist:
     // the dist is already in place and has the compiler, so we don't have to
     // build and copy the compiler to dist.
@@ -210,99 +181,23 @@ tasks.register("distCompiler", Copy) {
     if (!UtilsKt.isDefaultNativeHome(project)) {
         enabled = false
     } else {
-        dependsOn ':kotlin-native:shadowJar'
-        dependsOn configurations.embeddableJar
+        dependsOn 'distNativeLibs'
+        dependsOn 'distCompilerJars'
+        dependsOn 'distTools'
+        dependsOn 'distBin'
+        dependsOn 'distSwiftExport'
+        dependsOn 'distKonanPlatforms'
+        dependsOn 'distKonanProperties'
+        dependsOn 'distCompilerFingerprint'
     }
-
-    into(nativeDistribution.map { it.root })
-
-    from(configurations.nativeLibs) {
-        into('konan/nativelib')
-    }
-
-    from(configurations.trove4j_jar) {
-        include "trove4j*.jar"
-        rename "trove4j(.*).jar", "trove4j.jar"
-
-        into("konan/lib")
-        fileMode(0644)
-    }
-
-    from(configurations.embeddableJar) {
-        rename {
-            "kotlin-native-compiler-embeddable.jar"
-        }
-        into("konan/lib")
-        fileMode(0644)
-    }
-
-    from(project(':kotlin-native:Interop').file('Indexer/build/nativelibs')) {
-        into('konan/nativelib')
-    }
-
-    from(project(':kotlin-native:Interop').file('Runtime/build/nativelibs')) {
-        into('konan/nativelib')
-    }
-
-    from(project(':kotlin-native:libllvmext').file('build/libs/llvmext/shared')) {
-        into('konan/nativelib')
-    }
-
-    from(project(':kotlin-native:llvmDebugInfoC').file('build/libs/debugInfo/shared')) {
-        into('konan/nativelib')
-    }
-
-    from(project(':kotlin-native:llvmDebugInfoC').file('src/scripts/konan_lldb.py')) {
-        into('tools')
-    }
-
-    from(project(':kotlin-native:utilities').file('env_blacklist')) {
-        into('tools')
-    }
-
-    from(file('cmd')) {
-        fileMode(0755)
-        into('bin')
-        if (!PlatformInfo.isWindows()) {
-            exclude('**/*.bat')
-        }
-    }
-
-    from(project.file('konan')) {
-        into('konan')
-        exclude('**/*.properties')
-    }
-
-    from(configurations.objcExportApi) {
-        into('konan/swift_export/kotlin_runtime')
-        fileMode(0644)
-    }
-
-    from(project.file('konan')) {
-        into('konan')
-        include('**/*.properties')
-        filter(ReplaceTokens, tokens: [compilerVersion: kotlinVersion])
-        // Set LLVM variant that will be used by default in the distribution.
-        // `user` - smaller, includes only necessary components.
-        // `dev` - bigger, includes (almost) every possible component. Use this one,
-        //          if your feature requires component that is not a part of user distribution (yet).
-        // Note: by default konan.properties use `dev` variant because it is needed for building our LLVM dynamic library.
-        String llvmVariant = 'user'
-        filter(ReplaceTokens,
-                beginToken: '$',
-                endToken: '',
-                tokens: [("llvm.${hostName}.dev".toString()): "\$llvm.${hostName}.${llvmVariant}".toString()]
-        )
-    }
-    delete('konan/experimentalTargetsEnabled')
 }
 
-tasks.register("distDef", Copy) {
+tasks.register("distDef", Sync) {
     into(nativeDistribution.map { it.platformLibsDefinitions })
     dependsOn ":kotlin-native:platformLibs:updateDefFileDependencies"
 
     platformManager.targetValues.each { target ->
-        from(project(":kotlin-native:platformLibs").file("src/platform/${target.family.name().toLowerCase()}")) {
+        from(it.project.project(":kotlin-native:platformLibs").isolated.projectDirectory.dir("src/platform/${target.family.name().toLowerCase()}")) {
             into target.visibleName
             include '**/*.def'
         }
@@ -313,23 +208,94 @@ tasks.register("listDist", Exec) {
     commandLine 'find', nativeDistribution.get().root
 }
 
-tasks.register("distRuntime", Copy) {
+tasks.register("distRuntime") {
     dependsOn "${hostName}CrossDistRuntime"
 }
 
 tasks.register("distStdlibCache") {
     if (hostName in cacheableTargetNames) {
         dependsOn("${hostName}StdlibCache")
+        dependsOn("${hostName}StdlibCacheOpt")
     }
+    // Make sure any tasks depending on this one see cleaned-up distribution.
+    mustRunAfter("distInvalidateStaleCaches")
 }
 
-tasks.register("distStdlib", Copy) {
-    from(project(":kotlin-native:runtime")
-            .tasks
-            .named("nativeStdlib")
-            .map { it.outputs.files }
-    )
+tasks.register("distStdlib", Sync) {
+    FileCollection nativeStdlibConf = configurations.detachedConfiguration(dependencies.project(path: ":kotlin-native:runtime", configuration: "nativeStdlib"))
+    from(nativeStdlibConf)
     into(nativeDistribution.map { it.stdlib })
+}
+
+tasks.register("distNativeLibs", DeletingSync) {
+    from(configurations.nativeLibs)
+    into(nativeDistribution.map { it.nativeLibs })
+}
+
+tasks.register("distCompilerJars", Sync) {
+    from(configurations.embeddableJar) {
+        rename {
+            "kotlin-native-compiler-embeddable.jar"
+        }
+        filePermissions {
+            unix("0644")
+        }
+    }
+
+    into(nativeDistribution.map { it.compilerJars })
+}
+
+tasks.register("distCompilerFingerprint", PrepareDistributionFingerprint) {
+    input.from(tasks.named("distNativeLibs"))
+    input.from(tasks.named("distCompilerJars"))
+    input.from(tasks.named("distKonanProperties"))
+
+    output = nativeDistribution.map { it.compilerFingerprint }
+
+    finalizedBy("distInvalidateStaleCaches") // if the fingerprint has updated, some caches may need to be invalidated
+}
+
+tasks.register("distTools", Sync) {
+    from(it.project.project(':kotlin-native:llvmDebugInfoC').isolated.projectDirectory.file('src/scripts/konan_lldb.py'))
+    from(it.project.project(':kotlin-native:utilities').isolated.projectDirectory.file('env_blacklist'))
+
+    into(nativeDistribution.map { it.tools })
+}
+
+tasks.register("distBin", Sync) {
+    from(file('cmd')) {
+        filePermissions {
+            unix("0755")
+        }
+        if (!PlatformInfo.isWindows()) {
+            exclude('**/*.bat')
+        }
+    }
+
+    into(nativeDistribution.map { it.bin })
+}
+
+tasks.register("distSwiftExport", Sync) {
+    from(configurations.objcExportApi) {
+        into('kotlin_runtime')
+        filePermissions {
+            unix("0644")
+        }
+    }
+    into(nativeDistribution.map { it.swiftExport })
+}
+
+tasks.register("distKonanPlatforms", Sync) {
+    from(NativeProtoDistributionKt.getNativeProtoDistribution(project).konanPlatforms)
+    into(nativeDistribution.map { it.konanPlatforms })
+}
+
+tasks.register("distKonanProperties", PrepareKonanProperties) {
+    input = NativeProtoDistributionKt.getNativeProtoDistribution(project).konanProperties
+    output = nativeDistribution.map { it.konanProperties }
+    compilerVersion = kotlinBuildProperties.kotlinVersion.get()
+    llvmVariants.put(HostManager.host, LLVMDistributionKind.ESSENTIALS)
+    llvmProperties.set(LLVMDistributionSourceKt.getAsProperties(LLVMDistributionSourceKt.getLlvmDistributionSource(project)))
 }
 
 tasks.register("crossDistRuntime") {
@@ -342,10 +308,13 @@ tasks.register("crossDistPlatformLibs") {
 
 tasks.register("crossDistStdlibCache") {
     dependsOn.addAll(targetList.findAll { it in cacheableTargetNames }.collect { "${it}StdlibCache" })
+    dependsOn.addAll(targetList.findAll { it in cacheableTargetNames }.collect { "${it}StdlibCacheOpt" })
+    // Make sure any tasks depending on this one see cleaned-up distribution.
+    mustRunAfter("distInvalidateStaleCaches")
 }
 
 targetList.each { target ->
-    tasks.register("${target}CrossDistBitcodeCopy", Copy) {
+    tasks.register("${target}CrossDistBitcodeCopy", Sync) {
         def bitcodeFiles = configurations.runtimeBitcode.incoming.artifactView {
             attributes {
                 attribute(TargetWithSanitizer.TARGET_ATTRIBUTE, new TargetWithSanitizer(platformManager.targetByName(target), null))
@@ -359,11 +328,17 @@ targetList.each { target ->
         }
     }
 
-    tasks.register("${target}CrossDistRuntime", Copy) {
+    tasks.register("${target}CrossDistRuntimeFingerprint", PrepareDistributionFingerprint) {
+        input.from(tasks.named("${target}CrossDistBitcodeCopy"))
+        output = nativeDistribution.map { it.runtimeFingerprint(target) }
+
+        finalizedBy("distInvalidateStaleCaches") // if the fingerprint has updated, some caches may need to be invalidated
+    }
+
+    tasks.register("${target}CrossDistRuntime") {
         dependsOn ":kotlin-native:distStdlib"
         dependsOn "${target}CrossDistBitcodeCopy"
-
-        into(nativeDistribution.map { it.stdlib.dir("default") })
+        dependsOn "${target}CrossDistRuntimeFingerprint"
     }
 
     tasks.register("${target}PlatformLibs") {
@@ -371,17 +346,28 @@ targetList.each { target ->
         if (target in cacheableTargetNames) {
             dependsOn(":kotlin-native:platformLibs:${target}Cache")
         }
+        // Make sure any tasks depending on this one see cleaned-up distribution.
+        mustRunAfter("distInvalidateStaleCaches")
     }
 
     if (target in cacheableTargetNames) {
-        tasks.register("${target}StdlibCache", Copy) {
-            dependsOn "distStdlib"
-            dependsOn ":kotlin-native:runtime:${target}StdlibCache"
+        [false, true].each { optimizationsEnabled ->
+            def optSuffix = optimizationsEnabled ? "Opt" : ""
+            tasks.register("${target}StdlibCache${optSuffix}", Sync) {
+                dependsOn "distStdlib"
+                dependsOn ":kotlin-native:runtime:${target}StdlibCache${optSuffix}"
+                // Make sure the cache clean-up has happened, so this task can safely write into the shared cache folder
+                mustRunAfter("distInvalidateStaleCaches")
 
-            into(nativeDistribution.map { it.cache("stdlib", target) })
+                into(nativeDistribution.map { it.stdlibCache(target, optimizationsEnabled) })
 
-            from(project(":kotlin-native:runtime").layout.buildDirectory.dir("cache/$target/$target-gSTATIC/stdlib-cache")) {
-                include('**')
+                def cacheFlavor = UtilsKt.cacheFlavor(target, optimizationsEnabled)
+                def cacheName = NativeDistribution.cacheDirectoryName("stdlib", !optimizationsEnabled)
+                from(it.project.project(":kotlin-native:runtime").isolated
+                        .projectDirectory
+                        .dir("build/cache/$target/$cacheFlavor/$cacheName")) {
+                    include('**')
+                }
             }
         }
     }
@@ -390,7 +376,10 @@ targetList.each { target ->
         dependsOn "${target}CrossDistRuntime", "distCompiler"
         if (target in cacheableTargetNames) {
             dependsOn "${target}StdlibCache"
+            dependsOn "${target}StdlibCacheOpt"
         }
+        // Make sure any tasks depending on this one see cleaned-up distribution.
+        mustRunAfter("distInvalidateStaleCaches")
     }
 }
 
@@ -414,6 +403,18 @@ tasks.register("crossDist") {
             "crossDistStdlibCache"
 }
 
+tasks.register("distInvalidateStaleCaches", InvalidateStaleCaches) {
+    distributionRoot.set(nativeDistribution.map { it.root })
+    // If the build graph includes any of the fingerprint updates, this task must run after them.
+    // However, it shouldn't force any of the fingerprints to be computed (e.g. when building :kotlin-native:dist
+    // this task should run after compiler and host runtime fingerprint updates, but shouldn't force fingerprint from an iOS simulator
+    // to be computed)
+    mustRunAfter("distCompilerFingerprint")
+    targetList.each { target ->
+        mustRunAfter("${target}CrossDistRuntimeFingerprint")
+    }
+}
+
 tasks.register("bundle") {
     dependsOn 'bundleRegular', 'bundlePrebuilt'
 }
@@ -424,7 +425,7 @@ def sbomBundleRegularForPublish = tasks.register("sbomBundleRegularForPublish", 
     dependsOn(sbomBundleRegular)
     destinationDir = file("$buildDir/spdx/regular")
     from(sbomBundleRegular) {
-        rename(".*", "kotlin-native-${HostManager.platformName()}-${kotlinVersion}.spdx.json")
+        rename(".*", "kotlin-native-${HostManager.platformName()}-${kotlinBuildProperties.kotlinVersion.get()}.spdx.json")
     }
 }
 
@@ -432,7 +433,7 @@ tasks.register("bundleRegular", (PlatformInfo.isWindows()) ? Zip : Tar) {
     dependsOn(sbomBundleRegularForPublish)
     def simpleOsName = HostManager.platformName()
     archiveBaseName.set("kotlin-native-$simpleOsName")
-    archiveVersion.set(kotlinVersion)
+    archiveVersion.set(kotlinBuildProperties.kotlinVersion)
     from(nativeDistribution.map { it.root }) {
         include '**'
         exclude 'dependencies'
@@ -452,7 +453,7 @@ def sbomBundlePrebuiltForPublish = tasks.register("sbomBundlePrebuiltForPublish"
     dependsOn(sbomBundlePrebuilt)
     destinationDir = file("$buildDir/spdx/prebuilt")
     from(sbomBundlePrebuilt) {
-        rename(".*", "kotlin-native-prebuilt-${HostManager.platformName()}-${kotlinVersion}.spdx.json")
+        rename(".*", "kotlin-native-prebuilt-${HostManager.platformName()}-${kotlinBuildProperties.kotlinVersion.get()}.spdx.json")
     }
 }
 
@@ -467,7 +468,7 @@ tasks.register("bundlePrebuilt", (PlatformInfo.isWindows()) ? Zip : Tar) {
 
     def simpleOsName = HostManager.platformName()
     archiveBaseName.set("kotlin-native-prebuilt-$simpleOsName")
-    archiveVersion.set(kotlinVersion)
+    archiveVersion.set(kotlinBuildProperties.kotlinVersion)
     from(nativeDistribution.map { it.root }) {
         include '**'
         exclude 'dependencies'
@@ -489,7 +490,7 @@ void configurePackingLicensesToBundle(AbstractArchiveTask task, boolean contains
         into "${task.archiveBaseName.get()}-${task.archiveVersion.get()}"
     }
 
-    task.from(project.rootProject.file("license")) {
+    task.from(new File(project.rootDir, "license")) {
         into "${task.archiveBaseName.get()}-${task.archiveVersion.get()}/licenses"
     }
 }
@@ -518,6 +519,9 @@ configure([bundleRegular, bundlePrebuilt]) {
     } else {
         dependsOn(mergeCrossBundleTask)
     }
+
+    // Bundle tasks read the entire contents of the Native distribution. Make sure this happens after invalid stale caches are removed
+    mustRunAfter("distInvalidateStaleCaches")
 
     destinationDirectory.set(file('.'))
 
@@ -580,7 +584,7 @@ tasks.register("tc-dist", (PlatformInfo.isWindows()) ? Zip : Tar) {
     dependsOn('distSources')
     def simpleOsName = HostManager.platformName()
     archiveBaseName.set("kotlin-native-dist-$simpleOsName")
-    archiveVersion.set(kotlinVersion)
+    archiveVersion.set(kotlinBuildProperties.kotlinVersion)
     from(nativeDistribution) {
         include '**'
         exclude 'dependencies'
@@ -608,7 +612,7 @@ tasks.register("samplesTar", Tar) {
 }
 
 configure([samplesZip, samplesTar]) {
-    archiveBaseName = "kotlin-native-samples-$kotlinVersion"
+    archiveBaseName = "kotlin-native-samples-${kotlinBuildProperties.kotlinVersion.get()}"
     destinationDirectory = projectDir
     into(archiveBaseName)
 
@@ -640,7 +644,7 @@ tasks.register("copy_samples") {
     dependsOn 'copySamples'
 }
 tasks.register("copySamples", CopySamples) {
-    destinationDir file('build/samples-under-test')
+    destinationDir = file('build/samples-under-test')
 }
 
 compilationDatabase {
@@ -686,7 +690,9 @@ String platformName(KonanTarget target) {
 }
 
 Map<KonanTarget, File> createConfigurations(List<File> bundles) {
-    def hostTargets = platformManager.enabledByHost.keySet()
+    def hostTargets = platformManager.enabledByHost.keySet().findAll {
+        it.name != 'macos_x64'
+    } as Set
     def result = hostTargets.collectEntries { target ->
         [ (target): bundles.find { it.name.contains(platformName(target)) }]
     }
@@ -698,7 +704,7 @@ Map<KonanTarget, File> createConfigurations(List<File> bundles) {
         throw new IllegalArgumentException("Bundle archives are missing for $missingBundles")
     }
     result.each { target, file ->
-        if (!file.name.contains(kotlinVersion)) {
+        if (!file.name.contains(BuildPropertiesKt.getKotlinBuildProperties(project).kotlinVersion.get())) {
             throw new IllegalArgumentException("Incorrect version specified for the publish: ${file.name}")
         }
     }
@@ -715,12 +721,11 @@ KotlinBuildPublishingPluginKt.configureDefaultPublishing(
 )
 
 tasks.named("clean", Delete) {
-    dependsOn subprojects.collect { it.tasks.matching { it.name == "clean" } }
     it.delete(nativeDistribution.map { it.root })
     it.delete(layout.buildDirectory)
     it.delete(bundle.outputs.files)
     it.delete("${projectDir}/compile_commands.json")
-    it.delete(rootProject.file("test.output").absolutePath) // Clean up after legacy test infrastructure
+    it.delete("${rootDir}/test.output") // Clean up after legacy test infrastructure
 }
 
 publishing {
@@ -729,7 +734,7 @@ publishing {
         register("Bundle", MavenPublication) { mvn ->
             mvn.groupId = project.group.toString()
             mvn.artifactId = project.name
-            mvn.version = kotlinVersion
+            mvn.version = kotlinBuildProperties.kotlinVersion.get()
 
             if (publishBundlesFromLocation) {
                 def bundleArchives = bundlesLocationFiles
@@ -745,7 +750,7 @@ publishing {
                         classifier = platformName(target)
                         extension = archiveExtension
                     }
-                    mvn.artifact("${UtilsKt.getNativeBundlesLocation(project)}/kotlin-native-${platformName(target)}-${kotlinVersion}.spdx.json") {
+                    mvn.artifact("${UtilsKt.getNativeBundlesLocation(project)}/kotlin-native-${platformName(target)}-${kotlinBuildProperties.kotlinVersion.get()}.spdx.json") {
                         classifier = platformName(target)
                         extension = "spdx.json"
                     }
@@ -772,7 +777,7 @@ publishing {
         register("BundlePrebuilt", MavenPublication) { mvn ->
             mvn.groupId = project.group.toString()
             mvn.artifactId = project.name + "-prebuilt"
-            mvn.version = kotlinVersion
+            mvn.version = kotlinBuildProperties.kotlinVersion.get()
 
             if (publishBundlesFromLocation) {
                 def prebuiltBundleArchives = bundlesLocationFiles
@@ -787,7 +792,7 @@ publishing {
                         classifier = platformName(target)
                         extension = archiveExtension
                     }
-                    mvn.artifact("${UtilsKt.getNativeBundlesLocation(project)}/kotlin-native-prebuilt-${platformName(target)}-${kotlinVersion}.spdx.json") {
+                    mvn.artifact("${UtilsKt.getNativeBundlesLocation(project)}/kotlin-native-prebuilt-${platformName(target)}-${kotlinBuildProperties.kotlinVersion.get()}.spdx.json") {
                         classifier = platformName(target)
                         extension = "spdx.json"
                     }

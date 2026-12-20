@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a/Y.java
 package a;
 
@@ -26,3 +26,5 @@ public class T {
 package b
 
 fun test() = T().getY().test()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

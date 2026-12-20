@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +QualifiedSupertypeMayBeExtendedByOtherSupertype
+// RUN_PIPELINE_TILL: CODEGEN
 interface IBase<T> {
     fun foo() {}
     fun bar() {}
@@ -19,3 +18,6 @@ class Test : IDerived<String>, IBase<String> {
         super<IDerived>.qux()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, nullableType, override,
+superExpression, typeParameter */

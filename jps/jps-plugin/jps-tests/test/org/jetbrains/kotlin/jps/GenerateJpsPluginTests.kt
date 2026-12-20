@@ -5,137 +5,93 @@
 
 package org.jetbrains.kotlin.jps
 
-import org.jetbrains.kotlin.generators.TestGroup
-import org.jetbrains.kotlin.generators.impl.generateTestGroupSuite
+import org.jetbrains.kotlin.generators.dsl.TestGroup
+import org.jetbrains.kotlin.generators.dsl.junit5.generateTestGroupSuiteWithJUnit5
 import org.jetbrains.kotlin.jps.build.*
-import org.jetbrains.kotlin.jps.incremental.AbstractFirJsProtoComparisonTest
-import org.jetbrains.kotlin.jps.incremental.AbstractJsProtoComparisonTest
 import org.jetbrains.kotlin.jps.incremental.AbstractJvmProtoComparisonTest
-import org.jetbrains.kotlin.test.TargetBackend
 
 fun main(args: Array<String>) {
     System.setProperty("java.awt.headless", "true")
 
-    generateTestGroupSuite(args) {
-        testGroup("jps/jps-plugin/jps-tests/test", "jps/jps-plugin/testData") {
-            fun incrementalJvmTestData(targetBackend: TargetBackend, excludePattern: String? = null): TestGroup.TestClass.() -> Unit = {
-                model(
-                    "incremental/pureKotlin",
-                    extension = null,
-                    recursive = false,
-                    targetBackend = targetBackend,
-                    excludedPattern = excludePattern
-                )
-                model(
-                    "incremental/classHierarchyAffected",
-                    extension = null,
-                    recursive = false,
-                    targetBackend = targetBackend,
-                    excludedPattern = excludePattern
-                )
-                model("incremental/inlineFunCallSite", extension = null, excludeParentDirs = true, targetBackend = targetBackend)
-                model("incremental/withJava", extension = null, excludeParentDirs = true, targetBackend = targetBackend)
-                model("incremental/incrementalJvmCompilerOnly", extension = null, excludeParentDirs = true, targetBackend = targetBackend)
-                model("incremental/multiModule/withJavaUsedInKotlin", extension = null, excludeParentDirs = true, targetBackend = targetBackend)
-            }
-
-            // IR
-            testClass<AbstractIncrementalK1JvmJpsTest> {
-                model("incremental/multiModule/common", extension = null, excludeParentDirs = true, targetBackend = TargetBackend.JVM_IR)
-                model("incremental/multiModule/jvm", extension = null, excludeParentDirs = true, targetBackend = TargetBackend.JVM_IR)
-                model(
-                    "incremental/multiModule/multiplatform/custom", extension = null, excludeParentDirs = true,
-                    targetBackend = TargetBackend.JVM_IR
-                )
-                model(
-                    "incremental/pureKotlin",
-                    extension = null,
-                    recursive = false,
-                    targetBackend = TargetBackend.JVM_IR,
-                    excludedPattern = ".*SinceK2"
-                )
-                model("incremental/withJava", extension = null, excludeParentDirs = true, targetBackend = TargetBackend.JVM_IR)
-                model("incremental/inlineFunCallSite", extension = null, excludeParentDirs = true, targetBackend = TargetBackend.JVM_IR)
-                model(
-                    "incremental/classHierarchyAffected", extension = null, excludeParentDirs = true, targetBackend = TargetBackend.JVM_IR
-                )
-            }
-
-            // K2
-            testClass<AbstractIncrementalK2JvmJpsTest>(
-                init = incrementalJvmTestData(
-                    TargetBackend.JVM_IR,
-                    excludePattern = "(^.*Expect.*)|(^companionConstantChanged)"
-                )
-            )
-            testClass<AbstractIncrementalK2LightTreeJvmJpsTest>(
-                init = incrementalJvmTestData(
-                    TargetBackend.JVM_IR,
-                    excludePattern = "(^.*Expect.*)|(^companionConstantChanged)"
-                )
-            )
-            testClass<AbstractIncrementalK2FirICLightTreeJvmJpsTest>(
-                init = incrementalJvmTestData(
-                    TargetBackend.JVM_IR,
-                    excludePattern = "(^.*Expect.*)|(^companionConstantChanged)"
-                )
-            )
-
-            testClass<AbstractMultiplatformJpsTestWithGeneratedContent> {
-                model(
-                    "incremental/multiModule/multiplatform/withGeneratedContent", extension = null, excludeParentDirs = true,
-                    testClassName = "MultiplatformMultiModule", recursive = true
-                )
-            }
-
+    generateTestGroupSuiteWithJUnit5(args) {
+        testGroup("jps/jps-plugin/jps-tests/tests-gen", "jps/jps-plugin/testData") {
             testClass<AbstractJvmLookupTrackerTest> {
-                model("incremental/lookupTracker/jvm", extension = null, recursive = false)
+                modelForDirectoryBasedTest("incremental/lookupTracker", "jvm", extension = null, recursive = false)
             }
-            testClass<AbstractK1JvmLookupTrackerTest> {
-                model("incremental/lookupTracker/jvm", extension = null, recursive = false)
+        }
+
+        testGroup("jps/jps-plugin/jps-tests/tests-gen", "jps/jps-plugin/testData") {
+            testClass<AbstractJvmProtoComparisonTest> {
+                commonProtoComparisonTests()
+                modelForDirectoryBasedTest("comparison", "jvmOnly", extension = null, excludeParentDirs = true)
             }
-            testClass<AbstractJsKlibLookupTrackerTest> {
-                // todo: investigate why lookups are different from non-klib js
-                model("incremental/lookupTracker/jsKlib", extension = null, recursive = false)
+        }
+
+        testGroup("jps/jps-plugin/jps-tests/tests-gen", "jps/jps-plugin/testData") {
+            fun incrementalJvmTestData(): TestGroup.TestClass.() -> Unit = {
+                val excludePattern = "(^.*Expect.*)"
+                modelForDirectoryBasedTest(
+                    "incremental", "pureKotlin",
+                    extension = null,
+                    recursive = false,
+                    excludedPattern = excludePattern
+                )
+                modelForDirectoryBasedTest(
+                    "incremental",
+                    "classHierarchyAffected",
+                    extension = null,
+                    recursive = false,
+                    excludedPattern = excludePattern
+                )
+                modelForDirectoryBasedTest("incremental", "inlineFunCallSite", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest("incremental", "withJava", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest(
+                    "incremental",
+                    "incrementalJvmCompilerOnly",
+                    extension = null,
+                    excludeParentDirs = true,
+                )
+                modelForDirectoryBasedTest(
+                    "incremental/multiModule",
+                    "withJavaUsedInKotlin",
+                    extension = null,
+                    excludeParentDirs = true,
+                )
+                modelForDirectoryBasedTest(
+                    "incremental",
+                    "scopeExpansion",
+                    extension = null,
+                    excludeParentDirs = true,
+                    excludedPattern = "^protectedBecomesPublicAccessedTroughChild" // fixed in IJ 262.4852
+                )
+                modelForDirectoryBasedTest("incremental", "sealed", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest("incremental", "resolution", extension = null, excludeParentDirs = true)
             }
+
+            testClass<AbstractIncrementalJvmJpsTest>(
+                init = incrementalJvmTestData()
+            )
 
             testClass<AbstractIncrementalLazyCachesTest> {
-                model("incremental/lazyKotlinCaches", extension = null, excludeParentDirs = true)
-                model("incremental/changeIncrementalOption", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest("incremental", "lazyKotlinCaches", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest("incremental", "changeIncrementalOption", extension = null, excludeParentDirs = true)
             }
 
             testClass<AbstractIncrementalCacheVersionChangedTest> {
-                model("incremental/cacheVersionChanged", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest("incremental", "cacheVersionChanged", extension = null, excludeParentDirs = true)
             }
 
             testClass<AbstractDataContainerVersionChangedTest> {
-                model("incremental/cacheVersionChanged", extension = null, excludeParentDirs = true)
-            }
-        }
-
-        testGroup("jps/jps-plugin/jps-tests/test", "jps/jps-plugin/testData") {
-            fun TestGroup.TestClass.commonProtoComparisonTests() {
-                model("comparison/classSignatureChange", extension = null, excludeParentDirs = true)
-                model("comparison/classPrivateOnlyChange", extension = null, excludeParentDirs = true)
-                model("comparison/classMembersOnlyChanged", extension = null, excludeParentDirs = true)
-                model("comparison/packageMembers", extension = null, excludeParentDirs = true)
-                model("comparison/unchanged", extension = null, excludeParentDirs = true)
-            }
-
-            testClass<AbstractJvmProtoComparisonTest> {
-                commonProtoComparisonTests()
-                model("comparison/jvmOnly", extension = null, excludeParentDirs = true)
-            }
-
-            testClass<AbstractJsProtoComparisonTest> {
-                commonProtoComparisonTests()
-                model("comparison/jsOnly", extension = null, excludeParentDirs = true)
-            }
-
-            testClass<AbstractFirJsProtoComparisonTest> {
-                commonProtoComparisonTests()
-                model("comparison/jsOnly", extension = null, excludeParentDirs = true)
+                modelForDirectoryBasedTest("incremental", "cacheVersionChanged", extension = null, excludeParentDirs = true)
             }
         }
     }
+}
+
+private fun TestGroup.TestClass.commonProtoComparisonTests() {
+    modelForDirectoryBasedTest("comparison", "classSignatureChange", extension = null, excludeParentDirs = true)
+    modelForDirectoryBasedTest("comparison", "classPrivateOnlyChange", extension = null, excludeParentDirs = true)
+    modelForDirectoryBasedTest("comparison", "classMembersOnlyChanged", extension = null, excludeParentDirs = true)
+    modelForDirectoryBasedTest("comparison", "packageMembers", extension = null, excludeParentDirs = true)
+    modelForDirectoryBasedTest("comparison", "unchanged", extension = null, excludeParentDirs = true)
 }

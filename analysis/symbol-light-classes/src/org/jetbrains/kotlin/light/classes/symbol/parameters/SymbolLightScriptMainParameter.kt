@@ -8,16 +8,20 @@ package org.jetbrains.kotlin.light.classes.symbol.parameters
 import com.intellij.psi.PsiIdentifier
 import com.intellij.psi.PsiModifierList
 import com.intellij.psi.PsiType
-import org.jetbrains.kotlin.asJava.classes.lazyPub
+import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
 import org.jetbrains.kotlin.asJava.elements.KtLightIdentifier
 import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightMethodForScript
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightClassModifierList
+import org.jetbrains.kotlin.light.classes.symbol.utils.cachedValue
 import org.jetbrains.kotlin.psi.KtParameter
 
 internal class SymbolLightScriptMainParameter(
     private val name: String,
     private val containingMethod: SymbolLightMethodForScript,
-) : SymbolLightParameterBase(containingMethod) {
+) : SymbolLightParameterBase<KaScriptSymbol>(containingMethod) {
+    override val symbolPointer: KaSymbolPointer<KaScriptSymbol>
+        get() = containingMethod.symbolPointer
 
     override val kotlinOrigin: KtParameter? = null
     override fun getName(): String = name
@@ -35,15 +39,13 @@ internal class SymbolLightScriptMainParameter(
 
     override fun hashCode(): Int = containingMethod.hashCode().times(31).plus(name.hashCode())
 
-    override fun getModifierList(): PsiModifierList = _modifierList
-
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightClassModifierList(
-            containingDeclaration = this,
+            containingDeclaration = this
         )
     }
 
-    override fun hasModifierProperty(name: String): Boolean = _modifierList.hasModifierProperty(name)
+    override fun hasModifierProperty(name: String): Boolean = modifierList.hasModifierProperty(name)
 
     override fun isVarArgs(): Boolean = false
 }

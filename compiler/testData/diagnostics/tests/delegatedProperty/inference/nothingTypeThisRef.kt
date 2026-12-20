@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 import kotlin.reflect.KProperty
@@ -20,3 +20,6 @@ val x by builder {}
 fun main() {
     x.length
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType, operator,
+propertyDeclaration, propertyDelegate, starProjection, stringLiteral */

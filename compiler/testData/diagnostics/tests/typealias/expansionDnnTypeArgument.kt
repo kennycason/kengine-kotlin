@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68383
 interface Inv2<K, V> {
     fun get(k: K): V
@@ -13,9 +14,12 @@ fun test1(inv: Inv1<String>) {
 
 fun test2(map: Inv1<String?>) {
     // Well, this K1 behavior doesn't look really correct, but we're not going to change it anymore
-    expectMap(<!TYPE_MISMATCH!>map<!>)
+    expectMap(map)
     val x = map.get("")
-    x<!UNSAFE_CALL!>.<!>length
+    x.length
 }
 
 fun expectMap(x: Inv2<String, String>) {}
+
+/* GENERATED_FIR_TAGS: dnnType, functionDeclaration, interfaceDeclaration, localProperty, nullableType,
+propertyDeclaration, stringLiteral, typeAliasDeclaration, typeAliasDeclarationWithTypeParameter, typeParameter */

@@ -6,20 +6,32 @@
 package org.jetbrains.kotlin.gradle.targets.js.testing
 
 import org.gradle.api.file.Directory
+import org.gradle.api.internal.tasks.testing.TestExecuter
+import org.gradle.api.internal.tasks.testing.TestExecutionSpec
 import org.gradle.api.provider.Provider
-import org.gradle.process.ProcessForkOptions
-import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesTestExecutionSpec
 import org.jetbrains.kotlin.gradle.targets.js.npm.RequiresNpmDependencies
+import org.jetbrains.kotlin.gradle.utils.processes.ProcessLaunchOptions
 
 interface KotlinJsTestFramework : RequiresNpmDependencies {
     val settingsState: String
 
+    val workingDir: Provider<Directory>
+
+    val executable: Provider<String>
+
     fun createTestExecutionSpec(
         task: KotlinJsTest,
-        forkOptions: ProcessForkOptions,
+        launchOpts: ProcessLaunchOptions,
         nodeJsArgs: MutableList<String>,
-        debug: Boolean
-    ): TCServiceMessagesTestExecutionSpec
+        debug: Boolean,
+    ): TestExecutionSpec
 
-    val workingDir: Provider<Directory>
+    /** Will be assigned to task property with @[org.gradle.api.tasks.Nested] annotation. So it must comply with its requirements */
+    val frameworkTaskInputs: Any?
+        get() = null
+
+    /**  */
+    fun createTestExecuter(): TestExecuter<*>? = null
+
+    companion object
 }

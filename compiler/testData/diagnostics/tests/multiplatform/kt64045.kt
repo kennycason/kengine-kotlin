@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: m1-common
 
@@ -16,3 +17,5 @@ public interface I {
 
 // FILE: jvm.kt
 actual interface Foo : I
+
+/* GENERATED_FIR_TAGS: actual, expect, functionDeclaration, interfaceDeclaration, javaType */

@@ -28,19 +28,26 @@ import org.jetbrains.kotlin.name.Name
  */
 class GenerateMainFunctionWrappers(private val backendContext: WasmBackendContext) : ModuleLoweringPass {
     override fun lower(irModule: IrModuleFragment) {
-        val mainFunction = JsMainFunctionDetector(backendContext).getMainFunctionOrNull(irModule) ?: return
-        val generateArgv = mainFunction.valueParameters.firstOrNull()?.isStringArrayParameter() ?: false
-        val generateContinuation = mainFunction.isLoweredSuspendFunction(backendContext)
+        if (backendContext.irModuleFragment != irModule) return
 
-        if (!generateArgv && !generateContinuation) {
-            backendContext.getFileContext(mainFunction.file).mainFunctionWrapper = mainFunction
-            return
-        }
+        val detector = JsMainFunctionDetector(backendContext)
+        for (file in irModule.files) {
+            val mainFunction = detector.getMainFunctionOrNull(file) ?: continue
+            val generateArgv = mainFunction.parameters.firstOrNull()?.isStringArrayParameter() ?: false
+            val generateContinuation = mainFunction.isLoweredSuspendFunction(backendContext)
 
-        val wrapper = backendContext.irFactory.stageController.restrictTo(mainFunction) {
-            mainFunction.createMainFunctionWrapper(backendContext, generateArgv, generateContinuation)
+            val fileContext = backendContext.getFileContext(file)
+
+            if (!generateArgv && !generateContinuation) {
+                fileContext.mainFunctionWrapper = mainFunction
+                continue
+            }
+
+            val wrapper = backendContext.irFactory.stageController.restrictTo(mainFunction) {
+                mainFunction.createMainFunctionWrapper(backendContext, generateArgv, generateContinuation)
+            }
+            fileContext.mainFunctionWrapper = wrapper
         }
-        backendContext.getFileContext(mainFunction.file).mainFunctionWrapper = wrapper
     }
 }
 
@@ -57,7 +64,7 @@ private fun IrSimpleFunction.createMainFunctionWrapper(
         visibility = visibility,
         isInline = false,
         isExpect = false,
-        returnType = returnType,
+        returnType = backendContext.irBuiltIns.unitType,
         modality = modality,
         symbol = IrSimpleFunctionSymbolImpl(),
         isTailrec = false,
@@ -90,7 +97,7 @@ private fun IrSimpleFunction.createMainFunctionWrapper(
 
         val wrapperBody = backendContext.irFactory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET)
         val call = irCall(this@createMainFunctionWrapper).also { call ->
-            listOfNotNull(argv, continuation).forEachIndexed { index: Int, arg: IrExpression -> call.putValueArgument(index, arg) }
+            listOfNotNull(argv, continuation).forEachIndexed { index: Int, arg: IrExpression -> call.arguments[index] = arg }
         }
 
         wrapperBody.statements += irReturn(call)

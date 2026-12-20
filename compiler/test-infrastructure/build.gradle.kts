@@ -1,16 +1,29 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
 }
 
 dependencies {
-    testApi(project(":compiler:fir:entrypoint"))
-    testApi(project(":compiler:cli"))
-    testApi(intellijCore())
+    testFixturesApi(project(":compiler:fir:entrypoint"))
+    testFixturesApi(project(":compiler:cli"))
+    testFixturesApi(project(":compiler:cli-metadata"))
+    testFixturesApi(project(":native:native.config"))
+    testFixturesImplementation(project(":core:descriptors"))
+    testFixturesImplementation(project(":core:language.targets.jvm"))
+    testFixturesImplementation(project(":compiler:container"))
+    testFixturesImplementation(project(":compiler:config.jvm"))
+    testFixturesImplementation(project(":js:js.config"))
+    testFixturesImplementation(project(":wasm:wasm.config"))
+    testFixturesApi(intellijCore())
 
-    testRuntimeOnly(project(":core:descriptors.runtime"))
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testFixturesApi(libs.junit.platform.launcher)
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure-utils")))
 
-    testImplementation(projectTests(":compiler:test-infrastructure-utils"))
+    testFixturesImplementation(project(":js:js.config"))
 
     testRuntimeOnly(commonDependency("org.jetbrains.intellij.deps.jna:jna"))
 }
@@ -19,7 +32,8 @@ optInToExperimentalCompilerApi()
 
 sourceSets {
     "main" { none() }
-    "test" { projectDefault() }
+    "test" { none() }
+    "testFixtures" { projectDefault() }
 }
 
-testsJar()
+optInToK1Deprecation()

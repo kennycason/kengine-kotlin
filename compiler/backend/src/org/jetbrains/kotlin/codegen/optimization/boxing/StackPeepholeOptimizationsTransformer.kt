@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.codegen.optimization.transformer.MethodTransformer
 import org.jetbrains.org.objectweb.asm.Opcodes
 import org.jetbrains.org.objectweb.asm.tree.AbstractInsnNode
 import org.jetbrains.org.objectweb.asm.tree.InsnNode
+import org.jetbrains.org.objectweb.asm.tree.JumpInsnNode
 import org.jetbrains.org.objectweb.asm.tree.LdcInsnNode
 import org.jetbrains.org.objectweb.asm.tree.MethodNode
 
@@ -45,6 +46,14 @@ class StackPeepholeOptimizationsTransformer : MethodTransformer() {
                         (it.nodeType != AbstractInsnNode.LABEL || isMergeNode[instructions.indexOf(it)])
             }
 
+        fun eliminatePop(insn: AbstractInsnNode) {
+            if (insn.isReifiedOperationPlaceholderConstant()) {
+                instructions.removeReifiedOperation(insn)
+            } else {
+                instructions.set(insn, InsnNode(Opcodes.NOP))
+            }
+        }
+
         var insn: AbstractInsnNode?
         var next = instructions.first
         while (next != null) {
@@ -56,8 +65,8 @@ class StackPeepholeOptimizationsTransformer : MethodTransformer() {
                 Opcodes.POP -> {
                     when {
                         prev.isEliminatedByPop() -> {
+                            eliminatePop(prev)
                             instructions.set(insn, InsnNode(Opcodes.NOP))
-                            instructions.set(prev, InsnNode(Opcodes.NOP))
                             changed = true
                         }
                         prev.opcode == Opcodes.DUP_X1 -> {
@@ -101,11 +110,30 @@ class StackPeepholeOptimizationsTransformer : MethodTransformer() {
                     } else {
                         val prev2 = prev.previousMeaningful() ?: continue
                         if (prev.isEliminatedByPop() && prev2.isEliminatedByPop()) {
+                            eliminatePop(prev2)
+                            eliminatePop(prev)
                             instructions.set(insn, InsnNode(Opcodes.NOP))
-                            instructions.set(prev, InsnNode(Opcodes.NOP))
-                            instructions.set(prev2, InsnNode(Opcodes.NOP))
                             changed = true
                         }
+                    }
+                }
+
+                in Opcodes.IFEQ..Opcodes.IFLE -> {
+                    if (prev.isKotlinJvmInternalIntrinsicsCompareInt()) {
+                        val label = (insn as JumpInsnNode).label
+                        val ifCmpOpcode = insn.opcode - Opcodes.IFEQ + Opcodes.IF_ICMPEQ
+                        instructions.set(insn, InsnNode(Opcodes.NOP))
+                        instructions.set(prev, JumpInsnNode(ifCmpOpcode, label))
+                        changed = true
+                    }
+                }
+
+                in Opcodes.IF_ICMPEQ..Opcodes.IF_ICMPLE -> {
+                    val prev2 = prev.previousMeaningful() ?: continue
+                    if (prev.opcode == Opcodes.ICONST_0 && prev2.isKotlinJvmInternalIntrinsicsCompareInt()) {
+                        instructions.set(prev, InsnNode(Opcodes.NOP))
+                        instructions.set(prev2, InsnNode(Opcodes.NOP))
+                        changed = true
                     }
                 }
             }
@@ -139,5 +167,12 @@ class StackPeepholeOptimizationsTransformer : MethodTransformer() {
 
     private fun AbstractInsnNode.isLdcOfSize2(): Boolean =
         opcode == Opcodes.LDC && this is LdcInsnNode && (this.cst is Double || this.cst is Long)
+
+    private fun AbstractInsnNode.isKotlinJvmInternalIntrinsicsCompareInt() =
+        isMethodInsnWith(Opcodes.INVOKESTATIC) {
+            name == "compare" &&
+                    owner == "kotlin/jvm/internal/Intrinsics" &&
+                    desc == "(II)I"
+        }
 }
 

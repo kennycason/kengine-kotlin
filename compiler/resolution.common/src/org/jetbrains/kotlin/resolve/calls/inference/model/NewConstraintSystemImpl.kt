@@ -5,33 +5,36 @@
 
 package org.jetbrains.kotlin.resolve.calls.inference.model
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.resolve.calls.components.PostponedArgumentsAnalyzerContext
 import org.jetbrains.kotlin.resolve.calls.inference.*
 import org.jetbrains.kotlin.resolve.calls.inference.components.*
 import org.jetbrains.kotlin.resolve.checkers.EmptyIntersectionTypeInfo
-import org.jetbrains.kotlin.types.AbstractTypeApproximator
-import org.jetbrains.kotlin.types.AbstractTypeChecker
-import org.jetbrains.kotlin.types.TypeApproximatorConfiguration
+import org.jetbrains.kotlin.types.*
 import org.jetbrains.kotlin.types.model.*
 import org.jetbrains.kotlin.utils.SmartList
 import org.jetbrains.kotlin.utils.SmartSet
 import org.jetbrains.kotlin.utils.addToStdlib.trimToSize
 import kotlin.math.max
+import kotlin.reflect.KFunction
 
 class NewConstraintSystemImpl(
     private val constraintInjector: ConstraintInjector,
     val typeSystemContext: TypeSystemInferenceExtensionContext,
     private val languageVersionSettings: LanguageVersionSettings,
+    override val customSubtypingCallback: CustomSubtypingCallback? = null,
 ) : ConstraintSystemCompletionContext(),
     TypeSystemInferenceExtensionContext by typeSystemContext,
     NewConstraintSystem,
     ConstraintSystemBuilder,
+    ConstraintSystemMarker,
     ConstraintInjector.Context,
     ResultTypeResolver.Context,
     PostponedArgumentsAnalyzerContext {
     private val utilContext = constraintInjector.constraintIncorporator.utilContext
+    private val inferenceLogger = constraintInjector.inferenceLogger
 
     private val postponedComputationsAfterAllVariablesAreFixed = mutableListOf<() -> Unit>()
 
@@ -41,31 +44,45 @@ class NewConstraintSystemImpl(
     private val properTypesCache: MutableSet<KotlinTypeMarker> = SmartSet.create()
     private val notProperTypesCache: MutableSet<KotlinTypeMarker> = SmartSet.create()
     private val intersectionTypesCache: MutableMap<Collection<KotlinTypeMarker>, EmptyIntersectionTypeInfo?> = mutableMapOf()
+
+    // Cached value that should be reset on each new constraint or fork point
+    private var hasContradictionInForkPointsCache: Boolean? = null
+
     override var typeVariablesThatAreCountedAsProperTypes: Set<TypeConstructorMarker>? = null
 
     private var couldBeResolvedWithUnrestrictedBuilderInference: Boolean = false
 
     override var atCompletionState: Boolean = false
 
+    override var allowSemiFixationToOtherTypeVariables: Boolean = false
+
     /**
      * @see [org.jetbrains.kotlin.resolve.calls.inference.components.VariableFixationFinder.Context.typeVariablesThatAreNotCountedAsProperTypes]
      * @see [org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirDeclarationsResolveTransformer.fixInnerVariablesForProvideDelegateIfNeeded]
      */
     @K2Only
-    override fun <R> withTypeVariablesThatAreCountedAsProperTypes(typeVariables: Set<TypeConstructorMarker>, block: () -> R): R {
+    override fun <R> withTypeVariablesThatAreCountedAsProperTypes(
+        typeVariables: Set<TypeConstructorMarker>,
+        allowSemiFixationToOtherTypeVariables: Boolean,
+        block: () -> R,
+    ): R {
         checkState(State.BUILDING)
         // Cleaning cache is necessary because temporarily we change the meaning of what does "proper type" mean
         properTypesCache.clear()
         notProperTypesCache.clear()
+        val previousAllowSemiFixationToOtherTypeVariables = this.allowSemiFixationToOtherTypeVariables
 
         require(typeVariablesThatAreCountedAsProperTypes == null) {
-            "Currently there should be no nested withDisallowingOnlyThisTypeVariablesForProperTypes calls"
+            val functionRef: KFunction<R> = ::withTypeVariablesThatAreCountedAsProperTypes
+            "Currently there should be no nested ${functionRef.name} calls"
         }
 
         typeVariablesThatAreCountedAsProperTypes = typeVariables
+        this.allowSemiFixationToOtherTypeVariables = allowSemiFixationToOtherTypeVariables
 
         val result = block()
 
+        this.allowSemiFixationToOtherTypeVariables = previousAllowSemiFixationToOtherTypeVariables
         typeVariablesThatAreCountedAsProperTypes = null
         properTypesCache.clear()
         notProperTypesCache.clear()
@@ -118,15 +135,14 @@ class NewConstraintSystemImpl(
 
     override fun asReadOnlyStorage(): ConstraintStorage {
         checkState(State.BUILDING, State.FREEZED)
+
+        if (languageVersionSettings.supportsFeature(LanguageFeature.ConsiderForkPointsWhenCheckingContradictions) && areThereContradictionsInForks()) {
+            // If there are contradictions already, we might apply all the forks because CS is anyway already failed
+            resolveForkPointsConstraints()
+        }
+
         state = State.FREEZED
         return storage
-    }
-
-    override fun addMissedConstraints(
-        position: IncorporationConstraintPosition,
-        constraints: MutableList<Pair<TypeVariableMarker, Constraint>>,
-    ) {
-        storage.missedConstraints.add(position to constraints)
     }
 
     override fun asConstraintSystemCompleterContext() = apply {
@@ -146,6 +162,7 @@ class NewConstraintSystemImpl(
             ?.let { error("Type variable already registered: old: $it, new: $variable") }
         notProperTypesCache.clear()
         storage.notFixedTypeVariables[variable.freshTypeConstructor()] = MutableVariableWithConstraints(this, variable)
+        inferenceLogger?.logNewVariable(variable, this)
     }
 
     override fun markPostponedVariable(variable: TypeVariableMarker) {
@@ -195,22 +212,17 @@ class NewConstraintSystemImpl(
     override fun getBuiltFunctionalExpectedTypeForPostponedArgument(expectedTypeVariable: TypeConstructorMarker) =
         storage.builtFunctionalTypesForPostponedArgumentsByExpectedTypeVariables[expectedTypeVariable]
 
-    override fun addSubtypeConstraint(lowerType: KotlinTypeMarker, upperType: KotlinTypeMarker, position: ConstraintPosition) =
-        constraintInjector.addInitialSubtypeConstraint(
-            apply { checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION) },
-            lowerType,
-            upperType,
-            position
-        )
+    override fun addSubtypeConstraint(lowerType: KotlinTypeMarker, upperType: KotlinTypeMarker, position: ConstraintPosition) {
+        checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION)
+        constraintInjector.addInitialSubtypeConstraint(lowerType, upperType, position)
+    }
 
-    override fun addEqualityConstraint(a: KotlinTypeMarker, b: KotlinTypeMarker, position: ConstraintPosition) =
-        constraintInjector.addInitialEqualityConstraint(
-            apply { checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION) },
-            a,
-            b,
-            position
-        )
+    override fun addEqualityConstraint(a: KotlinTypeMarker, b: KotlinTypeMarker, position: ConstraintPosition) {
+        checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION)
+        constraintInjector.addInitialEqualityConstraint(a, b, position)
+    }
 
+    @K1Deprecation
     override fun getProperSuperTypeConstructors(type: KotlinTypeMarker): List<TypeConstructorMarker> {
         checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION)
         val variableWithConstraints = notFixedTypeVariables[type.typeConstructor()] ?: return listOf(type.typeConstructor())
@@ -240,9 +252,10 @@ class NewConstraintSystemImpl(
         private val beforeErrorsCount: Int,
         private val beforeMaxTypeDepthFromInitialConstraints: Int,
         private val beforeTypeVariablesTransactionSize: Int,
-        private val beforeMissedConstraintsCount: Int,
         private val beforeConstraintCountByVariables: Map<TypeConstructorMarker, Int>,
         private val beforeConstraintsFromAllForks: Int,
+        private val beforeHasContradictionInForkPointsCache: Boolean?,
+        private val beforeInferenceLoggerState: InferenceLogger.Snapshot?,
     ) : ConstraintSystemTransaction() {
         override fun closeTransaction() {
             checkState(State.TRANSACTION)
@@ -257,7 +270,6 @@ class NewConstraintSystemImpl(
             }
             storage.maxTypeDepthFromInitialConstraints = beforeMaxTypeDepthFromInitialConstraints
             storage.errors.trimToSize(beforeErrorsCount)
-            storage.missedConstraints.trimToSize(beforeMissedConstraintsCount)
             storage.constraintsFromAllForkPoints.trimToSize(beforeConstraintsFromAllForks)
 
             val addedInitialConstraints = storage.initialConstraints.subList(
@@ -274,6 +286,10 @@ class NewConstraintSystemImpl(
             }
 
             addedInitialConstraints.clear() // remove constraint from storage.initialConstraints
+
+            hasContradictionInForkPointsCache = beforeHasContradictionInForkPointsCache
+            beforeInferenceLoggerState?.rollback()
+
             closeTransaction(beforeState, beforeTypeVariablesTransactionSize)
         }
     }
@@ -286,9 +302,10 @@ class NewConstraintSystemImpl(
             beforeErrorsCount = storage.errors.size,
             beforeMaxTypeDepthFromInitialConstraints = storage.maxTypeDepthFromInitialConstraints,
             beforeTypeVariablesTransactionSize = typeVariablesTransaction.size,
-            beforeMissedConstraintsCount = storage.missedConstraints.size,
             beforeConstraintCountByVariables = storage.notFixedTypeVariables.mapValues { it.value.rawConstraintsCount },
             beforeConstraintsFromAllForks = storage.constraintsFromAllForkPoints.size,
+            beforeHasContradictionInForkPointsCache = hasContradictionInForkPointsCache,
+            beforeInferenceLoggerState = inferenceLogger?.getSnapshot(),
         ).also {
             state = State.TRANSACTION
         }
@@ -296,13 +313,20 @@ class NewConstraintSystemImpl(
 
     // ConstraintSystemBuilder, KotlinConstraintSystemCompleter.Context
     override val hasContradiction: Boolean
-        get() = storage.hasContradiction.also {
+        get() {
             checkState(
                 State.FREEZED,
                 State.BUILDING,
                 State.COMPLETION,
                 State.TRANSACTION
             )
+
+            if (storage.hasContradiction) return true
+
+            if (!languageVersionSettings.supportsFeature(LanguageFeature.ConsiderForkPointsWhenCheckingContradictions)) return false
+
+            // Since 2.2 at each hasContradiction check, we make sure that all forks might be successfully resolved, too
+            return areThereContradictionsInForks()
         }
 
     fun addOuterSystem(outerSystem: ConstraintStorage) {
@@ -313,7 +337,10 @@ class NewConstraintSystemImpl(
         @OptIn(AssertionsOnly::class)
         storage.outerCS = outerSystem
 
-        addOtherSystem(outerSystem, isAddingOuter = true)
+        @OptIn(AssertionsOnly::class)
+        runOuterCSRelatedAssertions(outerSystem, isAddingOuter = true)
+
+        doAddOtherSystem(outerSystem, mergeMode = false)
     }
 
     @K2Only
@@ -333,17 +360,48 @@ class NewConstraintSystemImpl(
     }
 
     override fun addOtherSystem(otherSystem: ConstraintStorage) {
-        addOtherSystem(otherSystem, isAddingOuter = false)
-    }
-
-    fun replaceContentWith(otherSystem: ConstraintStorage) {
-        addOtherSystem(otherSystem, isAddingOuter = false, replacingContent = true)
-    }
-
-    private fun addOtherSystem(otherSystem: ConstraintStorage, isAddingOuter: Boolean, replacingContent: Boolean = false) {
         @OptIn(AssertionsOnly::class)
-        runOuterCSRelatedAssertions(otherSystem, isAddingOuter)
+        runOuterCSRelatedAssertions(otherSystem, isAddingOuter = false)
 
+        doAddOtherSystem(otherSystem, mergeMode = false)
+    }
+
+    @K2Only
+    @UnstableSystemMergeMode
+    override fun mergeOtherSystem(otherSystem: ConstraintStorage) {
+        @OptIn(AssertionsOnly::class)
+        runOuterCSRelatedAssertions(otherSystem, isAddingOuter = false)
+
+        doAddOtherSystem(otherSystem, mergeMode = true)
+    }
+
+    /**
+     * This function is only expected to be called when [otherSystem] is a superset of this CS,
+     * or in other words _this_ CS has used as a base/outer CS of the [otherSystem].
+     *
+     * Or one might say that [otherSystem] is expected to be a clone of the current CS with some additions: new variables, constraints, etc.
+     */
+    fun replaceContentWith(otherSystem: ConstraintStorage) {
+        @OptIn(AssertionsOnly::class)
+        runOuterCSRelatedAssertions(otherSystem, isAddingOuter = false)
+
+        // Clean all existing data
+        // NB: `postponedTypeVariables` is always empty in K2/PCLA, thus no need to clear it
+        notFixedTypeVariables.clear()
+        typeVariableDependencies.clear()
+        storage.initialConstraints.clear()
+        storage.errors.clear()
+        storage.constraintsFromAllForkPoints.clear()
+
+        // There's no need to clean `allTypeVariables` as `otherSystem.allTypeVariables` is expected to be a superset of what we've got
+        if (AbstractTypeChecker.RUN_SLOW_ASSERTIONS) {
+            check(otherSystem.allTypeVariables.keys.containsAll(storage.allTypeVariables.keys))
+        }
+
+        doAddOtherSystem(otherSystem, mergeMode = false)
+    }
+
+    private fun doAddOtherSystem(otherSystem: ConstraintStorage, mergeMode: Boolean) {
         if (otherSystem.allTypeVariables.isNotEmpty()) {
             otherSystem.allTypeVariables.forEach {
                 transactionRegisterVariable(it.value)
@@ -352,33 +410,59 @@ class NewConstraintSystemImpl(
             notProperTypesCache.clear()
         }
 
-        if (replacingContent) {
-            notFixedTypeVariables.clear()
-            typeVariableDependencies.clear()
-            storage.initialConstraints.clear()
-            storage.errors.clear()
-            storage.constraintsFromAllForkPoints.clear()
-            // NB: `postponedTypeVariables` can't be non-empty in K2/PCLA, thus no need to clear it
+        for ([k, v] in otherSystem.approximatorCaches) {
+            storage.approximatorCaches.getOrPut(k) { AbstractTypeApproximator.Cache() } += v
         }
 
-        for ((variable, constraints) in otherSystem.notFixedTypeVariables) {
-            notFixedTypeVariables[variable] = MutableVariableWithConstraints(this, constraints)
+        for ([variable, constraints] in otherSystem.notFixedTypeVariables) {
+            if (!mergeMode) {
+                notFixedTypeVariables[variable] = MutableVariableWithConstraints(this, constraints)
+            } else {
+                val previous = notFixedTypeVariables[variable]
+                if (previous != null) {
+                    @OptIn(UnstableSystemMergeMode::class)
+                    notFixedTypeVariables[variable] = MutableVariableWithConstraints(this, previous, constraints)
+                } else {
+                    notFixedTypeVariables[variable] = MutableVariableWithConstraints(this, constraints)
+                }
+            }
         }
 
-        for ((variable, variablesThatReferenceGivenOne) in otherSystem.typeVariableDependencies) {
-            typeVariableDependencies[variable] = variablesThatReferenceGivenOne.toMutableSet()
+        for ([variable, variablesThatReferenceGivenOne] in otherSystem.typeVariableDependencies) {
+            if (!mergeMode || variable !in typeVariableDependencies) {
+                typeVariableDependencies[variable] = variablesThatReferenceGivenOne.toMutableSet()
+            } else {
+                typeVariableDependencies[variable]?.addAll(variablesThatReferenceGivenOne)
+            }
         }
 
-
-        storage.initialConstraints.addAll(otherSystem.initialConstraints)
+        // Merge mode: filtering identical constraints
+        if (mergeMode) {
+            storage.initialConstraints.addAllDistinct(otherSystem.initialConstraints)
+            storage.constraintsFromAllForkPoints.addAllDistinct(otherSystem.constraintsFromAllForkPoints)
+            storage.errors.addAllDistinct(otherSystem.errors)
+        } else {
+            storage.initialConstraints.addAll(otherSystem.initialConstraints)
+            storage.constraintsFromAllForkPoints.addAll(otherSystem.constraintsFromAllForkPoints)
+            storage.errors.addAll(otherSystem.errors)
+        }
 
         storage.maxTypeDepthFromInitialConstraints =
             max(storage.maxTypeDepthFromInitialConstraints, otherSystem.maxTypeDepthFromInitialConstraints)
-        storage.errors.addAll(otherSystem.errors)
+        // Keys are compared by identity only.
+        // Sometimes we create structurally identical type variables (at least in K2),
+        // and they should be considered different.
         storage.fixedTypeVariables.putAll(otherSystem.fixedTypeVariables)
+        // K1-only, so merge isn't important here
         storage.postponedTypeVariables.addAll(otherSystem.postponedTypeVariables)
-        storage.constraintsFromAllForkPoints.addAll(otherSystem.constraintsFromAllForkPoints)
 
+        hasContradictionInForkPointsCache = null
+    }
+
+    private fun <T> MutableList<T>.addAllDistinct(other: List<T>) {
+        val set = identityHashSetFromSum(this, other)
+        clear()
+        addAll(set)
     }
 
     @AssertionsOnly
@@ -485,6 +569,9 @@ class NewConstraintSystemImpl(
     override val outerSystemVariablesPrefixSize: Int
         get() = storage.outerSystemVariablesPrefixSize
 
+    override val approximatorCaches: TypeApproximatorCachesPerConfiguration
+        get() = storage.approximatorCaches
+
     override val constraintsFromAllForkPoints: MutableList<Pair<IncorporationConstraintPosition, ForkPointData>>
         get() {
             checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION)
@@ -492,7 +579,7 @@ class NewConstraintSystemImpl(
         }
 
     /**
-     * This function tries to find the solution (set of constraints) that is consistent with some branch of each fork
+     * This function tries to find the solution (set of constraints) that is consistent with some branch of each fork.
      * And those constraints are being immediately applied to the system
      */
     override fun resolveForkPointsConstraints() {
@@ -506,34 +593,37 @@ class NewConstraintSystemImpl(
         // Each of them defines two sets of constraints, e.g. for the first for point:
         // 1. {Xv=Int} – is a one-element set (but potentially there might be more constraints in the set)
         // 2. {Xv=T} – second constraints set
-        for ((position, forkPointData) in allForkPointsData) {
-            if (!applyConstraintsFromFirstSuccessfulBranchOfTheFork(forkPointData, position)) {
-                addError(NoSuccessfulFork(position))
-            }
+        for ([position, forkPointData] in allForkPointsData) {
+            applyTheBestBranchFromForkPoint(forkPointData, position)
         }
     }
 
+    override fun onNewConstraintOrForkPoint() {
+        hasContradictionInForkPointsCache = null
+    }
+
     /**
-     * Checks if current state of forked constraints is not contradictory.
+     * Checks if the current state of forked constraints is not contradictory.
      *
-     * That function is expected to be pure, i.e. it should leave the system in the same state it was found before the call.
+     * That function is expected to be pure, i.e., it should leave the system in the same state it was found before the call.
      *
-     * @return null if for each fork we found a possible branch that doesn't contradict with all other constraints
-     * @return non-nullable error if there's a contradiction we didn't manage to resolve
      */
-    fun checkIfForksMightBeSuccessfullyResolved(): ConstraintSystemError? {
-        if (constraintsFromAllForkPoints.isEmpty()) return null
+    fun areThereContradictionsInForks(): Boolean {
+        // Before freezing, we guarantee to apply contradictions to the regular storage if there are any
+        // (see NewConstraintSystemImpl.asReadOnlyStorage)
+        if (state == State.FREEZED) return false
+
+        if (constraintsFromAllForkPoints.isEmpty()) return false
+
+        hasContradictionInForkPointsCache?.let { return it }
 
         val allForkPointsData = constraintsFromAllForkPoints.toList()
         constraintsFromAllForkPoints.clear()
 
-        var result: ConstraintSystemError? = null
+        val isThereAnyUnsuccessful: Boolean
         runTransaction {
-            for ((position, forkPointData) in allForkPointsData) {
-                if (!applyConstraintsFromFirstSuccessfulBranchOfTheFork(forkPointData, position)) {
-                    result = NoSuccessfulFork(position)
-                    break
-                }
+            isThereAnyUnsuccessful = allForkPointsData.any { [position, forkPointData] ->
+                !applyTheBestBranchFromForkPoint(forkPointData, position)
             }
 
             false
@@ -541,37 +631,54 @@ class NewConstraintSystemImpl(
 
         constraintsFromAllForkPoints.addAll(allForkPointsData)
 
-        return result
+        return isThereAnyUnsuccessful.also { hasContradictionInForkPointsCache = it }
     }
 
     /**
-     * @return true if there is a successful constraints set for the fork
+     * Applies the first successful branch if there's any.
+     * Otherwise, applies just the first branch (containing contradictions)
+     *
+     * @return true if there is a successful constraint set for the fork point.
      */
-    private fun applyConstraintsFromFirstSuccessfulBranchOfTheFork(
+    private fun applyTheBestBranchFromForkPoint(
         forkPointData: ForkPointData,
         position: IncorporationConstraintPosition,
     ): Boolean {
-        return forkPointData.any { constraintSetForForkBranch ->
+        val isSuccessful = forkPointData.any { constraintSetForForkBranch ->
             runTransaction {
-                constraintInjector.processGivenForkPointBranchConstraints(
-                    this@NewConstraintSystemImpl.apply { checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION) },
-                    constraintSetForForkBranch,
-                    position,
-                )
+                applyForkPointBranch(constraintSetForForkBranch, position)
 
-                // Some new fork points constraints might be introduced, and we apply them immediately because we anyway at the
-                // completion state (as we already started resolving them)
-                resolveForkPointsConstraints()
-
-                !hasContradiction
+                !storage.hasContradiction
             }
         }
+
+        if (!isSuccessful) {
+            applyForkPointBranch(forkPointData.first(), position)
+        }
+
+        return isSuccessful
+    }
+
+    private fun applyForkPointBranch(
+        constraintSetForForkBranch: ForkPointBranchDescription,
+        position: IncorporationConstraintPosition,
+    ) {
+        checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION)
+        constraintInjector.processGivenForkPointBranchConstraints(
+            constraintSetForForkBranch,
+            position,
+        )
+
+        // Some new fork points constraints might be introduced, and we apply them immediately because we anyway at the
+        // completion state (as we already started resolving them)
+        resolveForkPointsConstraints()
     }
 
     // ConstraintInjector.Context, KotlinConstraintSystemCompleter.Context
     override fun addError(error: ConstraintSystemError) {
         checkState(State.BUILDING, State.COMPLETION, State.TRANSACTION)
         storage.errors.add(error)
+        inferenceLogger?.logError(error, this)
     }
 
     // KotlinConstraintSystemCompleter.Context
@@ -584,16 +691,11 @@ class NewConstraintSystemImpl(
 
         checkInferredEmptyIntersection(variable, resultType)
 
-        constraintInjector.addInitialEqualityConstraint(this@NewConstraintSystemImpl, variable.defaultType(), resultType, position)
-
-        /*
-         * Checking missed constraint can introduce new type mismatch warnings.
-         * It's needed to deprecate green code which works only due to incorrect optimization in the constraint injector.
-         * TODO: remove this code (and `substituteMissedConstraints`) with removing `ProperTypeInferenceConstraintsProcessing` feature
-         */
-        checkMissedConstraints()
+        constraintInjector.addInitialEqualityConstraint(variable.defaultType(), resultType, position)
 
         val freshTypeConstructor = variable.freshTypeConstructor()
+        substituteConstraintsReferringTypeVariableBeingFixed(freshTypeConstructor, resultType, position)
+
         val variableWithConstraints =
             notFixedTypeVariables.remove(freshTypeConstructor) ?: error("Seems that $variable is being fixed second time")
 
@@ -603,18 +705,65 @@ class NewConstraintSystemImpl(
             }
         }
 
-        for (otherVariableWithConstraints in notFixedTypeVariables.values) {
-            otherVariableWithConstraints.removeConstrains { containsTypeVariable(it.type, freshTypeConstructor) }
-        }
+        // NOOP once EliminateSecondKindIncorporation is enabled
+        removeConstraintsReferringTypeVariableBeingFixed(freshTypeConstructor)
 
         storage.fixedTypeVariables[freshTypeConstructor] = resultType
-
-        // Substitute freshly fixed type variable into missed constraints
-        substituteMissedConstraints()
+        inferenceLogger?.logFixVariable(variable, resultType, this@NewConstraintSystemImpl)
 
         postponeOnlyInputTypesCheck(variableWithConstraints, resultType)
 
         doPostponedComputationsIfAllVariablesAreFixed()
+    }
+
+    private fun removeConstraintsReferringTypeVariableBeingFixed(freshTypeConstructor: TypeVariableTypeConstructorMarker) {
+        if (languageVersionSettings.supportsFeature(LanguageFeature.EliminateSecondKindIncorporation)) return
+        for (otherVariableWithConstraints in notFixedTypeVariables.values) {
+            otherVariableWithConstraints.removeConstraints { it.type.containsTypeVariable(freshTypeConstructor) }
+        }
+    }
+
+    /**
+     * Given a type variable T and its ResultType used for fixation, for all other type variables F and their
+     * constraints like F <: SomeOtherType<T>, it removes the original constraint and adds
+     * F <: SomeOtherType<ResultType> instead.
+     *
+     * NB: Constraints still mentioning T afterwards (derived by the incorporation of the replacements)
+     * are removed by the sweep in [NewConstraintSystemImpl.fixVariable].
+     *
+     * Before [LanguageFeature.EliminateSecondKindIncorporation], it was performed at [ConstraintIncorporator.insideOtherConstraint]
+     */
+    private fun substituteConstraintsReferringTypeVariableBeingFixed(
+        freshTypeConstructor: TypeVariableTypeConstructorMarker,
+        resultType: KotlinTypeMarker,
+        position: FixVariableConstraintPosition<*>,
+    ) {
+        if (!languageVersionSettings.supportsFeature(LanguageFeature.EliminateSecondKindIncorporation)) return
+        val substitutor = typeSubstitutorByTypeConstructor(mapOf(freshTypeConstructor to resultType))
+
+        val constraintsToBeAdded = mutableListOf<Triple<MutableVariableWithConstraints, KotlinTypeMarker, Constraint>>()
+
+        for ([otherVariableConstructor, otherVariableWithConstraints] in notFixedTypeVariables.entries) {
+            if (freshTypeConstructor == otherVariableConstructor) continue
+            for (constraint in otherVariableWithConstraints.constraints) {
+                substitutor.substituteOrNull(constraint.type)?.let { newConstraintType ->
+                    constraintsToBeAdded += Triple(otherVariableWithConstraints, newConstraintType, constraint)
+                }
+            }
+
+            otherVariableWithConstraints.removeConstraints { it.type.containsTypeVariable(freshTypeConstructor) }
+        }
+
+        if (resultType.isError()) return
+
+        for ([otherVariableWithConstraints, newConstraintType, existingConstraint] in constraintsToBeAdded) {
+            constraintInjector.addSubstitutedConstraintReplacementAfterVariableFixation(
+                otherVariableWithConstraints.typeVariable,
+                existingConstraint,
+                newConstraintType,
+                position,
+            )
+        }
     }
 
     override fun getEmptyIntersectionTypeKind(types: Collection<KotlinTypeMarker>): EmptyIntersectionTypeInfo? {
@@ -639,47 +788,13 @@ class NewConstraintSystemImpl(
         // Remove existing errors from the resolution stage because a completion stage error is always more precise
         storage.errors.removeIf { it is InferredEmptyIntersection }
 
-        val isInferredEmptyIntersectionForbidden =
-            languageVersionSettings.supportsFeature(LanguageFeature.ForbidInferringTypeVariablesIntoEmptyIntersection)
-        val errorFactory = if (emptyIntersectionTypeInfo.kind.isDefinitelyEmpty && isInferredEmptyIntersectionForbidden)
+        val errorFactory = if (emptyIntersectionTypeInfo.kind.isError(languageVersionSettings))
             ::InferredEmptyIntersectionError
         else ::InferredEmptyIntersectionWarning
 
         addError(
             errorFactory(upperTypes.toList(), emptyIntersectionTypeInfo.casingTypes.toList(), variable, emptyIntersectionTypeInfo.kind)
         )
-    }
-
-    private fun checkMissedConstraints() {
-        val constraintSystem = this@NewConstraintSystemImpl
-        val errorsByMissedConstraints = buildList {
-            runTransaction {
-                for ((position, constraints) in storage.missedConstraints) {
-                    val fixedVariableConstraints =
-                        constraints.filter { (typeVariable, _) -> typeVariable.freshTypeConstructor() in notFixedTypeVariables }
-                    constraintInjector.processMissedConstraints(constraintSystem, position, fixedVariableConstraints)
-                }
-                errors.filterIsInstance<NewConstraintError>().forEach(::add)
-                false
-            }
-        }
-        val constraintErrors = constraintSystem.errors.filterIsInstance<NewConstraintError>()
-        // Don't report warning if an error on the same call has already been reported
-        if (constraintErrors.isEmpty()) {
-            errorsByMissedConstraints.forEach {
-                constraintSystem.addError(it.transformToWarning())
-            }
-        }
-    }
-
-    private fun substituteMissedConstraints() {
-        val substitutor = buildCurrentSubstitutor()
-        for ((_, constraints) in storage.missedConstraints) {
-            for ((index, variableWithConstraint) in constraints.withIndex()) {
-                val (typeVariable, constraint) = variableWithConstraint
-                constraints[index] = typeVariable to constraint.replaceType(substitutor.safeSubstitute(constraint.type))
-            }
-        }
     }
 
     private fun ConstraintSystemUtilContext.postponeOnlyInputTypesCheck(
@@ -720,7 +835,7 @@ class NewConstraintSystemImpl(
         val substitutor = buildCurrentSubstitutor()
         val approximator = constraintInjector.typeApproximator
         val projectedInputCallTypes = variableWithConstraints.getProjectedInputCallTypes(utilContext)
-        val isResultTypeEqualSomeInputType = projectedInputCallTypes.any { (inputType, constraintKind) ->
+        val isResultTypeEqualSomeInputType = projectedInputCallTypes.any { [inputType, constraintKind] ->
             val inputTypeConstructor = inputType.typeConstructor()
             val otherResultType = inputType.substituteAndApproximateIfNecessary(substitutor, approximator, constraintKind)
 
@@ -800,14 +915,14 @@ class NewConstraintSystemImpl(
         checkState(State.BUILDING, State.COMPLETION, State.FREEZED)
         val constraints = storage.notFixedTypeVariables[type.typeConstructor()]?.constraints ?: return false
         return constraints.any {
-            (it.kind == ConstraintKind.UPPER || it.kind == ConstraintKind.EQUALITY) &&
+            (it.kind == ConstraintKind.UPPER || it.kind == ConstraintKind.EQUALITY) && !it.isNoInfer &&
                     it.type.lowerBoundIfFlexible().isUnit()
         }
     }
 
     override fun removePostponedTypeVariablesFromConstraints(postponedTypeVariables: Set<TypeConstructorMarker>) {
-        for ((_, variableWithConstraints) in storage.notFixedTypeVariables) {
-            variableWithConstraints.removeConstrains { constraint ->
+        for ([_, variableWithConstraints] in storage.notFixedTypeVariables) {
+            variableWithConstraints.removeConstraints { constraint ->
                 constraint.type.contains { it is StubTypeMarker && it.getOriginalTypeVariable() in postponedTypeVariables }
             }
         }
@@ -819,5 +934,19 @@ class NewConstraintSystemImpl(
     ) {
         typeVariableDependencies.getOrPut(referencedVariable) { mutableSetOf() }
             .add(constraintOwner)
+    }
+
+    /**
+     * We have to override the delegated implementation because the latter uses its own `this` as a TypeSystemContext where
+     * [customSubtypingCallback] is not set.
+     */
+    override fun newTypeCheckerState(
+        errorTypesEqualToAnything: Boolean,
+        stubTypesEqualToAnything: Boolean,
+        dnnTypesEqualToFlexible: Boolean,
+    ): TypeCheckerState {
+        return newTypeCheckerState(
+            this, errorTypesEqualToAnything, stubTypesEqualToAnything, dnnTypesEqualToFlexible
+        )
     }
 }

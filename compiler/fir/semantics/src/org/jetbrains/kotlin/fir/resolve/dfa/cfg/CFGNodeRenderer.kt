@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.fir.expressions.FirDoWhileLoop
 import org.jetbrains.kotlin.fir.expressions.FirLoop
 import org.jetbrains.kotlin.fir.expressions.FirWhileLoop
 import org.jetbrains.kotlin.fir.expressions.calleeReference
+import org.jetbrains.kotlin.fir.expressions.classId
 import org.jetbrains.kotlin.fir.expressions.impl.FirElseIfTrueCondition
 import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.renderer.FirCallNoArgumentsRenderer
@@ -52,8 +53,12 @@ fun CFGNode<*>.render(): String =
                 is CheckNotNullCallNode -> "Check not null: ${CfgRenderer.renderElementAsString(fir)}"
 
                 is LiteralExpressionNode -> "Const: ${fir.render()}"
-                is VariableDeclarationNode ->
-                    "Variable declaration: ${
+                is VariableDeclarationEnterNode ->
+                    "Enter variable declaration: ${
+                        CfgRenderer.renderAsCallableDeclarationString(fir)
+                    }"
+                is VariableDeclarationExitNode ->
+                    "Exit variable declaration: ${
                         CfgRenderer.renderAsCallableDeclarationString(fir)
                     }"
 
@@ -104,7 +109,11 @@ fun CFGNode<*>.render(): String =
 
                 is ClassEnterNode -> "Enter class ${owner.name}"
                 is ClassExitNode -> "Exit class ${owner.name}"
+                is StaticEnterNode -> "Enter static ${owner.name}"
+                is StaticExitNode -> "Exit static ${owner.name}"
                 is LocalClassExitNode -> "Local class declaration"
+                is EnumEntryEnterNode -> "Enter enum entry ${owner.name}"
+                is EnumEntryExitNode -> "Exit enum entry ${owner.name}"
                 is AnonymousObjectEnterNode -> "Enter anonymous object"
                 is AnonymousObjectExpressionExitNode -> "Exit anonymous object expression"
 
@@ -114,7 +123,7 @@ fun CFGNode<*>.render(): String =
                 is CodeFragmentEnterNode -> "Enter code fragment"
                 is CodeFragmentExitNode -> "Exit code fragment"
 
-                is FakeExpressionEnterNode -> "Enter fake expression"
+                is FakeExpressionTerminalNode -> "Enter or exit fake expression"
 
                 is EnterValueParameterNode -> "Enter default value of ${fir.name}"
                 is EnterDefaultArgumentsNode -> "Enter default value of ${fir.name}"

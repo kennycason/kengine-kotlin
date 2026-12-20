@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests
 
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
@@ -42,7 +40,10 @@ class StdlibVersionAlignmentTest : SourceSetDependenciesResolution() {
                 linuxX64()
                 js { browser() }
                 wasmJs { browser() }
-                wasmWasi { nodejs() }
+                wasmWasi {
+                    @Suppress("DEPRECATION")
+                    nodejs()
+                }
             }
         }
 
@@ -278,7 +279,10 @@ class StdlibVersionAlignmentTest : SourceSetDependenciesResolution() {
                 linuxX64()
                 js { browser() }
                 wasmJs { browser() }
-                wasmWasi { nodejs() }
+                wasmWasi {
+                    @Suppress("DEPRECATION")
+                    nodejs()
+                }
             }
         }
         assertSourceSetDependenciesResolution(
@@ -298,6 +302,3 @@ class StdlibVersionAlignmentTest : SourceSetDependenciesResolution() {
     }
 
 }
-
-
-

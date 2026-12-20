@@ -10,8 +10,8 @@ import org.jetbrains.kotlin.gradle.internal.properties.propertiesService
 import org.jetbrains.kotlin.gradle.plugin.extraProperties
 import org.jetbrains.kotlin.gradle.util.buildProject
 import org.jetbrains.kotlin.gradle.util.registerMinimalVariantImplementationFactoriesForTests
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
 class PropertiesBuildServiceTest {
 
@@ -97,12 +97,11 @@ class PropertiesBuildServiceTest {
         assertEquals(
             expected,
             when (property) {
-                is PropertiesBuildService.BooleanGradleProperty -> properties.property(property, project).get()
-                is PropertiesBuildService.StringGradleProperty -> properties.property(property, project).get()
-                is PropertiesBuildService.NullableStringGradleProperty -> properties.property(property, project).orNull
-                is PropertiesBuildService.IntGradleProperty -> properties.property(property, project).get()
-                is PropertiesBuildService.NullableBooleanGradleProperty -> properties.property(property, project).orNull
-                else -> error("Unexpected property type ${property::class}")
+                is PropertiesBuildService.BooleanGradleProperty -> properties.typedProperty(property, project).get()
+                is PropertiesBuildService.StringGradleProperty -> properties.typedProperty(property, project).get()
+                is PropertiesBuildService.NullableStringGradleProperty -> properties.typedProperty(property, project).orNull
+                is PropertiesBuildService.IntGradleProperty -> properties.typedProperty(property, project).get()
+                is PropertiesBuildService.NullableBooleanGradleProperty -> properties.typedProperty(property, project).orNull
             }
         )
     }

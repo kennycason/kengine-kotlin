@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // WITH_STDLIB
@@ -15,3 +16,5 @@ open class Base {
 // FILE: Foo.java
 @kotlin.annotations.jvm.KotlinActual public class Foo extends Base {
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, integerLiteral */

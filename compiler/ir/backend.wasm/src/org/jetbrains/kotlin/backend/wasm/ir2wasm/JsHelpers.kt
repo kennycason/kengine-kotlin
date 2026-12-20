@@ -19,16 +19,14 @@ data class JsModuleAndQualifierReference(
 
     private val qualifierBase64 = qualifier?.let { encode(it) }.orEmpty()
 
-    val jsVariableName = "_ref_${moduleBase64}_$qualifierBase64"
-
-    val importVariableName = "_import_${moduleBase64}_$qualifierBase64"
+    val jsReference = module?.let { "_ref_${moduleBase64}_$qualifierBase64" } ?: "$qualifier"
 
     companion object {
         // Encode variable name as base64 to have a valid unique JS identifier
-        private val encoder = Base64.getEncoder().withoutPadding()
+        private val encoder = Base64.getUrlEncoder().withoutPadding()
 
         fun encode(value: String): String {
-            return encoder.encodeToString(value.encodeToByteArray())
+            return encoder.encodeToString(value.encodeToByteArray()).replace('-', '_')
         }
     }
 }

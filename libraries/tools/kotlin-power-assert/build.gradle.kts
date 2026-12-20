@@ -1,13 +1,13 @@
+import org.gradle.plugin.compatibility.compatibility
+
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     id("gradle-plugin-common-configuration")
 }
 
 dependencies {
     commonApi(platform(project(":kotlin-gradle-plugins-bom")))
-    commonApi(project(":kotlin-gradle-plugin-model"))
-
-    commonCompileOnly(project(":compiler"))
-    commonCompileOnly(project(":kotlin-power-assert-compiler-plugin"))
 }
 
 gradlePlugin {
@@ -17,6 +17,12 @@ gradlePlugin {
             displayName = "Kotlin Power-Assert compiler plugin"
             description = displayName
             implementationClass = "org.jetbrains.kotlin.powerassert.gradle.PowerAssertGradlePlugin"
+
+            compatibility {
+                features {
+                    configurationCache = true
+                }
+            }
         }
     }
 }

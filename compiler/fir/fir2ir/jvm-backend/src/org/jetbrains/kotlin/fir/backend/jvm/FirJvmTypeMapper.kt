@@ -10,29 +10,28 @@ import org.jetbrains.kotlin.builtins.functions.BuiltInFunctionArity
 import org.jetbrains.kotlin.builtins.functions.FunctionTypeKind
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.codegen.signature.JvmSignatureWriter
-import org.jetbrains.kotlin.codegen.state.KotlinTypeMapper
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSessionComponent
+import org.jetbrains.kotlin.fir.SessionHolder
 import org.jetbrains.kotlin.fir.declarations.FirTypeParameter
 import org.jetbrains.kotlin.fir.declarations.utils.isInner
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnresolvedSymbolError
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnresolvedTypeQualifierError
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
-import org.jetbrains.kotlin.fir.types.ConeClassifierLookupTag
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeAliasSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
 import org.jetbrains.kotlin.load.kotlin.TypeMappingMode
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.ClassIdBasedLocality
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.types.AbstractTypeMapper
+import org.jetbrains.kotlin.types.AbstractTypeMapper.hasNothingInNonContravariantPosition
+import org.jetbrains.kotlin.types.AbstractTypeMapper.writeGenericArguments
 import org.jetbrains.kotlin.types.TypeMappingContext
 import org.jetbrains.kotlin.types.TypeSystemCommonBackendContext
 import org.jetbrains.kotlin.types.TypeSystemCommonBackendContextForTypeMapping
@@ -43,7 +42,7 @@ import org.jetbrains.kotlin.types.model.TypeParameterMarker
 import org.jetbrains.kotlin.utils.addToStdlib.runUnless
 import org.jetbrains.org.objectweb.asm.Type
 
-class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
+class FirJvmTypeMapper(override val session: FirSession) : FirSessionComponent, SessionHolder {
     companion object {
         val NON_EXISTENT_ID: ClassId = ClassId.topLevel(StandardNames.NON_EXISTENT_CLASS)
         private val typeForNonExistentClass = NON_EXISTENT_ID.toLookupTag().constructClassType()
@@ -66,7 +65,14 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
     fun isPrimitiveBacked(type: ConeKotlinType): Boolean =
         AbstractTypeMapper.isPrimitiveBacked(defaultContext, type)
 
-    private val defaultContext = Context { null }
+    /**
+     * [FirJvmTypeMapper] is registered as a [FirSessionComponent], but [Context] depends on other session components, like the
+     * [typeContext] and symbol provider. To avoid ordering issues during session component registration, [defaultContext] is lazy.
+     */
+    private val defaultContext by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        Context { null }
+    }
+
     val typeContext: TypeSystemCommonBackendContext
         get() = defaultContext.typeContext
 
@@ -80,6 +86,8 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
         override fun getClassInternalName(typeConstructor: TypeConstructorMarker): String {
             require(typeConstructor is ConeClassLikeLookupTag)
             val classId = typeConstructor.classId
+
+            @OptIn(ClassIdBasedLocality::class)
             val name = if (classId.isLocal) safeShortClassName(classId) else classId.asString()
             return name.replace(".", "$")
         }
@@ -89,7 +97,7 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
 
         override fun JvmSignatureWriter.writeGenericType(type: KotlinTypeMarker, asmType: Type, mode: TypeMappingMode) {
             if (type !is ConeKotlinType) return
-            if (skipGenericSignature() || hasNothingInNonContravariantPosition(type) || type.typeArguments.isEmpty()) {
+            if (skipGenericSignature() || typeContext.hasNothingInNonContravariantPosition(type) || type.typeArguments.isEmpty()) {
                 writeAsmType(asmType)
                 return
             }
@@ -119,10 +127,6 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
             writeClassEnd()
         }
 
-        private fun hasNothingInNonContravariantPosition(type: ConeKotlinType): Boolean = with(KotlinTypeMapper) {
-            typeContext.hasNothingInNonContravariantPosition(type)
-        }
-
         private fun ConeKotlinType.buildPossiblyInnerType(): PossiblyInnerConeType {
             fun createForError(): PossiblyInnerConeType {
                 return PossiblyInnerConeType(classifier = null, typeArguments.toList(), outerType = null)
@@ -130,11 +134,11 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
 
             if (this !is ConeClassLikeType) return createForError()
 
-            return when (val symbol = lookupTag.toSymbol(session)) {
+            return when (val symbol = lookupTag.toSymbol()) {
                 is FirRegularClassSymbol -> buildPossiblyInnerType(symbol, 0)
                 is FirTypeAliasSymbol -> {
-                    val expandedType = fullyExpandedType(session)
-                    val classSymbol = expandedType.lookupTag.toRegularClassSymbol(session)
+                    val expandedType = fullyExpandedType()
+                    val classSymbol = expandedType.lookupTag.toRegularClassSymbol()
                     classSymbol?.let { expandedType.buildPossiblyInnerType(it, 0) }
                 }
                 else -> null
@@ -142,7 +146,7 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
         }
 
         private fun ConeClassLikeType.parentClassOrNull(): FirRegularClassSymbol? {
-            val parentClassId = classId?.outerClassId ?: return null
+            val parentClassId = classId.outerClassId ?: return null
             return session.symbolProvider.getClassLikeSymbolByClassId(parentClassId) as? FirRegularClassSymbol?
         }
 
@@ -192,11 +196,9 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
             parameterSymbols: List<FirTypeParameterSymbol>,
             mode: TypeMappingMode
         ) {
-            with(KotlinTypeMapper) {
-                val parameters = parameterSymbols.map { ConeTypeParameterLookupTag(it) }
-                typeContext.writeGenericArguments(sw, arguments, parameters, mode) { type, sw, mode ->
-                    mapType(type as ConeKotlinType, mode, sw)
-                }
+            val parameters = parameterSymbols.map { ConeTypeParameterLookupTag(it) }
+            typeContext.writeGenericArguments(sw, arguments, parameters, mode) { type, sw, mode ->
+                mapType(type.asCone(), mode, sw)
             }
         }
 
@@ -222,6 +224,7 @@ class FirJvmTypeMapper(val session: FirSession) : FirSessionComponent {
     }
 
     internal fun getJvmShortName(classId: ClassId): String {
+        @OptIn(ClassIdBasedLocality::class)
         val result = runUnless(classId.isLocal) {
             classId.asSingleFqName().toUnsafe().let { JavaToKotlinClassMap.mapKotlinToJava(it)?.shortClassName?.asString() }
         }
@@ -254,7 +257,7 @@ class ConeTypeSystemCommonBackendContextForTypeMapping(
     override fun TypeConstructorMarker.defaultType(): ConeSimpleKotlinType {
         require(this is ConeClassifierLookupTag)
         return when (this) {
-            is ConeTypeParameterLookupTag -> ConeTypeParameterTypeImpl(this, isMarkedNullable = false)
+            is ConeTypeParameterLookupTag -> ConeTypeParameterType(this, isMarkedNullable = false)
             is ConeClassLikeLookupTag -> {
                 val symbol = toClassSymbol(session)
                     ?: return ConeErrorType(ConeUnresolvedSymbolError(classId))
@@ -309,7 +312,7 @@ class ConeTypeSystemCommonBackendContextForTypeMapping(
 
     private fun possiblyErrorTypeConstructorByClassId(classId: ClassId): ConeClassLikeLookupTag {
         return symbolProvider.getClassLikeSymbolByClassId(classId)?.toLookupTag()
-            ?: ConeClassLikeErrorLookupTag(classId)
+            ?: ConeClassLikeErrorLookupTag(classId, ConeUnresolvedSymbolError(classId))
     }
 
     override fun KotlinTypeMarker.getNameForErrorType(): String? {

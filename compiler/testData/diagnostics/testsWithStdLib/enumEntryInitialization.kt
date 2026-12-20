@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 enum class JvmTarget(val description: String) {
     JVM_1_6("1.6"),
     JVM_1_8("1.8"),
@@ -41,3 +41,6 @@ enum class JvmTarget(val description: String) {
         }
     })
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, equalityExpression, lambdaLiteral, primaryConstructor,
+propertyDeclaration, propertyDelegate, smartcast, stringLiteral, whenExpression, whenWithSubject */

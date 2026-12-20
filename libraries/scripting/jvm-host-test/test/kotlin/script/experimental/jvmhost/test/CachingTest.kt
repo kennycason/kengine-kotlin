@@ -5,33 +5,38 @@
 
 package kotlin.script.experimental.jvmhost.test
 
-import junit.framework.TestCase
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.cliArgument
 import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
+import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.scripting.compiler.plugin.impl.SCRIPT_BASE_COMPILER_ARGUMENTS_PROPERTY
-import org.junit.Assert
-import org.junit.Ignore
-import org.junit.Test
+import org.junit.jupiter.api.parallel.ResourceLock
+import org.junit.jupiter.api.parallel.Resources
 import java.io.*
 import java.net.URLClassLoader
 import java.security.MessageDigest
 import kotlin.script.experimental.api.*
+import kotlin.script.experimental.host.FileBasedScriptSource
+import kotlin.script.experimental.host.ScriptingHostConfiguration
+import kotlin.script.experimental.host.UrlScriptSource
 import kotlin.script.experimental.host.toScriptSource
 import kotlin.script.experimental.host.with
 import kotlin.script.experimental.jvm.*
 import kotlin.script.experimental.jvm.impl.KJvmCompiledScript
 import kotlin.script.experimental.jvm.util.KotlinJars
 import kotlin.script.experimental.jvm.util.classpathFromClass
+import kotlin.script.experimental.jvmhost.BasicJvmScriptJarGenerator
 import kotlin.script.experimental.jvmhost.BasicJvmScriptingHost
 import kotlin.script.experimental.jvmhost.CompiledScriptJarsCache
 import kotlin.script.experimental.jvmhost.JvmScriptCompiler
 import kotlin.script.experimental.jvmhost.loadScriptFromJar
+import kotlin.test.*
 
-class CachingTest : TestCase() {
+@ResourceLock(Resources.SYSTEM_OUT)
+class CachingTest {
 
     val simpleScript = "val x = 1\nprintln(\"x = \$x\")".toScriptSource()
     val simpleScriptExpectedOutput = listOf("x = 1")
@@ -59,7 +64,7 @@ class CachingTest : TestCase() {
     fun testFileCache() {
         withTempDir("scriptingTestCache") { cacheDir ->
             val cache = FileBasedScriptCache(cacheDir)
-            Assert.assertEquals(true, cache.baseDir.listFiles()?.isEmpty())
+            assertEquals(true, cache.baseDir.listFiles()?.isEmpty())
 
             checkWithCache(cache, simpleScript, simpleScriptExpectedOutput)
         }
@@ -69,7 +74,7 @@ class CachingTest : TestCase() {
     fun testSimpleImportWithFileCache() {
         withTempDir("scriptingTestCache") { cacheDir ->
             val cache = FileBasedScriptCache(cacheDir)
-            Assert.assertEquals(true, cache.baseDir.listFiles()?.isEmpty())
+            assertEquals(true, cache.baseDir.listFiles()?.isEmpty())
 
             checkWithCache(
                 cache, scriptWithImport, scriptWithImportExpectedOutput,
@@ -82,13 +87,13 @@ class CachingTest : TestCase() {
     fun testJarCache() {
         withTempDir("scriptingTestJarCache") { cacheDir ->
             val cache = TestCompiledScriptJarsCache(cacheDir)
-            Assert.assertTrue(cache.baseDir.listFiles()!!.isEmpty())
+            assertTrue(cache.baseDir.listFiles()!!.isEmpty())
 
             checkWithCache(cache, simpleScript, simpleScriptExpectedOutput)
 
             val scriptOut = runScriptFromJar(cache.baseDir.listFiles()!!.first { it.extension == "jar" })
 
-            Assert.assertEquals(simpleScriptExpectedOutput, scriptOut)
+            assertEquals(simpleScriptExpectedOutput, scriptOut)
         }
     }
 
@@ -96,7 +101,7 @@ class CachingTest : TestCase() {
     fun testSimpleImportWithJarCache() {
         withTempDir("scriptingTestJarCache") { cacheDir ->
             val cache = TestCompiledScriptJarsCache(cacheDir)
-            Assert.assertTrue(cache.baseDir.listFiles()!!.isEmpty())
+            assertTrue(cache.baseDir.listFiles()!!.isEmpty())
 
             checkWithCache(
                 cache, scriptWithImport, scriptWithImportExpectedOutput,
@@ -106,9 +111,73 @@ class CachingTest : TestCase() {
             // cannot make it work in this form - it requires a dependency on the current test classes, but classes directory seems
             // not work when specified in the manifest
             // TODO: find a way to make it work
-//            val scriptOut = runScriptFromJar(cache.baseDir.listFiles()!!.first { it.extension == "jar" })
+//        val scriptOut = runScriptFromJar(cache.baseDir.listFiles()!!.first { it.extension == "jar" })
 //
-//            Assert.assertEquals(scriptWithImportExpectedOutput, scriptOut)
+//        assertEquals(scriptWithImportExpectedOutput, scriptOut)
+        }
+    }
+
+    @Test
+    fun testChangedImportInvalidatesJarCache() {
+        withTempDir("scriptingTestJarCacheImportChange") { dir ->
+            checkChangedImportInvalidatesCache(dir, TestCompiledScriptJarsCache(File(dir, "cache").apply { mkdir() }))
+        }
+    }
+
+    @Test
+    fun testJarWithoutImportedScriptsHashesIsOutdated() {
+        checkJarWithoutImportedScriptsHashesIsOutdated(deleteImport = false)
+    }
+
+    @Test
+    fun testJarWithoutImportedScriptsHashesAndDeletedImportIsOutdated() {
+        checkJarWithoutImportedScriptsHashesIsOutdated(deleteImport = true)
+    }
+
+    private fun checkJarWithoutImportedScriptsHashesIsOutdated(deleteImport: Boolean) {
+        withTempDir("scriptingTestJarCacheWithoutHashes") { dir ->
+            val importedScript = File(dir, "imported.kts").apply { writeText("val importedValue = 1") }
+            val script = "println(importedValue)".toScriptSource()
+            val jar = File(dir, "script.jar")
+            val myHostConfiguration = defaultJvmScriptingHostConfiguration.with {
+                jvm {
+                    baseClassLoader.replaceOnlyDefault(null)
+                }
+            }
+            val compilationConfiguration = compilationConfigurationImporting(importedScript, myHostConfiguration)
+            BasicJvmScriptingHost(
+                compiler = JvmScriptCompiler(myHostConfiguration),
+                evaluator = BasicJvmScriptJarGenerator(jar)
+            ).eval(script, compilationConfiguration, null).throwOnFailure()
+
+            if (deleteImport) assertTrue(importedScript.delete())
+            assertNull(CompiledScriptJarsCache { _, _ -> jar }.get(script, compilationConfiguration))
+        }
+    }
+
+    @Test
+    fun testUrlImportIsNotRetrievedFromJarCache() {
+        withTempDir("scriptingTestJarCacheUrlImport") { dir ->
+            val importedScript = File(dir, "imported.kts").apply { writeText("val importedValue = 1") }
+            val cache = TestCompiledScriptJarsCache(File(dir, "cache").apply { mkdir() })
+            val myHostConfiguration = defaultJvmScriptingHostConfiguration.with {
+                jvm {
+                    baseClassLoader.replaceOnlyDefault(null)
+                    compilationCache(cache)
+                }
+            }
+            val compilationConfiguration = compilationConfigurationImporting(
+                importedScript, myHostConfiguration, UrlScriptSource(importedScript.toURI().toURL())
+            )
+            val script = "println(importedValue)".toScriptSource()
+            repeat(2) {
+                val output = captureOut {
+                    BasicJvmScriptingHost(myHostConfiguration).eval(script, compilationConfiguration, null).throwOnFailure()
+                }.lines()
+                assertEquals(listOf("1"), output)
+            }
+            assertEquals(2, cache.storedScripts)
+            assertEquals(0, cache.retrievedScripts)
         }
     }
 
@@ -116,7 +185,7 @@ class CachingTest : TestCase() {
     fun testImplicitReceiversWithJarCache() {
         withTempDir("scriptingTestJarCache") { cacheDir ->
             val cache = TestCompiledScriptJarsCache(cacheDir)
-            Assert.assertTrue(cache.baseDir.listFiles()!!.isEmpty())
+            assertTrue(cache.baseDir.listFiles()!!.isEmpty())
 
             checkWithCache(
                 cache, simpleScript, simpleScriptExpectedOutput, checkDirectEval = false,
@@ -139,7 +208,7 @@ class CachingTest : TestCase() {
 
             withTempDir("scriptingTestJarChacheWithDep") { cacheDir ->
                 val cache = TestCompiledScriptJarsCache(cacheDir)
-                Assert.assertTrue(cache.baseDir.listFiles()!!.isEmpty())
+                assertTrue(cache.baseDir.listFiles()!!.isEmpty())
 
                 val hostConfiguration = defaultJvmScriptingHostConfiguration.with {
                     jvm {
@@ -147,7 +216,7 @@ class CachingTest : TestCase() {
                         compilationCache(cache)
                     }
                 }
-                val host = BasicJvmScriptingHost(compiler = JvmScriptCompiler(hostConfiguration), evaluator = BasicJvmScriptEvaluator())
+                val host = BasicJvmScriptingHost(hostConfiguration)
 
                 val scriptCompilationConfiguration = ScriptCompilationConfiguration {
                     updateClasspath(standardJars +outJar)
@@ -158,13 +227,13 @@ class CachingTest : TestCase() {
 
                 val res0 = host.eval(script, scriptCompilationConfiguration, null).valueOrThrow().returnValue
                 assertEquals(42, (res0 as? ResultValue.Value)?.value)
-                Assert.assertEquals(1, cache.storedScripts)
-                Assert.assertEquals(0, cache.retrievedScripts)
+                assertEquals(1, cache.storedScripts)
+                assertEquals(0, cache.retrievedScripts)
 
                 val res1 = host.eval(script, scriptCompilationConfiguration, null).valueOrThrow().returnValue
                 assertEquals(42, (res1 as? ResultValue.Value)?.value)
-                Assert.assertEquals(1, cache.storedScripts)
-                Assert.assertEquals(1, cache.retrievedScripts)
+                assertEquals(1, cache.storedScripts)
+                assertEquals(1, cache.retrievedScripts)
 
                 val outJar2 = File(depDir, "dependency2.jar")
                 outJar.renameTo(outJar2)
@@ -191,38 +260,40 @@ class CachingTest : TestCase() {
 
             withTempDir("scriptingTestJarChacheWithExtLoadedDep") { cacheDir ->
                 val cache = TestCompiledScriptJarsCache(cacheDir)
-                Assert.assertTrue(cache.baseDir.listFiles()!!.isEmpty())
+                assertTrue(cache.baseDir.listFiles()!!.isEmpty())
 
-                val hostConfiguration = defaultJvmScriptingHostConfiguration.with {
-                    jvm {
-                        baseClassLoader(URLClassLoader((standardJars + outJar).map { it.toURI().toURL() }.toTypedArray(), null))
-                        compilationCache(cache)
+                URLClassLoader((standardJars + outJar).map { it.toURI().toURL() }.toTypedArray(), null).use { dependenciesClassLoader ->
+                    val hostConfiguration = defaultJvmScriptingHostConfiguration.with {
+                        jvm {
+                            baseClassLoader(dependenciesClassLoader)
+                            compilationCache(cache)
+                        }
                     }
-                }
-                val host = BasicJvmScriptingHost(compiler = JvmScriptCompiler(hostConfiguration), evaluator = BasicJvmScriptEvaluator())
+                    val host = BasicJvmScriptingHost(hostConfiguration)
 
-                val scriptCompilationConfiguration = ScriptCompilationConfiguration {
-                    updateClasspath(standardJars + outJar)
-                    this.hostConfiguration.update { hostConfiguration }
-                }
-                val scriptEvaluationConfiguration = ScriptEvaluationConfiguration {
-                    jvm {
-                        loadDependencies(false)
+                    val scriptCompilationConfiguration = ScriptCompilationConfiguration {
+                        updateClasspath(standardJars + outJar)
+                        this.hostConfiguration.update { hostConfiguration }
                     }
-                    this.hostConfiguration.update { hostConfiguration }
+                    val scriptEvaluationConfiguration = ScriptEvaluationConfiguration {
+                        jvm {
+                            loadDependencies(false)
+                        }
+                        this.hostConfiguration.update { hostConfiguration }
+                    }
+
+                    val script = "Dependency(42).v".toScriptSource()
+
+                    // Without the patch that fixes loadDependencies usage in kotlin.script.experimental.jvmhost.KJvmCompiledScriptLazilyLoadedFromClasspath.getClass
+                    // AND with hostConfiguration removed from scriptEvaluationConfiguration (essentially creating a misconfigured evaluator)
+                    // the first evaluation fails because it cannot find the class for dependency, but the second mistakingly succeed, because dependency is taken from the cache
+                    // (see #KT-50902 for details)
+                    val res0 = host.eval(script, scriptCompilationConfiguration, scriptEvaluationConfiguration).valueOrThrow().returnValue
+                    assertEquals(42, (res0 as? ResultValue.Value)?.value)
+
+                    val res1 = host.eval(script, scriptCompilationConfiguration, scriptEvaluationConfiguration).valueOrThrow().returnValue
+                    assertEquals(42, (res1 as? ResultValue.Value)?.value)
                 }
-
-                val script = "Dependency(42).v".toScriptSource()
-
-                // Without the patch that fixes loadDependencies usage in kotlin.script.experimental.jvmhost.KJvmCompiledScriptLazilyLoadedFromClasspath.getClass
-                // AND with hostConfiguration removed from scriptEvaluationConfiguration (essentially creating a misconfigured evaluator)
-                // the first evaluation fails because it cannot find the class for dependency, but the second mistakingly succeed, because dependency is taken from the cache
-                // (see #KT-50902 for details)
-                val res0 = host.eval(script, scriptCompilationConfiguration, scriptEvaluationConfiguration).valueOrThrow().returnValue
-                assertEquals(42, (res0 as? ResultValue.Value)?.value)
-
-                val res1 = host.eval(script, scriptCompilationConfiguration, scriptEvaluationConfiguration).valueOrThrow().returnValue
-                assertEquals(42, (res1 as? ResultValue.Value)?.value)
             }
         }
     }
@@ -240,15 +311,71 @@ class CachingTest : TestCase() {
             K2JVMCompilerArguments::classpath.cliArgument,
             standardJars.joinToString(File.pathSeparator),
             CommonCompilerArguments::languageVersion.cliArgument,
-            if (isK2) "2.0" else "1.9",
+            if (isK2) LanguageVersion.LATEST_STABLE.versionString else "1.9",
+            CommonCompilerArguments::suppressVersionWarnings.cliArgument,
             inKt.path
         )
         assertTrue(
-            "Compilation Failed:\n$outStream",
-            outStream.size() == 0 && compileExitCode == ExitCode.OK && outJar.exists()
+            outStream.size() == 0 && compileExitCode == ExitCode.OK && outJar.exists(),
+            "Compilation Failed:\n$outStream"
         )
         return outJar
     }
+
+    private fun checkChangedImportInvalidatesCache(dir: File, cache: ScriptingCacheWithCounters) {
+        val importedScript = File(dir, "imported.kts")
+        val script = "println(importedValue)".toScriptSource()
+
+        fun eval(): List<String> {
+            val myHostConfiguration = defaultJvmScriptingHostConfiguration.with {
+                jvm {
+                    baseClassLoader.replaceOnlyDefault(null)
+                    compilationCache(cache)
+                }
+            }
+            val host = BasicJvmScriptingHost(
+                compiler = JvmScriptCompiler(myHostConfiguration),
+                evaluator = BasicJvmScriptEvaluator()
+            )
+            return captureOut {
+                host.eval(script, compilationConfigurationImporting(importedScript, myHostConfiguration), null).throwOnFailure()
+            }.lines()
+        }
+
+        importedScript.writeText("val importedValue = \"before\"")
+        assertEquals(listOf("before"), eval())
+        assertEquals(listOf("before"), eval())
+        assertEquals(1, cache.storedScripts)
+
+        importedScript.writeText("val importedValue = \"after\"")
+        assertEquals(listOf("after"), eval())
+        assertEquals(2, cache.storedScripts)
+    }
+
+    private fun compilationConfigurationImporting(
+        importedScript: File,
+        myHostConfiguration: ScriptingHostConfiguration,
+        importedSource: SourceCode = importedScript.toScriptSource()
+    ) =
+        ScriptCompilationConfiguration {
+            updateClasspath(KotlinJars.kotlinScriptStandardJarsWithReflect)
+            updateClasspath(classpathFromClass<ScriptingHostTest>()) // the lambda below should be in the classpath
+            refineConfiguration {
+                // the import should be added to the main script only, otherwise the imported one imports itself
+                beforeCompiling { ctx ->
+                    if ((ctx.script as? FileBasedScriptSource)?.file?.canonicalFile == importedScript.canonicalFile ||
+                        ctx.script.locationId == importedSource.locationId
+                    ) {
+                        ctx.compilationConfiguration
+                    } else {
+                        ScriptCompilationConfiguration(ctx.compilationConfiguration) {
+                            importScripts(importedSource)
+                        }
+                    }.asSuccess()
+                }
+            }
+            hostConfiguration.update { myHostConfiguration }
+        }
 
     private fun checkWithCache(
         cache: ScriptingCacheWithCounters, script: SourceCode, expectedOutput: List<String>, checkDirectEval: Boolean = true,
@@ -272,7 +399,7 @@ class CachingTest : TestCase() {
 
         val scriptEvaluationConfiguration = ScriptEvaluationConfiguration(body = evaluationConfiguration)
 
-        Assert.assertEquals(0, cache.storedScripts)
+        assertEquals(0, cache.storedScripts)
         var compiledScript: CompiledScript? = null
         val output = captureOut {
             runBlocking {
@@ -282,37 +409,37 @@ class CachingTest : TestCase() {
                 }.throwOnFailure()
             }
         }.lines()
-        Assert.assertEquals(expectedOutput, output)
-        Assert.assertEquals(1, cache.storedScripts)
-        Assert.assertEquals(0, cache.retrievedScripts)
+        assertEquals(expectedOutput, output)
+        assertEquals(1, cache.storedScripts)
+        assertEquals(0, cache.retrievedScripts)
 
         if (checkDirectEval) {
             val cachedScript = cache.get(script, scriptCompilationConfiguration)
-            Assert.assertNotNull(cachedScript)
-            Assert.assertEquals(1, cache.retrievedScripts)
+            assertNotNull(cachedScript)
+            assertEquals(1, cache.retrievedScripts)
 
             val compiledScriptClassRes = runBlocking { compiledScript!!.getClass(null) }
-            val cachedScriptClassRes = runBlocking { cachedScript!!.getClass(null) }
+            val cachedScriptClassRes = runBlocking { cachedScript.getClass(null) }
 
             val compiledScriptClass = compiledScriptClassRes.valueOrThrow()
             val cachedScriptClass = cachedScriptClassRes.valueOrThrow()
 
-            Assert.assertEquals(compiledScriptClass.qualifiedName, cachedScriptClass.qualifiedName)
-            Assert.assertEquals(compiledScriptClass.java.supertypes(), cachedScriptClass.java.supertypes())
+            assertEquals(compiledScriptClass.qualifiedName, cachedScriptClass.qualifiedName)
+            assertEquals(compiledScriptClass.java.supertypes(), cachedScriptClass.java.supertypes())
 
             val output2 = captureOut {
                 runBlocking {
-                    evaluator(cachedScript!!, scriptEvaluationConfiguration).throwOnFailure()
+                    evaluator(cachedScript, scriptEvaluationConfiguration).throwOnFailure()
                 }
             }.lines()
-            Assert.assertEquals(output, output2)
+            assertEquals(output, output2)
         }
 
         val output3 = captureOut {
             host.eval(script, scriptCompilationConfiguration, scriptEvaluationConfiguration).throwOnFailure()
         }.lines()
-        Assert.assertEquals(if (checkDirectEval) 2 else 1, cache.retrievedScripts)
-        Assert.assertEquals(output, output3)
+        assertEquals(if (checkDirectEval) 2 else 1, cache.retrievedScripts)
+        assertEquals(output, output3)
     }
 }
 
@@ -433,4 +560,3 @@ private fun Class<*>.supertypes(): MutableList<Class<*>> = when {
         add(superclass)
     }
 }
-

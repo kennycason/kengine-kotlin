@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: KSuper.kt
 
 interface KSuper {
@@ -50,3 +50,5 @@ class SubSub2 : Sub2 {
 class SubSub3 : Sub3 {
     override fun foo(ksuperName: Int) {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, javaType, override */

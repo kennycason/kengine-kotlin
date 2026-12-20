@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: StarImported.kt
 
 package star
@@ -44,3 +44,6 @@ fun test() {
     val x = bar
     val y = gau
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, localProperty, nestedClass,
+propertyDeclaration */

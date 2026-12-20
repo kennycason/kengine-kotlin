@@ -1,5 +1,6 @@
-// FIR_IDENTICAL
-// LANGUAGE: +EnumEntries +PrioritizedEnumEntries
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +PrioritizedEnumEntries
 // WITH_STDLIB
 // FIR_DUMP
 // ISSUE: KT-56623
@@ -22,3 +23,5 @@ fun main() {
     println(JavaEnum.entries)
     println(JavaEnumI.entries)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaType */

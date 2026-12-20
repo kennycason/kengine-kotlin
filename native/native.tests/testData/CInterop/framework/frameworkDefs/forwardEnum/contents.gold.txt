@@ -25,6 +25,8 @@ library {
       // nested class: Var
 
       // nested class: Companion
+
+      // has Enum.entries
     }
 
     public final companion object pod1/EnumWithoutConstant.Companion {
@@ -49,7 +51,7 @@ library {
     }
 
     @kotlinx/cinterop/internal/CEnumVarTypeSize(size = 8)
-    @kotlin/Deprecated(message = "Use sizeOf<T>() or alignOf<T>() instead.", replaceWith = kotlin/ReplaceWith(imports = [], expression = ""), level = kotlin/DeprecationLevel.WARNING)
+    @kotlin/Deprecated(message = "Use sizeOf<T>() or alignOf<T>() instead.", replaceWith = kotlin/ReplaceWith(imports = [], expression = ""), level = kotlin/DeprecationLevel.ERROR)
     public final companion object pod1/EnumWithoutConstant.Var.Companion : kotlinx/cinterop/CPrimitiveVar.Type {
 
       private constructor()
@@ -73,6 +75,8 @@ library {
 
       @kotlinx/cinterop/internal/ConstantValue.Long(value = 1L)
       B,
+
+      // has Enum.entries
     }
 
     public final companion object pod1/ForwardEnum.Companion {
@@ -97,7 +101,7 @@ library {
     }
 
     @kotlinx/cinterop/internal/CEnumVarTypeSize(size = 8)
-    @kotlin/Deprecated(message = "Use sizeOf<T>() or alignOf<T>() instead.", replaceWith = kotlin/ReplaceWith(imports = [], expression = ""), level = kotlin/DeprecationLevel.WARNING)
+    @kotlin/Deprecated(message = "Use sizeOf<T>() or alignOf<T>() instead.", replaceWith = kotlin/ReplaceWith(imports = [], expression = ""), level = kotlin/DeprecationLevel.ERROR)
     public final companion object pod1/ForwardEnum.Var.Companion : kotlinx/cinterop/CPrimitiveVar.Type {
 
       private constructor()
@@ -106,15 +110,19 @@ library {
     package {
 
       public final var enumWithoutConstantVar: pod1/EnumWithoutConstant
-        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod10_enumWithoutConstantVar_getter")
+        @kotlinx/cinterop/internal/CGlobalAccess(name = "enumWithoutConstantVar")
+        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod1_enumWithoutConstantVar_getter_0")
         public final /* non-default */ external get
-        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod11_enumWithoutConstantVar_setter")
+        @kotlinx/cinterop/internal/CGlobalAccess(name = "enumWithoutConstantVar")
+        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod1_enumWithoutConstantVar_setter_0")
         public final /* non-default */ external set(value: pod1/EnumWithoutConstant)
 
       public final var forwardEnumVar: pod1/ForwardEnum
-        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod12_forwardEnumVar_getter")
+        @kotlinx/cinterop/internal/CGlobalAccess(name = "forwardEnumVar")
+        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod1_forwardEnumVar_getter_0")
         public final /* non-default */ external get
-        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod13_forwardEnumVar_setter")
+        @kotlinx/cinterop/internal/CGlobalAccess(name = "forwardEnumVar")
+        @kotlinx/cinterop/internal/CCall(id = "knifunptr_pod1_forwardEnumVar_setter_0")
         public final /* non-default */ external set(value: pod1/ForwardEnum)
     }
   }

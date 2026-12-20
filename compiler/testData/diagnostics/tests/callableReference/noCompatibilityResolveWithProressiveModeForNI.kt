@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +DisableCompatibilityModeForNewInference
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 
@@ -17,3 +17,6 @@ object Scope {
         <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.String")!>r2<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType, integerLiteral, localProperty,
+nullableType, objectDeclaration, propertyDeclaration, stringLiteral, typeParameter */

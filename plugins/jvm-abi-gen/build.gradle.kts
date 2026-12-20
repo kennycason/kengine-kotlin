@@ -1,21 +1,26 @@
-import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
-
 description = "ABI generation for Kotlin/JVM"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 sourceSets {
     "main" { projectDefault() }
-    "test" { projectDefault() }
+    "test" {
+        projectDefault()
+        generatedTestDir()
+    }
+    "testFixtures" { projectDefault() }
 }
 
-val embedded by configurations
+val embedded = configurations.embedded.get()
 embedded.isTransitive = false
-configurations.getByName("compileOnly").extendsFrom(embedded)
-configurations.getByName("testApi").extendsFrom(embedded)
+configurations.compileOnly.get().extendsFrom(embedded)
+configurations.testApi.get().extendsFrom(embedded)
 
 dependencies {
     // Should come before dependency on proguarded compiler because StringUtil methods are deleted from it
@@ -26,10 +31,12 @@ dependencies {
     compileOnly(project(":compiler:util"))
     compileOnly(project(":compiler:cli"))
     compileOnly(project(":compiler:backend"))
+    compileOnly(project(":compiler:backend.jvm"))
     compileOnly(project(":compiler:frontend"))
     compileOnly(project(":compiler:frontend.java"))
     compileOnly(project(":compiler:plugin-api"))
-    compileOnly(project(":kotlin-build-common"))
+    compileOnly(project(":core:descriptors"))
+    compileOnly(project(":compiler:backend.common.jvm"))
 
     // Include kotlin.metadata for metadata stripping.
     // Note that kotlin-metadata-jvm already includes kotlin-metadata, core:metadata, core:metadata.jvm,
@@ -40,9 +47,11 @@ dependencies {
     compileOnly(intellijCore())
     compileOnly(libs.intellij.asm)
 
-    testImplementation(libs.junit4)
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(projectTests(":compiler:incremental-compilation-impl"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(testFixtures(project(":compiler:incremental-compilation-impl")))
+
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 optInToExperimentalCompilerApi()
@@ -59,9 +68,19 @@ sourcesJar()
 
 javadocJar()
 
-projectTest(parallel = true) {
-    workingDir = rootDir
-    dependsOn(":dist")
+projectTests {
+    testTask(
+        maxHeapSize = testMaxHeapSizeLarge,
+    ) {
+        addClasspathProperty("kotlin.jvm.abi.jar.path") {
+            from(tasks.jar.map { it.archiveFile.get() })
+        }
+    }
+
+    testGenerator("org.jetbrains.kotlin.jvm.abi.TestGeneratorKt")
+
+    testData(isolated, "testData")
+
+    withJvmStdlibAndReflect()
 }
 
-testsJar()

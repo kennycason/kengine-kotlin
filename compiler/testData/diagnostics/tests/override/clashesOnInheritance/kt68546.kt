@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-68546
 // DIAGNOSTICS: -ERROR_SUPPRESSION
@@ -23,3 +23,6 @@ interface Scope {
         println("untyped")
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, functionDeclaration, interfaceDeclaration, lambdaLiteral, nullableType,
+out, stringLiteral, typeParameter */

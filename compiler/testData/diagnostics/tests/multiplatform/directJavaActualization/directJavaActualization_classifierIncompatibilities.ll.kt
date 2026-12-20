@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // MODULE: m1-common
@@ -43,3 +44,6 @@ expect class Outer {
     @kotlin.annotations.jvm.KotlinActual public static class F3 {}
     @kotlin.annotations.jvm.KotlinActual public class F4 {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, enumDeclaration, enumEntry, expect, funInterface, functionDeclaration, inner,
+interfaceDeclaration, nestedClass, primaryConstructor, propertyDeclaration, value */

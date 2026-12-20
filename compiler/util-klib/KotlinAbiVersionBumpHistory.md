@@ -1,5 +1,27 @@
 # `KotlinAbiVersion` (KLIB ABI version) change history
 
+##### Bump 2.4.0 -> 2.5.0
+- Commit: `13e353fc165fb538b447232b79efb6d3b331dd2c 2026-05-08 [Language Version] Bump LATEST_STABLE to 2.5`
+- The regular ABI version bump aligned with the language version bump.
+
+##### Bump 2.3.0 -> 2.4.0
+- Commit: `c94d49f696c088bf015e89fb4877821ef25a11b4 2026-01-19 Bump KLIB ABI version to 2.4.0`
+- The regular ABI version bump aligned with the language version bump.
+
+##### Bump 2.2.0 -> 2.3.0
+- Commit: `300cafe539bc5c81a801a5891b58f7ca30ed481d 2025-06-16 [Build] Switch the default language version to 2.3`
+- The regular ABI version bump aligned with the language version bump.
+
+##### Bump 1.201.0 -> 2.2.0
+- Commit: `c6121a331c863b23d0ced9a9701b8a5481633d8c 2025-01-24 Bump KLIB ABI version: 1.201.0 -> 2.2.0`
+- The bump is caused by:
+  - New IR nodes supported in IR serialization
+    - [KT-73588](https://youtrack.jetbrains.com/issue/KT-73588): `IrReturnableBlock`, `IrInlinedFunctionBlock`
+    - [KT-72931](https://youtrack.jetbrains.com/issue/KT-72931): `IrRichFunctionReference`, `IrRichPropertyReference`
+  - [KT-73826](https://youtrack.jetbrains.com/issue/KT-73826):
+    `IrFileEntry` are deduplicated and stored in a separate file inside the KLIB + new way of serializing `IrFileEntry` in `IrFile`
+  - [KT-74396](https://youtrack.jetbrains.com/issue/KT-74396)
+
 ##### Bump 1.8.0 -> 1.201.0
 - Commit: `6616728ad2debf29024df4a4716949b5b0c76e58 2024-07-03 Bump KLIB ABI version: 1.8.0 -> 1.201.0`
 - The bump is caused by migration to new version of LLVM, which is not forward-compatible with old LLVM [KT-49279](https://youtrack.jetbrains.com/issue/KT-49279)

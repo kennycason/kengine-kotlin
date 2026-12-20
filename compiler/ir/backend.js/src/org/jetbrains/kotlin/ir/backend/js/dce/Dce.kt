@@ -7,42 +7,52 @@ package org.jetbrains.kotlin.ir.backend.js.dce
 
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
-import org.jetbrains.kotlin.ir.backend.js.export.isExported
-import org.jetbrains.kotlin.ir.backend.js.utils.*
+import org.jetbrains.kotlin.ir.backend.js.ir.isExported
+import org.jetbrains.kotlin.ir.backend.js.mainFunctionWrapper
+import org.jetbrains.kotlin.ir.backend.js.utils.JsMainFunctionDetector
+import org.jetbrains.kotlin.ir.backend.js.utils.hasJsPolyfill
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrBody
-import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.jetbrains.kotlin.ir.util.isEffectivelyExternal
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.js.config.JSConfigurationKeys
+import org.jetbrains.kotlin.js.config.ModuleKind
 import org.jetbrains.kotlin.js.config.RuntimeDiagnostic
-import org.jetbrains.kotlin.serialization.js.ModuleKind
+import org.jetbrains.kotlin.js.config.dceUnusedProperties
 import org.jetbrains.kotlin.utils.addIfNotNull
 
 fun eliminateDeadDeclarations(
+    allRoots: Iterable<IrDeclaration>,
     modules: Iterable<IrModuleFragment>,
     context: JsIrBackendContext,
-    moduleKind: ModuleKind,
-    removeUnusedAssociatedObjects: Boolean = true,
     dceDumpNameCache: DceDumpNameCache,
 ) {
-    val allRoots = buildRoots(modules, context, moduleKind)
-
     val printReachabilityInfo =
         context.configuration.getBoolean(JSConfigurationKeys.PRINT_REACHABILITY_INFO) ||
                 java.lang.Boolean.getBoolean("kotlin.js.ir.dce.print.reachability.info")
 
-    val usefulDeclarationProcessor = JsUsefulDeclarationProcessor(context, printReachabilityInfo, removeUnusedAssociatedObjects)
+    val usefulDeclarationProcessor = JsUsefulDeclarationProcessor(context, printReachabilityInfo)
     val usefulDeclarations = usefulDeclarationProcessor.collectDeclarations(allRoots, dceDumpNameCache)
 
-    val uselessDeclarationsProcessor =
-        UselessDeclarationsRemover(removeUnusedAssociatedObjects, usefulDeclarations, context, context.dceRuntimeDiagnostic)
+    val uselessDeclarationsProcessor = UselessDeclarationsRemover(usefulDeclarations, context, context.dceRuntimeDiagnostic)
 
     modules.forEach { module ->
         module.files.forEach {
             it.acceptVoid(uselessDeclarationsProcessor)
             context.polyfills.saveOnlyIntersectionOfNextDeclarationsFor(it, usefulDeclarationProcessor.usefulPolyfilledDeclarations)
+        }
+    }
+
+    if (context.configuration.dceUnusedProperties) {
+        val setFieldRemover = SetFieldRemover(context, usefulDeclarations)
+
+        modules.forEach { module ->
+            module.files.forEach {
+                it.transform(setFieldRemover, null)
+            }
         }
     }
 }
@@ -51,7 +61,7 @@ private fun IrField.isConstant(): Boolean =
     correspondingPropertySymbol?.owner?.isConst ?: false
 
 private fun IrDeclaration.addRootsTo(
-    nestedVisitor: IrElementVisitorVoid,
+    nestedVisitor: IrVisitorVoid,
     context: JsIrBackendContext
 ) {
     when {
@@ -78,8 +88,11 @@ private fun IrDeclaration.addRootsTo(
         }
 
         this is IrField -> {
-            // TODO: simplify
-            if ((initializer != null && !isKotlinPackage() || correspondingPropertySymbol?.owner?.isExported(context) == true) && !isConstant()) {
+            val isEagerlyInitialized = initializer != null
+                    && !isKotlinPackage()
+                    // We only initialize objects eagerly if their initializers have no effects.
+                    && origin != IrDeclarationOrigin.FIELD_FOR_OBJECT_INSTANCE
+            if ((isEagerlyInitialized || correspondingPropertySymbol?.owner?.isExported(context) == true) && !isConstant()) {
                 acceptVoid(nestedVisitor)
             }
         }
@@ -93,12 +106,12 @@ private fun IrDeclaration.addRootsTo(
     }
 }
 
-private fun buildRoots(
+internal fun buildRoots(
     modules: Iterable<IrModuleFragment>,
     context: JsIrBackendContext,
     moduleKind: ModuleKind
 ): List<IrDeclaration> = buildList {
-    val declarationsCollector = object : IrElementVisitorVoid {
+    val declarationsCollector = object : IrVisitorVoid() {
         override fun visitElement(element: IrElement): Unit = element.acceptChildrenVoid(this)
         override fun visitBody(body: IrBody): Unit = Unit // Skip
 
@@ -121,13 +134,13 @@ private fun buildRoots(
     }
 
     JsMainFunctionDetector(context).getMainFunctionOrNull(modules.last())
-        ?.let { context.mapping.mainFunctionToItsWrapper[it] }
+        ?.mainFunctionWrapper
         ?.let { add(it) }
 
-    addIfNotNull(context.intrinsics.void.owner.backingField)
+    addIfNotNull(context.symbols.void.owner.backingField)
 
     if (moduleKind == ModuleKind.UMD) {
-        add(context.intrinsics.globalThis.owner)
+        add(context.symbols.globalThis.owner)
     }
 
     addAll(context.testFunsPerFile.values)
@@ -136,8 +149,8 @@ private fun buildRoots(
 
 internal fun RuntimeDiagnostic.unreachableDeclarationMethod(context: JsIrBackendContext) =
     when (this) {
-        RuntimeDiagnostic.LOG -> context.intrinsics.jsUnreachableDeclarationLog
-        RuntimeDiagnostic.EXCEPTION -> context.intrinsics.jsUnreachableDeclarationException
+        RuntimeDiagnostic.LOG -> context.symbols.jsUnreachableDeclarationLog
+        RuntimeDiagnostic.EXCEPTION -> context.symbols.jsUnreachableDeclarationException
     }
 
 internal fun IrField.isKotlinPackage() =

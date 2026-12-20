@@ -8,10 +8,8 @@ package org.jetbrains.kotlin.gradle.targets.js.webpack
 import org.gradle.api.Action
 import org.gradle.api.DefaultTask
 import org.gradle.api.Incubating
-import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.FileTree
-import org.gradle.api.file.FileTreeElement
-import org.gradle.api.file.RegularFile
+import org.gradle.api.file.*
+import org.gradle.api.logging.Logging
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
@@ -19,52 +17,68 @@ import org.gradle.api.tasks.*
 import org.gradle.deployment.internal.Deployment
 import org.gradle.deployment.internal.DeploymentHandle
 import org.gradle.deployment.internal.DeploymentRegistry
-import org.gradle.process.internal.ExecHandle
-import org.gradle.process.internal.ExecHandleFactory
+import org.gradle.process.ExecOperations
 import org.gradle.work.NormalizeLineEndings
-import org.jetbrains.kotlin.build.report.metrics.BuildMetricsReporter
-import org.jetbrains.kotlin.build.report.metrics.BuildMetricsReporterImpl
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.build.report.metrics.*
+import org.jetbrains.kotlin.gradle.ExperimentalNodeJsToolchainDsl
+import org.jetbrains.kotlin.gradle.dsl.toolchain.nodejs.NodeJsRequest
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.report.UsesBuildMetricsService
+import org.jetbrains.kotlin.gradle.targets.js.NpmVersions
 import org.jetbrains.kotlin.gradle.targets.js.RequiredKotlinJsDependency
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinWebpackRulesContainer
 import org.jetbrains.kotlin.gradle.targets.js.dsl.WebpackRulesDsl
 import org.jetbrains.kotlin.gradle.targets.js.dsl.WebpackRulesDsl.Companion.webpackRulesContainer
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrCompilation
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
-import org.jetbrains.kotlin.gradle.targets.js.npm.RequiresNpmDependencies
+import org.jetbrains.kotlin.gradle.targets.js.npm.RequiresNpmDependenciesTask
 import org.jetbrains.kotlin.gradle.targets.js.npm.npmProject
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig.Mode
+import org.jetbrains.kotlin.gradle.targets.web.nodejs.toolchain.requestDefaultNodeJs
+import org.jetbrains.kotlin.gradle.targets.web.nodejs.toolchain.resolveNodeJsExecutable
+import org.jetbrains.kotlin.gradle.tasks.nodejs.UsesNodeJsToolchainService
 import org.jetbrains.kotlin.gradle.utils.*
+import org.jetbrains.kotlin.gradle.utils.processes.ExecAsyncHandle
 import java.io.File
 import javax.inject.Inject
 
+/**
+ * Generates webpack configuration, then runs webpack.
+ *
+ * The configuration is created from the options set in
+ * [org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig].
+ *
+ * The task either bundles the browser application
+ * or hosts the browser application using the webpack dev server.
+ *
+ * For more information about how Kotlin JS and Wasm use Webpack, see
+ * https://kotl.in/js-project-setup/webpack-bundling
+ *
+ * @see org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
+ */
+@OptIn(ExperimentalNodeJsToolchainDsl::class)
 @CacheableTask
 abstract class KotlinWebpack
 @Inject
-constructor(
+internal constructor(
     @Internal
     @Transient
     final override val compilation: KotlinJsIrCompilation,
     private val objects: ObjectFactory,
-) : DefaultTask(), RequiresNpmDependencies, WebpackRulesDsl, UsesBuildMetricsService {
-    @Transient
-    private val nodeJs = project.rootProject.kotlinNodeJsRootExtension
-    private val versions = nodeJs.versions
-    private val rootPackageDir by lazy { nodeJs.rootPackageDirectory }
+    private val execOps: ExecOperations,
+) : DefaultTask(), RequiresNpmDependenciesTask, WebpackRulesDsl, UsesBuildMetricsService, UsesNodeJsToolchainService {
+
+    @get:Internal
+    internal abstract val versions: Property<NpmVersions>
+
+    @get:Internal
+    internal val rootPackageDir: Property<Directory> = project.objects.directoryProperty()
 
     private val npmProject = compilation.npmProject
 
     override val rules: KotlinWebpackRulesContainer =
         project.objects.webpackRulesContainer()
 
-    @get:Inject
-    open val execHandleFactory: ExecHandleFactory
-        get() = injected
-
-    private val metrics: Property<BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>> = project.objects
+    private val metrics: Property<BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>> = project.objects
         .property(BuildMetricsReporterImpl())
 
     @Suppress("unused")
@@ -78,6 +92,12 @@ constructor(
 
     @Input
     var mode: Mode = Mode.DEVELOPMENT
+
+    @get:Internal
+    internal abstract val getIsWasm: Property<Boolean>
+
+    @get:Internal
+    internal abstract val npmToolingEnvDir: DirectoryProperty
 
     @get:Internal
     abstract val inputFilesDirectory: DirectoryProperty
@@ -95,7 +115,6 @@ constructor(
     val inputFiles: FileTree
         get() = objects.fileTree()
             .let { fileTree ->
-                val inputFilesDirectory = inputFilesDirectory.get().asFile
                 // in webpack.config.js there is path relative to npmProjectDir (kotlin/<module>.js).
                 // And we need have relative path in build cache
                 // That's why we use npmProjectDir with filter instead of just inputFilesDirectory,
@@ -104,7 +123,7 @@ constructor(
                 fileTree.from(npmProjectDir)
                     .matching {
                         it.include { element: FileTreeElement ->
-                            inputFilesDirectory.isParentOf(element.file)
+                            this.inputFilesDirectory.get().asFile.isParentOf(element.file)
                         }
                     }
             }
@@ -135,35 +154,15 @@ constructor(
     val output: KotlinWebpackOutput = KotlinWebpackOutput(
         library = project.archivesName.orNull,
         libraryTarget = KotlinWebpackOutput.Target.UMD,
+        clean = true,
     )
-
-    @get:Internal
-    @Deprecated("Use `outputDirectory` instead", ReplaceWith("outputDirectory"))
-    var destinationDirectory: File
-        get() = outputDirectory.asFile.get()
-        set(value) {
-            outputDirectory.set(value)
-        }
 
     @get:OutputDirectory
     @get:Optional
     abstract val outputDirectory: DirectoryProperty
 
     @get:Internal
-    @Deprecated("Use `mainOutputFileName` instead", ReplaceWith("mainOutputFileName"))
-    var outputFileName: String
-        get() = mainOutputFileName.get()
-        set(value) {
-            mainOutputFileName.set(value)
-        }
-
-    @get:Internal
     abstract val mainOutputFileName: Property<String>
-
-    @get:Internal
-    @Deprecated("Use `mainOutputFile` instead", ReplaceWith("mainOutputFile"))
-    open val outputFile: File
-        get() = mainOutputFile.get().asFile
 
     @get:Internal
     val mainOutputFile: Provider<RegularFile> =
@@ -198,15 +197,6 @@ constructor(
     @Optional
     val devServerProperty: Property<KotlinWebpackConfig.DevServer> = project.objects.property(KotlinWebpackConfig.DevServer::class.java)
 
-    @get:Internal
-    @Deprecated(
-        "This property is deprecated and will be removed in future. Use devServerProperty instead",
-        replaceWith = ReplaceWith("devServerProperty")
-    )
-    var devServer: KotlinWebpackConfig.DevServer
-        get() = devServerProperty.get()
-        set(value) = devServerProperty.set(value)
-
     @Input
     @Optional
     var watchOptions: KotlinWebpackConfig.WatchOptions? = null
@@ -218,13 +208,37 @@ constructor(
     @Internal
     var generateConfigOnly: Boolean = false
 
+    /**
+     * Temporary value holder used to capture specific information
+     * set by users in
+     * [org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsBrowserDsl.commonWebpackConfig].
+     *
+     * Specifically created to handle changes to
+     * [org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig.outputFileName]
+     * to support a request from Compose (KT-79921).
+     *
+     * KT-77145 Workaround because [KotlinWebpackConfig] doesn't use Provider API.
+     */
+    private val fakeWebpackConfig: KotlinWebpackConfig = KotlinWebpackConfig(
+        rules = project.objects.webpackRulesContainer(),
+        defineNonBrowserEnvironmentProperties = objects.property<Boolean>().convention(getIsWasm),
+    )
+
     fun webpackConfigApplier(body: Action<KotlinWebpackConfig>) {
+        body.execute(fakeWebpackConfig)
+        fakeWebpackConfig.let {
+            it.outputFileName?.let { mainOutputFileName.set(it) }
+        }
         webpackConfigAppliers.add(body)
     }
 
     @get:Nested
     internal val webpackConfigAppliers: MutableList<Action<KotlinWebpackConfig>> =
         mutableListOf()
+
+    @get:Input
+    internal val nodeJsRequest: Provider<NodeJsRequest> = compilation.project.requestDefaultNodeJs()
+
 
     private val platformType by project.provider {
         compilation.platformType
@@ -243,10 +257,13 @@ constructor(
         outputFileName = mainOutputFileName.get(),
         configDirectory = configDirectory,
         rules = rules,
+        watchOptions = watchOptions,
         devServer = devServerProperty.orNull,
         devtool = devtool,
         sourceMaps = sourceMaps,
         resolveFromModulesFirst = resolveFromModulesFirst,
+        resolveLoadersFromKotlinToolingDir = getIsWasm.get(),
+        defineNonBrowserEnvironmentProperties = objects.property<Boolean>().convention(getIsWasm),
     )
 
     private fun createRunner(): KotlinWebpackRunner {
@@ -269,19 +286,24 @@ constructor(
         }
 
         return KotlinWebpackRunner(
-            npmProject,
-            logger,
-            configFile.get(),
-            execHandleFactory,
-            bin,
-            webpackArgs,
-            nodeArgs,
-            config
+            name = npmProject.compilationName,
+            npmProjectDir = npmProject.dir.get().asFile,
+            nodeExecutable = nodeJsToolchainService.get().resolveNodeJsExecutable(npmProject, nodeJsRequest),
+            logger = logger,
+            configFile = configFile.get(),
+            tool = bin,
+            args = webpackArgs,
+            nodeArgs = nodeArgs,
+            config = config,
+            objects = objects,
+            execOps = execOps,
+            npmToolingEnvDir = npmToolingEnvDir.getFile(),
+            resolveModulesFromKotlinToolingDir = getIsWasm.get(),
         )
     }
 
     override val requiredNpmDependencies: Set<RequiredKotlinJsDependency>
-        @Internal get() = createWebpackConfig(true).getRequiredDependencies(versions)
+        @Internal get() = createWebpackConfig(true).getRequiredDependencies(versions.get())
 
     private val isContinuous = project.gradle.startParameter.isContinuous
 
@@ -298,15 +320,14 @@ constructor(
             val deploymentRegistry = services.get(DeploymentRegistry::class.java)
             val deploymentHandle = deploymentRegistry.get("webpack", Handle::class.java)
             if (deploymentHandle == null) {
-                deploymentRegistry.start("webpack", DeploymentRegistry.ChangeBehavior.BLOCK, Handle::class.java, runner)
+                deploymentRegistry.start("webpack", DeploymentRegistry.ChangeBehavior.BLOCK, Handle::class.java, runner, path)
             }
         } else {
             runner.copy(
                 config = runner.config.copy(
                     progressReporter = true,
-                    progressReporterPathFilter = rootPackageDir.getFile()
                 )
-            ).execute(services)
+            ).execute()
 
             val buildMetrics = metrics.get()
             outputDirectory.get().asFile.walkTopDown()
@@ -315,25 +336,33 @@ constructor(
                 .map { it.length() }
                 .sum()
                 .let {
-                    buildMetrics.addMetric(GradleBuildPerformanceMetric.BUNDLE_SIZE, it)
+                    buildMetrics.addMetric(BUNDLE_SIZE, it)
                 }
 
             buildMetricsService.orNull?.also { it.addTask(path, this.javaClass, buildMetrics) }
         }
     }
 
-    internal open class Handle @Inject constructor(val runner: KotlinWebpackRunner) : DeploymentHandle {
-        var process: ExecHandle? = null
+    internal abstract class Handle @Inject constructor(
+        private val runner: KotlinWebpackRunner,
+        /** [KotlinWebpack.getPath], used for logging. */
+        private val taskPath: String,
+    ) : DeploymentHandle {
+        private var process: ExecAsyncHandle? = null
 
-        override fun isRunning() = process != null
+        private val logger = Logging.getLogger(Handle::class.java)
+
+        override fun isRunning(): Boolean =
+            process?.isAlive() == true
 
         override fun start(deployment: Deployment) {
             process = runner.start()
+            logger.info("[$taskPath] webpack-dev-server started ${process?.displayName}")
         }
 
         override fun stop() {
             process?.abort()
+            logger.info("[$taskPath] webpack-dev-server stopped ${process?.displayName}")
         }
     }
-
 }

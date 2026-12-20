@@ -1,21 +1,11 @@
 /*
- * Copyright 2010-2016 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.frontend.di
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.cfg.ControlFlowInformationProvider
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.container.*
@@ -56,6 +46,7 @@ import org.jetbrains.kotlin.util.ProgressManagerBasedCancellationChecker
     level = DeprecationLevel.HIDDEN,
     message = "configureModule\$default provided for binary backward compatibility",
 )
+@K1Deprecation
 fun StorageComponentContainer.`configureModule$default`(
     moduleContext: ModuleContext,
     platform: TargetPlatform,
@@ -96,6 +87,7 @@ fun StorageComponentContainer.`configureModule$default`(
             )"""
     )
 )
+@K1Deprecation
 fun StorageComponentContainer.configureModule(
     moduleContext: ModuleContext,
     platform: TargetPlatform,
@@ -105,6 +97,7 @@ fun StorageComponentContainer.configureModule(
     sealedProvider: SealedClassInheritorsProvider = CliSealedClassInheritorsProvider
 ) = configureModule(moduleContext, platform, analyzerServices, trace, languageVersionSettings, sealedProvider, null, null)
 
+@K1Deprecation
 fun StorageComponentContainer.configureModule(
     moduleContext: ModuleContext,
     platform: TargetPlatform,
@@ -171,7 +164,7 @@ private fun StorageComponentContainer.configurePlatformIndependentComponents() {
     useImpl<OptInUsageChecker.ClassifierUsage>()
 
     useImpl<ContractDeserializerImpl>()
-    useImpl<CompilerDeserializationConfiguration>()
+    useImpl<CommonCompilerDeserializationConfiguration>()
 
     useImpl<ClassicTypeSystemContextForCS>()
     useImpl<ClassicConstraintSystemUtilContext>()
@@ -186,12 +179,14 @@ private fun StorageComponentContainer.configurePlatformIndependentComponents() {
  *
  * If you're not doing some trickery with containers, you should use them.
  */
+@K1Deprecation
 fun StorageComponentContainer.configureStandardResolveComponents() {
     useImpl<ResolveSession>()
     useImpl<LazyTopDownAnalyzer>()
     useImpl<AnnotationResolverImpl>()
 }
 
+@K1Deprecation
 fun StorageComponentContainer.configureIncrementalCompilation(
     lookupTracker: LookupTracker,
     expectActualTracker: ExpectActualTracker,
@@ -223,6 +218,7 @@ fun StorageComponentContainer.configureIncrementalCompilation(
             )"""
     )
 )
+@K1Deprecation
 fun createContainerForBodyResolve(
     moduleContext: ModuleContext,
     bindingTrace: BindingTrace,
@@ -246,6 +242,7 @@ fun createContainerForBodyResolve(
     null
 )
 
+@K1Deprecation
 fun createContainerForBodyResolve(
     moduleContext: ModuleContext,
     bindingTrace: BindingTrace,
@@ -282,6 +279,7 @@ fun createContainerForBodyResolve(
     level = DeprecationLevel.HIDDEN,
     message = "createContainerForLazyBodyResolve\$default provided for binary backward compatibility",
 )
+@K1Deprecation
 fun `createContainerForLazyBodyResolve$default`(
     moduleContext: ModuleContext,
     kotlinCodeAnalyzer: KotlinCodeAnalyzer,
@@ -336,6 +334,7 @@ fun `createContainerForLazyBodyResolve$default`(
             ) """
     )
 )
+@K1Deprecation
 fun createContainerForLazyBodyResolve(
     moduleContext: ModuleContext,
     kotlinCodeAnalyzer: KotlinCodeAnalyzer,
@@ -385,6 +384,7 @@ fun createContainerForLazyBodyResolve(
             ) """
     )
 )
+@K1Deprecation
 fun createContainerForLazyBodyResolve(
     moduleContext: ModuleContext,
     kotlinCodeAnalyzer: KotlinCodeAnalyzer,
@@ -414,6 +414,7 @@ fun createContainerForLazyBodyResolve(
     null,
 )
 
+@K1Deprecation
 fun createContainerForLazyBodyResolve(
     moduleContext: ModuleContext,
     kotlinCodeAnalyzer: KotlinCodeAnalyzer,
@@ -457,6 +458,7 @@ fun createContainerForLazyBodyResolve(
     if (platform.isCommon()) useImpl<ExpectedActualDeclarationChecker>()
 }
 
+@K1Deprecation
 fun createContainerForLazyLocalClassifierAnalyzer(
     moduleContext: ModuleContext,
     bindingTrace: BindingTrace,
@@ -521,6 +523,7 @@ fun createContainerForLazyLocalClassifierAnalyzer(
         """
     )
 )
+@K1Deprecation
 fun createContainerForLazyResolve(
     moduleContext: ModuleContext,
     declarationProviderFactory: DeclarationProviderFactory,
@@ -540,6 +543,7 @@ fun createContainerForLazyResolve(
     null
 )
 
+@K1Deprecation
 fun createContainerForLazyResolve(
     moduleContext: ModuleContext,
     declarationProviderFactory: DeclarationProviderFactory,

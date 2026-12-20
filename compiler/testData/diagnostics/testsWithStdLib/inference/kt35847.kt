@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KProperty1
@@ -15,3 +14,6 @@ object A {
         has(::toInt) // throwing an exception here
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, integerLiteral, nullableType, objectDeclaration,
+typeParameter */

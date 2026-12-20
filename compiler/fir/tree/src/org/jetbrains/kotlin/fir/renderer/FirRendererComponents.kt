@@ -14,6 +14,7 @@ internal interface FirRendererComponents {
     val annotationRenderer: FirAnnotationRenderer?
     val bodyRenderer: FirBodyRenderer?
     val callArgumentsRenderer: FirCallArgumentsRenderer?
+    val contextArgumentRenderer: FirContextArgumentRenderer?
     val classMemberRenderer: FirClassMemberRenderer?
     val contractRenderer: ConeContractRenderer?
     val idRenderer: ConeIdRenderer
@@ -23,9 +24,10 @@ internal interface FirRendererComponents {
     val resolvePhaseRenderer: FirResolvePhaseRenderer?
     val typeRenderer: ConeTypeRenderer
     val referencedSymbolRenderer: FirSymbolRenderer
-    val valueParameterRenderer: FirValueParameterRenderer?
+    val callableSignatureRenderer: FirCallableSignatureRenderer?
     val errorExpressionRenderer: FirErrorExpressionRenderer?
     val resolvedNamedReferenceRenderer: FirResolvedNamedReferenceRenderer
     val resolvedQualifierRenderer: FirResolvedQualifierRenderer
     val getClassCallRenderer: FirGetClassCallRenderer
+    val supertypeRenderer: FirSupertypeRenderer?
 }

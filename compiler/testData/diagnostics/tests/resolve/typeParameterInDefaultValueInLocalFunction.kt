@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun foo() {
@@ -6,3 +6,5 @@ fun foo() {
 }
 
 fun <T> listOf(): List<T> = TODO()
+
+/* GENERATED_FIR_TAGS: functionDeclaration, localFunction, nullableType, typeParameter */

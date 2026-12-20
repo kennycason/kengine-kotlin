@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 // FILE: MenuItemBase.java
@@ -20,3 +20,5 @@ public class SubMenuBase<C extends ContextMenuBase<C, I, S>, I extends MenuItemB
 fun test(m: MenuItemBase<*, *, *>) {
     m.text
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaProperty, javaType, starProjection */

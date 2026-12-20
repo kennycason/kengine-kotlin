@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// NI_EXPECTED_FILE
+// RUN_PIPELINE_TILL: CODEGEN
 
 val test1 = { when (true) { true -> 1; else -> "" } }
 
@@ -17,3 +16,6 @@ val test5 = {
         else -> println()
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, functionalType, integerLiteral, intersectionType,
+lambdaLiteral, nullableType, propertyDeclaration, stringLiteral, whenExpression, whenWithSubject */

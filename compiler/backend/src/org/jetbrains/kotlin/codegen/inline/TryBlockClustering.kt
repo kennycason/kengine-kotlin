@@ -16,7 +16,6 @@
 
 package org.jetbrains.kotlin.codegen.inline
 
-import org.jetbrains.kotlin.codegen.optimization.common.InsnSequence
 import org.jetbrains.org.objectweb.asm.tree.LabelNode
 import org.jetbrains.org.objectweb.asm.tree.TryCatchBlockNode
 
@@ -46,6 +45,7 @@ interface Interval {
 
 interface SplittableInterval<out T : Interval> : Interval {
     fun split(splitBy: Interval, keepStart: Boolean): SplitPair<T>
+    fun copyWithNewBounds(newBounds: Interval): T
 }
 
 interface IntervalWithHandler : Interval {
@@ -70,21 +70,21 @@ class TryCatchBlockNodeInfo(
         val newPartInterval = if (keepStart) {
             val oldEnd = endLabel
             node.end = splitBy.startLabel
-            Pair(splitBy.endLabel, oldEnd)
+            SimpleInterval(splitBy.endLabel, oldEnd)
         } else {
             val oldStart = startLabel
             node.start = splitBy.endLabel
-            Pair(oldStart, splitBy.startLabel)
+            SimpleInterval(oldStart, splitBy.startLabel)
         }
         return SplitPair(
             this,
-            TryCatchBlockNodeInfo(TryCatchBlockNode(newPartInterval.first, newPartInterval.second, handler, type), onlyCopyNotProcess)
+            copyWithNewBounds(newPartInterval)
         )
     }
-}
 
-val TryCatchBlockNodeInfo.bodyInstuctions
-    get() = InsnSequence(startLabel, endLabel)
+    override fun copyWithNewBounds(newBounds: Interval): TryCatchBlockNodeInfo =
+        TryCatchBlockNodeInfo(TryCatchBlockNode(newBounds.startLabel, newBounds.endLabel, handler, type), onlyCopyNotProcess)
+}
 
 class TryCatchBlockNodePosition(
     val nodeInfo: TryCatchBlockNodeInfo,

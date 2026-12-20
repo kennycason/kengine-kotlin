@@ -5,10 +5,7 @@
 
 package org.jetbrains.kotlin.backend.jvm.codegen
 
-import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
-import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
-import org.jetbrains.kotlin.backend.jvm.localClassType
-import org.jetbrains.kotlin.backend.jvm.MultifileFacadeFileEntry
+import org.jetbrains.kotlin.backend.jvm.*
 import org.jetbrains.kotlin.backend.jvm.ir.*
 import org.jetbrains.kotlin.backend.jvm.mapping.IrTypeMapper
 import org.jetbrains.kotlin.backend.jvm.mapping.mapClass
@@ -16,63 +13,40 @@ import org.jetbrains.kotlin.backend.jvm.mapping.mapSupertype
 import org.jetbrains.kotlin.builtins.StandardNames.FqNames
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.codegen.AsmUtil
-import org.jetbrains.kotlin.codegen.FrameMapBase
-import org.jetbrains.kotlin.codegen.OwnerKind
 import org.jetbrains.kotlin.codegen.SourceInfo
 import org.jetbrains.kotlin.codegen.inline.ReifiedTypeParametersUsages
 import org.jetbrains.kotlin.codegen.inline.SourceMapper
 import org.jetbrains.kotlin.codegen.signature.BothSignatureWriter
+import org.jetbrains.kotlin.codegen.state.JvmBackendConfig
+import org.jetbrains.kotlin.config.JVMConfigurationKeys
+import org.jetbrains.kotlin.config.isJvmTargetValhallaCompatible
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
-import org.jetbrains.kotlin.ir.symbols.IrSymbol
+import org.jetbrains.kotlin.ir.expressions.IrFunctionAccessExpression
+import org.jetbrains.kotlin.ir.isJavaValueClass
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.JvmStandardClassIds
 import org.jetbrains.kotlin.resolve.jvm.AsmTypes
 import org.jetbrains.kotlin.resolve.jvm.jvmSignature.JvmClassSignature
 import org.jetbrains.kotlin.utils.addIfNotNull
 import org.jetbrains.org.objectweb.asm.Opcodes
 import org.jetbrains.org.objectweb.asm.Type
 import org.jetbrains.org.objectweb.asm.tree.FieldInsnNode
-import kotlin.collections.set
 
-class IrFrameMap : FrameMapBase<IrSymbol>() {
-    private val typeMap = mutableMapOf<IrSymbol, Type>()
-
-    override fun enter(key: IrSymbol, type: Type): Int {
-        typeMap[key] = type
-        return super.enter(key, type)
-    }
-
-    override fun leave(key: IrSymbol): Int {
-        typeMap.remove(key)
-        return super.leave(key)
-    }
-
-    fun typeOf(symbol: IrSymbol): Type = typeMap[symbol]
-        ?: error("No mapping for symbol: ${symbol.owner.render()}")
-}
-
-internal val IrFunction.isStatic
-    get() = (this.dispatchReceiverParameter == null && this !is IrConstructor)
-
-fun IrFrameMap.enter(irDeclaration: IrSymbolOwner, type: Type): Int {
-    return enter(irDeclaration.symbol, type)
-}
-
-fun IrFrameMap.leave(irDeclaration: IrSymbolOwner): Int {
-    return leave(irDeclaration.symbol)
-}
+internal val IrFunction.isStatic: Boolean
+    get() = this.dispatchReceiverParameter == null && this !is IrConstructor
 
 fun JvmBackendContext.getSourceMapper(declaration: IrClass): SourceMapper {
-    val irFile = declaration.fileParentBeforeInline
-    val type = declaration.getAttributeOwnerBeforeInline()?.localClassType ?: defaultTypeMapper.mapClass(declaration)
+    val irFile = declaration.fileParent
+    val type = defaultTypeMapper.mapClass(declaration)
 
     val fileEntry = irFile.fileEntry
     // NOTE: apparently inliner requires the source range to cover the
@@ -94,36 +68,43 @@ fun JvmBackendContext.getSourceMapper(declaration: IrClass): SourceMapper {
     )
 }
 
-val IrType.isExtensionFunctionType: Boolean
-    get() = isFunctionTypeOrSubtype() && hasAnnotation(FqNames.extensionFunctionType)
-
-
 /* Borrowed with modifications from AsmUtil.java */
-
-private val NO_FLAG_LOCAL = 0
 
 private fun IrDeclaration.getVisibilityAccessFlagForAnonymous(): Int =
     if (isInlineOrContainedInInline(parent as? IrDeclaration)) Opcodes.ACC_PUBLIC else AsmUtil.NO_FLAG_PACKAGE_PRIVATE
 
 fun IrClass.calculateInnerClassAccessFlags(context: JvmBackendContext): Int {
     val isLambda = superTypes.any {
-        it.classOrNull === context.ir.symbols.lambdaClass
+        it.classOrNull === context.symbols.lambdaClass
     }
     val visibility = when {
         isLambda -> getVisibilityAccessFlagForAnonymous()
         visibility === DescriptorVisibilities.LOCAL -> Opcodes.ACC_PUBLIC
         else -> getVisibilityAccessFlag()
     }
+    val isIdentity = context.writesIdentityFlags &&
+            !isInterface &&
+            !isAnnotationClass &&
+            !isKotlinValhallaValueClass(context.config.languageVersionSettings) &&
+            !isJavaValueClass
     return visibility or
-            if (origin.isSynthetic) Opcodes.ACC_SYNTHETIC else 0 or
-                    innerAccessFlagsForModalityAndKind() or
-                    if (isInner) 0 else Opcodes.ACC_STATIC
+            (if (origin.isSynthetic) Opcodes.ACC_SYNTHETIC else 0) or
+            innerAccessFlagsForModalityAndKind() or
+            (if (isInner) 0 else Opcodes.ACC_STATIC) or
+            (if (isIdentity) ACC_IDENTITY else 0)
 }
+
+
+// `ACC_IDENTITY` (JEP 401) is only meaningful in preview class files of JVM target 28 or later. There, identity classes need it in
+// their `InnerClasses` entries too: the JVM rejects a non-final, non-abstract class without it, and reflection reads a nested
+// class's identity from its `InnerClasses` entry.
+private val JvmBackendContext.writesIdentityFlags: Boolean
+    get() = isJvmTargetValhallaCompatible(config.target, configuration.getBoolean(JVMConfigurationKeys.ENABLE_JVM_PREVIEW))
 
 private fun IrClass.innerAccessFlagsForModalityAndKind(): Int {
     when (kind) {
         ClassKind.INTERFACE -> return Opcodes.ACC_ABSTRACT or Opcodes.ACC_INTERFACE
-        ClassKind.ENUM_CLASS -> return Opcodes.ACC_FINAL or Opcodes.ACC_ENUM
+        ClassKind.ENUM_CLASS -> return (if (modality == Modality.ABSTRACT) Opcodes.ACC_ABSTRACT else Opcodes.ACC_FINAL) or Opcodes.ACC_ENUM
         ClassKind.ANNOTATION_CLASS -> return Opcodes.ACC_ABSTRACT or Opcodes.ACC_ANNOTATION or Opcodes.ACC_INTERFACE
         else -> {
             if (modality === Modality.FINAL) {
@@ -136,8 +117,8 @@ private fun IrClass.innerAccessFlagsForModalityAndKind(): Int {
     return 0
 }
 
-fun IrDeclarationWithVisibility.getVisibilityAccessFlag(kind: OwnerKind? = null): Int {
-    specialCaseVisibility(kind)?.let {
+fun IrDeclarationWithVisibility.getVisibilityAccessFlag(): Int {
+    specialCaseVisibility()?.let {
         return it
     }
     return when (visibility) {
@@ -148,20 +129,16 @@ fun IrDeclarationWithVisibility.getVisibilityAccessFlag(kind: OwnerKind? = null)
         JavaDescriptorVisibilities.PROTECTED_AND_PACKAGE -> Opcodes.ACC_PROTECTED
         DescriptorVisibilities.PUBLIC -> Opcodes.ACC_PUBLIC
         DescriptorVisibilities.INTERNAL -> Opcodes.ACC_PUBLIC
-        DescriptorVisibilities.LOCAL -> NO_FLAG_LOCAL
+        DescriptorVisibilities.LOCAL -> 0
         JavaDescriptorVisibilities.PACKAGE_VISIBILITY -> AsmUtil.NO_FLAG_PACKAGE_PRIVATE
         else -> throw IllegalStateException("$visibility is not a valid visibility in backend for ${ir2string(this)}")
     }
 }
 
-private fun IrDeclarationWithVisibility.specialCaseVisibility(kind: OwnerKind?): Int? {
+private fun IrDeclarationWithVisibility.specialCaseVisibility(): Int? {
     if (this is IrClass && DescriptorVisibilities.isPrivate(visibility) && isCompanion && hasInterfaceParent()) {
         // TODO: non-intrinsic
         return Opcodes.ACC_PUBLIC
-    }
-
-    if (this is IrConstructor && parentAsClass.isSingleFieldValueClass && kind === OwnerKind.IMPLEMENTATION) {
-        return Opcodes.ACC_PRIVATE
     }
 
     if (isInlineOnlyPrivateInBytecode()) {
@@ -242,7 +219,7 @@ internal fun IrTypeMapper.mapClassSignature(irClass: IrClass, type: Type, genera
     val kotlinMarkerInterfaces = LinkedHashSet<String>()
     if (generateBodies && irClass.superTypes.any { it.isSuspendFunction() || it.isKSuspendFunction() }) {
         // Do not generate this class in the kapt3 mode (generateBodies=false), because kapt3 transforms supertypes correctly in the
-        // "correctErrorTypes" mode only when the number of supertypes between PSI and bytecode is equal. Otherwise it tries to "correct"
+        // "correctErrorTypes" mode only when the number of supertypes between PSI and bytecode is equal. Otherwise, it tries to "correct"
         // the Function{n} type and fails, because that type doesn't need an import in the Kotlin source (kotlin.Function{n}), but needs one
         // in the Java source (kotlin.jvm.functions.Function{n}), and kapt3 doesn't perform any Kotlin->Java name lookup.
         kotlinMarkerInterfaces.add("kotlin/coroutines/jvm/internal/SuspendFunction")
@@ -284,11 +261,12 @@ fun IrClass.getVisibilityAccessFlagForClass(): Int {
     if (kind == ClassKind.ENUM_ENTRY) {
         return AsmUtil.NO_FLAG_PACKAGE_PRIVATE
     }
-    return if (visibility === DescriptorVisibilities.PUBLIC ||
+    return if (isPublicAbi ||
+        visibility === DescriptorVisibilities.PUBLIC ||
         visibility === DescriptorVisibilities.PROTECTED ||
+        visibility === DescriptorVisibilities.INTERNAL ||
         // TODO: should be package private, but for now Kotlin's reflection can't access members of such classes
-        visibility === DescriptorVisibilities.LOCAL ||
-        visibility === DescriptorVisibilities.INTERNAL
+        visibility === DescriptorVisibilities.LOCAL
     ) {
         Opcodes.ACC_PUBLIC
     } else AsmUtil.NO_FLAG_PACKAGE_PRIVATE
@@ -297,9 +275,12 @@ fun IrClass.getVisibilityAccessFlagForClass(): Int {
 val IrDeclaration.isAnnotatedWithDeprecated: Boolean
     get() = annotations.hasAnnotation(FqNames.deprecated)
 
+val IrDeclaration.isAnnotatedWithJavaLangDeprecated: Boolean
+    get() = annotations.hasAnnotation(JvmStandardClassIds.Annotations.Java.Deprecated)
+
 internal fun IrDeclaration.isDeprecatedCallable(context: JvmBackendContext): Boolean =
     isAnnotatedWithDeprecated ||
-            annotations.any { it.symbol == context.ir.symbols.javaLangDeprecatedConstructorWithDeprecatedFlag }
+            annotations.any { it.classSymbol == context.symbols.javaLangDeprecatedWithDeprecatedFlag }
 
 internal fun IrFunction.isDeprecatedFunction(context: JvmBackendContext): Boolean =
     origin == JvmLoweredDeclarationOrigin.SYNTHETIC_METHOD_FOR_PROPERTY_OR_TYPEALIAS_ANNOTATIONS ||
@@ -332,7 +313,7 @@ val IrClass.reifiedTypeParameters: ReifiedTypeParametersUsages
     get() {
         val tempReifiedTypeParametersUsages = ReifiedTypeParametersUsages()
         fun processTypeParameters(type: IrType) {
-            for (supertypeArgument in (type as? IrSimpleType)?.arguments ?: emptyList()) {
+            for (supertypeArgument in type.arguments.orEmpty()) {
                 if (supertypeArgument is IrTypeProjection) {
                     val typeArgument = supertypeArgument.type
                     if (typeArgument.isReifiedTypeParameter) {
@@ -362,4 +343,18 @@ internal fun generateExternalEntriesForEnumTypeIfNeeded(type: IrType, containing
         Opcodes.GETSTATIC, containingCodegen.typeMapper.mapClass(field.parentAsClass).internalName,
         field.name.asString(), AsmTypes.ENUM_ENTRIES.descriptor
     )
+}
+
+internal fun IrFunction.isGeneratedCodeMarker(config: JvmBackendConfig, symbols: JvmSymbols): Boolean {
+    if (!config.enhancedCoroutinesDebugging) return false
+    if (!isInline) return false
+    return parentClassOrNull?.symbol == symbols.generatedCodeMarkersInCoroutinesClass
+}
+
+// returns true if both the caller and callee have exactly one type parameter, and the callee's type argument
+// matches the caller's type parameter
+internal fun IrFunctionAccessExpression.isGenericCallWithCallersSingleTypeParameter(caller: IrFunction): Boolean {
+    val calleeTypeArg = typeArguments.singleOrNull()?.classifierOrNull?.owner as? IrTypeParameter ?: return false
+    val callerTypeParam = caller.typeParameters.singleOrNull() ?: return false
+    return calleeTypeArg.name == callerTypeParam.name && calleeTypeArg.parent.kotlinFqName == callerTypeParam.parent.kotlinFqName
 }

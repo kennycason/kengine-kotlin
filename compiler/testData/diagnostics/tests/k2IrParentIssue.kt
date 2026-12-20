@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-64089
 
 fun <T> contentReturner(f: () -> T): T {
@@ -14,3 +14,6 @@ fun main(number: Int? = null) {
 
     number != null
 }
+
+/* GENERATED_FIR_TAGS: asExpression, checkNotNullCall, equalityExpression, functionDeclaration, functionalType,
+lambdaLiteral, nullableType, stringLiteral, typeParameter */

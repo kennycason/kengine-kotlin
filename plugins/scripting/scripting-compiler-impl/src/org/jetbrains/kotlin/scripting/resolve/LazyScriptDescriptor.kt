@@ -3,10 +3,13 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
+@file:OptIn(K1SpecificScriptingServiceAccessor::class)
+
 package org.jetbrains.kotlin.scripting.resolve
 
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
+import org.jetbrains.kotlin.compiler.plugin.getCompilerExtensions
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.Annotations
 import org.jetbrains.kotlin.descriptors.annotations.FilteredAnnotations
@@ -51,7 +54,6 @@ import kotlin.script.experimental.host.ScriptingHostConfiguration
 import kotlin.script.experimental.host.getScriptingClass
 import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
 import kotlin.script.experimental.jvm.util.toValidJvmIdentifier
-
 
 class LazyScriptDescriptor(
     val resolveSession: ResolveSession,
@@ -121,9 +123,11 @@ class LazyScriptDescriptor(
     val scriptCompilationConfiguration: () -> ScriptCompilationConfiguration = resolveSession.storageManager.createLazyValue {
         run {
             val containingFile = scriptInfo.script.containingKtFile
-            val provider = ScriptConfigurationsProvider.getInstance(containingFile.project)
-            provider?.getScriptConfiguration(containingFile)?.configuration
-                ?: containingFile.findScriptDefinition()?.compilationConfiguration
+            val configuration = resolveSession.trace[BindingContext.COMPILER_CONFIGURATION, module]
+            val configurationsProvider = configuration?.getCompilerExtensions(ScriptConfigurationsProvider)?.firstOrNull()
+            configurationsProvider?.project = containingFile.project
+            configurationsProvider?.getScriptCompilationConfiguration(KtFileScriptSource(containingFile))
+                ?.valueOrNull()?.configuration
         }
             ?: throw IllegalArgumentException("Unable to find script compilation configuration for the script ${scriptInfo.script.containingFile}")
     }
@@ -212,18 +216,24 @@ class LazyScriptDescriptor(
     private val scriptImplicitReceivers: () -> List<ClassDescriptor> = resolveSession.storageManager.createLazyValue {
         val res = ArrayList<ClassDescriptor>()
 
-        val importedScriptsFiles = ScriptConfigurationsProvider.getInstance(scriptInfo.script.project)
-            ?.getScriptConfiguration(scriptInfo.script.containingKtFile)?.importedScripts
+        // TODO: we may want to treat getScriptingClass call here the same way as in scriptProvidedProperties
+        scriptCompilationConfiguration()[ScriptCompilationConfiguration.implicitReceivers]?.mapNotNullTo(res) { receiver ->
+            findTypeDescriptor(getScriptingClass(receiver), Errors.MISSING_SCRIPT_RECEIVER_CLASS)
+        }
+
+        val containingFile = scriptInfo.script.containingKtFile
+        val configuration = resolveSession.trace[BindingContext.COMPILER_CONFIGURATION, module]
+        val scriptConfigurationProvider = configuration?.getCompilerExtensions(ScriptConfigurationsProvider)?.firstOrNull()
+
+        scriptConfigurationProvider?.project = scriptInfo.script.project
+        val importedScriptsFiles = scriptConfigurationProvider?.getScriptCompilationConfiguration(
+            KtFileScriptSource(containingFile)
+        )?.valueOrNull()?.importedScripts
         if (importedScriptsFiles != null) {
             val findImportedScriptDescriptor = ImportedScriptDescriptorsFinder()
             importedScriptsFiles.mapNotNullTo(res) {
                 findImportedScriptDescriptor(it)
             }
-        }
-
-        // TODO: we may want to treat getScriptingClass call here the same way as in scriptProvidedProperties
-        scriptCompilationConfiguration()[ScriptCompilationConfiguration.implicitReceivers]?.mapNotNullTo(res) { receiver ->
-            findTypeDescriptor(getScriptingClass(receiver), Errors.MISSING_SCRIPT_RECEIVER_CLASS)
         }
 
         res
@@ -262,7 +272,7 @@ class LazyScriptDescriptor(
 
     private val scriptProvidedProperties: () -> List<ScriptProvidedPropertyDescriptor> = resolveSession.storageManager.createLazyValue {
         scriptCompilationConfiguration()[ScriptCompilationConfiguration.providedProperties].orEmpty()
-            .mapNotNull { (name, type) ->
+            .mapNotNull { [name, type] ->
                 val propertyClass = try {
                     getScriptingClass(type)
                 } catch (e: IllegalArgumentException) {
@@ -278,7 +288,7 @@ class LazyScriptDescriptor(
                     name.toValidJvmIdentifier() to
                             it.defaultType.makeNullableAsSpecified(type.isNullable).replaceArgumentsWithStarProjections()
                 }
-            }.map { (name, type) ->
+            }.map { [name, type] ->
                 ScriptProvidedPropertyDescriptor(
                     Name.identifier(name),
                     type,
@@ -295,7 +305,6 @@ class LazyScriptDescriptor(
         val constructor: ClassConstructorDescriptorImpl,
         val earlierScriptsParameter: ValueParameterDescriptor?,
         val baseClassConstructorParameters: List<ValueParameterDescriptor>,
-        val implicitReceiversParameters: List<ValueParameterDescriptor>,
         val scriptProvidedPropertiesParameters: List<ValueParameterDescriptor>
     )
 
@@ -355,7 +364,6 @@ class LazyScriptDescriptor(
             constructorDescriptor,
             earlierScriptsParameter = earlierScriptsParameter,
             baseClassConstructorParameters = explicitParameters,
-            implicitReceiversParameters = implicitReceiversParameters,
             scriptProvidedPropertiesParameters = providedPropertiesParameters
         )
     }
@@ -365,9 +373,6 @@ class LazyScriptDescriptor(
 
     override fun getExplicitConstructorParameters(): List<ValueParameterDescriptor> =
         scriptPrimaryConstructorWithParams().baseClassConstructorParameters
-
-    override fun getImplicitReceiversParameters(): List<ValueParameterDescriptor> =
-        scriptPrimaryConstructorWithParams().implicitReceiversParameters
 
     override fun getScriptProvidedPropertiesParameters(): List<ValueParameterDescriptor> =
         scriptPrimaryConstructorWithParams().scriptProvidedPropertiesParameters
@@ -403,8 +408,4 @@ class LazyScriptDescriptor(
 
     override val annotations: Annotations
         get() = scriptClassAnnotations()
-
-    override fun isReplScript(): Boolean {
-        return isReplScript
-    }
 }

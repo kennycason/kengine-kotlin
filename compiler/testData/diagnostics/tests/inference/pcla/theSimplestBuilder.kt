@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface Box<F> {
     fun add(f: F)
     fun get(): F
@@ -11,3 +11,6 @@ fun main() {
         add("")
     }.get().length
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral, nullableType,
+stringLiteral, typeParameter, typeWithExtension */

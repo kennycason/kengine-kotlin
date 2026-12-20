@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ProhibitTypeParametersInClassLiteralsInAnnotationArguments
+// RUN_PIPELINE_TILL: FRONTEND
 
 import kotlin.reflect.KClass
 
@@ -44,3 +43,7 @@ inline val <reified T> T.test9
 
 inline val <reified T> T.test10
     get() = @AnnArray(<!NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION!>[<!ANNOTATION_ARGUMENT_KCLASS_LITERAL_OF_TYPE_PARAMETER_ERROR!>T::class<!>]<!>) object {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, anonymousObjectExpression, classDeclaration, classReference,
+collectionLiteral, companionObject, functionDeclaration, getter, nullableType, objectDeclaration, primaryConstructor,
+propertyDeclaration, propertyWithExtensionReceiver, reified, starProjection, stringLiteral, typeParameter */

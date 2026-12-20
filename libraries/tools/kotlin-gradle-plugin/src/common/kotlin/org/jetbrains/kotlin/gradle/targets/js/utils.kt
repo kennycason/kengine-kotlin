@@ -5,66 +5,31 @@
 
 package org.jetbrains.kotlin.gradle.targets.js
 
-import org.gradle.internal.hash.FileHasher
-import org.gradle.internal.hash.Hashing.defaultFunction
-import org.jetbrains.kotlin.gradle.utils.appendLine
+import com.google.gson.GsonBuilder
+import org.gradle.api.provider.Provider
+import org.jetbrains.kotlin.gradle.dsl.KotlinJsCompilerOptions
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrCompilation
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget
+import org.jetbrains.kotlin.js.config.EcmaVersion
 import java.io.File
-import java.nio.file.Files
+import java.io.StringWriter
 
-fun Appendable.appendConfigsFromDir(confDir: File) {
-    val files = confDir.listFiles() ?: return
-
-    files.asSequence()
-        .filter { it.isFile }
-        .filter { it.extension == "js" }
-        .sortedBy { it.name }
-        .forEach {
-            appendLine("// ${it.name}")
-            append(it.readText())
-            appendLine()
-            appendLine()
-        }
-}
-
-fun ByteArray.toHex(): String {
-    val result = CharArray(size * 2) { ' ' }
-    var i = 0
-    forEach {
-        val n = it.toInt()
-        result[i++] = Character.forDigit(n shr 4 and 0xF, 16)
-        result[i++] = Character.forDigit(n and 0xF, 16)
-    }
-    return String(result)
-}
-
-fun FileHasher.calculateDirHash(
-    dir: File
-): String? {
-    if (!dir.isDirectory) return null
-
-    val hasher = defaultFunction().newHasher()
-    dir.walk()
-        .forEach { file ->
-            hasher.putString(file.toRelativeString(dir))
-            if (file.isFile) {
-                if (!Files.isSymbolicLink(file.toPath())) {
-                    hasher.putHash(hash(file))
-                } else {
-                    val canonicalFile = file.canonicalFile
-                    hasher.putHash(hash(canonicalFile))
-                    hasher.putString(canonicalFile.toRelativeString(dir))
-                }
-            }
-        }
-
-    return hasher.hash().toByteArray().toHex()
-}
-
+@Deprecated("Unused string constant. Scheduled for removal in Kotlin 2.6.", ReplaceWith(""""js""""))
 const val JS = "js"
+
+@Deprecated("Unused string constant. Scheduled for removal in Kotlin 2.6.", ReplaceWith(""""mjs""""))
 const val MJS = "mjs"
+
+@Deprecated("Unused string constant. Scheduled for removal in Kotlin 2.6.", ReplaceWith(""""wasm""""))
 const val WASM = "wasm"
+
+@Deprecated("Unused string constant. Scheduled for removal in Kotlin 2.6.", ReplaceWith(""""js.map""""))
 const val JS_MAP = "js.map"
+
+@Deprecated("Unused string constant. Scheduled for removal in Kotlin 2.6.", ReplaceWith(""""meta.js""""))
 const val META_JS = "meta.js"
+
+@Deprecated("Unused string constant. Scheduled for removal in Kotlin 2.6.", ReplaceWith(""""html""""))
 const val HTML = "html"
 
 internal fun writeWasmUnitTestRunner(workingDir: File, compiledFile: File): File {
@@ -75,9 +40,78 @@ internal fun writeWasmUnitTestRunner(workingDir: File, compiledFile: File): File
     val testRunnerFile = static.resolve("runUnitTests.mjs")
     testRunnerFile.writeText(
         """
-        import { startUnitTests } from './${compiledFile.relativeTo(static).invariantSeparatorsPath}';
-        startUnitTests();
+        import * as exports from './${compiledFile.relativeTo(static).invariantSeparatorsPath}';
+        exports["startUnitTests"]?.();
         """.trimIndent()
     )
     return testRunnerFile
 }
+
+/**
+ * Determines the appropriate variant (JavaScript or WebAssembly) to use based on the compilation configuration.
+ *
+ * @param jsVariant The variant to be used if the target is JavaScript.
+ * @param wasmVariant The variant to be used if the target is WebAssembly.
+ * @return The appropriate variant (either the result of `jsVariant` or `wasmVariant`), depending on the compilation configuration.
+ */
+internal fun <T> KotlinJsIrCompilation.webTargetVariant(
+    jsVariant: T,
+    wasmVariant: T,
+): T = target.webTargetVariant(jsVariant, wasmVariant)
+
+/**
+ * Determines the appropriate variant (JavaScript or WebAssembly) to use based on the compilation configuration.
+ *
+ * @param jsVariant A lambda that returns the JavaScript-specific variant.
+ * @param wasmVariant A lambda that returns the WebAssembly-specific variant.
+ * @return The appropriate variant (either the result of `jsVariant` or `wasmVariant`), depending on the compilation configuration.
+ */
+internal fun <T> KotlinJsIrCompilation.webTargetVariant(
+    jsVariant: () -> T,
+    wasmVariant: () -> T,
+): T = target.webTargetVariant(jsVariant, wasmVariant)
+
+/**
+ * Determines the appropriate variant (JavaScript or WebAssembly) to use based on the target configuration.
+ *
+ * @param jsVariant A lambda that returns the JavaScript-specific variant.
+ * @param wasmVariant A lambda that returns the WebAssembly-specific variant.
+ * @return The appropriate variant (either the result of `jsVariant` or `wasmVariant`), depending on the target configuration.
+ */
+internal fun <T> KotlinJsIrTarget.webTargetVariant(
+    jsVariant: () -> T,
+    wasmVariant: () -> T,
+): T = if (wasmTargetType == null) {
+    jsVariant()
+} else {
+    wasmVariant()
+}
+
+/**
+ * Determines the appropriate variant (JavaScript or WebAssembly) to use based on the target configuration.
+ *
+ * @param jsVariant The variant to be used if the target is JavaScript.
+ * @param wasmVariant The variant to be used if the target is WebAssembly.
+ * @return The appropriate variant (either the result of `jsVariant` or `wasmVariant`), depending on the target configuration.
+ */
+internal fun <T> KotlinJsIrTarget.webTargetVariant(
+    jsVariant: T,
+    wasmVariant: T,
+): T = if (wasmTargetType == null) {
+    jsVariant
+} else {
+    wasmVariant
+}
+
+/**
+ * Default JSON emitter
+ */
+internal fun json(obj: Any) = StringWriter().also {
+    GsonBuilder().setPrettyPrinting().create().toJson(obj, it)
+}.toString()
+
+/**
+ * A converter from a string `target` option to an [EcmaVersion]
+ */
+internal val KotlinJsCompilerOptions.targetVersion: Provider<EcmaVersion>
+    get() = target.map(EcmaVersion::fromName)

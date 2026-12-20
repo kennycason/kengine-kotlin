@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 interface A<T : A<T>> {
     val symbol: ASymbol<T>
 }
@@ -36,6 +37,9 @@ fun test_2(b: B<*>) {
 
 fun <F : B<F>> test_3(b: B<F>) {
     if (b is C) {
-        <!DEBUG_INFO_SMARTCAST!>b<!>.symbol.bar()
+        b.symbol.bar()
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, interfaceDeclaration, intersectionType, isExpression, override,
+propertyDeclaration, smartcast, starProjection, typeConstraint, typeParameter */

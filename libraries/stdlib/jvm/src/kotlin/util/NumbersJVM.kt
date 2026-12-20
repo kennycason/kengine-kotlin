@@ -7,6 +7,8 @@
 @file:kotlin.jvm.JvmName("NumbersKt")
 package kotlin
 
+import kotlin.math.abs
+
 /**
  * Returns `true` if the specified number is a
  * Not-a-Number (NaN) value, `false` otherwise.
@@ -37,13 +39,13 @@ public actual inline fun Float.isInfinite(): Boolean = java.lang.Float.isInfinit
  * Returns `true` if the argument is a finite floating-point value; returns `false` otherwise (for `NaN` and infinity arguments).
  */
 @kotlin.internal.InlineOnly
-public actual inline fun Double.isFinite(): Boolean = !isInfinite() && !isNaN()
+public actual inline fun Double.isFinite(): Boolean = abs(this) <= Double.MAX_VALUE
 
 /**
  * Returns `true` if the argument is a finite floating-point value; returns `false` otherwise (for `NaN` and infinity arguments).
  */
 @kotlin.internal.InlineOnly
-public actual inline fun Float.isFinite(): Boolean = !isInfinite() && !isNaN()
+public actual inline fun Float.isFinite(): Boolean = abs(this) <= Float.MAX_VALUE
 
 /**
  * Returns a bit representation of the specified floating-point value as [Long]
@@ -142,7 +144,6 @@ public actual inline fun Int.takeLowestOneBit(): Int = Integer.lowestOneBit(this
  * `number.rotateLeft(n) == number.rotateLeft(n % 32)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
 public actual inline fun Int.rotateLeft(bitCount: Int): Int = Integer.rotateLeft(this, bitCount)
 
@@ -158,7 +159,6 @@ public actual inline fun Int.rotateLeft(bitCount: Int): Int = Integer.rotateLeft
  * `number.rotateRight(n) == number.rotateRight(n % 32)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
 public actual inline fun Int.rotateRight(bitCount: Int): Int = Integer.rotateRight(this, bitCount)
 
@@ -211,7 +211,6 @@ public actual inline fun Long.takeLowestOneBit(): Long = java.lang.Long.lowestOn
  * `number.rotateLeft(n) == number.rotateLeft(n % 64)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
 public actual inline fun Long.rotateLeft(bitCount: Int): Long = java.lang.Long.rotateLeft(this, bitCount)
 
@@ -226,7 +225,6 @@ public actual inline fun Long.rotateLeft(bitCount: Int): Long = java.lang.Long.r
  * `number.rotateRight(n) == number.rotateRight(n % 64)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
 public actual inline fun Long.rotateRight(bitCount: Int): Long = java.lang.Long.rotateRight(this, bitCount)
 

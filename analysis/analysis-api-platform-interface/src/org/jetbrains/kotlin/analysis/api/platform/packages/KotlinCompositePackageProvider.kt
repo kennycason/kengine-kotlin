@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.analysis.api.platform.packages
 
+import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
 import org.jetbrains.kotlin.analysis.api.platform.KotlinCompositeProvider
 import org.jetbrains.kotlin.analysis.api.platform.KotlinCompositeProviderFactory
 import org.jetbrains.kotlin.name.FqName
@@ -15,6 +16,7 @@ import org.jetbrains.kotlin.platform.TargetPlatform
  * A composite [KotlinPackageProvider] which combines all packages provided by its child [providers]. It should be created with
  * [KotlinCompositePackageProvider.create].
  */
+@KaPlatformInterface
 public class KotlinCompositePackageProvider private constructor(
     override val providers: List<KotlinPackageProvider>,
 ) : KotlinPackageProvider, KotlinCompositeProvider<KotlinPackageProvider> {
@@ -30,22 +32,19 @@ public class KotlinCompositePackageProvider private constructor(
         return providers.any { it.doesPlatformSpecificPackageExist(packageFqName, platform) }
     }
 
-    override fun getSubPackageFqNames(packageFqName: FqName, platform: TargetPlatform, nameFilter: (Name) -> Boolean): Set<Name> {
-        return providers.flatMapTo(mutableSetOf()) { it.getSubPackageFqNames(packageFqName, platform, nameFilter) }
+    override fun getSubpackageNames(packageFqName: FqName, platform: TargetPlatform): Set<Name> {
+        return providers.flatMapTo(mutableSetOf()) { it.getSubpackageNames(packageFqName, platform) }
     }
 
-    override fun getKotlinOnlySubPackagesFqNames(packageFqName: FqName, nameFilter: (Name) -> Boolean): Set<Name> {
-        return providers.flatMapTo(mutableSetOf()) { it.getKotlinOnlySubPackagesFqNames(packageFqName, nameFilter) }
+    override fun getKotlinOnlySubpackageNames(packageFqName: FqName): Set<Name> {
+        return providers.flatMapTo(mutableSetOf()) { it.getKotlinOnlySubpackageNames(packageFqName) }
     }
 
-    override fun getPlatformSpecificSubPackagesFqNames(
-        packageFqName: FqName,
-        platform: TargetPlatform,
-        nameFilter: (Name) -> Boolean
-    ): Set<Name> {
-        return providers.flatMapTo(mutableSetOf()) { it.getPlatformSpecificSubPackagesFqNames(packageFqName, platform, nameFilter) }
+    override fun getPlatformSpecificSubpackageNames(packageFqName: FqName, platform: TargetPlatform): Set<Name> {
+        return providers.flatMapTo(mutableSetOf()) { it.getPlatformSpecificSubpackageNames(packageFqName, platform) }
     }
 
+    @KaPlatformInterface
     public companion object {
         public val factory: KotlinCompositeProviderFactory<KotlinPackageProvider> = KotlinCompositeProviderFactory(
             KotlinEmptyPackageProvider,

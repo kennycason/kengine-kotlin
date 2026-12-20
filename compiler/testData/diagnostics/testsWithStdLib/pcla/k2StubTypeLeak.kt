@@ -1,5 +1,7 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
+// DUMP_INFERENCE_LOGS: FIXATION
+
 fun test_1() {
     sequence {
         constrain(this)
@@ -18,3 +20,6 @@ interface Inv<T> {
 }
 
 fun <K> mk(): K = TODO()
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral,
+nullableType, thisExpression, typeConstraint, typeParameter, typeWithExtension */

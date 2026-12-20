@@ -39,6 +39,8 @@ private val Float.ulpCommon: Float
 class DoubleMathTest {
 
     @Test fun trigonometric() {
+        assertEquals(6.283185307179586, TAU)
+
         assertEquals(0.0, sin(0.0))
         assertAlmostEquals(0.0, sin(PI))
 
@@ -153,7 +155,7 @@ class DoubleMathTest {
             392890.22 to 73.24147345684439
         )
 
-        for ((x, result) in testingPairs) {
+        for ([x, result] in testingPairs) {
             assertEquals(result, cbrt(x), if (result.isFinite()) 2.0 * result.ulp else 0.0)
             assertEquals(cbrt(-x), -cbrt(x))
         }
@@ -166,10 +168,12 @@ class DoubleMathTest {
         assertTrue(hypot(Double.NaN, 0.0).isNaN())
 
         assertEquals(1.0, Double.NaN.pow(0.0))
+        assertEquals(1.0, Double.NaN.pow(-0.0))
         assertEquals(1.0, Double.POSITIVE_INFINITY.pow(0))
         assertEquals(49.0, 7.0.pow(2))
         assertEquals(0.25, 2.0.pow(-2))
         assertTrue(0.0.pow(Double.NaN).isNaN())
+        assertTrue(1.0.pow(Double.NaN).isNaN())
         assertTrue(Double.NaN.pow(-1).isNaN())
         assertTrue((-7.0).pow(1 / 3.0).isNaN())
         assertTrue(1.0.pow(Double.POSITIVE_INFINITY).isNaN())
@@ -249,7 +253,7 @@ class DoubleMathTest {
                 doubleArrayOf( 2.8,  2.0,  2.0,  3.0,  3.0),
                 doubleArrayOf(-2.8, -3.0, -2.0, -3.0, -2.0)
         )
-        for ((v, f, t, r, c) in data) {
+        for ([v, f, t, r, c] in data) {
             assertEquals(f, floor(v), "floor($v)")
             assertEquals(t, truncate(v), "truncate($v)")
             assertEquals(r, round(v), "round($v)")
@@ -368,26 +372,63 @@ class DoubleMathTest {
             if (toZero != 0.0) {
                 assertEquals(value, toZero + toZero.ulp.withSign(toZero))
             }
+        }
 
-            assertEquals(Double.POSITIVE_INFINITY, Double.MAX_VALUE.nextUp())
-            assertEquals(Double.MAX_VALUE, Double.POSITIVE_INFINITY.nextDown())
+        assertEquals(Double.POSITIVE_INFINITY, Double.MAX_VALUE.nextUp())
+        assertEquals(Double.MAX_VALUE, Double.POSITIVE_INFINITY.nextDown())
 
-            assertEquals(Double.NEGATIVE_INFINITY, (-Double.MAX_VALUE).nextDown())
-            assertEquals((-Double.MAX_VALUE), Double.NEGATIVE_INFINITY.nextUp())
+        assertEquals(Double.NEGATIVE_INFINITY, (-Double.MAX_VALUE).nextDown())
+        assertEquals((-Double.MAX_VALUE), Double.NEGATIVE_INFINITY.nextUp())
 
-            assertTrue(Double.NaN.ulp.isNaN())
-            assertTrue(Double.NaN.nextDown().isNaN())
-            assertTrue(Double.NaN.nextUp().isNaN())
-            assertTrue(Double.NaN.nextTowards(0.0).isNaN())
+        assertTrue(Double.NaN.nextDown().isNaN())
+        assertTrue(Double.NaN.nextUp().isNaN())
+        assertTrue(Double.NaN.nextTowards(0.0).isNaN())
+    }
 
-            assertEquals(Double.MIN_VALUE, (0.0).ulp)
-            assertEquals(Double.MIN_VALUE, (-0.0).ulp)
-            assertEquals(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY.ulp)
-            assertEquals(Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY.ulp)
+    @Test
+    fun ulp() {
+        assertTrue(Double.NaN.ulp.isNaN())
 
-            val maxUlp = 2.0.pow(971)
-            assertEquals(maxUlp, Double.MAX_VALUE.ulp)
-            assertEquals(maxUlp, (-Double.MAX_VALUE).ulp)
+        val customQuietNaN = Double.fromBits(Double.NaN.toBits() or 1L)
+        assertTrue(customQuietNaN.ulp.isNaN())
+
+        val customSignalingNaN = Double.fromBits(Double.NaN.toBits() or (1L shl 63))
+        assertTrue(customSignalingNaN.ulp.isNaN())
+
+        assertEquals(Double.MIN_VALUE, (0.0).ulp)
+        assertEquals(Double.MIN_VALUE, (-0.0).ulp)
+        assertEquals(Double.MIN_VALUE, Double.MIN_VALUE.ulp)
+        assertEquals(Double.MIN_VALUE, (-Double.MIN_VALUE).ulp)
+        assertEquals(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY.ulp)
+        assertEquals(Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY.ulp)
+
+        val maxUlp = 2.0.pow(971)
+        assertEquals(maxUlp, Double.MAX_VALUE.ulp)
+        assertEquals(maxUlp, (-Double.MAX_VALUE).ulp)
+
+        // subnormal-normal boundary
+        val minNormalMagnitude = Double.fromBits(0x0010_0000_0000_0000L)
+        for (normal in [minNormalMagnitude, -minNormalMagnitude]) {
+            val subnormal = if (normal > 0) minNormalMagnitude.nextDown() else normal.nextUp()
+
+            // minNormal.ulp is already Double.MIN_VALUE, can't go below that
+            assertEquals(1.0, normal.ulp / subnormal.ulp)
+        }
+
+        // power-of-two boundaries
+        for (power in doubleArrayOf(-300.0, -50.0, -10.0, 0.0, 10.0, 50.0, 300.0)) {
+            val magnitude = 2.0.pow(power)
+            magnitude.let {
+                val previousUlp = it.nextDown().ulp
+
+                assertEquals(2.0, it.ulp / previousUlp)
+            }
+
+            (-magnitude).let {
+                val previousUlp = it.nextUp().ulp
+
+                assertEquals(2.0, it.ulp / previousUlp)
+            }
         }
     }
 }
@@ -524,7 +565,7 @@ class FloatMathTest {
             392890.22f to 73.24147f
         )
 
-        for ((x, result) in testingPairs) {
+        for ([x, result] in testingPairs) {
             assertEquals(result, cbrt(x), if (result.isFinite()) 2.0f * result.ulpCommon else 0.0f)
             assertEquals(cbrt(-x), -cbrt(x))
         }
@@ -537,10 +578,12 @@ class FloatMathTest {
         assertTrue(hypot(Float.NaN, 0.0F).isNaN())
 
         assertEquals(1.0F, Float.NaN.pow(0.0F))
+        assertEquals(1.0F, Float.NaN.pow(-0.0F))
         assertEquals(1.0F, Float.POSITIVE_INFINITY.pow(0))
         assertEquals(49.0F, 7.0F.pow(2))
         assertEquals(0.25F, 2.0F.pow(-2))
         assertTrue(0.0F.pow(Float.NaN).isNaN())
+        assertTrue(1.0F.pow(Float.NaN).isNaN())
         assertTrue(Float.NaN.pow(-1).isNaN())
         assertTrue((-7.0F).pow(1 / 3.0F).isNaN())
         assertTrue(1.0F.pow(Float.POSITIVE_INFINITY).isNaN())
@@ -616,7 +659,7 @@ class FloatMathTest {
                 floatArrayOf( 2.8F,  2.0F,  2.0F,  3.0F,  3.0F),
                 floatArrayOf(-2.8F, -3.0F, -2.0F, -3.0F, -2.0F)
         )
-        for ((v, f, t, r, c) in data) {
+        for ([v, f, t, r, c] in data) {
             assertEquals(f, floor(v), "floor($v)")
             assertEquals(t, truncate(v), "truncate($v)")
             assertEquals(r, round(v), "round($v)")
@@ -728,6 +771,15 @@ class IntegerMathTest {
         positives.forEach { assertEquals(it, it.absoluteValue) }
     }
 
+    @Test fun absoluteValue() {
+        assertEquals(Int.MIN_VALUE, Int.MIN_VALUE.absoluteValue)
+        assertEquals(Int.MIN_VALUE, abs(Int.MIN_VALUE))
+
+        for (value in intArrayOf(0, 1, 42, Int.MAX_VALUE)) {
+            assertEquals(value, (-value).absoluteValue)
+            assertEquals(value, abs(-value))
+        }
+    }
 
     @Test fun longSigns() {
         val negatives = listOf(Long.MIN_VALUE, -65536L, -1L)
@@ -740,5 +792,15 @@ class IntegerMathTest {
         assertEquals(Long.MIN_VALUE, Long.MIN_VALUE.absoluteValue)
 
         positives.forEach { assertEquals(it, it.absoluteValue) }
+    }
+
+    @Test fun longAbsoluteValue() {
+        assertEquals(Long.MIN_VALUE, Long.MIN_VALUE.absoluteValue)
+        assertEquals(Long.MIN_VALUE, abs(Long.MIN_VALUE))
+
+        for (value in longArrayOf(0L, 1L, 42L, Long.MAX_VALUE)) {
+            assertEquals(value, (-value).absoluteValue)
+            assertEquals(value, abs(-value))
+        }
     }
 }

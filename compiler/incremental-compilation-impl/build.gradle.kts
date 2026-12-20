@@ -1,59 +1,73 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("d8-configuration")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
-    api(project(":core:descriptors"))
-    api(project(":core:descriptors.jvm"))
-    api(project(":core:deserialization"))
+    implementation(project(":core:descriptors"))
+    implementation(project(":core:descriptors.jvm"))
+    runtimeOnly(project(":core:deserialization"))
+    implementation(project(":kotlin-util-klib-metadata"))
+    implementation(libs.intellij.asm)
+    implementation(libs.guava)
+    implementation(commonDependency("com.google.code.findbugs", "jsr305"))
     api(project(":compiler:util"))
-    api(project(":compiler:frontend"))
-    api(project(":compiler:frontend.java"))
     api(project(":compiler:cli"))
+    api(project(":compiler:cli-jvm"))
+    implementation(project(":compiler:frontend"))
+    implementation(project(":compiler:frontend.java"))
+    implementation(project(":compiler:backend.jvm"))
     api(project(":compiler:cli-js"))
+    api(project(":compiler:cli-metadata"))
     api(project(":compiler:fir:entrypoint"))
     api(project(":compiler:fir:fir2ir:jvm-backend"))
-    api(project(":compiler:ir.serialization.jvm"))
-    api(project(":compiler:backend.jvm.entrypoint"))
     api(project(":kotlin-build-common"))
     api(project(":daemon-common"))
     api(project(":compiler:build-tools:kotlin-build-statistics"))
     api(project(":compiler:build-tools:kotlin-build-tools-api"))
+    implementation(project(":compiler:build-tools:kotlin-build-tools-cri-impl"))
     compileOnly(intellijCore())
 
-    testImplementation(libs.junit4)
-    testApi(kotlinTest("junit"))
-    testApi(kotlinStdlib())
-    testApi(projectTests(":kotlin-build-common"))
-    testApi(projectTests(":compiler:tests-common"))
-    testApi(intellijCore())
-    testApi(commonDependency("org.jetbrains.intellij.deps:log4j"))
-    testApi(intellijJDom())
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testImplementation(libs.junit.jupiter.params)
+    testFixturesApi(kotlinStdlib())
+    testFixturesApi(testFixtures(project(":kotlin-build-common")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(intellijCore())
+    testFixturesApi(commonDependency("org.jetbrains.intellij.deps:log4j"))
+    testFixturesApi(intellijJDom())
 
+    testFixturesImplementation(commonDependency("com.google.code.gson:gson"))
     testImplementation(commonDependency("com.google.code.gson:gson"))
     testRuntimeOnly(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testRuntimeOnly(project(":core:descriptors.runtime"))
+
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 sourceSets {
-    "main" { projectDefault() }
-    "test" { projectDefault() }
-}
-
-projectTest(parallel = true) {
-    workingDir = rootDir
-    useJsIrBoxTests(version = version, buildDir = layout.buildDirectory)
-}
-
-projectTest("testJvmICWithJdk11", parallel = true) {
-    workingDir = rootDir
-    useJsIrBoxTests(version = version, buildDir = layout.buildDirectory)
-    filter {
-        includeTestsMatching("org.jetbrains.kotlin.incremental.IncrementalK1JvmCompilerRunnerTestGenerated*")
-        includeTestsMatching("org.jetbrains.kotlin.incremental.IncrementalK2JvmCompilerRunnerTestGenerated*")
+    main { projectDefault() }
+    test {
+        projectDefault()
+        generatedTestDir()
     }
-    javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_11_0))
+    testFixtures { projectDefault() }
 }
 
-testsJar()
+projectTests {
+    testTask {
+        useJsIrBoxTests(buildDir = layout.buildDirectory)
+    }
+
+    testGenerator("org.jetbrains.kotlin.incremental.TestGeneratorForICTestsKt")
+    testData(project.isolated, "testData")
+    testData(project(":jps:jps-plugin").isolated, "testData")
+    withJsRuntime()
+    withJvmStdlibAndReflect()
+    withMockJdkAnnotationsJar()
+}

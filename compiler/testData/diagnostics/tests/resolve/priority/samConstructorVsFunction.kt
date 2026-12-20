@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: test1.kt
 package test1
 
@@ -9,7 +10,7 @@ fun <T> Foo(value: T): T = value
 
 fun test() {
     consume<Foo<String>>(Foo { "" })
-    consume<() -> String>(<!TYPE_MISMATCH!>Foo { "" }<!>)
+    consume<() -> String>(<!ARGUMENT_TYPE_MISMATCH!>Foo { "" }<!>)
 }
 
 fun <T> consume(t: T) {}
@@ -24,8 +25,11 @@ fun interface Foo<T> {
 fun <T> Foo(value: () -> T): T = value()
 
 fun test() {
-    consume<Foo<String>>(<!TYPE_MISMATCH!>Foo { "" }<!>)
+    consume<Foo<String>>(<!ARGUMENT_TYPE_MISMATCH!>Foo { "" }<!>)
     consume<String>(Foo { "" })
 }
 
 fun <T> consume(t: T) {}
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral,
+nullableType, stringLiteral, typeParameter */

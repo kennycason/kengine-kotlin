@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 
 // FILE: WorkAction.java
@@ -18,3 +18,6 @@ abstract class RunGTestJob : WorkAction<RunGTestJob.Parameters> {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, flexibleType, functionDeclaration, interfaceDeclaration,
+javaProperty, javaType, lambdaLiteral, nestedClass, propertyDeclaration */

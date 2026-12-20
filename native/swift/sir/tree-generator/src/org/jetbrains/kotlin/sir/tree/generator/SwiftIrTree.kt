@@ -7,6 +7,7 @@
 
 package org.jetbrains.kotlin.sir.tree.generator
 
+import org.jetbrains.kotlin.generators.tree.ImplementationKind
 import org.jetbrains.kotlin.generators.tree.config.element
 import org.jetbrains.kotlin.generators.tree.config.sealedElement
 import org.jetbrains.kotlin.sir.tree.generator.config.AbstractSwiftIrTreeBuilder
@@ -16,6 +17,12 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
 
     override val rootElement by sealedElement(name = "Element") {
         kDoc = "The root interface of the Swift IR tree."
+    }
+
+    val bridged by sealedElement {
+        customParentInVisitor = rootElement
+
+        +listField("bridges", bridgeType)
     }
 
     val declarationParent by sealedElement()
@@ -38,7 +45,7 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
     val module by element {
         customParentInVisitor = rootElement
         parent(mutableDeclarationContainer)
-        parent(named)
+        parent(scopeDefiningElement)
         +listField("imports", importType, isMutableList = true)
     }
 
@@ -50,7 +57,7 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
         +field("parent", declarationParent, mutable = true, isChild = false) {
             useInBaseTransformerDetection = false
         }
-        +listField("attributes", attributeType, isMutableList = true)
+        +listField("attributes", attributeType)
     }
 
     val classMemberDeclaration by sealedElement {
@@ -62,60 +69,103 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
         +field("modality", modalityKind)
     }
 
+    val constrainedDeclaration by sealedElement {
+        +listField("constraints", typeConstraintType)
+    }
+
+    val protocolConformingDeclaration by sealedElement {
+        +listField("protocols", protocol)
+    }
+
+    val classInhertingDeclaration by sealedElement {
+        +field("superClass", nominalTypeType, nullable = true)
+    }
+
     val extension: Element by element {
         customParentInVisitor = declaration
         parent(declaration)
         parent(mutableDeclarationContainer)
+        parent(constrainedDeclaration)
+        parent(protocolConformingDeclaration)
 
         +field("extendedType", typeType)
     }
 
-    val named by sealedElement {
+    val scopeDefiningElement by sealedElement {
+        kDoc = "This interface describes elements (module or declaration) that have a name, define a scope and can appear as part of a Swift FQ name"
+
         +field("name", string)
     }
 
-    val namedDeclaration by sealedElement {
+    val scopeDefiningDeclaration by sealedElement {
+        kDoc = "This interface describes declarations that have a name, define a scope and can appear as part of a Swift FQ name"
+
         customParentInVisitor = declaration
         parent(declaration)
-        parent(named)
+        parent(scopeDefiningElement)
 
         visitorParameterName = "declaration"
     }
 
     val enum: Element by element {
-        customParentInVisitor = namedDeclaration
-        parent(namedDeclaration)
-        parent(mutableDeclarationContainer)
+        customParentInVisitor = scopeDefiningDeclaration
+        parent(scopeDefiningDeclaration)
+        parent(declarationContainer)
+        parent(protocolConformingDeclaration)
+    }
 
-        +listField("cases", enumCaseType)
+    val enumCase: Element by element {
+        customParentInVisitor = declaration
+        parent(declaration)
+        parent(bridged)
+
+        +field("name", string)
+        +listField("associatedValueTypes", typeType)
     }
 
     val struct: Element by element {
-        customParentInVisitor = namedDeclaration
-        parent(namedDeclaration)
+        customParentInVisitor = scopeDefiningDeclaration
+        parent(scopeDefiningDeclaration)
         parent(declarationContainer)
+        parent(protocolConformingDeclaration)
+    }
+
+    val protocol: Element by element {
+        customParentInVisitor = scopeDefiningDeclaration
+        parent(scopeDefiningDeclaration)
+        // FIXME KT-75706: Protocols are only mutable due to the fact that we reorder declarations at some late stage.
+        parent(mutableDeclarationContainer)
+        parent(classInhertingDeclaration)
+        parent(protocolConformingDeclaration)
+        parent(bridged)
     }
 
     val `class`: Element by element {
-        customParentInVisitor = namedDeclaration
-        parent(namedDeclaration)
+        customParentInVisitor = scopeDefiningDeclaration
+        parent(scopeDefiningDeclaration)
         parent(declarationContainer)
+        parent(classInhertingDeclaration)
+        parent(protocolConformingDeclaration)
+        parent(bridged)
 
-        +field("superClass", typeType, nullable = true)
         +field("modality", modalityKind)
     }
 
     val `typealias`: Element by element {
-        customParentInVisitor = namedDeclaration
-        parent(namedDeclaration)
+        customParentInVisitor = scopeDefiningDeclaration
+        parent(scopeDefiningDeclaration)
 
         +field("type", typeType)
     }
 
     val callable by sealedElement {
         parent(declaration)
+        parent(bridged)
 
         +field("body", functionBodyType, nullable = true, mutable = true)
+
+        +field("errorType", typeType)
+        +field("isAsync", boolean)
     }
 
     val init by element {
@@ -125,7 +175,8 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
         +field("isFailable", boolean)
         +listField("parameters", parameterType)
 
-        +field("initKind", initKind)
+        +field("isConvenience", boolean)
+        +field("isRequired", boolean)
 
         +field("isOverride", boolean)
     }
@@ -136,8 +187,36 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
         parent(classMemberDeclaration)
 
         +field("name", string)
+        +field("contextParameter", parameterType, nullable = true)
+        +field("extensionReceiverParameter", parameterType, nullable = true)
         +listField("parameters", parameterType)
         +field("returnType", typeType)
+        +field("fixity", fixityType, nullable = true)
+
+    }
+
+    val accessorFunction by sealedElement {
+        kDoc = "An interface that marks getter and setter functions for a property"
+        kind = ImplementationKind.Interface
+        parent(declaration)
+
+        +field("variableName", string)
+        +field("getter", function)
+        +field("setter", function, nullable = true)
+    }
+
+    val setterFunction by element {
+        kDoc = "An interface that marks setter functions for a property"
+        kind = ImplementationKind.Interface
+        parent(accessorFunction)
+
+        +field("setter", function)
+    }
+
+    val getterFunction by element {
+        kDoc = "An interface that marks getter functions for a property"
+        kind = ImplementationKind.Interface
+        parent(accessorFunction)
     }
 
     val accessor by sealedElement {
@@ -160,9 +239,24 @@ object SwiftIrTree : AbstractSwiftIrTreeBuilder() {
         parent(declaration)
         parent(declarationParent)
         parent(classMemberDeclaration)
+        parent(bridged)
 
+        +field("isConstant", boolean)
         +field("name", string)
         +field("type", typeType)
+
+        +field("getter", getter, nullable = true)
+        +field("setter", setter, nullable = true)
+    }
+
+    val subscript by element {
+        customParentInVisitor = declaration
+        parent(declaration)
+        parent(declarationParent)
+        parent(classMemberDeclaration)
+
+        +listField("parameters", parameterType)
+        +field("returnType", typeType)
 
         +field("getter", getter)
         +field("setter", setter, nullable = true)

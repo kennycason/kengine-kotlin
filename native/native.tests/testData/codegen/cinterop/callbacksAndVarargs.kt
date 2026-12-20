@@ -2,7 +2,10 @@
  * Copyright 2010-2023 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
  * that can be found in the LICENSE file.
  */
+// KT-86026 TODO: Rework testdata to move functions/globals definitions from .def/.h into separate source files
+
 // TARGET_BACKEND: NATIVE
+// WITH_PLATFORM_LIBS
 // MODULE: cinterop
 // FILE: ccallbacksAndVarargs.def
 ---
@@ -102,6 +105,10 @@ fun testStructCallbacks() {
     assertEquals(42, getX(staticCFunction { -> cValue<S> { x = 42 } }))
     applyCallback(cValue { x = 17 }, staticCFunction { it: CValue<S> ->
         assertEquals(17, it.useContents { x })
+        it.useContents {
+            val xRef = ::x
+            assertEquals(17, xRef.get())
+        }
     })
 
     assertEquals(66, makeS(66, 111).useContents { x })
@@ -152,4 +159,7 @@ fun testCallableReferences() {
 
     val sumPtr = staticCFunction(::sum)
     assertEquals(7, sumPtr(3, 4))
+
+    val anonymousFunPtr = staticCFunction(fun (x: Int, y: Int): Int { return x + y })
+    assertEquals(11, anonymousFunPtr(5, 6))
 }

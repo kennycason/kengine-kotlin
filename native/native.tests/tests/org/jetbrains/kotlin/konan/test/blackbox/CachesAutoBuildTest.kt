@@ -6,15 +6,16 @@
 package org.jetbrains.kotlin.konan.test.blackbox
 
 import com.intellij.testFramework.TestDataPath
+import org.jetbrains.kotlin.codegen.forTestCompile.ForTestCompileRuntime
+import org.jetbrains.kotlin.konan.target.KonanTarget
 import org.jetbrains.kotlin.konan.test.blackbox.CachesAutoBuildTest.Companion.TEST_SUITE_PATH
 import org.jetbrains.kotlin.konan.test.blackbox.support.EnforcedHostTarget
 import org.jetbrains.kotlin.konan.test.blackbox.support.TestCompilerArgs
 import org.jetbrains.kotlin.konan.test.blackbox.support.compilation.TestCompilationArtifact.KLIB
-import org.jetbrains.kotlin.konan.test.blackbox.support.group.FirPipeline
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.CacheMode
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.KotlinNativeTargets
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.OptimizationMode
-import org.jetbrains.kotlin.konan.test.blackbox.support.settings.UsedPartialLinkageConfig
+import org.jetbrains.kotlin.konan.test.blackbox.support.settings.ThreadStateChecker
 import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.test.services.JUnit5Assertions.assertFalse
 import org.jetbrains.kotlin.test.services.JUnit5Assertions.assertTrue
@@ -28,19 +29,19 @@ import java.io.File
 @EnforcedHostTarget
 @TestMetadata(TEST_SUITE_PATH)
 @TestDataPath("\$PROJECT_ROOT")
-@FirPipeline
-@Tag("frontend-fir")
 class CachesAutoBuildTest : AbstractNativeSimpleTest() {
 
     @BeforeEach
     fun assumeCachesAreEnabled() {
         Assumptions.assumeFalse(testRunSettings.get<CacheMode>() == CacheMode.WithoutCache)
+        // MinGW support for caches is limited to stdlib, so these tests won't work as expected.
+        Assumptions.assumeFalse(targets.testTarget == KonanTarget.MINGW_X64)
     }
 
     @Test
     @TestMetadata("simple")
     fun testSimple() {
-        val rootDir = File("$TEST_SUITE_PATH/simple")
+        val rootDir = ForTestCompileRuntime.transformTestDataPath("$TEST_SUITE_PATH/simple")
         val lib = compileToLibrary(rootDir.resolve("lib"), buildDir)
         val main = compileToExecutable(rootDir.resolve("main"), autoCacheFrom = buildDir, emptyList(), emptyList(), lib)
 
@@ -51,7 +52,7 @@ class CachesAutoBuildTest : AbstractNativeSimpleTest() {
     @Test
     @TestMetadata("dontCacheUserLib")
     fun testDontCacheUserLib() {
-        val rootDir = File("$TEST_SUITE_PATH/dontCacheUserLib")
+        val rootDir = ForTestCompileRuntime.transformTestDataPath("$TEST_SUITE_PATH/dontCacheUserLib")
         val externalLib = compileToLibrary(rootDir.resolve("externalLib"), buildDir.resolve("external"))
         val userLib = compileToLibrary(rootDir.resolve("userLib"), buildDir.resolve("user"), externalLib)
         val main = compileToExecutable(
@@ -68,7 +69,7 @@ class CachesAutoBuildTest : AbstractNativeSimpleTest() {
     @Test
     @TestMetadata("cacheDirPrioritizesOverAutoCacheDir")
     fun testCacheDirPrioritizesOverAutoCacheDir() {
-        val rootDir = File("$TEST_SUITE_PATH/simple")
+        val rootDir = ForTestCompileRuntime.transformTestDataPath("$TEST_SUITE_PATH/simple")
         val lib = compileToLibrary(rootDir.resolve("lib"), buildDir)
         val cacheDir = buildDir.resolve("lib_cache")
         cacheDir.mkdirs()
@@ -84,7 +85,7 @@ class CachesAutoBuildTest : AbstractNativeSimpleTest() {
     @Test
     @TestMetadata("testCustomBinaryOptions")
     fun testCustomBinaryOptions() {
-        val rootDir = File("$TEST_SUITE_PATH/simple")
+        val rootDir = ForTestCompileRuntime.transformTestDataPath("$TEST_SUITE_PATH/simple")
         val lib = compileToLibrary(rootDir.resolve("lib"), buildDir)
         val main = compileToExecutable(rootDir.resolve("main"), autoCacheFrom = buildDir, emptyList(), emptyList(), lib)
 
@@ -96,6 +97,28 @@ class CachesAutoBuildTest : AbstractNativeSimpleTest() {
 
         assertTrue(main2.exists())
     }
+
+    // KT-89892: binary options affecting the generated code must be propagated to the cache builds.
+    @Test
+    @TestMetadata("latin1Strings")
+    fun testLatin1Strings() {
+        val rootDir = ForTestCompileRuntime.transformTestDataPath("$TEST_SUITE_PATH/latin1Strings")
+        val lib = compileToLibrary(rootDir.resolve("lib"), buildDir)
+        val main = compileToExecutable(
+            rootDir.resolve("main"), autoCacheFrom = buildDir, emptyList(), listOf("-Xbinary=latin1Strings=true"), lib
+        )
+
+        assertTrue(main.exists())
+
+        // The literal from the cached `lib` must be encoded as Latin-1 (one byte per char), not as UTF-16.
+        val marker = "KT89892Latin1StringsMarker"
+        val binary = main.readBytes()
+        assertTrue(binary.contains(marker.toByteArray(Charsets.ISO_8859_1))) { "Latin-1 encoded string not found in $main" }
+        assertFalse(binary.contains(marker.toByteArray(Charsets.UTF_16LE))) { "UTF-16 encoded string found in $main" }
+    }
+
+    private fun ByteArray.contains(pattern: ByteArray): Boolean =
+        (0..size - pattern.size).any { start -> pattern.indices.all { this[start + it] == pattern[it] } }
 
     private fun compileToExecutable(
         sourcesDir: File,
@@ -112,6 +135,7 @@ class CachesAutoBuildTest : AbstractNativeSimpleTest() {
                 listOf(
                     "-Xauto-cache-from=${autoCacheFrom.absolutePath}",
                     "-Xauto-cache-dir=${autoCacheDir.absolutePath}",
+                    "-Xbinary=enableReleaseBinaryCache=true"
                 ) + cacheDirectories.map { "-Xcache-directory=${it.absolutePath}" } + additionalArgs
             ),
             *dependencies
@@ -124,7 +148,8 @@ class CachesAutoBuildTest : AbstractNativeSimpleTest() {
             testRunSettings.get<KotlinNativeTargets>().testTarget,
             "STATIC",
             testRunSettings.get<OptimizationMode>() == OptimizationMode.DEBUG,
-            partialLinkageEnabled = testRunSettings.get<UsedPartialLinkageConfig>().config.isEnabled
+            testRunSettings.get<OptimizationMode>() == OptimizationMode.OPT,
+            checkStateAtExternalCalls = testRunSettings.get<ThreadStateChecker>() == ThreadStateChecker.ENABLED
         )
 
     companion object {

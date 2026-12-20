@@ -1,29 +1,40 @@
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+import org.jetbrains.kotlin.testFederation.testFederation
+
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-data-manager")
+    id("test-inputs-check")
 }
 
 dependencies {
     implementation(intellijCore())
-    implementation(project(":compiler:psi"))
+    implementation(project(":core:descriptors.jvm"))
+    implementation(project(":core:language.targets.jvm"))
+    implementation(project(":compiler:config.jvm"))
+    implementation(project(":compiler:psi:parser"))
+    implementation(project(":compiler:psi:psi-api"))
     api(project(":analysis:analysis-api"))
     api(project(":analysis:analysis-api-platform-interface"))
     api(project(":analysis:analysis-api-fir"))
     api(project(":analysis:low-level-api-fir"))
     api(project(":analysis:symbol-light-classes"))
     api(project(":analysis:decompiled:light-classes-for-decompiled"))
-    api(project(":analysis:analysis-api-standalone:analysis-api-standalone-base"))
-    implementation(project(":analysis:analysis-api-standalone:analysis-api-fir-standalone-base"))
-    testImplementation(projectTests(":analysis:analysis-api-fir"))
-    testImplementation(projectTests(":analysis:analysis-api-impl-base"))
-    testImplementation(projectTests(":analysis:analysis-test-framework"))
-    testImplementation(projectTests(":analysis:low-level-api-fir"))
+    api(project(":analysis:analysis-api-standalone:analysis-api-standalone-fir"))
+    testFixturesApi(testFixtures(project(":analysis:analysis-api-fir")))
+    testFixturesApi(testFixtures(project(":analysis:analysis-api-impl-base")))
+    testFixturesApi(testFixtures(project(":analysis:analysis-test-framework")))
+    testFixturesApi(testFixtures(project(":analysis:low-level-api-fir")))
+    testImplementation(testFixtures(project(":compiler:psi:psi-api")))
 
-    testImplementation(kotlinTest("junit"))
+    testFixturesApi(kotlinTest("junit5"))
     testCompileOnly(toolsJarApi())
     testRuntimeOnly(toolsJar())
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
@@ -31,7 +42,21 @@ kotlin {
     explicitApi()
 
     compilerOptions {
-        optIn.add("org.jetbrains.kotlin.analysis.api.KaPlatformInterface")
+        optIn.addAll(
+            "org.jetbrains.kotlin.analysis.api.KaPlatformInterface",
+            "org.jetbrains.kotlin.analysis.api.KaImplementationDetail",
+        )
+    }
+
+    @OptIn(ExperimentalAbiValidation::class)
+    abiValidation {
+        referenceDumpDir = File("api-unstable")
+
+        filters {
+            exclude.annotatedWith.addAll(
+                "org.jetbrains.kotlin.analysis.api.KaImplementationDetail",
+            )
+        }
     }
 }
 
@@ -41,12 +66,44 @@ sourceSets {
         projectDefault()
         generatedTestDir()
     }
+    "testFixtures" { projectDefault() }
 }
 
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    useJUnitPlatform()
-}.also { confugureFirPluginAnnotationsDependency(it) }
+if (!kotlinBuildProperties.isTeamcityBuild.get()) {
+    testDataManager {
+        // Ensure golden tests run first
+        mustRunAfterProjects.add(":analysis:analysis-api-fir")
+    }
+}
 
-testsJar()
+projectTests {
+    testTask(defineJDKEnvVariables = listOf(JdkMajorVersion.JDK_11_0, JdkMajorVersion.JDK_21_0)) {
+        testFederation {
+            smokeTests {
+                includeAutoSamples(percentage = 1)
+            }
+        }
+    }
+
+    testCodebaseTask(dumpDirs = listOf("api", "api-unstable"))
+
+    testGenerator("org.jetbrains.kotlin.analysis.api.standalone.fir.test.TestGeneratorKt")
+
+    withJvmStdlibAndReflect()
+    withStdlibCommon()
+    withJsRuntime()
+    withTestJar()
+    withMockJdkRuntime()
+    withMockJdkAnnotationsJar()
+    withPluginSandboxAnnotations()
+    withPluginSandboxJar()
+    withWasmRuntime()
+
+    @OptIn(KotlinCompilerDistUsage::class)
+    withDist()
+
+    testData(project.isolated, "testData")
+    testData(project(":analysis:analysis-api").isolated, "testData")
+    testData(project(":analysis:low-level-api-fir").isolated, "testData/resolveToFirSymbolPsiClass")
+}
+

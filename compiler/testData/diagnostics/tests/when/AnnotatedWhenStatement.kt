@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (POSITIVE)
  *
@@ -8,10 +9,13 @@
  * annotations, annotation-targets -> paragraph 1 -> sentence 1
  */
 fun foo(a: Int) {
-    @ann
+    <!WRONG_ANNOTATION_TARGET!>@ann<!>
     when (a) {
         1 -> {}
     }
 }
 
 annotation class ann
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, equalityExpression, functionDeclaration, integerLiteral, whenExpression,
+whenWithSubject */

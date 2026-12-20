@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-63569
 
 // FILE: Baz.java
@@ -35,3 +35,6 @@ abstract class Foo<C : Bar, D : Baz, E : D, F : BazBaz> {
         f.<!FUNCTION_CALL_EXPECTED!>isSomethingElse<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaProperty, javaType, propertyDeclaration,
+typeConstraint, typeParameter */

@@ -7,7 +7,10 @@ package org.jetbrains.kotlin.gradle
 
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.testbase.*
-import org.jetbrains.kotlin.gradle.util.*
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
+import org.jetbrains.kotlin.gradle.util.checkedReplace
+import org.jetbrains.kotlin.gradle.util.replaceText
+import org.jetbrains.kotlin.gradle.util.testResolveAllConfigurations
 import org.junit.jupiter.api.DisplayName
 import kotlin.io.path.appendText
 import kotlin.test.assertTrue
@@ -20,8 +23,8 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
         nativeOptions = super.defaultBuildOptions.nativeOptions.copy(
             // Use kotlin-native bundle version provided by default in KGP, because it will be pushed in one of the known IT repos for sure
             version = null
-        )
-    )
+        ),
+    ).disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
 
     @DisplayName("JVM project could depend on multiplatform project")
     @GradleTest
@@ -51,18 +54,20 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
         project("new-mpp-lib-and-app/sample-lib", gradleVersion) {
             includeOtherProjectAsSubmodule("kotlin2JsInternalTest")
 
-            subProject("kotlin2JsInternalTest")
-                .buildGradle
-                .appendText(
-                    """
-                    |
-                    |dependencies { implementation rootProject }
-                    |
-                    """.trimMargin()
-                )
+            subProject("kotlin2JsInternalTest").buildScriptInjection {
+                project.applyMultiplatform {
+                    sourceSets.jsMain {
+                        dependencies {
+                            implementation(
+                                dependencies.project(mapOf("path" to ":"))
+                            )
+                        }
+                    }
+                }
+            }
 
             testResolveAllConfigurations("kotlin2JsInternalTest") { _, buildResult ->
-                buildResult.assertOutputContains(">> :kotlin2JsInternalTest:runtimeClasspath --> build/classes/kotlin/nodeJs/main")
+                buildResult.assertOutputContains(">> :kotlin2JsInternalTest:jsRuntimeClasspath --> build/classes/kotlin/nodeJs/main")
             }
         }
     }
@@ -123,7 +128,7 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
                         |    }
                         |}
                         |
-                        |dependencies { implementation rootProject }
+                        |dependencies { implementation(project(":")) }
                         |
                         """.trimMargin()
                     )
@@ -142,7 +147,7 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
                 it.replace("kotlinOptions.jvmTarget = \"1.7\"", "kotlinOptions.jvmTarget = \"11\"") +
                         """
                         |
-                        |dependencies { implementation rootProject }
+                        |dependencies { implementation(project(":")) }
                         |
                         """.trimMargin()
             }
@@ -204,8 +209,6 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
     }
 
     @DisplayName("Multiplatform project with Java plugin applied could be resolved in all configurations")
-    // we muted this test for Gradle version higher than 8.7 because of KT-69814
-    @GradleTestVersions(maxVersion = TestVersions.Gradle.G_8_7)
     @GradleTest
     fun testJvmWithJavaProjectCanBeResolvedInAllConfigurations(gradleVersion: GradleVersion) {
         val buildOptions = defaultBuildOptions
@@ -228,7 +231,7 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
                 |
                 |configurations {
                 |    customConfiguration.extendsFrom implementation
-                |    customConfiguration.canBeResolved(true)
+                |    customConfiguration.canBeResolved = true
                 |}
                 |
                 """.trimMargin()
@@ -237,11 +240,6 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
             testResolveAllConfigurations { _, buildResult ->
                 buildResult.assertOutputContains(
                     ">> :customConfiguration --> kotlin-compiler-embeddable-${defaultBuildOptions.kotlinVersion}.jar"
-                )
-
-                // Check that the transitive dependencies with 'runtime' scope are also available:
-                buildResult.assertOutputContains(
-                    ">> :customConfiguration --> kotlin-script-runtime-${defaultBuildOptions.kotlinVersion}.jar"
                 )
             }
         }
@@ -257,24 +255,14 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
             )
             buildGradle.replaceText("\"com.example:sample-lib:1.0\"", "project(':sample-lib')")
 
-            val isAtLeastGradle75 = gradleVersion >= GradleVersion.version("7.5")
-
             listOf("jvm6" to "Classpath", "nodeJs" to "Classpath").forEach { (target, suffix) ->
                 build("dependencyInsight", "--configuration", "${target}Compile$suffix", "--dependency", "sample-lib") {
-                    if (isAtLeastGradle75) {
-                        assertOutputContains("Variant ${target}ApiElements")
-                    } else {
-                        assertOutputContains("variant \"${target}ApiElements\" [")
-                    }
+                    assertOutputContains("Variant ${target}ApiElements")
                 }
 
                 if (suffix == "Classpath") {
                     build("dependencyInsight", "--configuration", "${target}Runtime$suffix", "--dependency", "sample-lib") {
-                        if (isAtLeastGradle75) {
-                            assertOutputContains("Variant ${target}RuntimeElements")
-                        } else {
-                            assertOutputContains("variant \"${target}RuntimeElements\" [")
-                        }
+                        assertOutputContains("Variant ${target}RuntimeElements")
                     }
                 }
             }
@@ -290,7 +278,10 @@ class VariantAwareDependenciesMppIT : KGPBaseTest() {
                 |
                 |configurations.create("custom")
                 |dependencies { custom("org.jetbrains.kotlinx:atomicfu:${TestVersions.ThirdPartyDependencies.KOTLINX_ATOMICFU}") }
-                |tasks.register("resolveCustom") { doLast { println("###" + configurations.custom.toList()) } }
+                |tasks.register("resolveCustom") {
+                |    def resolvedFiles = project.provider { configurations.custom.resolve() }
+                |    doLast { println("###" + resolvedFiles.get().toList()) }
+                |}
                 |
                 """.trimMargin()
             )

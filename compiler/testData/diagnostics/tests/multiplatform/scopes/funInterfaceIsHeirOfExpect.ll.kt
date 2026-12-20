@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +MultiPlatformProjects
 // ISSUE: KT-58845
 // Reason: MPP diagnostics are reported differentely in the compiler and AA
@@ -29,3 +31,5 @@ actual interface I2 {
 }
 
 actual interface I3 {}
+
+/* GENERATED_FIR_TAGS: actual, expect, funInterface, functionDeclaration, interfaceDeclaration */

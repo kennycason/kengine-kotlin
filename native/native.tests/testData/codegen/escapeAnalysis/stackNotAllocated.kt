@@ -2,7 +2,7 @@
  * Copyright 2010-2023 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
  * that can be found in the LICENSE file.
  */
-// IGNORE_NATIVE: optimizationMode=OPT
+// IGNORE_NATIVE: optimizationMode=OPT && cacheMode=NO
 
 import kotlin.test.*
 import kotlin.native.internal.*
@@ -13,7 +13,7 @@ class A {
 
 fun f(x: Int): Int {
     val a = A()
-    assertFalse(a.isLocal())
+    assertFalse(a.isStack())
     return a.f(x)
 }
 

@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
+import org.jetbrains.kotlin.resolve.ReturnValueStatus
 
 /**
  * Generated from: [org.jetbrains.kotlin.fir.tree.generator.FirTree.resolvedDeclarationStatus]
@@ -28,6 +29,7 @@ interface FirResolvedDeclarationStatus : FirDeclarationStatus {
     override val isOperator: Boolean
     override val isInfix: Boolean
     override val isInline: Boolean
+    override val isValue: Boolean
     override val isTailRec: Boolean
     override val isExternal: Boolean
     override val isConst: Boolean
@@ -40,7 +42,12 @@ interface FirResolvedDeclarationStatus : FirDeclarationStatus {
     override val isFromSealedClass: Boolean
     override val isFromEnumClass: Boolean
     override val isFun: Boolean
+    /**
+     * A class or object with the `error` modifier.
+     */
+    override val isRichError: Boolean
     override val hasStableParameterNames: Boolean
+    override val returnValueStatus: ReturnValueStatus
     override val defaultVisibility: Visibility
     override val defaultModality: Modality
     override val modality: Modality

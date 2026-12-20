@@ -5,35 +5,10 @@
 
 package org.jetbrains.kotlin.library.metadata
 
-import org.jetbrains.kotlin.library.KotlinLibrary
 import org.jetbrains.kotlin.metadata.ProtoBuf
 
 fun parsePackageFragment(packageMetadata: ByteArray): ProtoBuf.PackageFragment =
     ProtoBuf.PackageFragment.parseFrom(packageMetadata, KlibMetadataSerializerProtocol.extensionRegistry)
 
-fun parseModuleHeader(libraryMetadata: ByteArray): KlibMetadataProtoBuf.Header =
-    KlibMetadataProtoBuf.Header.parseFrom(libraryMetadata, KlibMetadataSerializerProtocol.extensionRegistry)
-
-interface PackageAccessHandler {
-    fun loadModuleHeader(library: KotlinLibrary): KlibMetadataProtoBuf.Header
-            = parseModuleHeader(library.moduleHeaderData)
-
-    fun loadPackageFragment(
-        library: KotlinLibrary,
-        packageFqName: String,
-        partName: String
-    ): ProtoBuf.PackageFragment = loadPackageFragmentByteArray(library.packageMetadata(packageFqName, partName))
-
-    fun loadPackageFragmentByteArray(byteArray: ByteArray): ProtoBuf.PackageFragment = parsePackageFragment(byteArray)
-
-    fun markNeededForLink(library: KotlinLibrary, fqName: String) {}
-}
-
-object SimplePackageAccessHandler : PackageAccessHandler {
-    override fun loadPackageFragment(
-        library: KotlinLibrary,
-        packageFqName: String,
-        partName: String
-    ): ProtoBuf.PackageFragment = parsePackageFragment(library.packageMetadata(packageFqName, partName))
-}
-
+fun parseModuleHeader(libraryMetadata: ByteArray?): KlibMetadataProtoBuf.Header? =
+    libraryMetadata?.let { KlibMetadataProtoBuf.Header.parseFrom(it, KlibMetadataSerializerProtocol.extensionRegistry) }

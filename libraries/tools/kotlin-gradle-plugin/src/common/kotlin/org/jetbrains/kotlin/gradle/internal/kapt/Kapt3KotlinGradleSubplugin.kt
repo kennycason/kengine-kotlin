@@ -20,9 +20,8 @@ import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.compile.AbstractCompile
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.process.CommandLineArgumentProvider
-import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry
+import org.jetbrains.kotlin.gradle.dsl.KaptStubGenerationScheme
 import org.jetbrains.kotlin.gradle.internal.kapt.KaptProperties
-import org.jetbrains.kotlin.gradle.model.builder.KaptModelBuilder
 import org.jetbrains.kotlin.gradle.plugin.*
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinWithJavaCompilation
@@ -39,13 +38,11 @@ import java.util.concurrent.Callable
 import javax.inject.Inject
 
 // apply plugin: 'kotlin-kapt'
-class Kapt3GradleSubplugin @Inject internal constructor(private val registry: ToolingModelBuilderRegistry) :
+class Kapt3GradleSubplugin @Inject internal constructor() :
     KotlinCompilerPluginSupportPlugin {
 
     override fun apply(target: Project) {
         target.extensions.create("kapt", KaptExtension::class.java)
-
-        registry.register(KaptModelBuilder())
     }
 
     companion object {
@@ -111,7 +108,7 @@ class Kapt3GradleSubplugin @Inject internal constructor(private val registry: To
 
             project.configurations.findResolvable(configurationName)?.let { return it }
             val aptConfiguration = project.configurations.createResolvable(configurationName).apply {
-                attributes.setAttribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage.JAVA_RUNTIME))
+                attributes.attribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage.JAVA_RUNTIME))
             }
 
             if (aptConfiguration.name != MAIN_KAPT_CONFIGURATION_NAME) {
@@ -157,7 +154,7 @@ class Kapt3GradleSubplugin @Inject internal constructor(private val registry: To
 
         @Suppress("UNCHECKED_CAST")
         val kotlinCompile: TaskProvider<KotlinCompile>
-            // Can't use just kotlinCompilation.compileKotlinTaskProvider, as the latter is not statically-known to be KotlinCompile
+            // Can't use just kotlinCompilation.compileTaskProvider, as the latter is not statically-known to be KotlinCompile
             get() = kotlinCompilation.compileTaskProvider as TaskProvider<KotlinCompile>
     }
 
@@ -176,7 +173,7 @@ class Kapt3GradleSubplugin @Inject internal constructor(private val registry: To
             }
         }
 
-        @Suppress("TYPEALIAS_EXPANSION_DEPRECATION")
+        @Suppress("TYPEALIAS_EXPANSION_DEPRECATION", "DEPRECATION")
         val androidVariantData: DeprecatedAndroidBaseVariant? = (kotlinCompilation as? KotlinJvmAndroidCompilation)?.androidVariant
 
         val sourceSetName = if (androidVariantData != null) {
@@ -253,10 +250,9 @@ class Kapt3GradleSubplugin @Inject internal constructor(private val registry: To
             kaptExtension
         )
 
-        val kaptClasspathConfiguration = project.configurations.createResolvable("kaptClasspath_$taskName")
-            .setExtendsFrom(kaptClasspathConfigurations).also {
-                it.isVisible = false
-            }
+        val kaptClasspathConfiguration = project.configurations.createResolvable("kaptClasspath_$taskName").apply {
+            setInvisibleIfSupported()
+        }.setExtendsFrom(kaptClasspathConfigurations)
         taskConfigAction.configureTaskProvider { taskProvider ->
             taskProvider.dependsOn(generateStubsTask)
 
@@ -282,7 +278,7 @@ class Kapt3GradleSubplugin @Inject internal constructor(private val registry: To
 
             kotlinCompilation.compileTaskProvider.configure { task ->
                 with(task as AbstractKotlinCompile<*>) {
-                    setSource(sourcesOutputDir, kotlinSourcesOutputDir)
+                    source(sourcesOutputDir, kotlinSourcesOutputDir)
                     libraries.from(classesOutputDir)
                 }
             }
@@ -317,12 +313,13 @@ class Kapt3GradleSubplugin @Inject internal constructor(private val registry: To
             task.kaptClasspathConfigurationNames.value(kaptClasspathConfigurations.map { it.name }).disallowChanges()
 
             KaptWithAndroid.androidVariantData(this)?.annotationProcessorOptionProviders?.let {
-                task.annotationProcessorOptionProviders.add(it)
+                task.annotationProcessorOptionsProviders.addAll(it)
             }
 
             val pluginOptions: Provider<CompilerPluginOptions> = getDslKaptApOptions().toCompilerPluginOptions()
 
             task.kaptPluginOptions.add(pluginOptions)
+            task.annotationProcessorOptionsProviders.finalizeValueOnRead()
         }
 
         return project.registerTask(taskName, KaptWithoutKotlincTask::class.java, emptyList()).also {
@@ -429,7 +426,7 @@ internal fun buildKaptSubpluginOptions(
     pluginOptions += FilesSubpluginOption("classes", generatedClassesDir)
     pluginOptions += FilesSubpluginOption("incrementalData", incrementalDataDir)
 
-    @Suppress("DEPRECATION") val annotationProcessors = kaptExtension.processors
+    val annotationProcessors = kaptExtension.processors
     if (annotationProcessors.isNotEmpty()) {
         pluginOptions += SubpluginOption("processors", annotationProcessors)
     }
@@ -446,10 +443,9 @@ internal fun buildKaptSubpluginOptions(
         "${kaptExtension.strictMode}"
     )
     pluginOptions += SubpluginOption("stripMetadata", "${kaptExtension.stripMetadata}")
-    pluginOptions += SubpluginOption("keepKdocCommentsInStubs", "${KaptProperties.isKaptKeepKdocCommentsInStubs(project).get()}")
+    pluginOptions += SubpluginOption("stubGenerationScheme", kaptExtension.stubGenerationScheme.get().optionValue)
     pluginOptions += SubpluginOption("showProcessorTimings", "${kaptExtension.showProcessorStats}")
     pluginOptions += SubpluginOption("detectMemoryLeaks", kaptExtension.detectMemoryLeaks)
-    pluginOptions += SubpluginOption("useK2", "${KaptProperties.isUseK2(project).get()}")
     pluginOptions += SubpluginOption("infoAsWarnings", "${KaptProperties.isInfoAsWarnings(project).get()}")
     pluginOptions += FilesSubpluginOption("stubs", kaptStubsDir)
 
@@ -457,8 +453,30 @@ internal fun buildKaptSubpluginOptions(
         pluginOptions += SubpluginOption("verbose", "true")
     }
 
+    val stubWriterThreads = KaptProperties.getStubWriterThreads(project).get()
+    if (stubWriterThreads < 1) {
+        // Match how the generic property layer already handles a non-integer value: name the property the
+        // user actually set, say what is used instead, and carry on rather than failing later in the compiler.
+        project.logger.warn(
+            "Int option 'kapt.stub.writer.threads' was set to an invalid value: " +
+                    "`$stubWriterThreads`. Using default value '1' instead."
+        )
+    } else if (stubWriterThreads != 1) {
+        pluginOptions += SubpluginOption("stubWriterThreads", "$stubWriterThreads")
+    }
+
+    if (KaptProperties.isIsolateProcessorsFromBuildClasspath(project).get()) {
+        pluginOptions += SubpluginOption("isolateProcessorsFromBuildClasspath", "true")
+    }
+
     return pluginOptions
 }
+
+internal val KaptStubGenerationScheme.optionValue: String
+    get() = when (this) {
+        KaptStubGenerationScheme.DIRECT -> "direct"
+        KaptStubGenerationScheme.JTREE -> "jtree"
+    }
 
 /* Returns AP options from KAPT static DSL. */
 internal fun getNonAndroidDslApOptions(

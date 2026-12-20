@@ -5,49 +5,47 @@
 
 package org.jetbrains.kotlin.fir.backend.generators
 
-import org.jetbrains.kotlin.builtins.functions.FunctionTypeKind
-import org.jetbrains.kotlin.builtins.functions.isSuspendOrKSuspendFunction
+import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.fir.backend.*
-import org.jetbrains.kotlin.fir.backend.utils.ConversionTypeOrigin
-import org.jetbrains.kotlin.fir.backend.utils.convertWithOffsets
-import org.jetbrains.kotlin.fir.backend.utils.varargElementType
-import org.jetbrains.kotlin.fir.containingClassLookupTag
+import org.jetbrains.kotlin.fir.backend.utils.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.isSubstitutionOrIntersectionOverride
 import org.jetbrains.kotlin.fir.references.FirResolvedCallableReference
 import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.resolve.FirSamResolver
-import org.jetbrains.kotlin.fir.resolve.calls.stages.FirFakeArgumentForCallableReference
 import org.jetbrains.kotlin.fir.resolve.calls.ResolvedCallArgument
+import org.jetbrains.kotlin.fir.resolve.calls.stages.FirFakeArgumentForCallableReference
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.substitution.AbstractConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
-import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.resolve.toSymbol
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.resolve.typeParameterSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.ConeStarProjection
+import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
-import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
-import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
-import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
+import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrValueParameterSymbolImpl
 import org.jetbrains.kotlin.ir.types.*
-import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
-import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
-import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.implicitCastIfNeededTo
+import org.jetbrains.kotlin.ir.util.isKMutableProperty
+import org.jetbrains.kotlin.ir.util.isSuspendFunction
+import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
-import org.jetbrains.kotlin.types.Variance
+import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlin.utils.addToStdlib.runUnless
 
 /**
  * A generator that converts callable references or arguments that needs an adapter in between. This covers:
@@ -58,8 +56,9 @@ import org.jetbrains.kotlin.types.Variance
  *   3) vararg spread where a reference to a function with vararg parameter is passed as an argument whose use of that vararg parameter
  *     requires spreading.
  */
-internal class AdapterGenerator(
+class AdapterGenerator(
     private val c: Fir2IrComponents,
+    private val visitor: Fir2IrVisitor,
     private val conversionScope: Fir2IrConversionScope
 ) : Fir2IrComponents by c {
 
@@ -100,7 +99,7 @@ internal class AdapterGenerator(
         val actualReturnType = function.returnTypeRef.coneType
         return expectedReturnType?.isUnit() == true &&
                 // In case of an external function whose return type is a type parameter, e.g., operator fun <T, R> invoke(T): R
-                !actualReturnType.isUnit && actualReturnType.toSymbol(c.session) !is FirTypeParameterSymbol
+                !actualReturnType.isUnit && actualReturnType.toSymbol() !is FirTypeParameterSymbol
     }
 
     /**
@@ -114,81 +113,185 @@ internal class AdapterGenerator(
     private fun hasVarargOrDefaultArguments(callableReferenceAccess: FirCallableReferenceAccess): Boolean {
         // Unbound callable reference 'A::foo'
         val calleeReference = callableReferenceAccess.calleeReference as? FirResolvedCallableReference ?: return false
-        return calleeReference.mappedArguments.any { (_, value) ->
+        return calleeReference.mappedArguments.any { [_, value] ->
             value is ResolvedCallArgument.VarargArgument || value is ResolvedCallArgument.DefaultArgument
         }
     }
 
-    internal fun generateAdaptedCallableReference(
-        callableReferenceAccess: FirCallableReferenceAccess,
+    private inner class AdaptedCallableReferenceContext(
+        val callableReferenceAccess: FirCallableReferenceAccess,
+        val adaptedType: IrSimpleType,
         explicitReceiverExpression: IrExpression?,
-        adapteeSymbol: IrFunctionSymbol,
-        type: IrSimpleType
-    ): IrExpression {
-        val firAdaptee = callableReferenceAccess.toResolvedCallableReference()?.resolvedSymbol?.fir as? FirFunction
-        val expectedReturnType = type.arguments.last().typeOrNull
-        return callableReferenceAccess.convertWithOffsets { startOffset, endOffset ->
-            val boundDispatchReceiver = callableReferenceAccess.findBoundReceiver(explicitReceiverExpression, isDispatch = true)
-            val boundExtensionReceiver = callableReferenceAccess.findBoundReceiver(explicitReceiverExpression, isDispatch = false)
-
-            val irAdapterFunction = createAdapterFunctionForCallableReference(
-                callableReferenceAccess, startOffset, endOffset, firAdaptee!!, type, boundDispatchReceiver, boundExtensionReceiver
+        val startOffset: Int,
+        val endOffset: Int,
+    ) {
+        val firAdaptee: FirCallableDeclaration =
+            callableReferenceAccess.toResolvedCallableReference()?.resolvedSymbol?.fir as FirCallableDeclaration
+        val substitutor: ConeSubstitutor =
+            callableReferenceAccess.createConeSubstitutorFromTypeArguments(session) ?: ConeSubstitutor.Empty
+        val boundDispatchReceiver: IrExpression? = when {
+            // Dispatch receivers for other snippets' declarations are injected later by ReplSnippetToClassTransformer.
+            conversionScope.isFromAnotherReplSnippet(firAdaptee.symbol, session) -> IrErrorCallExpressionImpl(
+                UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtins.nothingType,
+                description = "No REPL snippet class instance."
             )
-            val irCall = createAdapteeCallForCallableReference(
-                callableReferenceAccess, firAdaptee, adapteeSymbol, irAdapterFunction, type, boundDispatchReceiver, boundExtensionReceiver
-            )
-            irAdapterFunction.body = IrFactoryImpl.createBlockBody(startOffset, endOffset) {
-                if (expectedReturnType?.isUnit() == true) {
-                    statements.add(Fir2IrImplicitCastInserter.coerceToUnitIfNeeded(irCall, builtins))
-                } else {
-                    statements.add(IrReturnImpl(startOffset, endOffset, builtins.nothingType, irAdapterFunction.symbol, irCall))
-                }
-            }
+            else -> findBoundReceiver(explicitReceiverExpression, isDispatch = true)
+        }
+        val boundExtensionReceiver: IrExpression? =
+            findBoundReceiver(explicitReceiverExpression, isDispatch = false)
 
-            require(irAdapterFunction.typeParameters.isEmpty()) {
-                "Internal error: function adapter ${irAdapterFunction.symbol} " +
-                        "has unexpected type parameters: ${irAdapterFunction.typeParameters.map { it.symbol }}\n" +
-                        "They should already be used to determine exact return type and value parameters types"
+        val boundReceiver: IrExpression? get() = boundDispatchReceiver ?: boundExtensionReceiver
+        val hasBoundReceiver: Boolean get() = boundDispatchReceiver != null || boundExtensionReceiver != null
+
+        val origin = runIf(callableReferenceAccess.source?.kind is KtFakeSourceElementKind.DelegatedPropertyAccessor) {
+            IrStatementOrigin.PROPERTY_REFERENCE_FOR_DELEGATE
+        }
+        val isForLocalDelegate = firAdaptee.symbol.let { it is FirLocalPropertySymbol && it.delegate != null }
+
+        private fun findBoundReceiver(
+            explicitReceiverExpression: IrExpression?,
+            isDispatch: Boolean,
+        ): IrExpression? {
+            val firReceiver = if (isDispatch) callableReferenceAccess.dispatchReceiver else callableReferenceAccess.extensionReceiver
+            if (firReceiver == null) {
+                return null
             }
-            val irAdapterRef = IrFunctionReferenceImpl(
-                startOffset, endOffset, type, irAdapterFunction.symbol, typeArgumentsCount = 0,
-                null, IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE
-            ).apply {
-                extensionReceiver = boundDispatchReceiver ?: boundExtensionReceiver
-                reflectionTarget = adapteeSymbol
-            }
-            IrBlockImpl(startOffset, endOffset, type, IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE).apply {
-                statements.add(irAdapterFunction)
-                statements.add(irAdapterRef)
+            with(callGenerator) {
+                return callableReferenceAccess.findIrReceiver(explicitReceiverExpression, isDispatch)
             }
         }
     }
 
-    @Suppress("FoldInitializerAndIfToElvis")
-    private fun FirCallableReferenceAccess.findBoundReceiver(
-        explicitReceiverExpression: IrExpression?,
-        isDispatch: Boolean
-    ): IrExpression? {
-        val firReceiver = if (isDispatch) dispatchReceiver else extensionReceiver
-        if (firReceiver == null) {
-            return null
-        }
-        with(callGenerator) {
-            return findIrReceiver(explicitReceiverExpression, isDispatch)
-        }
-    }
-
-    private fun createAdapterFunctionForCallableReference(
+    internal fun generateRichFunctionReference(
         callableReferenceAccess: FirCallableReferenceAccess,
-        startOffset: Int,
-        endOffset: Int,
-        firAdaptee: FirFunction,
         type: IrSimpleType,
-        boundDispatchReceiver: IrExpression?,
-        boundExtensionReceiver: IrExpression?
+        explicitReceiverExpression: IrExpression?,
+        irFunctionSymbol: IrFunctionSymbol,
+    ): IrRichFunctionReference = callableReferenceAccess.convertWithOffsets { startOffset, endOffset ->
+        val context =
+            AdaptedCallableReferenceContext(callableReferenceAccess, type, explicitReceiverExpression, startOffset, endOffset)
+        with(context) {
+            val function = firAdaptee as FirFunction
+
+            IrRichFunctionReferenceImpl(
+                startOffset, endOffset, type,
+                reflectionTargetSymbol = irFunctionSymbol,
+                overriddenFunctionSymbol = findInvokeSymbol(callableReferenceAccess.resolvedType as ConeClassLikeType)!!,
+                invokeFunction = buildCallableReferenceAdapterFunction(isSetter = false, createCall = { adapterFunction ->
+                    createAdapteeCallForCallableReference(irFunctionSymbol, adapterFunction, isSetter = false)
+                }),
+                hasUnitConversion = needCoercionToUnit(type, function),
+                hasSuspendConversion = needSuspendConversion(type, function),
+                hasVarargConversion = (callableReferenceAccess.calleeReference as? FirResolvedCallableReference)?.mappedArguments
+                    ?.any { [_, value] -> value is ResolvedCallArgument.VarargArgument } == true,
+                isRestrictedSuspension =
+                    function.receiverParameter?.typeRef?.coneType?.isRestrictSuspensionReceiver() == true ||
+                            function.dispatchReceiverType?.isRestrictSuspensionReceiver() == true ||
+                            function.contextParameters.any { it.returnTypeRef.coneType.isRestrictSuspensionReceiver() },
+            ).apply { bindValues() }
+        }
+    }
+
+    internal fun generateRichPropertyReference(
+        callableReferenceAccess: FirCallableReferenceAccess,
+        type: IrType,
+        explicitReceiverExpression: IrExpression?,
+        irPropertySymbol: IrDeclarationWithAccessorsSymbol,
+        referencedPropertyGetterSymbol: IrSimpleFunctionSymbol,
+        referencedPropertySetterSymbol: IrSimpleFunctionSymbol?,
+    ): IrRichPropertyReferenceImpl = callableReferenceAccess.convertWithOffsets { startOffset, endOffset ->
+        val context = AdaptedCallableReferenceContext(
+            callableReferenceAccess,
+            type as IrSimpleType,
+            explicitReceiverExpression,
+            startOffset, endOffset
+        )
+
+        with(context) {
+            IrRichPropertyReferenceImpl(
+                startOffset, endOffset, type,
+                reflectionTargetSymbol = irPropertySymbol,
+                getterFunction = buildCallableReferenceAdapterFunction(isSetter = false, createCall = { adapterFunction ->
+                    createAdapteeCallForCallableReference(referencedPropertyGetterSymbol, adapterFunction, isSetter = false)
+                }),
+                setterFunction = referencedPropertySetterSymbol?.let {
+                    buildCallableReferenceAdapterFunction(isSetter = true, createCall = { adapterFunction ->
+                        createAdapteeCallForCallableReference(it, adapterFunction, isSetter = true)
+                    })
+                },
+                origin = context.origin,
+            ).apply { bindValues() }
+        }
+    }
+
+    internal fun generateRichPropertyReferenceForField(
+        callableReferenceAccess: FirCallableReferenceAccess,
+        type: IrType,
+        explicitReceiverExpression: IrExpression?,
+        irPropertySymbol: IrDeclarationWithAccessorsSymbol,
+        irFieldSymbol: IrFieldSymbol,
+    ): IrRichPropertyReferenceImpl = callableReferenceAccess.convertWithOffsets { startOffset, endOffset ->
+        val context = AdaptedCallableReferenceContext(
+            callableReferenceAccess,
+            type as IrSimpleType,
+            explicitReceiverExpression,
+            startOffset, endOffset,
+        )
+
+
+        with(context) {
+            IrRichPropertyReferenceImpl(
+                startOffset, endOffset, type,
+                reflectionTargetSymbol = irPropertySymbol,
+                getterFunction = context.buildCallableReferenceAdapterFunction(isSetter = false, createCall = { adapterFunction ->
+                    val fieldReceiver = runUnless(firAdaptee.isStatic) {
+                        val receiver = adapterFunction.parameters[0]
+                        IrGetValueImpl(startOffset, endOffset, receiver.type, receiver.symbol)
+                    }
+                    IrGetFieldImpl(startOffset, endOffset, irFieldSymbol, firAdaptee.returnTypeRef.coneType.toIrType(), fieldReceiver)
+                }),
+                setterFunction = runIf(type.isKMutableProperty()) {
+                    buildCallableReferenceAdapterFunction(isSetter = true, createCall = { adapterFunction ->
+                        val fieldReceiver = runUnless(firAdaptee.isStatic) {
+                            val receiver = adapterFunction.parameters[0]
+                            IrGetValueImpl(startOffset, endOffset, receiver.type, receiver.symbol)
+                        }
+                        val param = adapterFunction.parameters.last()
+                        val value = IrGetValueImpl(startOffset, endOffset, param.type, param.symbol)
+                        IrSetFieldImpl(startOffset, endOffset, irFieldSymbol, receiver = fieldReceiver, value = value, c.builtins.unitType)
+                    })
+                },
+            ).apply { bindValues() }
+        }
+    }
+
+    private inline fun AdaptedCallableReferenceContext.buildCallableReferenceAdapterFunction(
+        isSetter: Boolean,
+        crossinline createCall: (IrSimpleFunction) -> IrExpression,
     ): IrSimpleFunction {
-        val returnType = type.arguments.last().typeOrNull!!
-        val parameterTypes = type.arguments.dropLast(1).map { it.typeOrNull!! }
+        val irAdapterFunction = createAdapterFunctionForCallableReference(isSetter)
+
+        if (!isForLocalDelegate) {
+            irAdapterFunction.body = IrFactoryImpl.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET) {
+                val irCall = createCall(irAdapterFunction)
+                statements += IrReturnImpl(
+                    UNDEFINED_OFFSET,
+                    UNDEFINED_OFFSET,
+                    builtins.nothingType,
+                    irAdapterFunction.symbol,
+                    when {
+                        irAdapterFunction.returnType.isUnit() -> Fir2IrImplicitCastInserter.coerceToUnitIfNeeded(irCall)
+                        else -> Fir2IrImplicitCastInserter.implicitCastOrExpression(irCall, irAdapterFunction.returnType)
+                    })
+            }
+        }
+        return irAdapterFunction
+    }
+
+    private fun AdaptedCallableReferenceContext.createAdapterFunctionForCallableReference(
+        isSetter: Boolean,
+    ): IrSimpleFunction {
+        val parameterTypes = adaptedType.arguments.dropLast(1).map { it.typeOrNull ?: builtins.anyNType }
         val firMemberAdaptee = firAdaptee as FirMemberDeclaration
         val name = when (firAdaptee) {
             is FirConstructor -> SpecialNames.INIT
@@ -197,44 +300,66 @@ internal class AdapterGenerator(
         return IrFactoryImpl.createSimpleFunction(
             startOffset = startOffset,
             endOffset = endOffset,
-            origin = IrDeclarationOrigin.ADAPTER_FOR_CALLABLE_REFERENCE,
+            origin = if (firAdaptee is FirFunction && needToGenerateAdaptedCallableReference(callableReferenceAccess, adaptedType, firAdaptee)) {
+                IrDeclarationOrigin.ADAPTER_FOR_CALLABLE_REFERENCE
+            } else {
+                IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+            },
             name = name,
             visibility = DescriptorVisibilities.LOCAL,
             isInline = firMemberAdaptee.isInline,
             isExpect = false,
-            returnType = returnType,
+            returnType = if (isSetter) builtins.unitType else adaptedType.arguments.last().typeOrNull ?: builtins.anyNType,
             modality = Modality.FINAL,
             symbol = IrSimpleFunctionSymbolImpl(),
             isTailrec = false,
-            isSuspend = firMemberAdaptee.isSuspend || type.isSuspendFunction(),
+            isSuspend = firMemberAdaptee.isSuspend || adaptedType.isSuspendFunction(),
             isOperator = firMemberAdaptee.isOperator,
             isInfix = firMemberAdaptee.isInfix,
             isExternal = false,
         ).also { irAdapterFunction ->
-            irAdapterFunction.dispatchReceiverParameter = null
-            val boundReceiver = boundDispatchReceiver ?: boundExtensionReceiver
-            when {
-                boundReceiver == null ->
-                    irAdapterFunction.extensionReceiverParameter = null
-                boundDispatchReceiver != null && boundExtensionReceiver != null ->
-                    error("Bound callable references can't have both receivers: ${callableReferenceAccess.render()}")
-                else ->
-                    irAdapterFunction.extensionReceiverParameter =
-                        createAdapterParameter(
+            irAdapterFunction.parameters = buildList {
+                for ([index, contextParameter] in firAdaptee.contextParameters.withIndex()) {
+                    this += createAdapterParameter(
+                        irAdapterFunction,
+                        Name.identifier("c$index"),
+                        substitutor.substituteOrSelf(contextParameter.returnTypeRef.coneType).toIrType(),
+                        IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE,
+                    )
+                }
+
+                boundReceiver?.let {
+                    if (boundDispatchReceiver != null && boundExtensionReceiver != null) {
+                        error("Bound callable references can't have both receivers: ${callableReferenceAccess.render()}")
+                    } else {
+                        this += createAdapterParameter(
                             irAdapterFunction,
                             Name.identifier("receiver"),
-                            boundReceiver.type,
-                            IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE
+                            it.type,
+                            IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE,
                         )
+                    }
+                }
+
+                parameterTypes.mapIndexedTo(this) { index, parameterType ->
+                    createAdapterParameter(
+                        irAdapterFunction,
+                        Name.identifier("p$index"),
+                        parameterType,
+                        IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE,
+                    )
+                }
+
+                if (isSetter) {
+                    this += createAdapterParameter(
+                        irAdapterFunction,
+                        Name.identifier("value"),
+                        adaptedType.arguments.last().typeOrNull ?: builtins.anyNType,
+                        IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE,
+                    )
+                }
             }
-            irAdapterFunction.valueParameters += parameterTypes.mapIndexed { index, parameterType ->
-                createAdapterParameter(
-                    irAdapterFunction,
-                    Name.identifier("p$index"),
-                    parameterType,
-                    IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE
-                )
-            }
+
             irAdapterFunction.parent = conversionScope.parent()!!
         }
     }
@@ -243,7 +368,7 @@ internal class AdapterGenerator(
         adapterFunction: IrFunction,
         name: Name,
         type: IrType,
-        origin: IrDeclarationOrigin
+        origin: IrDeclarationOrigin,
     ): IrValueParameter =
         IrFactoryImpl.createValueParameter(
             startOffset = adapterFunction.startOffset,
@@ -256,7 +381,8 @@ internal class AdapterGenerator(
             varargElementType = null,
             isCrossinline = false,
             isNoinline = false,
-            isHidden = false
+            isHidden = false,
+            kind = IrParameterKind.Regular,
         ).also { irAdapterValueParameter ->
             irAdapterValueParameter.parent = adapterFunction
         }
@@ -264,17 +390,20 @@ internal class AdapterGenerator(
     private fun IrValueDeclaration.toIrGetValue(startOffset: Int, endOffset: Int): IrGetValue =
         IrGetValueImpl(startOffset, endOffset, this.type, this.symbol)
 
-    private fun createAdapteeCallForCallableReference(
-        callableReferenceAccess: FirCallableReferenceAccess,
-        firAdaptee: FirFunction,
+    private fun AdaptedCallableReferenceContext.createAdapteeCallForCallableReference(
         adapteeSymbol: IrFunctionSymbol,
         adapterFunction: IrFunction,
-        adaptedType: IrSimpleType,
-        boundDispatchReceiver: IrExpression?,
-        boundExtensionReceiver: IrExpression?
-    ): IrExpression = callableReferenceAccess.convertWithOffsets { startOffset, endOffset ->
-        val substitutor = callableReferenceAccess.createConeSubstitutorFromTypeArguments(session) ?: ConeSubstitutor.Empty
-        val type = substitutor.substituteOrSelf(firAdaptee.returnTypeRef.coneType).toIrType(typeConverter)
+        isSetter: Boolean,
+    ): IrExpression {
+        val firType = if (isSetter) {
+            // Synthetic property setters can have non-Unit return types
+            (firAdaptee as FirProperty).setter?.returnTypeRef?.coneType
+        } else {
+            firAdaptee.returnTypeRef.coneType
+        }
+        val type = firType?.let { substitutor.substituteOrSelf(it).toIrType() } ?: builtins.unitType
+
+
         val irCall = when (adapteeSymbol) {
             is IrConstructorSymbol ->
                 IrConstructorCallImpl.fromSymbolOwner(startOffset, endOffset, type, adapteeSymbol)
@@ -292,145 +421,167 @@ internal class AdapterGenerator(
 
         var adapterParameterIndex = 0
         var parameterShift = 0
-        if (boundDispatchReceiver != null || boundExtensionReceiver != null) {
+
+        fun passThroughParameter(argumentIndex: Int, origin: IrStatementOrigin?) {
+            val receiverParameter = adapterFunction.parameters[parameterShift]
             val receiverValue = IrGetValueImpl(
-                startOffset, endOffset, adapterFunction.extensionReceiverParameter!!.symbol, IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE
+                startOffset, endOffset, receiverParameter.type, receiverParameter.symbol,
+                origin
             )
-            if (boundDispatchReceiver != null) irCall.dispatchReceiver = receiverValue
-            else irCall.extensionReceiver = receiverValue
-        } else if (
-            callableReferenceAccess.explicitReceiver is FirResolvedQualifier &&
-            (firAdaptee !is FirConstructor ||
-                    firAdaptee.containingClassLookupTag()?.toRegularClassSymbol(session)?.isInner == true) &&
-            ((firAdaptee as? FirMemberDeclaration)?.isStatic != true)
-        ) {
-            // Unbound callable reference 'A::foo'
-            val adaptedReceiverParameter = adapterFunction.valueParameters[0]
-            val adaptedReceiverValue = IrGetValueImpl(
-                startOffset, endOffset, adaptedReceiverParameter.type, adaptedReceiverParameter.symbol
-            )
-            if (firAdaptee.receiverParameter != null) {
-                irCall.extensionReceiver = adaptedReceiverValue
-            } else {
-                irCall.dispatchReceiver = adaptedReceiverValue
-            }
+            irCall.arguments[argumentIndex] = receiverValue
             parameterShift++
+        }
+
+        fun Boolean.toInt(): Int = if (this) 1 else 0
+
+        // The parameters of the adapter function are always
+        // [context0, ..., contextN, (dispatchReceiver,) (extensionReceiver,) parameter0, ..., parameterN]
+        // Receivers can be bound or unbound.
+        // The order is in this way because bound values must always come first and context parameter are always bound,
+        // and this way we don't need to distinguish between bound and unbound receivers.
+        // The case with both receivers currently only exists with delegated member extensions.
+
+        val hasDispatchReceiver = firAdaptee.dispatchReceiverType != null
+        val hasExtensionReceiver = firAdaptee.isInstanceExtension
+
+        repeat(firAdaptee.contextParameters.size) {
+            passThroughParameter(
+                argumentIndex = it + hasDispatchReceiver.toInt(),
+                origin = IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE,
+            )
+        }
+
+        if (hasDispatchReceiver) {
+            passThroughParameter(
+                argumentIndex = 0,
+                // Not sure if it's important that the origin is null for bound receivers.
+                // Let's preserve it to minimize changes.
+                origin = IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE.takeIf { hasBoundReceiver },
+            )
+
+            // If the dispatch receiver is bound, cast to the type of the receiver expression.
+            // If not, prefer the type argument as it could be a subtype of the dispatch receiver type.
+            // Finally, just take the dispatch receiver type.
+            val dispatchReceiverType = callableReferenceAccess.dispatchReceiver?.resolvedType?.toIrType()
+                ?: (adaptedType.arguments[0] as? IrTypeProjection)?.type
+                ?: firAdaptee.dispatchReceiverType!!.toIrType()
+
+            irCall.arguments[0] = Fir2IrImplicitCastInserter.implicitCastOrExpression(
+                irCall.arguments[0]!!,
+                dispatchReceiverType
+            )
+        }
+
+        if (hasExtensionReceiver) {
+            passThroughParameter(
+                argumentIndex = firAdaptee.contextParameters.size + hasDispatchReceiver.toInt(),
+                // Not sure if it's important that the origin is null for bound receivers.
+                // Let's preserve it to minimize changes.
+                origin = IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE.takeIf { hasBoundReceiver },
+            )
+        }
+
+        if (isSetter) {
+            passThroughParameter(
+                argumentIndex = firAdaptee.contextParameters.size + hasDispatchReceiver.toInt() + hasExtensionReceiver.toInt(),
+                origin = IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE,
+            )
         }
 
         val mappedArguments = (callableReferenceAccess.calleeReference as? FirResolvedCallableReference)?.mappedArguments
 
-        fun buildIrGetValueArgument(argument: FirExpression): IrGetValue {
+        fun buildIrGetValueArgument(argument: FirExpression?): IrGetValue {
             val parameterIndex = (argument as? FirFakeArgumentForCallableReference)?.index ?: adapterParameterIndex
             adapterParameterIndex++
-            return adapterFunction.valueParameters[parameterIndex + parameterShift].toIrGetValue(startOffset, endOffset)
+            return adapterFunction.parameters[parameterIndex + parameterShift].toIrGetValue(startOffset, endOffset)
         }
 
-        firAdaptee.valueParameters.forEachIndexed { index, valueParameter ->
-            val varargElementType = valueParameter.varargElementType?.toIrType(c)
-            val parameterType = substitutor.substituteOrSelf(valueParameter.returnTypeRef.coneType).toIrType(typeConverter)
-            when (val mappedArgument = mappedArguments?.get(valueParameter)) {
-                is ResolvedCallArgument.VarargArgument -> {
-                    val valueArgument = if (mappedArgument.arguments.isEmpty()) {
-                        null
-                    } else {
-                        val reifiedVarargElementType: IrType
-                        val reifiedVarargType: IrType
-                        if (varargElementType?.isTypeParameter() == true &&
-                            parameterType is IrSimpleType &&
-                            !parameterType.isPrimitiveArray()
-                        ) {
-                            reifiedVarargElementType = adaptedType.getArgumentTypeAt(index)
-                            reifiedVarargType = IrSimpleTypeImpl(
-                                parameterType.classifier,
-                                parameterType.nullability,
-                                listOf(makeTypeProjection(reifiedVarargElementType, Variance.OUT_VARIANCE)),
-                                parameterType.annotations,
-                                parameterType.abbreviation
-                            )
+        if (firAdaptee is FirFunction) {
+            firAdaptee.valueParameters.forEachIndexed { index, valueParameter ->
+                val varargElementType = valueParameter.varargElementType?.let(substitutor::substituteOrSelf)?.toIrType()
+                val parameterType = substitutor.substituteOrSelf(valueParameter.returnTypeRef.coneType).toIrType()
+                when (val mappedArgument = mappedArguments?.get(valueParameter)) {
+                    is ResolvedCallArgument.VarargArgument -> {
+                        val valueArgument = if (mappedArgument.arguments.isEmpty()) {
+                            null
                         } else {
-                            reifiedVarargElementType = varargElementType!!
-                            reifiedVarargType = parameterType
-                        }
-
-                        val adaptedValueArgument = IrVarargImpl(
-                            startOffset,
-                            endOffset,
-                            reifiedVarargType,
-                            reifiedVarargElementType
-                        )
-                        for (argument in mappedArgument.arguments) {
-                            val irValueArgument = buildIrGetValueArgument(argument)
-                            adaptedValueArgument.addElement(irValueArgument)
-                        }
-                        adaptedValueArgument
-                    }
-                    irCall.putValueArgument(index, valueArgument)
-                }
-                ResolvedCallArgument.DefaultArgument -> {
-                    irCall.putValueArgument(index, null)
-                }
-                is ResolvedCallArgument.SimpleArgument -> {
-                    val irValueArgument = buildIrGetValueArgument(mappedArgument.callArgument)
-                    if (valueParameter.isVararg) {
-                        irCall.putValueArgument(
-                            index, IrVarargImpl(
-                                startOffset, endOffset,
-                                parameterType, varargElementType!!,
-                                listOf(IrSpreadElementImpl(startOffset, endOffset, irValueArgument))
+                            val adaptedValueArgument = IrVarargImpl(
+                                startOffset,
+                                endOffset,
+                                parameterType,
+                                varargElementType!!
                             )
-                        )
-                    } else {
-                        irCall.putValueArgument(index, irValueArgument)
+                            for (argument in mappedArgument.arguments) {
+                                val irValueArgument = buildIrGetValueArgument(argument)
+                                adaptedValueArgument.addElement(irValueArgument)
+                            }
+                            adaptedValueArgument
+                        }
+                        irCall.arguments[index + parameterShift] = valueArgument
                     }
-                }
-                null -> {
+                    ResolvedCallArgument.DefaultArgument -> {
+                        irCall.arguments[index + parameterShift] = null
+                    }
+                    is ResolvedCallArgument.SimpleArgument, null -> {
+                        val irValueArgument = buildIrGetValueArgument(mappedArgument?.callArgument)
+                        if (valueParameter.isVararg) {
+                            irCall.arguments[index + parameterShift] =
+                                IrVarargImpl(
+                                    startOffset, endOffset,
+                                    parameterType, varargElementType!!,
+                                    listOf(IrSpreadElementImpl(startOffset, endOffset, irValueArgument))
+                                )
+                        } else {
+                            irCall.arguments[index + parameterShift] = irValueArgument
+                        }
+                    }
                 }
             }
         }
 
-        with(callGenerator) {
+        return with(callGenerator) {
             irCall.applyTypeArguments(callableReferenceAccess)
         }
     }
 
-    internal fun IrExpression.applySamConversionIfNeeded(
-        argument: FirExpression,
-        parameter: FirValueParameter?,
+    context(context: AdaptedCallableReferenceContext)
+    private fun IrRichCallableReference<*>.bindValues() {
+        for (contextArgument in context.callableReferenceAccess.contextArguments.map { visitor.convertToIrExpression(it) }) {
+            boundValues.add(contextArgument)
+        }
+
+        context.boundReceiver?.let(boundValues::add)
+    }
+
+    internal fun IrExpression.applyFunctionTypeConversion(
+        argument: FirFunctionTypeConversionExpression,
     ): IrExpression {
-        if (parameter == null) {
-            return this
+        return when (val kind = argument.kind) {
+            is FirFunctionConversionKind.BetweenFunctionTypes ->
+                applyConversionBetweenFunctionTypes(
+                    argument,
+                    kind,
+                )
+            is FirFunctionConversionKind.Sam ->
+                applySamConversion(argument)
         }
-        if (this is IrVararg) {
-            // element-wise SAM conversion if and only if we can build 1-to-1 mapping for elements.
-            return applyConversionOnVararg(argument) { firVarargArgument ->
-                applySamConversionIfNeeded(firVarargArgument, parameter)
-            }
-        }
+    }
 
-        if (argument !is FirSamConversionExpression) return this
-
-        val samFirType = argument.resolvedType.let { it.removeExternalProjections() ?: it }
-        val samType = samFirType.toIrType(c, ConversionTypeOrigin.DEFAULT)
+    private fun IrExpression.applySamConversion(
+        argument: FirFunctionTypeConversionExpression,
+    ): IrExpression {
+        val samFirType = argument.resolvedType.let { it.removeExternalProjections(session.typeContext) ?: it }
+        val samType = samFirType.toIrType(ConversionTypeOrigin.DEFAULT)
 
         // Make sure the converted IrType owner indeed has a single abstract method, since FunctionReferenceLowering relies on it.
-        fun IrExpression.generateSamConversion(samType: IrType, firSamConversion: FirSamConversionExpression, samFirType: ConeKotlinType) =
-            IrTypeOperatorCallImpl(
-                this.startOffset, this.endOffset, samType, IrTypeOperator.SAM_CONVERSION, samType,
-                castArgumentToFunctionalInterfaceForSamType(this, firSamConversion.expression.resolvedType, samFirType)
+        return IrTypeOperatorCallImpl(
+            this.startOffset, this.endOffset, samType, IrTypeOperator.SAM_CONVERSION, samType,
+            castArgumentToFunctionalInterfaceForSamType(
+                argument = this,
+                argumentConeType = argument.expression.resolvedType,
+                samType = samFirType
             )
-
-        return if (this is IrBlock && (origin == IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE || origin == IrStatementOrigin.SUSPEND_CONVERSION)) {
-            // The IR for adapted callable references should be
-            // BLOCK ADAPTED_FUNCTION_REFERENCE(FUN ADAPTER_FOR_CALLABLE_REFERENCE, TYPE_OP SAM_CONVERSION(FUNCTION_REFERENCE))
-            // Therefore, we need to insert the cast as the last statement of the block, not around the block itself.
-            val lastIndex = statements.lastIndex
-            val samConversion = (statements[lastIndex] as IrExpression).generateSamConversion(samType, argument, samFirType)
-            statements[lastIndex] = samConversion
-            this.type = samConversion.type
-            this
-        } else {
-            generateSamConversion(samType, argument, samFirType)
-        }
+        )
     }
 
     // See org.jetbrains.kotlin.psi2ir.generators.ArgumentsGenerationUtilsKt.castArgumentToFunctionalInterfaceForSamType (K1 counterpart)
@@ -441,39 +592,28 @@ internal class AdapterGenerator(
     ): IrExpression {
         // The rule for SAM conversions is: the argument must be a subtype of the required function type.
         // We handle intersection types, captured types, etc. by approximating both expected and actual types.
-        var approximatedConeKotlinFunctionType = getFunctionTypeForPossibleSamType(samType)?.approximateForIrOrSelf(c) ?: return argument
+        val approximatedConeKotlinFunctionType = getFunctionTypeForPossibleSamType(samType).approximateForIrOrSelf()
 
         // This line is not present in the K1 counterpart because there is InsertImplicitCasts::cast that effectively removes
         // such unnecessary casts. At the same time, many IR lowerings assume that there are no such redundant casts and many
         // tests from FirBlackBoxCodegenTestGenerated relevant to INDY start failing once this line is removed.
-        val approximateArgumentConeType = argumentConeType.approximateForIrOrSelf(c)
-
-        // We don't want to insert a redundant cast from a function type to a suspend function type,
-        // because that's already handled by suspend conversion.
-        if (approximatedConeKotlinFunctionType.functionTypeKind(session)?.isSuspendOrKSuspendFunction == true &&
-            approximateArgumentConeType.functionTypeKind(session)?.isSuspendOrKSuspendFunction != true
-        ) {
-            approximatedConeKotlinFunctionType = approximatedConeKotlinFunctionType.customFunctionTypeToSimpleFunctionType(session)
-        }
+        val approximateArgumentConeType = argumentConeType.approximateForIrOrSelf()
 
         if (approximateArgumentConeType.isSubtypeOf(approximatedConeKotlinFunctionType, session)) {
             return argument
         }
 
-        val irFunctionType = approximatedConeKotlinFunctionType.toIrType(c)
+        val irFunctionType = approximatedConeKotlinFunctionType.toIrType()
         return argument.implicitCastTo(irFunctionType)
     }
 
     // This function is mostly a mirror of org.jetbrains.kotlin.backend.common.SamTypeApproximator.removeExternalProjections
     // First attempts, to share the code between K1 and K2 via type contexts stumbled upon the absence of star-projection-type in K2
     // and the possibility of incorrectly mapped details that might break some code when using K1.
-    private fun ConeKotlinType.removeExternalProjections(): ConeKotlinType? =
+    private fun ConeKotlinType.removeExternalProjections(typeContext: ConeInferenceContext): ConeKotlinType? =
         when (this) {
             is ConeRigidType -> removeExternalProjections()
-            is ConeFlexibleType -> ConeFlexibleType(
-                lowerBound.removeExternalProjections() ?: lowerBound,
-                upperBound.removeExternalProjections() ?: upperBound,
-            )
+            is ConeFlexibleType -> mapTypesOrNull(typeContext) { it.removeExternalProjections() }
         }
 
     private fun ConeRigidType.removeExternalProjections(): ConeRigidType? {
@@ -488,15 +628,14 @@ internal class AdapterGenerator(
             val newArguments = Array(arguments.size) { i ->
                 val argument = arguments[i]
                 val parameter = parameters.getOrNull(i) ?: return null
-
                 when {
-                    argument.kind == ProjectionKind.IN -> {
+                    argument.kind == ProjectionKind.IN && c.configuration.carefulApproximationOfContravariantProjectionForSam -> {
                         // Just erasing `in` from the type projection would lead to an incorrect type for the SAM adapter,
                         // and error at runtime on JVM if invokedynamic + LambdaMetafactory is used, see KT-51868.
                         // So we do it "carefully". If we have a class `A<T>` and a method that takes e.g. `A<in String>`, we check
                         // if `T` has a non-trivial upper bound. If it has one, we don't attempt to perform a SAM conversion at all.
                         // Otherwise we erase the type to `Any?`, so `A<in String>` becomes `A<Any?>`, which is the computed SAM type.
-                        val upperBound = parameter.getUpperBounds().singleOrNull()?.upperBoundIfFlexible() as ConeKotlinType? ?: return null
+                        val upperBound = parameter.getUpperBounds().singleOrNull()?.upperBoundIfFlexible()?.asCone() ?: return null
                         if (!upperBound.isNullableAny) return null
 
                         upperBound
@@ -528,28 +667,10 @@ internal class AdapterGenerator(
         return substitutor.substituteOrSelf(resolvedBounds.first().coneType)
     }
 
-    private fun IrVararg.applyConversionOnVararg(
-        argument: FirExpression,
-        conversion: IrExpression.(FirExpression) -> IrExpression
-    ): IrExpression {
-        if (argument !is FirVarargArgumentsExpression || argument.arguments.size != elements.size) {
-            return this
-        }
-        val argumentMapping = elements.zip(argument.arguments).toMap()
-        // [IrElementTransformer] is not preferred, since it's hard to visit vararg elements only.
-        elements.replaceAll { irVarargElement ->
-            if (irVarargElement is IrExpression) {
-                val firVarargArgument =
-                    argumentMapping[irVarargElement] ?: error("Can't find the original FirExpression for ${irVarargElement.render()}")
-                irVarargElement.conversion(firVarargArgument)
-            } else
-                irVarargElement
-        }
-        return this
-    }
-
-    internal fun getFunctionTypeForPossibleSamType(parameterType: ConeKotlinType): ConeKotlinType? {
-        return samResolver.getSamInfoForPossibleSamType(parameterType)?.functionalType
+    internal fun getFunctionTypeForPossibleSamType(parameterType: ConeKotlinType): ConeKotlinType {
+        val conversionInfo = samResolver.getSamInfoForPossibleSamType(parameterType)
+        checkNotNull(conversionInfo) { "No SAM info found for ${parameterType.renderForDebugging()}" }
+        return conversionInfo.functionalType
     }
 
     /**
@@ -566,49 +687,73 @@ internal class AdapterGenerator(
      * }
      * fun useSite(...) = { ... consumer(Foo()) ... }
      */
-    internal fun IrExpression.applySuspendConversionIfNeeded(
-        argument: FirExpression,
-        parameterType: ConeKotlinType
+    private fun IrExpression.applyConversionBetweenFunctionTypes(
+        argument: FirFunctionTypeConversionExpression,
+        kind: FirFunctionConversionKind.BetweenFunctionTypes,
     ): IrExpression {
-        if (this is IrBlock && origin == IrStatementOrigin.ADAPTED_FUNCTION_REFERENCE) {
-            return this
-        }
-        // Expect the expected type to be a suspend functional type.
-        if (!parameterType.isSuspendOrKSuspendFunctionType(session)) {
-            return this
-        }
-        val expectedFunctionalType = parameterType.customFunctionTypeToSimpleFunctionType(session)
-        if (this is IrVararg) {
-            // element-wise conversion if and only if we can build 1-to-1 mapping for elements.
-            return applyConversionOnVararg(argument) { firVarargArgument ->
-                applySuspendConversionIfNeeded(firVarargArgument, parameterType)
-            }
+        val expectedType = argument.resolvedType
+        check(expectedType is ConeClassLikeType && expectedType.functionTypeKind(session) != null)
+
+        val originalArgumentType = argument.expression.resolvedType.fullyExpandedType()
+        // No conversion should happen if an argument already satisfies the expected type requirements
+        check(!originalArgumentType.isSubtypeOf(expectedType, session))
+
+        check(kind.isFromSimpleToCustom || kind.isForUnitCoercion)
+        val isSuspendFunctionTypeExpected = expectedType.isSuspendOrKSuspendFunctionType(session)
+        val needSuspendConversion = kind.isFromSimpleToCustom && isSuspendFunctionTypeExpected
+
+        // This case is only applied when custom function types from a plugin are involved.
+        // For that case plugins themselves should handle the conversion.
+        // On the other hand, currently, there are no known plugins that do it (Compose dropped the conversion).
+        if (!needSuspendConversion && !kind.isForUnitCoercion) return this
+
+        val functionTypeBeforeConversion = kind.originalArgumentAsFunctionType
+        check(functionTypeBeforeConversion.functionTypeKind(session) != null)
+
+        val invokeSymbol = findInvokeSymbol(functionTypeBeforeConversion, originalArgumentType)
+        checkNotNull(invokeSymbol) {
+            "Invoke symbol not found for " +
+                    "functionTypeBeforeConversion = '${functionTypeBeforeConversion.renderForDebugging()}', " +
+                    "originalArgumentType = '${originalArgumentType.renderForDebugging()}'"
         }
 
-        val functionalArgumentType = calculateFunctionalArgumentType(argument)
-        val invokeSymbol = findInvokeSymbol(expectedFunctionalType, functionalArgumentType) ?: return this
-        val suspendConvertedType = parameterType.toIrType(c) as IrSimpleType
+        val expectedIrType = expectedType.toIrType() as IrSimpleType
+        val expectedIrTypeNonNullable = expectedIrType.withNullability(false)
+        val adapteeParameterType = functionTypeBeforeConversion.withNullability(false, session.typeContext).toIrType()
         return argument.convertWithOffsets { startOffset, endOffset ->
-            val argumentType = functionalArgumentType.toIrType(c)
-            val irAdapterFunction = createAdapterFunctionForArgument(startOffset, endOffset, suspendConvertedType, argumentType, invokeSymbol)
-            val irAdapterRef = IrFunctionReferenceImpl(
-                startOffset, endOffset, suspendConvertedType, irAdapterFunction.symbol, irAdapterFunction.typeParameters.size,
-                null, IrStatementOrigin.SUSPEND_CONVERSION
+            val irAdapterFunction = createAdapterFunctionForArgument(
+                startOffset,
+                endOffset,
+                expectedIrTypeNonNullable,
+                adapteeParameterType = adapteeParameterType,
+                invokeSymbol,
+                isSuspendFunctionTypeExpected,
             )
-            IrBlockImpl(startOffset, endOffset, suspendConvertedType, IrStatementOrigin.SUSPEND_CONVERSION).apply {
-                statements.add(irAdapterFunction)
-                statements.add(irAdapterRef.apply { extensionReceiver = this@applySuspendConversionIfNeeded })
+
+            fun createConversionReference(boundReceiver: IrExpression): IrRichFunctionReference {
+                return IrRichFunctionReferenceImpl(
+                    startOffset, endOffset, expectedIrTypeNonNullable,
+                    reflectionTargetSymbol = null,
+                    overriddenFunctionSymbol = findInvokeSymbol(expectedType)!!,
+                    invokeFunction = irAdapterFunction,
+                    origin = IrStatementOrigin.FUNCTION_TYPE_EXPRESSION_CONVERSION,
+                ).apply { boundValues.add(boundReceiver) }
+            }
+
+            if (originalArgumentType.canBeNull(session)) {
+                IrBlockImpl(startOffset, endOffset, expectedIrType).apply {
+                    val [tempVariable, tempVariableSymbol] = conversionScope.createTemporaryVariable(this@applyConversionBetweenFunctionTypes)
+                    statements.add(tempVariable)
+
+                    val boundReceiver = IrGetValueImpl(startOffset, endOffset, tempVariableSymbol)
+                        .implicitCastIfNeededTo(adapteeParameterType)
+                    val conversionReference = createConversionReference(boundReceiver)
+                    statements.add(createWhenForSafeFall(expectedIrType, tempVariableSymbol, conversionReference))
+                }
+            } else {
+                createConversionReference(this@applyConversionBetweenFunctionTypes)
             }
         }
-    }
-
-    private fun calculateFunctionalArgumentType(argument: FirExpression): ConeKotlinType {
-        var argumentType = ((argument as? FirSamConversionExpression)?.expression ?: argument).resolvedType.fullyExpandedType(session)
-        if (argumentType.isKProperty(session) || argumentType.isKMutableProperty(session)) {
-            val functionClassId = FunctionTypeKind.Function.numberedClassId(argumentType.typeArguments.size - 1)
-            argumentType = functionClassId.toLookupTag().constructClassType(typeArguments = argumentType.typeArguments)
-        }
-        return argumentType
     }
 
     /**
@@ -618,28 +763,75 @@ internal class AdapterGenerator(
         expectedFunctionalType: ConeClassLikeType,
         argumentType: ConeKotlinType
     ): IrSimpleFunctionSymbol? {
-        val argumentTypeWithInvoke = argumentType.findSubtypeOfBasicFunctionType(session, expectedFunctionalType) ?: return null
+        if (argumentType.findSubtypeOfBasicFunctionType(session, expectedFunctionalType) == null) {
+            return null
+        }
+        return findInvokeSymbol(expectedFunctionalType)
+    }
 
-        return if (argumentTypeWithInvoke.isSomeFunctionType(session)) {
-            (argumentTypeWithInvoke as? ConeClassLikeType)?.findBaseInvokeSymbol(session, scopeSession)
+    internal fun findInvokeSymbol(expectedFunctionalType: ConeClassLikeType): IrSimpleFunctionSymbol? {
+        return if (expectedFunctionalType.isSomeFunctionType(session)) {
+            expectedFunctionalType.findBaseInvokeSymbol()
         } else {
-            argumentTypeWithInvoke.findContributedInvokeSymbol(
-                session, scopeSession, expectedFunctionalType, shouldCalculateReturnTypesOfFakeOverrides = true
+            expectedFunctionalType.findContributedInvokeSymbol(
+                shouldCalculateReturnTypesOfFakeOverrides = true
             )
         }?.let {
-            declarationStorage.getIrFunctionSymbol(it) as? IrSimpleFunctionSymbol
+            val fakeOverrideOwnerLookupTag = runIf(it.isSubstitutionOrIntersectionOverride) {
+                it.dispatchReceiverType!!.classLikeLookupTagIfAny
+            }
+            declarationStorage.getIrFunctionSymbol(it, fakeOverrideOwnerLookupTag) as? IrSimpleFunctionSymbol
         }
+    }
+
+    fun IrExpression.applyNumericClassCoercionIfNeeded(conversionNode: FirNumericClassConversion): IrExpression {
+        val expectedType = conversionNode.resolvedType
+        val expectedTypeSymbol = expectedType.toSymbol(session) ?: return this
+
+        return when (expectedTypeSymbol.hasAnnotation(StandardClassIds.Annotations.NumericClass, session)) {
+            true -> applyBuiltinToNumericClassCoercionIfNeeded(conversionNode)
+            false -> applyNumericClassToBuiltinCoercionIfNeeded(conversionNode)
+        }
+    }
+
+    private fun IrExpression.applyBuiltinToNumericClassCoercionIfNeeded(conversionNode: FirNumericClassConversion): IrExpression {
+        val expression = conversionNode.originalExpression
+        val expectedType = conversionNode.resolvedType
+
+        val [firSymbol, irSymbol] = builtins.getCinteropConvertFunctionOver(expression.resolvedType)
+            ?: error("No conversion function found for ${expression.resolvedType}")
+
+        with(callGenerator) {
+            return IrCallImpl(startOffset, endOffset, expectedType.toIrType(), irSymbol)
+                .apply { arguments[0] = this@applyBuiltinToNumericClassCoercionIfNeeded }
+                .applyTypeArguments(
+                    typeArguments = listOf(expectedType),
+                    typeParameters = firSymbol.typeParameterSymbols.map { it.fir },
+                )
+        }
+    }
+
+    private fun IrExpression.applyNumericClassToBuiltinCoercionIfNeeded(conversionNode: FirNumericClassConversion): IrExpression {
+        val expression = conversionNode.originalExpression
+        val expectedType = conversionNode.resolvedType
+
+        val irFunction = builtins.getMemberConversionFunction(expression.resolvedType, expectedType)
+            ?: error("No conversion function found for ${expression.resolvedType}")
+
+        return IrCallImpl(startOffset, endOffset, expectedType.toIrType(), irFunction)
+            .apply { arguments[0] = this@applyNumericClassToBuiltinCoercionIfNeeded }
     }
 
     private fun createAdapterFunctionForArgument(
         startOffset: Int,
         endOffset: Int,
         type: IrSimpleType,
-        argumentType: IrType,
-        invokeSymbol: IrSimpleFunctionSymbol
+        adapteeParameterType: IrType,
+        invokeSymbol: IrSimpleFunctionSymbol,
+        isSuspend: Boolean,
     ): IrSimpleFunction {
-        val returnType = type.arguments.last().typeOrNull!!
-        val parameterTypes = type.arguments.dropLast(1).map { it.typeOrNull!! }
+        val returnType = type.arguments.last().typeOrNull ?: builtins.anyNType
+        val parameterTypes = type.arguments.dropLast(1).map { it.typeOrNull ?: builtins.anyNType }
         return IrFactoryImpl.createSimpleFunction(
             startOffset = startOffset,
             endOffset = endOffset,
@@ -652,27 +844,31 @@ internal class AdapterGenerator(
             modality = Modality.FINAL,
             symbol = IrSimpleFunctionSymbolImpl(),
             isTailrec = false,
-            isSuspend = true,
+            isSuspend = isSuspend,
             isOperator = false,
             isInfix = false,
             isExternal = false,
         ).also { irAdapterFunction ->
-            irAdapterFunction.extensionReceiverParameter = createAdapterParameter(
-                irAdapterFunction,
-                Name.identifier("\$callee"),
-                argumentType,
-                IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_SUSPEND_CONVERSION
-            )
-            irAdapterFunction.valueParameters += parameterTypes.mapIndexed { index, parameterType ->
-                createAdapterParameter(
+            irAdapterFunction.parameters = buildList {
+                this += createAdapterParameter(
                     irAdapterFunction,
-                    Name.identifier("p$index"),
-                    parameterType,
-                    IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_SUSPEND_CONVERSION
+                    Name.identifier($$"$callee"),
+                    adapteeParameterType,
+                    IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_SUSPEND_CONVERSION,
                 )
+
+                parameterTypes.mapIndexedTo(this) { index, parameterType ->
+                    createAdapterParameter(
+                        irAdapterFunction,
+                        Name.identifier("p$index"),
+                        parameterType,
+                        IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_SUSPEND_CONVERSION,
+                    )
+                }
             }
             irAdapterFunction.body = IrFactoryImpl.createBlockBody(startOffset, endOffset) {
                 val irCall = createAdapteeCallForArgument(startOffset, endOffset, irAdapterFunction, invokeSymbol)
+
                 if (returnType.isUnit()) {
                     statements.add(irCall)
                 } else {
@@ -695,9 +891,8 @@ internal class AdapterGenerator(
             invokeSymbol,
             typeArgumentsCount = 0
         )
-        irCall.dispatchReceiver = adapterFunction.extensionReceiverParameter!!.toIrGetValue(startOffset, endOffset)
-        for (irAdapterParameter in adapterFunction.valueParameters) {
-            irCall.putValueArgument(irAdapterParameter.index, irAdapterParameter.toIrGetValue(startOffset, endOffset))
+        for ([i, parameter] in adapterFunction.parameters.withIndex()) {
+            irCall.arguments[i] = parameter.toIrGetValue(startOffset, endOffset)
         }
         return irCall
     }
@@ -708,31 +903,17 @@ internal class AdapterGenerator(
         irReferenceType: IrType
     ): IrExpression =
         callableReference.convertWithOffsets { startOffset: Int, endOffset: Int ->
-            //  {
-            //      fun <ADAPTER_FUN>(function: <FUN_TYPE>): <FUN_INTERFACE_TYPE> =
-            //          <FUN_INTERFACE_TYPE>(function!!)
-            //      ::<ADAPTER_FUN>
-            //  }
-
+            //  fun <ADAPTER_FUN>(function: <FUN_TYPE>): <FUN_INTERFACE_TYPE> =
+            //      <FUN_INTERFACE_TYPE>(function!!)
             val irAdapterFun = generateFunInterfaceConstructorAdapter(startOffset, endOffset, callableSymbol, irReferenceType)
 
-            val irAdapterRef = IrFunctionReferenceImpl(
+            IrRichFunctionReferenceImpl(
                 startOffset, endOffset,
                 type = irReferenceType,
-                symbol = irAdapterFun.symbol,
-                typeArgumentsCount = irAdapterFun.typeParameters.size,
-                reflectionTarget = irAdapterFun.symbol,
+                reflectionTargetSymbol = irAdapterFun.symbol,
+                overriddenFunctionSymbol = findInvokeSymbol(callableReference.resolvedType as ConeClassLikeType)!!,
+                invokeFunction = irAdapterFun,
                 origin = IrStatementOrigin.FUN_INTERFACE_CONSTRUCTOR_REFERENCE
-            )
-
-            IrBlockImpl(
-                startOffset, endOffset,
-                irReferenceType,
-                IrStatementOrigin.FUN_INTERFACE_CONSTRUCTOR_REFERENCE,
-                listOf(
-                    irAdapterFun,
-                    irAdapterRef
-                )
             )
         }
 
@@ -774,15 +955,13 @@ internal class AdapterGenerator(
             isInfix = false,
             isExternal = false,
         ).also { irAdapterFunction ->
-            irAdapterFunction.dispatchReceiverParameter = null
-            irAdapterFunction.extensionReceiverParameter = null
             val irFunctionParameter = createAdapterParameter(
                 irAdapterFunction,
                 functionParameter.name,
                 irFunctionType,
-                IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE
+                IrDeclarationOrigin.ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE,
             )
-            irAdapterFunction.valueParameters = listOf(irFunctionParameter)
+            irAdapterFunction.parameters = listOf(irFunctionParameter)
             irAdapterFunction.body = IrFactoryImpl.createBlockBody(
                 startOffset, endOffset,
                 listOf(
@@ -799,8 +978,8 @@ internal class AdapterGenerator(
                                 hasExtensionReceiver = false,
                                 origin = IrStatementOrigin.EXCLEXCL
                             ).apply {
-                                putTypeArgument(0, irFunctionType)
-                                putValueArgument(0, IrGetValueImpl(startOffset, endOffset, irFunctionParameter.symbol))
+                                typeArguments[0] = irFunctionType
+                                arguments[0] = IrGetValueImpl(startOffset, endOffset, irFunctionParameter.symbol)
                             }
                         )
                     )

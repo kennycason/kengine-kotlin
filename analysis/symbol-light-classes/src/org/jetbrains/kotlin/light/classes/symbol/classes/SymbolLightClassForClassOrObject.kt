@@ -1,108 +1,117 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.light.classes.symbol.classes
 
-import com.intellij.psi.PsiField
-import com.intellij.psi.PsiManager
-import com.intellij.psi.PsiMethod
-import com.intellij.psi.PsiModifierList
-import com.intellij.psi.PsiReferenceList
+import com.intellij.psi.*
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
+import org.jetbrains.kotlin.analysis.api.scopes.combinedDeclaredMemberScope
+import org.jetbrains.kotlin.analysis.api.scopes.declaredMemberScope
+import org.jetbrains.kotlin.analysis.api.scopes.delegatedMemberScope
+import org.jetbrains.kotlin.analysis.api.scopes.staticDeclaredMemberScope
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
-import org.jetbrains.kotlin.analysis.api.symbols.pointers.symbolPointerOfType
+import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.allSupertypes
+import org.jetbrains.kotlin.analysis.api.types.defaultType
 import org.jetbrains.kotlin.asJava.builder.LightMemberOriginForDeclaration
 import org.jetbrains.kotlin.asJava.classes.METHOD_INDEX_BASE
 import org.jetbrains.kotlin.asJava.classes.METHOD_INDEX_FOR_NON_ORIGIN_METHOD
 import org.jetbrains.kotlin.asJava.classes.lazyPub
 import org.jetbrains.kotlin.builtins.StandardNames
-import org.jetbrains.kotlin.builtins.StandardNames.HASHCODE_NAME
 import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.light.classes.symbol.annotations.ExcludeAnnotationFilter
 import org.jetbrains.kotlin.light.classes.symbol.annotations.GranularAnnotationsBox
 import org.jetbrains.kotlin.light.classes.symbol.annotations.SymbolAnnotationsProvider
-import org.jetbrains.kotlin.light.classes.symbol.cachedValue
 import org.jetbrains.kotlin.light.classes.symbol.fields.SymbolLightField
 import org.jetbrains.kotlin.light.classes.symbol.fields.SymbolLightFieldForEnumEntry
 import org.jetbrains.kotlin.light.classes.symbol.fields.SymbolLightFieldForObject
-import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightSimpleMethod
+import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightAccessorMethod.Companion.createPropertyAccessors
+import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightConstructor.Companion.createConstructors
+import org.jetbrains.kotlin.light.classes.symbol.methods.SymbolLightSimpleMethod.Companion.createSimpleMethods
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.GranularModifiersBox
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightClassModifierList
+import org.jetbrains.kotlin.light.classes.symbol.records.SymbolLightRecordHeader
+import org.jetbrains.kotlin.light.classes.symbol.utils.cachedValue
 import org.jetbrains.kotlin.load.java.JvmAbi
 import org.jetbrains.kotlin.name.JvmStandardClassIds
-import org.jetbrains.kotlin.psi.*
+import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.resolve.DataClassResolver
 import org.jetbrains.kotlin.resolve.jvm.diagnostics.JvmDeclarationOriginKind
 import org.jetbrains.kotlin.util.OperatorNameConventions.EQUALS
+import org.jetbrains.kotlin.util.OperatorNameConventions.HASH_CODE
 import org.jetbrains.kotlin.util.OperatorNameConventions.TO_STRING
 import org.jetbrains.kotlin.utils.addToStdlib.applyIf
 
-internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedClassLike {
+internal class SymbolLightClassForClassOrObject : SymbolLightClassForNamedClassLike {
+    /**
+     * Whether the class is an inline value class: it is unboxed on the JVM, its members are replaced with static `-impl`
+     * methods, and its constructor is not exposed to Java.
+     *
+     * A [full value class](https://github.com/Kotlin/KEEP/blob/main/proposals/KEEP-0454-better-immutability-value-classes-MFVC.md)
+     * and a value object are compiled as regular classes, so they are not inline value classes even though they have the
+     * `value` modifier. The distinction cannot be made from PSI alone, as it depends on the `@JvmInline` annotation, the
+     * target platform, and the `FullValueClasses` language feature, so the flag is computed from the class symbol.
+     *
+     * @see KaNamedClassSymbol.isInline
+     */
+    val isInlineClass: Boolean
+
     constructor(
-        ktAnalysisSession: KaSession,
-        ktModule: KaModule,
+        useSiteModule: KaModule,
         classSymbol: KaNamedClassSymbol,
-        manager: PsiManager,
     ) : super(
-        ktAnalysisSession = ktAnalysisSession,
-        ktModule = ktModule,
+        useSiteModule = useSiteModule,
         classSymbol = classSymbol,
-        manager = manager,
     ) {
         require(classSymbol.classKind != KaClassKind.INTERFACE && classSymbol.classKind != KaClassKind.ANNOTATION_CLASS)
+        isInlineClass = classSymbol.isInline
     }
 
-    constructor(
-        classOrObject: KtClassOrObject,
-        ktModule: KaModule,
-    ) : this(
-        classOrObjectDeclaration = classOrObject,
-        classSymbolPointer = classOrObject.symbolPointerOfType(),
-        ktModule = ktModule,
-        manager = classOrObject.manager,
-    ) {
-        require(classOrObject !is KtClass || !classOrObject.isInterface() && !classOrObject.isAnnotation())
-    }
-
-    protected constructor(
+    private constructor(
         classOrObjectDeclaration: KtClassOrObject?,
         classSymbolPointer: KaSymbolPointer<KaNamedClassSymbol>,
-        ktModule: KaModule,
-        manager: PsiManager,
+        useSiteModule: KaModule,
+        isInlineClass: Boolean,
     ) : super(
         classOrObjectDeclaration = classOrObjectDeclaration,
         classSymbolPointer = classSymbolPointer,
-        ktModule = ktModule,
-        manager = manager,
-    )
+        useSiteModule = useSiteModule,
+    ) {
+        this.isInlineClass = isInlineClass
+    }
 
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightClassModifierList(
             containingDeclaration = this,
             modifiersBox = GranularModifiersBox(computer = ::computeModifiers),
             annotationsBox = GranularAnnotationsBox(
-                annotationsProvider = SymbolAnnotationsProvider(ktModule, classSymbolPointer)
+                annotationsProvider = SymbolAnnotationsProvider(useSiteModule, symbolPointer),
+                annotationFilter = ExcludeAnnotationFilter.JvmExposeBoxed,
             ),
         )
     }
 
-    override fun getModifierList(): PsiModifierList? = _modifierList
-    override fun getExtendsList(): PsiReferenceList? = _extendsList
-    override fun getImplementsList(): PsiReferenceList? = _implementsList
+    override fun getExtendsList(): PsiReferenceList = _extendsList
+    override fun getImplementsList(): PsiReferenceList = _implementsList
 
     private val _extendsList by lazyPub {
         withClassSymbol { classSymbol ->
-            createInheritanceList(forExtendsList = true, classSymbol.superTypes)
+            createInheritanceList(this@SymbolLightClassForClassOrObject, forExtendsList = true, classSymbol.superTypes)
         }
     }
 
     private val _implementsList by lazyPub {
         withClassSymbol { classSymbol ->
-            createInheritanceList(forExtendsList = false, classSymbol.superTypes)
+            createInheritanceList(this@SymbolLightClassForClassOrObject, forExtendsList = false, classSymbol.superTypes)
         }
     }
 
@@ -129,34 +138,48 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
                         it is KaKotlinPropertySymbol && it.origin == KaSymbolOrigin.SOURCE_MEMBER_GENERATED && it.name == StandardNames.ENUM_ENTRIES
                     }
                 }
-                .filterNot {
-                    it.hasTypeForValueClassInSignature()
-                }
+
+            val allSupertypes = classSymbol.defaultType.allSupertypes
+                .filterIsInstance<KaClassType>()
+                .filter { it.classId != StandardClassIds.Any }
+                .toList() // We assume that in practice the list is small enough.
+
+            val filteredDeclarations = processOwnDeclarationsMappedCollectionMethodsAware(
+                containingClass = this@SymbolLightClassForClassOrObject,
+                callableDeclarations = visibleDeclarations,
+                allSupertypes,
+                result
+            )
 
             val suppressStatic = classKind() == KaClassKind.COMPANION_OBJECT
-            createMethods(visibleDeclarations, result, suppressStatic = suppressStatic)
-
-            createConstructors(declaredMemberScope.constructors, result)
-
+            createMethods(this@SymbolLightClassForClassOrObject, filteredDeclarations, result, suppressStatic = suppressStatic)
+            createConstructors(this@SymbolLightClassForClassOrObject, declaredMemberScope.constructors, result)
 
             addMethodsFromCompanionIfNeeded(result, classSymbol)
 
             addMethodsFromDataClass(result, classSymbol)
-            addDelegatesToInterfaceMethods(result, classSymbol)
+            generateMethodsFromAny(classSymbol, result)
+
+            addDelegatesToInterfaceMethods(result, classSymbol, allSupertypes)
+            generateJavaCollectionMethodStubsIfNeeded(
+                containingClass = this@SymbolLightClassForClassOrObject,
+                classSymbol,
+                allSupertypes,
+                result
+            )
 
             result
         }
     }
 
     private fun isEnumEntriesDisabled(): Boolean {
-        return (ktModule as? KaSourceModule)
+        return (useSiteModule as? KaSourceModule)
             ?.languageVersionSettings
             ?.supportsFeature(LanguageFeature.EnumEntries) != true
     }
 
-    context(KaSession)
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
-    private fun addMethodsFromDataClass(result: MutableList<PsiMethod>, classSymbol: KaNamedClassSymbol) {
+    context(session: KaSession)
+    private fun addMethodsFromDataClass(result: MutableList<PsiMethod>, classSymbol: KaNamedClassSymbol): Unit = with(session) {
         if (!classSymbol.isData) return
 
         // NB: componentN and copy are added during RAW FIR, but synthetic members from `Any` are not.
@@ -166,31 +189,32 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
             .filter { it.origin == KaSymbolOrigin.SOURCE_MEMBER_GENERATED }
             .filterIsInstance<KaNamedFunctionSymbol>()
 
-        createMethods(componentAndCopyFunctions, result)
-        generateMethodsFromAny(classSymbol, result)
+        createMethods(this@SymbolLightClassForClassOrObject, componentAndCopyFunctions, result)
     }
 
-    private fun KaSession.createMethodFromAny(functionSymbol: KaNamedFunctionSymbol, result: MutableList<PsiMethod>) {
+    context(_: KaSession)
+    private fun createMethodFromAny(functionSymbol: KaNamedFunctionSymbol, result: MutableList<PsiMethod>) {
         // Similar to `copy`, synthetic members from `Any` should refer to `data` class as origin, not the function in `Any`.
         val lightMemberOrigin = classOrObjectDeclaration?.let { LightMemberOriginForDeclaration(it, JvmDeclarationOriginKind.OTHER) }
-        result.add(
-            SymbolLightSimpleMethod(
-                ktAnalysisSession = this,
-                functionSymbol,
-                lightMemberOrigin,
-                this@SymbolLightClassForClassOrObject,
-                METHOD_INDEX_BASE,
-                false,
-                suppressStatic = false,
-            )
+        createSimpleMethods(
+            this@SymbolLightClassForClassOrObject,
+            result,
+            functionSymbol,
+            lightMemberOrigin,
+            METHOD_INDEX_BASE,
+            isTopLevel = false,
+            suppressInlineClass = true,
         )
     }
 
-    protected fun KaSession.generateMethodsFromAny(classSymbol: KaNamedClassSymbol, result: MutableList<PsiMethod>) {
-        // Compiler will generate 'equals/hashCode/toString' for data/value class if they are not final.
-        // We want to mimic that.
+    context(session: KaSession)
+    private fun generateMethodsFromAny(classSymbol: KaNamedClassSymbol, result: MutableList<PsiMethod>): Unit = with(session) {
+        if (!classSymbol.isData && !classSymbol.isValue) return
+
+        // Compiler will generate 'equals/hashCode/toString' for data/value class if they are not final. We want to mimic that.
+        // Note: an abstract or sealed value class has no generated members, as they are only generated for a concrete class
         val generatedFunctionsFromAny = classSymbol.memberScope
-            .callables(EQUALS, HASHCODE_NAME, TO_STRING)
+            .callables(EQUALS, HASH_CODE, TO_STRING)
             .filterIsInstance<KaNamedFunctionSymbol>()
             .filter { it.origin == KaSymbolOrigin.SOURCE_MEMBER_GENERATED }
 
@@ -198,33 +222,69 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
 
         // NB: functions from `Any` are not in an alphabetic order.
         functionsFromAnyByName[TO_STRING]?.let { createMethodFromAny(it, result) }
-        functionsFromAnyByName[HASHCODE_NAME]?.let { createMethodFromAny(it, result) }
+        functionsFromAnyByName[HASH_CODE]?.let { createMethodFromAny(it, result) }
         functionsFromAnyByName[EQUALS]?.let { createMethodFromAny(it, result) }
     }
 
-    context(KaSession)
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
-    protected fun addDelegatesToInterfaceMethods(result: MutableList<PsiMethod>, classSymbol: KaNamedClassSymbol) {
+    context(session: KaSession)
+    private fun addDelegatesToInterfaceMethods(
+        result: MutableList<PsiMethod>,
+        classSymbol: KaNamedClassSymbol,
+        allSupertypes: List<KaClassType>
+    ) {
         fun createDelegateMethod(functionSymbol: KaNamedFunctionSymbol) {
             val kotlinOrigin = functionSymbol.psiSafe<KtDeclaration>() ?: classOrObjectDeclaration
             val lightMemberOrigin = kotlinOrigin?.let { LightMemberOriginForDeclaration(it, JvmDeclarationOriginKind.DELEGATION) }
-            result.add(
-                SymbolLightSimpleMethod(
-                    ktAnalysisSession = this@KaSession,
-                    functionSymbol,
-                    lightMemberOrigin,
-                    this,
-                    METHOD_INDEX_FOR_NON_ORIGIN_METHOD,
-                    false,
-                    argumentsSkipMask = null,
-                    suppressStatic = false,
-                )
+            createSimpleMethods(
+                containingClass = this@SymbolLightClassForClassOrObject,
+                result = result,
+                functionSymbol = functionSymbol,
+                lightMemberOrigin = lightMemberOrigin,
+                methodIndex = METHOD_INDEX_FOR_NON_ORIGIN_METHOD,
+                isTopLevel = false,
+                suppressInlineClass = true,
             )
         }
 
-        classSymbol.delegatedMemberScope.callables.forEach { functionSymbol ->
-            if (functionSymbol is KaNamedFunctionSymbol) {
-                createDelegateMethod(functionSymbol)
+        val hasCollectionSupertype by lazy(LazyThreadSafetyMode.NONE) { hasCollectionSupertype(allSupertypes) }
+
+        classSymbol.delegatedMemberScope.callables.forEach { callableSymbol ->
+            when (callableSymbol) {
+                is KaNamedFunctionSymbol -> {
+                    if (!hasCollectionSupertype) {
+                        createDelegateMethod(functionSymbol = callableSymbol)
+                        return@forEach
+                    }
+                    val kotlinCollectionFunction = (callableSymbol.fakeOverrideOriginal as? KaNamedFunctionSymbol).takeIf {
+                        it?.isFromKotlinCollectionsPackage() == true
+                    }
+                    if (kotlinCollectionFunction == null) {
+                        createDelegateMethod(functionSymbol = callableSymbol)
+                        return@forEach
+                    }
+                    val shouldCreateRegularDelegate = processPossiblyMappedCollectionMethod(
+                        containingClass = this@SymbolLightClassForClassOrObject,
+                        ownFunction = callableSymbol,
+                        kotlinCollectionFunction = kotlinCollectionFunction,
+                        allSupertypes = allSupertypes,
+                        result = result,
+                        originKind = JvmDeclarationOriginKind.DELEGATION
+                    )
+                    if (shouldCreateRegularDelegate) {
+                        createDelegateMethod(functionSymbol = callableSymbol)
+                    }
+                }
+
+                is KaKotlinPropertySymbol -> {
+                    createPropertyAccessors(
+                        lightClass = this@SymbolLightClassForClassOrObject,
+                        result = result,
+                        declaration = callableSymbol,
+                        isTopLevel = false
+                    )
+                }
+
+                else -> {}
             }
         }
     }
@@ -239,7 +299,7 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
             addFieldsFromCompanionIfNeeded(result, classSymbol, nameGenerator)
 
             // Then, add instance fields: properties from parameters, and then member properties
-            addPropertyBackingFields(result, classSymbol, nameGenerator)
+            addPropertyBackingFields(this@SymbolLightClassForClassOrObject, result, classSymbol, nameGenerator)
 
             // Next, add INSTANCE field if non-local named object
             addInstanceFieldIfNeeded(result, classSymbol)
@@ -251,16 +311,13 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
         }
     }
 
-    context(KaSession)
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
     private fun addInstanceFieldIfNeeded(result: MutableList<PsiField>, classSymbol: KaNamedClassSymbol) {
         if (classKind() != KaClassKind.OBJECT || isLocal) return
 
         result.add(
             SymbolLightFieldForObject(
-                ktAnalysisSession = this@KaSession,
                 objectSymbol = classSymbol,
-                containingClass = this,
+                containingClass = this@SymbolLightClassForClassOrObject,
                 name = JvmAbi.INSTANCE_FIELD,
                 lightMemberOrigin = null,
                 isCompanion = false,
@@ -268,8 +325,7 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
         )
     }
 
-    context(KaSession)
-    @Suppress("CONTEXT_RECEIVERS_DEPRECATED")
+    context(session: KaSession)
     private fun addFieldsForEnumEntries(result: MutableList<PsiField>, classSymbol: KaNamedClassSymbol) {
         if (!isEnum) return
 
@@ -281,33 +337,42 @@ internal open class SymbolLightClassForClassOrObject : SymbolLightClassForNamedC
                 SymbolLightFieldForEnumEntry(
                     enumEntry = enumEntry,
                     enumEntryName = name,
-                    containingClass = this,
+                    symbolPointer = enumEntry.symbol.createPointer(),
+                    containingClass = this@SymbolLightClassForClassOrObject,
                 )
             }
     }
 
     override fun isInterface(): Boolean = false
     override fun isAnnotationType(): Boolean = false
-    override fun classKind(): KaClassKind = _classKind
-
-    private val _classKind: KaClassKind by lazyPub {
-        when (classOrObjectDeclaration) {
-            is KtObjectDeclaration -> {
-                if (classOrObjectDeclaration.isCompanion()) KaClassKind.COMPANION_OBJECT else KaClassKind.OBJECT
-            }
-
-            is KtClass -> {
-                if (classOrObjectDeclaration.isEnum()) KaClassKind.ENUM_CLASS else KaClassKind.CLASS
-            }
-
-            else -> withClassSymbol { it.classKind }
-        }
-    }
+    override fun classKind(): KaClassKind = withClassSymbol { it.classKind }
 
     override fun isRecord(): Boolean {
-        return _modifierList.hasAnnotation(JvmStandardClassIds.Annotations.JvmRecord.asFqNameString())
+        return modifierList.hasAnnotation(JvmStandardClassIds.Annotations.JvmRecord.asFqNameString())
     }
 
-    override fun copy(): SymbolLightClassForClassOrObject =
-        SymbolLightClassForClassOrObject(classOrObjectDeclaration, classSymbolPointer, ktModule, manager)
+    override fun getRecordHeader(): PsiRecordHeader? = cachedValue {
+        if (!isRecord) return@cachedValue null
+
+        val constructorPsi = (classOrObjectDeclaration as? KtClass)?.primaryConstructor
+        val constructorSymbolPointer = withClassSymbol { classSymbol ->
+            classSymbol.declaredMemberScope.constructors.singleOrNull { it.isPrimary }?.createPointer()
+        } ?: return@cachedValue null
+        SymbolLightRecordHeader(
+            kotlinOrigin = constructorPsi,
+            symbolPointer = constructorSymbolPointer,
+            containingClass = this@SymbolLightClassForClassOrObject,
+            useSiteModule = useSiteModule
+        )
+    }
+
+    override fun getRecordComponents(): Array<PsiRecordComponent> =
+        recordHeader?.recordComponents ?: PsiRecordComponent.EMPTY_ARRAY
+
+    override fun copy(): SymbolLightClassForClassOrObject = SymbolLightClassForClassOrObject(
+        classOrObjectDeclaration = classOrObjectDeclaration,
+        classSymbolPointer = symbolPointer,
+        useSiteModule = useSiteModule,
+        isInlineClass = isInlineClass,
+    )
 }

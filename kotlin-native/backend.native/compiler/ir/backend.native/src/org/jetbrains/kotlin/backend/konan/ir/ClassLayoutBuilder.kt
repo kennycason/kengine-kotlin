@@ -14,8 +14,10 @@ import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.llvm.CodegenLlvmHelpers
 import org.jetbrains.kotlin.backend.konan.llvm.computeFunctionName
 import org.jetbrains.kotlin.backend.konan.llvm.localHash
+import org.jetbrains.kotlin.backend.konan.llvm.needsCacheEntryPointForFinalFakeOverride
 import org.jetbrains.kotlin.backend.konan.llvm.toLLVMType
 import org.jetbrains.kotlin.backend.konan.lower.bridgeTarget
+import org.jetbrains.kotlin.backend.konan.serialization.ClassFieldsDeserializer
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.*
@@ -27,7 +29,7 @@ import org.jetbrains.kotlin.ir.objcinterop.isObjCClassMethod
 import org.jetbrains.kotlin.ir.symbols.IrFieldSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
 
@@ -56,7 +58,7 @@ internal class OverriddenFunctionInfo(
                 && function.target.overrides(overriddenFunction)
                 && function.bridgeDirectionsTo(overriddenFunction, policy).allNotNeeded()
 
-    fun getImplementation(context: Context): IrSimpleFunction? {
+    fun getImplementation(context: NativeBackendContext): IrSimpleFunction? {
         val target = function.target
         val implementation = if (!needBridge)
             target
@@ -70,6 +72,10 @@ internal class OverriddenFunctionInfo(
         }
         return if (implementation.modality == Modality.ABSTRACT) null else implementation
     }
+
+    context(config: NativeSecondStageCompilationConfig)
+    fun needsBridgeForCacheEntryPoint(): Boolean =
+            overriddenFunction == function && function.needsCacheEntryPointForFinalFakeOverride
 
     override fun toString(): String {
         return "(descriptor=$function, overriddenDescriptor=$overriddenFunction)"
@@ -103,7 +109,7 @@ internal class ClassGlobalHierarchyInfo(val classIdLo: Int, val classIdHi: Int, 
 
 internal class GlobalHierarchyAnalysisResult(val bitsPerColor: Int)
 
-internal class GlobalHierarchyAnalysis(val context: Context, val irModule: IrModuleFragment) {
+internal class GlobalHierarchyAnalysis(val context: NativeBackendContext, val irModule: IrModuleFragment) {
     fun run() {
         /*
          * The algorithm for fast interface call and check:
@@ -152,7 +158,7 @@ internal class GlobalHierarchyAnalysis(val context: Context, val irModule: IrMod
         val root = context.irBuiltIns.anyClass.owner
         val immediateInheritors = mutableMapOf<IrClass, MutableList<IrClass>>()
         val allClasses = mutableListOf<IrClass>()
-        irModule.acceptVoid(object: IrElementVisitorVoid {
+        irModule.acceptVoid(object: IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 element.acceptChildrenVoid(this)
             }
@@ -224,13 +230,13 @@ internal class GlobalHierarchyAnalysis(val context: Context, val irModule: IrMod
                 val interfaceIndices = mutableMapOf<IrClass, Int>()
                 val interfaces = mutableListOf<IrClass>()
                 val forbidden = mutableListOf<MutableList<Int>>()
-                irModuleFragment.acceptVoid(object : IrElementVisitorVoid {
+                irModuleFragment.acceptVoid(object : IrVisitorVoid() {
                     override fun visitElement(element: IrElement) {
                         element.acceptChildrenVoid(this)
                     }
 
                     fun registerInterface(iface: IrClass) {
-                        interfaceIndices.getOrPut(iface) {
+                        interfaceIndices.computeIfAbsent(iface) {
                             forbidden.add(mutableListOf())
                             interfaces.add(iface)
                             interfaces.size - 1
@@ -285,7 +291,7 @@ internal fun IrField.requiredAlignment(llvm: CodegenLlvmHelpers): Int {
 }
 
 
-internal class ClassLayoutBuilder(val irClass: IrClass, val context: Context) {
+internal class ClassLayoutBuilder(val irClass: IrClass, val context: NativeBackendContext) {
     private val bridgesPolicy = context.config.bridgesPolicy
 
     private fun IrField.toFieldInfo(llvm: CodegenLlvmHelpers): FieldInfo {
@@ -314,7 +320,7 @@ internal class ClassLayoutBuilder(val irClass: IrClass, val context: Context) {
         val superVtableEntries = if (irClass.isSpecialClassWithNoSupertypes()) {
             emptyList()
         } else {
-            val superClass = irClass.getSuperClassNotAny() ?: context.ir.symbols.any.owner
+            val superClass = irClass.getSuperClassNotAny() ?: context.irBuiltIns.anyClass.owner
             context.getLayoutBuilder(superClass).vtableEntries
         }
 
@@ -449,16 +455,12 @@ internal class ClassLayoutBuilder(val irClass: IrClass, val context: Context) {
      * All fields of the class instance.
      * The order respects the class hierarchy, i.e. a class [fields] contains superclass [fields] as a prefix.
      */
-    fun getFields(llvm: CodegenLlvmHelpers): List<FieldInfo> = getFieldsInternal(llvm).map { fieldInfo ->
-        val mappedField = fieldInfo.irField?.let { context.mapping.lateInitFieldToNullableField[it] ?: it }
-        if (mappedField == fieldInfo.irField)
-            fieldInfo
-        else
-            mappedField!!.toFieldInfo(llvm)
-    }
+    fun getFields(llvm: CodegenLlvmHelpers): List<FieldInfo> = getFieldsInternal(llvm)
 
     private var fields: List<FieldInfo>? = null
 
+    // Synchronization is needed due to potential deserialization invocation while building fields for the super classes.
+    @Synchronized
     private fun getFieldsInternal(llvm: CodegenLlvmHelpers): List<FieldInfo> {
         fields?.let { return it }
 
@@ -482,10 +484,10 @@ internal class ClassLayoutBuilder(val irClass: IrClass, val context: Context) {
         irClass.annotations.forEach {
             val irFile = irClass.fileOrNull
 
-            val annotationClass = it.symbol.owner.constructedClass
+            val annotationClass = it.classSymbol.owner
 
             if (annotationClass.hasAnnotation(RuntimeNames.associatedObjectKey)) {
-                val argument = it.getValueArgument(0)
+                val argument = it.argumentMapping.values.singleOrNull()
 
                 val irClassReference = argument as? IrClassReference
                         ?: error(irFile, argument, "unexpected annotation argument")
@@ -521,10 +523,11 @@ internal class ClassLayoutBuilder(val irClass: IrClass, val context: Context) {
             context.innerClassesSupport.getOuterThisField(irClass)
         else null
 
-        val moduleDeserializer = context.irLinker.getCachedDeclarationModuleDeserializer(irClass)
-        if (moduleDeserializer != null)
-            return moduleDeserializer.deserializeClassFields(irClass, outerThisField?.toFieldInfo(llvm))
-
+        val moduleDeserializer = context.moduleDeserializerProvider.getDeserializerOrNull(irClass)
+        if (moduleDeserializer != null) {
+            val classFieldsDeserializer = ClassFieldsDeserializer(context.config.cachedLibraries, context.irBuiltIns, moduleDeserializer)
+            return classFieldsDeserializer.deserializeClassFields(irClass, outerThisField?.toFieldInfo(llvm))
+        }
         val declarations = irClass.declarations.toMutableList()
         outerThisField?.let {
             if (!declarations.contains(it))

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: JavaClass.java
 public class JavaClass {
     /**
@@ -11,3 +11,5 @@ public class JavaClass {
 fun main() {
     JavaClass.<!DEPRECATION!>foo<!>()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction */

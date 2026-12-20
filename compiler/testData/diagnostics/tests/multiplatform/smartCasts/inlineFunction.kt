@@ -1,5 +1,6 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-61506
-// FIR_IDENTICAL
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -22,3 +23,5 @@ fun testPlatform() {
         return
     }
 }
+
+/* GENERATED_FIR_TAGS: actual, expect, functionDeclaration, functionalType, inline, lambdaLiteral */

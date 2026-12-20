@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNCHECKED_CAST -OPT_IN_USAGE_ERROR -UNUSED_PARAMETER
 
 class Bar
@@ -24,7 +25,7 @@ suspend fun foo(x: Int) = flow {
 
     var newValue = 1
     newValue += listOf<Int>().asSequence().fold(0) { total, next ->
-        call(<!CONSTANT_EXPECTED_TYPE_MISMATCH!>11<!>)
+        call(<!ARGUMENT_TYPE_MISMATCH!>11<!>)
         total + next
     }
     newValue += listOf<Int>().asSequence().fold(0, fun(total, next): Int { return total + next })
@@ -35,3 +36,8 @@ suspend fun foo(x: Int) = flow {
 
     newValue += listOf<Int>().asSequence().fold(0) { total, next -> total + next }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, anonymousFunction, asExpression, assignment, callableReference,
+classDeclaration, comparisonExpression, functionDeclaration, functionalType, ifExpression, in, integerLiteral,
+interfaceDeclaration, lambdaLiteral, localProperty, nullableType, propertyDeclaration, suspend, typeParameter,
+typeWithExtension */

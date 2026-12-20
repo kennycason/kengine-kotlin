@@ -18,6 +18,8 @@ class MppDslWasmIT : KGPBaseTest() {
         project(
             projectName = "new-mpp-wasm-js",
             gradleVersion = gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
         ) {
             buildGradleKts.replaceText("<JsEngine>", "d8")
             build("build") {
@@ -28,7 +30,7 @@ class MppDslWasmIT : KGPBaseTest() {
                 val jsOutput = "$jsPackages/redefined-js-module-name/kotlin/"
                 assertFileInProjectExists("$jsOutput/redefined-js-module-name.js")
 
-                val wasmOutput = "$jsPackages/redefined-wasm-module-name/kotlin/"
+                val wasmOutput = "build/compileSync/wasmJs/main/productionExecutable/optimized"
                 assertFileInProjectExists("$wasmOutput/redefined-wasm-module-name.mjs")
                 assertFileInProjectExists("$wasmOutput/redefined-wasm-module-name.wasm")
             }
@@ -47,6 +49,8 @@ class MppDslWasmIT : KGPBaseTest() {
         project(
             projectName = "new-mpp-wasm-test",
             gradleVersion = gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
         ) {
             buildGradleKts.modify {
                 it.replace("<JsEngine>", engine)
@@ -56,7 +60,9 @@ class MppDslWasmIT : KGPBaseTest() {
                 assertTasksAreNotInTaskGraph(":compileTestDevelopmentExecutableKotlinWasmJsOptimize")
                 assertTasksFailed(":wasmJs${name}Test")
                 assertTestResults(
-                    projectPath.resolve("TEST-${engine}.xml"),
+                    projectPath.resolve(
+                        if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_3)) "TEST-${engine}.xml" else "Gradle93-TEST-${engine}.xml"
+                    ),
                     "wasmJs${name}Test"
                 )
             }

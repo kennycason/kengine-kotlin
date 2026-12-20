@@ -12,14 +12,20 @@ import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.declarations.impl.IrVariableImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetFieldImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrReturnImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrSetFieldImpl
 import org.jetbrains.kotlin.ir.symbols.impl.*
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.isUnit
+import org.jetbrains.kotlin.ir.util.coerceToUnit
 import org.jetbrains.kotlin.ir.util.copyTo
 import org.jetbrains.kotlin.ir.util.defaultType
+import org.jetbrains.kotlin.ir.util.implicitCastIfNeededTo
 import org.jetbrains.kotlin.ir.util.parentAsClass
+import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.types.Variance
@@ -157,7 +163,7 @@ fun IrProperty.addDefaultGetter(parentClass: IrClass, builtIns: IrBuiltIns) {
         origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
         returnType = field.type
     }.apply {
-        dispatchReceiverParameter = parentClass.thisReceiver!!.copyTo(this)
+        parameters = listOf(parentClass.thisReceiver!!.copyTo(this))
         body = factory.createBlockBody(
             UNDEFINED_OFFSET, UNDEFINED_OFFSET, listOf(
                 IrReturnImpl(
@@ -180,10 +186,41 @@ fun IrProperty.addDefaultGetter(parentClass: IrClass, builtIns: IrBuiltIns) {
     }
 }
 
+fun IrProperty.addDefaultSetter(parentClass: IrClass, builtIns: IrBuiltIns) {
+    val field = backingField!!
+    addSetter {
+        origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
+        visibility = this@addDefaultSetter.visibility
+        returnType = builtIns.unitType
+    }.also { setter ->
+        val irValueParameter = buildValueParameter(setter) {
+            name = Name.identifier("value")
+            type = field.type
+            kind = IrParameterKind.Regular
+        }
+        setter.parameters = listOf(
+            parentClass.thisReceiver!!.copyTo(setter),
+            irValueParameter,
+        )
+        setter.body = factory.createBlockBody(
+            UNDEFINED_OFFSET, UNDEFINED_OFFSET, listOf(
+                IrSetFieldImpl(
+                    UNDEFINED_OFFSET, UNDEFINED_OFFSET,
+                    field.symbol,
+                    IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, setter.dispatchReceiverParameter!!.type, setter.dispatchReceiverParameter!!.symbol),
+                    IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, irValueParameter.type, irValueParameter.symbol),
+                    builtIns.unitType,
+                )
+            )
+        )
+    }
+}
+
 inline fun IrProperty.addBackingField(builder: IrFieldBuilder.() -> Unit = {}): IrField =
     IrFieldBuilder().run {
         name = this@addBackingField.name
         origin = IrDeclarationOrigin.PROPERTY_BACKING_FIELD
+        visibility = DescriptorVisibilities.PRIVATE
         builder()
         factory.buildField(this).also { field ->
             this@addBackingField.backingField = field
@@ -275,7 +312,7 @@ fun IrClass.addFunction(
     }.apply {
         if (!isStatic) {
             val thisReceiver = parentAsClass.thisReceiver!!
-            dispatchReceiverParameter = thisReceiver.copyTo(this, type = thisReceiver.type)
+            parameters = listOf(thisReceiver.copyTo(this, type = thisReceiver.type))
         }
     }
 
@@ -294,28 +331,15 @@ inline fun IrClass.addConstructor(builder: IrFunctionBuilder.() -> Unit = {}): I
         constructor.parent = this@addConstructor
     }
 
-fun <D> buildReceiverParameter(
-    parent: D,
-    origin: IrDeclarationOrigin,
-    type: IrType,
-    startOffset: Int = parent.startOffset,
-    endOffset: Int = parent.endOffset
-): IrValueParameter
+inline fun <D> D.buildReceiverParameter(builder: IrValueParameterBuilder.() -> Unit): IrValueParameter
         where D : IrDeclaration, D : IrDeclarationParent =
-    parent.factory.createValueParameter(
-        startOffset = startOffset,
-        endOffset = endOffset,
-        origin = origin,
-        name = SpecialNames.THIS,
-        type = type,
-        isAssignable = false,
-        symbol = IrValueParameterSymbolImpl(),
-        varargElementType = null,
-        isCrossinline = false,
-        isNoinline = false,
-        isHidden = false,
-    ).also {
-        it.parent = parent
+    IrValueParameterBuilder().run {
+        name = SpecialNames.THIS
+        kind = IrParameterKind.DispatchReceiver
+        startOffset = this@buildReceiverParameter.startOffset
+        endOffset = this@buildReceiverParameter.endOffset
+        builder()
+        factory.buildValueParameter(this, this@buildReceiverParameter)
     }
 
 fun IrFactory.buildValueParameter(builder: IrValueParameterBuilder, parent: IrDeclarationParent): IrValueParameter =
@@ -324,6 +348,7 @@ fun IrFactory.buildValueParameter(builder: IrValueParameterBuilder, parent: IrDe
             startOffset = startOffset,
             endOffset = endOffset,
             origin = origin,
+            kind = kind,
             name = name,
             type = type,
             isAssignable = isAssignable,
@@ -348,8 +373,9 @@ inline fun <D> buildValueParameter(declaration: D, builder: IrValueParameterBuil
 inline fun IrFunction.addValueParameter(builder: IrValueParameterBuilder.() -> Unit): IrValueParameter =
     IrValueParameterBuilder().run {
         builder()
+        kind = IrParameterKind.Regular
         factory.buildValueParameter(this, this@addValueParameter).also { valueParameter ->
-            valueParameters = valueParameters + valueParameter
+            parameters += valueParameter
         }
     }
 
@@ -424,5 +450,43 @@ fun buildVariable(
         if (parent != null) {
             it.parent = parent
         }
+    }
+}
+
+/**
+ * Builds the invoke or accessor function of a rich callable reference.
+ */
+fun IrBuiltIns.buildRichReferenceWrapper(
+    target: IrSimpleFunction,
+    parent: IrDeclarationParent,
+    boundReceiverType: IrType?,
+    parameterTypes: List<IrType>,
+    returnType: IrType,
+    name: Name = target.name,
+): IrSimpleFunction = irFactory.buildFun {
+    this.name = name
+    origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+    visibility = DescriptorVisibilities.LOCAL
+    this.returnType = returnType
+}.apply {
+    this.parent = parent
+    if (boundReceiverType != null) {
+        addValueParameter(SpecialNames.THIS, boundReceiverType)
+    }
+    for ([index, type] in parameterTypes.withIndex()) {
+        addValueParameter("p$index", type)
+    }
+    require(parameters.size == target.parameters.size) {
+        "${parameters.size} parameters do not match ${target.render()}"
+    }
+    val call = IrCallImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, target.returnType, target.symbol).apply {
+        for ([wrapperParameter, parameter] in parameters.zip(target.parameters)) {
+            arguments[parameter] = IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, wrapperParameter.symbol)
+                .implicitCastIfNeededTo(parameter.type)
+        }
+    }
+    val result = if (returnType.isUnit()) call.coerceToUnit(this@buildRichReferenceWrapper) else call.implicitCastIfNeededTo(returnType)
+    body = irFactory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET) {
+        statements += IrReturnImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, nothingType, symbol, result)
     }
 }

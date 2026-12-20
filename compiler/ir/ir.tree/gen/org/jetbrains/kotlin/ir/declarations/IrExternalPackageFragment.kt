@@ -9,9 +9,7 @@
 package org.jetbrains.kotlin.ir.declarations
 
 import org.jetbrains.kotlin.ir.symbols.IrExternalPackageFragmentSymbol
-import org.jetbrains.kotlin.ir.util.transformInPlace
-import org.jetbrains.kotlin.ir.visitors.IrElementTransformer
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
+import org.jetbrains.kotlin.ir.visitors.IrVisitor
 
 /**
  * This is a root parent element for external declarations (meaning those that come from
@@ -20,10 +18,8 @@ import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
  * Each declaration is contained either in some [IrFile], or in some [IrExternalPackageFragment].
  * Declarations coming from dependencies are located in [IrExternalPackageFragment].
  *
- * It can be used for obtaining a module descriptor, which contains the information about
- * the module from which the declaration came. It would be more correct to have a link to some
- * [IrModuleFragment] instead, which would make [IrModuleFragment] the only source of truth about modules,
- * but this is how things are now.
+ * It can be used for obtaining an [IrModuleFragment], which contains the information about
+ * the module from which the declaration came.
  *
  * Also, it can be used for checking whether some declaration is external (by checking whether its top
  * level parent is an [IrExternalPackageFragment]). But it is not possible
@@ -35,14 +31,6 @@ import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
 abstract class IrExternalPackageFragment : IrPackageFragment() {
     abstract override val symbol: IrExternalPackageFragmentSymbol
 
-    override fun <R, D> accept(visitor: IrElementVisitor<R, D>, data: D): R =
+    override fun <R, D> accept(visitor: IrVisitor<R, D>, data: D): R =
         visitor.visitExternalPackageFragment(this, data)
-
-    override fun <D> acceptChildren(visitor: IrElementVisitor<Unit, D>, data: D) {
-        declarations.forEach { it.accept(visitor, data) }
-    }
-
-    override fun <D> transformChildren(transformer: IrElementTransformer<D>, data: D) {
-        declarations.transformInPlace(transformer, data)
-    }
 }

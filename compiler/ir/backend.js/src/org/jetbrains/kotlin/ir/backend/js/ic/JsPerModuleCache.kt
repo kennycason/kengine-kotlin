@@ -6,14 +6,15 @@
 package org.jetbrains.kotlin.ir.backend.js.ic
 
 import org.jetbrains.kotlin.ir.backend.js.transformers.irToJs.*
-import org.jetbrains.kotlin.serialization.js.ModuleKind
+import org.jetbrains.kotlin.js.config.ModuleKind
+import org.jetbrains.kotlin.js.config.WebArtifactConfiguration
 import java.io.File
 
 /**
  * This class maintains incremental cache files used by [JsExecutableProducer] for per-module compilation mode.
  */
 class JsPerModuleCache(
-    private val moduleKind: ModuleKind,
+    private val artifactConfiguration: WebArtifactConfiguration,
     private val moduleArtifacts: List<JsModuleArtifact>
 ) : JsMultiArtifactCache<JsPerModuleCache.CachedModuleInfo>() {
     companion object {
@@ -64,30 +65,48 @@ class JsPerModuleCache(
 
     override fun loadJsIrModule(cacheInfo: CachedModuleInfo) = cacheInfo.artifact.loadJsIrModule()
 
-    override fun fetchCompiledJsCode(cacheInfo: CachedModuleInfo) = cacheInfo.artifact.artifactsDir?.let { cacheDir ->
-        val jsCodeFile = File(cacheDir, CACHED_MODULE_JS).ifExists { this }
+    override fun fetchCompiledJsCode(cacheInfo: CachedModuleInfo): CompilationOutputsCached? {
+        val cacheDir = cacheInfo.artifact.artifactsDir ?: return null
+        val jsCodeFile = File(cacheDir, CACHED_MODULE_JS).ifExists { this } ?: return null
         val sourceMapFile = File(cacheDir, CACHED_MODULE_JS_MAP).ifExists { this }
         val tsDefinitionsFile = File(cacheDir, CACHED_MODULE_D_TS).ifExists { this }
-        jsCodeFile?.let { CompilationOutputsCached(it, sourceMapFile, tsDefinitionsFile) }
+        return CompilationOutputsCached(
+            artifactConfiguration.copy(
+                moduleName = cacheInfo.jsIrHeader.moduleName,
+                outputName = cacheInfo.jsIrHeader.externalModuleName,
+            ),
+            jsCodeFile,
+            sourceMapFile,
+            tsDefinitionsFile,
+        )
     }
 
     override fun commitCompiledJsCode(cacheInfo: CachedModuleInfo, compilationOutputs: CompilationOutputsBuilt): CompilationOutputs =
         cacheInfo.artifact.artifactsDir?.let { cacheDir ->
-            val jsCodeFile = File(cacheDir, CACHED_MODULE_JS)
-            val jsMapFile = File(cacheDir, CACHED_MODULE_JS_MAP)
-            File(cacheDir, CACHED_MODULE_D_TS).writeIfNotNull(compilationOutputs.tsDefinitions?.raw)
-            compilationOutputs.writeJsCodeIntoModuleCache(jsCodeFile, jsMapFile)
+            compilationOutputs.writeJsCodeIntoModuleCache(
+                File(cacheDir, CACHED_MODULE_JS),
+                File(cacheDir, CACHED_MODULE_D_TS),
+                File(cacheDir, CACHED_MODULE_JS_MAP)
+            )
         } ?: compilationOutputs
 
     override fun loadProgramHeadersFromCache(): List<CachedModuleInfo> {
         val mainModule = moduleArtifacts.last()
+        val mainModuleSafeName = mainModule.moduleSafeName
         return moduleArtifacts.map { artifact ->
-            fun loadModuleInfo() = CachedModuleInfo(
-                artifact,
-                artifact
-                    .loadJsIrModule(mainModule.moduleSafeName.takeIf { moduleKind !== ModuleKind.ES && artifact !== mainModule })
-                    .makeModuleHeader()
-            )
+            fun loadModuleInfo(): CachedModuleInfo {
+                val couldBeReexportedInMain = artifactConfiguration.moduleKind !== ModuleKind.ES && artifact !== mainModule
+                val couldBeImportedWithEffectInMain = artifactConfiguration.moduleKind === ModuleKind.ES && artifact !== mainModule
+                return CachedModuleInfo(
+                    artifact,
+                    artifact
+                        .loadJsIrModule(
+                            reexportedInModuleWithName = mainModuleSafeName.takeIf { couldBeReexportedInMain },
+                            importedWithEffectInModuleWithName = mainModuleSafeName.takeIf { couldBeImportedWithEffectInMain }
+                        )
+                        .makeModuleHeader()
+                )
+            }
 
             val actualInfo = when {
                 artifact.forceRebuildJs -> loadModuleInfo()
@@ -100,7 +119,7 @@ class JsPerModuleCache(
     }
 
     override fun loadRequiredJsIrModules(crossModuleReferences: Map<JsIrModuleHeader, CrossModuleReferences>) {
-        for ((header, references) in crossModuleReferences) {
+        for ([header, references] in crossModuleReferences) {
             val cachedInfo = headerToCachedInfo[header] ?: notFoundIcError("artifact for module ${header.moduleName}")
             val actualCrossModuleHash = references.crossModuleReferencesHashForIC()
             if (header.associatedModule == null && cachedInfo.crossModuleReferencesHash != actualCrossModuleHash) {

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 @file:OptIn(ExperimentalSubclassOptIn::class)
 
 @RequiresOptIn(message = "API Unstable!", level = RequiresOptIn.Level.WARNING)
@@ -15,3 +15,6 @@ open class OpenKlassInheritor :
 open class OpenApiKlassInheritor : <!OPT_IN_USAGE("ApiMarker; API Unstable!")!>OpenApiKlass<!>()
 
 fun check(klass: <!OPT_IN_USAGE("ApiMarker; API Unstable!")!>OpenApiKlass<!>){}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetFile, classDeclaration, classReference,
+functionDeclaration, stringLiteral */

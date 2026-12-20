@@ -6,9 +6,10 @@
 package org.jetbrains.kotlin.gradle.testbase
 
 import org.gradle.api.logging.LogLevel
-import org.gradle.api.logging.configuration.WarningMode
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.cli.common.arguments.*
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import java.util.*
 import kotlin.test.assertEquals
 
@@ -124,28 +125,31 @@ fun BuildResult.assertOutputContainsExactlyTimes(
     expectedCount: Int = 1,
 ) {
     val occurrenceCount = expected.findAll(output).count()
-    assert(occurrenceCount == expectedCount) {
+    if (occurrenceCount != expectedCount) {
         printBuildOutput()
-
-        "Build output contains different number of '$expected' string occurrences - $occurrenceCount then $expectedCount"
+        assertEquals(expectedCount, occurrenceCount, "Build output contains unexpected number of '$expected' string occurrences.")
     }
 }
 
 /**
  * Assert build contains no warnings.
+ *
+ * @param additionalExpectedWarningIds Additional diagnostic IDs to suppress in warning checks.
  */
 fun BuildResult.assertNoBuildWarnings(
-    additionalExpectedWarnings: Set<String> = emptySet(),
+    additionalExpectedWarningIds: Set<String> = emptySet(),
 ) {
-    val expectedWarnings = setOf(
-        "w: [InternalKotlinGradlePluginPropertiesUsed | WARNING] ATTENTION! This build uses the following Kotlin Gradle Plugin properties:"
-    )
-    val cleanedOutput = (expectedWarnings + additionalExpectedWarnings).fold(output) { acc, s ->
-        acc.replace(s, "")
-    }
-    val warnings = cleanedOutput
+    val expectedWarningIds = setOf(
+        KotlinToolingDiagnostics.InternalKotlinGradlePluginPropertiesUsed.id,
+        // An issue (KTI-1928) prevents us from using a snapshot version of Kotlin/Native during testing.
+        // Diagnostics about outdated Kotlin/Native versions should be ignored in test environments.
+        KotlinToolingDiagnostics.OldNativeVersionDiagnostic.id,
+    ) + additionalExpectedWarningIds
+
+    val warnings = output
         .lineSequence()
         .filter { it.trim().startsWith("w:") }
+        .filterNot { warningLine -> expectedWarningIds.any { warningId -> warningId in warningLine } }
         .toList()
 
     assert(warnings.isEmpty()) {
@@ -154,10 +158,6 @@ fun BuildResult.assertNoBuildWarnings(
         "Build contains following warnings:\n ${warnings.joinToString(separator = "\n")}"
     }
 }
-
-val expectedK2KaptWarnings = setOf(
-    "w: Support for language version 2.0+ in kapt is in Alpha and must be enabled explicitly. Falling back to 1.9."
-)
 
 /**
  * Asserts compilation is running via Kotlin daemon with given jvm arguments.
@@ -188,29 +188,6 @@ fun BuildResult.assertBuildReportPathIsPrinted() {
     assertOutputContains("Kotlin build report is written to file://")
 }
 
-val NO_GRADLE_WARNINGS_DETECTOR_PLUGIN_ERROR_MESSAGE =
-    """
-    The build uses warning mode other than `${WarningMode.Fail}` and uses a non-default project settings file.
-    Please apply the `org.jetbrains.kotlin.test.gradle-warnings-detector` plugin to the settings.
-
-    """.trimIndent()
-
-fun getWarningModeChangeAdvice(warningMode: WarningMode) =
-    "Warning mode is set to `$warningMode`, but the build produced no deprecation warnings. Please set it to `${WarningMode.Fail}`"
-
-/**
- * Asserts that the build produced some deprecation warnings.
- *
- * Expected to be executed only for the case when [BuildOptions.warningMode] is not set to [WarningMode.Fail]
- */
-fun BuildResult.assertDeprecationWarningsArePresent(warningMode: WarningMode) {
-    assertOutputContains("[GradleWarningsDetectorPlugin] The plugin is being applied", NO_GRADLE_WARNINGS_DETECTOR_PLUGIN_ERROR_MESSAGE)
-    assertOutputContains(
-        "[GradleWarningsDetectorPlugin] Some deprecation warnings were found during this build.",
-        getWarningModeChangeAdvice(warningMode)
-    )
-}
-
 /**
  * This function searches for a given parameter in a multi-line output string and returns its value.
  *
@@ -232,7 +209,11 @@ fun BuildResult.assertCompilerArgument(
 ) {
     val compilerArguments = extractTaskCompilerArguments(taskPath, logLevel)
 
-    assert(compilerArguments.contains(expectedArgument)) {
+    assert(
+        compilerArguments.contains(expectedArgument) || (expectedArgument.contains("=") && compilerArguments.contains(
+            expectedArgument.replaceFirst("=", " ")
+        ))
+    ) {
         printBuildOutput()
 
         "$taskPath task compiler arguments don't contain $expectedArgument. Actual content: $compilerArguments"
@@ -286,6 +267,15 @@ fun BuildResult.extractTaskCompilerArguments(
     return taskOutput.lines().first {
         it.contains("Kotlin compiler args:")
     }.substringAfter("Kotlin compiler args:")
+}
+
+@Suppress("DEPRECATION")
+inline fun <reified T : CommonToolArguments> BuildResult.extractTaskCompilerArguments(
+    taskPath: String,
+    logLevel: LogLevel = LogLevel.INFO
+): T {
+    val args = extractTaskCompilerArguments(taskPath, logLevel).split(" ")
+    return parseCommandLineArguments<T>(args)
 }
 
 fun BuildResult.extractNativeCompilerTaskArguments(
@@ -354,7 +344,7 @@ fun CommandLineArguments.assertCommandLineArgumentsContain(
     expectedArgs.forEach {
         assert(args.contains(it)) {
             this.buildResult.printBuildOutput()
-            "There is no ${it} in actual command line arguments are: ${args}"
+            "There is no $it in actual command line arguments are: $args"
         }
     }
 }
@@ -419,3 +409,7 @@ private fun BuildResult.extractNativeCustomEnvironment(taskPath: String, toolNam
         val (key, value) = it.split("=")
         key.trim() to value.trim()
     }.toMap()
+
+
+fun BuildResult.extractOutputForTask(taskPath: String): String =
+    output.split("\n(?=[^\n]*> Task :)".toRegex()).filter { it.contains("> Task $taskPath") }.joinToString("\n")

@@ -5,7 +5,6 @@
 
 package org.jetbrains.kotlin.gradle.plugin
 
-import org.gradle.api.artifacts.PublishArtifact
 import org.gradle.api.component.SoftwareComponent
 
 /**
@@ -48,13 +47,4 @@ interface KotlinTargetComponent : SoftwareComponent {
      */
     val defaultArtifactId: String
 
-    /**
-     * @suppress
-     */
-    @Deprecated(
-        message = "Sources artifacts are now published as separate variant " +
-                "use target.sourcesElementsConfigurationName to obtain necessary information",
-        replaceWith = ReplaceWith("target.sourcesElementsConfigurationName")
-    )
-    val sourcesArtifacts: Set<PublishArtifact>
 }

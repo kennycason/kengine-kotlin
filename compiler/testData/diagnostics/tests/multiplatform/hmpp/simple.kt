@@ -1,11 +1,9 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 expect open class A()
 
 // MODULE: intermediate()()(common)
-// TARGET_PLATFORM: Common
 class B : A() {
     fun foo(): String = "O"
 }
@@ -21,3 +19,6 @@ fun box(): String {
     val b = getB()
     return b.foo() + b.bar()
 }
+
+/* GENERATED_FIR_TAGS: actual, additiveExpression, classDeclaration, expect, functionDeclaration, localProperty,
+primaryConstructor, propertyDeclaration, stringLiteral */

@@ -3,26 +3,30 @@ KaUsualClassType:
     abbreviation: null
     annotations: []
     classId: library1/TransitiveStringAlias
-    nullability: NON_NULLABLE
     qualifiers: [
-      qualifier:
+      KaResolvedClassTypeQualifier:
         name: TransitiveStringAlias
         symbol: KaTypeAliasSymbol(library1/TransitiveStringAlias)
         typeArguments: []
     ]
     symbol: KaTypeAliasSymbol(library1/TransitiveStringAlias)
     typeArguments: []
+    isMarkedNullable: false
+    isNullable: true
+    hasFlexibleNullability: false
   annotations: []
   classId: kotlin/String
-  nullability: NULLABLE
   qualifiers: [
-    qualifier:
+    KaResolvedClassTypeQualifier:
       name: String
       symbol: KaNamedClassSymbol(kotlin/String)
       typeArguments: []
   ]
   symbol: KaNamedClassSymbol(kotlin/String)
   typeArguments: []
+  isMarkedNullable: true
+  isNullable: true
+  hasFlexibleNullability: false
 
 Rendered type:
 library1.TransitiveStringAlias

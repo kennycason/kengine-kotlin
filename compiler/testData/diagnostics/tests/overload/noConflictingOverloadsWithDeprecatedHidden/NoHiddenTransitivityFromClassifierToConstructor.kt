@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 @Deprecated(message = "", level = DeprecationLevel.HIDDEN)
 class <!CONFLICTING_OVERLOADS!>KlassA<!>
@@ -17,3 +17,5 @@ class KlassD {
     <!CONFLICTING_OVERLOADS!>constructor()<!>
 }
 <!CONFLICTING_OVERLOADS!>fun KlassD()<!> {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, primaryConstructor, secondaryConstructor, stringLiteral */

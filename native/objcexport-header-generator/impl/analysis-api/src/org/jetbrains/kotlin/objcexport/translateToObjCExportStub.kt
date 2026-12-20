@@ -6,8 +6,8 @@
 package org.jetbrains.kotlin.objcexport
 
 import org.jetbrains.kotlin.analysis.api.symbols.*
-import org.jetbrains.kotlin.backend.konan.objcexport.ObjCClass
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportStub
+import org.jetbrains.kotlin.objcexport.analysisApiUtils.getFunctionMethodBridge
 import org.jetbrains.kotlin.utils.addIfNotNull
 
 internal fun ObjCExportContext.translateToObjCExportStub(symbol: KaCallableSymbol): List<ObjCExportStub> {
@@ -16,6 +16,18 @@ internal fun ObjCExportContext.translateToObjCExportStub(symbol: KaCallableSymbo
         is KaPropertySymbol -> {
             if (analysisSession.isObjCProperty(symbol)) {
                 result.addIfNotNull(translateToObjCProperty(symbol))
+                if (symbol.getter != null) {
+                    val selector = getSelector(
+                        symbol.getter!!,
+                        getFunctionMethodBridge(
+                            symbol.getter!!
+                        )
+                    )
+
+                    if (this.exportSession.configuration.explicitMethodFamilyName && selector.isASpecialName()) {
+                        result.addIfNotNull(translateToObjCMethod(symbol.getter!!))
+                    }
+                }
             } else {
                 symbol.getter?.let { getter ->
                     result.addIfNotNull(translateToObjCMethod(getter))
@@ -32,11 +44,11 @@ internal fun ObjCExportContext.translateToObjCExportStub(symbol: KaCallableSymbo
     return result
 }
 
-internal fun ObjCExportContext.translateToObjCExportStub(symbol: KaClassSymbol): ObjCClass? = when (symbol.classKind) {
-    KaClassKind.INTERFACE -> translateToObjCProtocol(symbol)
+internal fun ObjCExportContext.translateToObjCExportStub(symbol: KaClassSymbol): ObjCExportTranslatedClass? = when (symbol.classKind) {
+    KaClassKind.INTERFACE -> ObjCExportTranslatedClass(translateToObjCProtocol(symbol))
     KaClassKind.CLASS -> translateToObjCClass(symbol)
-    KaClassKind.OBJECT -> translateToObjCObject(symbol)
+    KaClassKind.OBJECT -> ObjCExportTranslatedClass(translateToObjCObject(symbol))
     KaClassKind.ENUM_CLASS -> translateToObjCClass(symbol)
-    KaClassKind.COMPANION_OBJECT -> translateToObjCObject(symbol)
+    KaClassKind.COMPANION_OBJECT -> ObjCExportTranslatedClass(translateToObjCObject(symbol))
     else -> null
 }

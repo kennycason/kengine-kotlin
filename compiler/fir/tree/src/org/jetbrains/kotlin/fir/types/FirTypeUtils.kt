@@ -6,13 +6,16 @@
 package org.jetbrains.kotlin.fir.types
 
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTagImpl
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
+import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitBuiltinTypeRef
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlin.utils.exceptions.KotlinIllegalArgumentExceptionWithAttachments
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
@@ -45,6 +48,10 @@ val FirTypeRef.coneTypeOrNull: ConeKotlinType?
 val FirResolvedTypeRef.coneTypeOrNull: ConeKotlinType?
     get() = coneTypeSafe()
 
+/**
+ * @return resolved type of [this] expression. In case the expression is not yet resolved,
+ * an exception [KotlinIllegalArgumentExceptionWithAttachments] is thrown.
+ */
 @OptIn(UnresolvedExpressionTypeAccess::class)
 val FirExpression.resolvedType: ConeKotlinType
     get() = coneTypeOrNull
@@ -52,8 +59,22 @@ val FirExpression.resolvedType: ConeKotlinType
             withFirEntry("expression", this@resolvedType)
         }
 
+@RequiresOptIn("""The type of the qualifier to a class depends on whether the class has a companion object,
+but **not** on whether it's used as an expression, which can lead to subtle bugs.
+Refer to the KDoc of FirResolvedQualifier for its contract or consider using other properties like `accessedObjectSymbol`.""")
+annotation class ResolvedQualifierTypeAccess
+
+@ResolvedQualifierTypeAccess
+val FirResolvedQualifier.resolvedType: ConeKotlinType
+    get() = (this as FirExpression).resolvedType
+
+/**
+ * @return true if [this] expression has an already resolved type. This means that [resolvedType]
+ * can be used safely (without a threat to get an exception),
+ * but DOESN'T mean that children expressions of this one also have resolved types.
+ */
 @OptIn(UnresolvedExpressionTypeAccess::class)
-val FirExpression.isResolved: Boolean get() = coneTypeOrNull != null
+val FirExpression.hasResolvedType: Boolean get() = coneTypeOrNull != null
 
 @RequiresOptIn(
     "This type check never expands type aliases. Use with care (probably Ok for expression & constructor types). " +
@@ -112,7 +133,7 @@ fun FirExpression.isStableSmartcast(): Boolean {
 private val FirTypeRef.lookupTagBasedOrNull: ConeLookupTagBasedType?
     get() = when (this) {
         is FirImplicitBuiltinTypeRef -> coneType
-        is FirResolvedTypeRef -> coneType as? ConeLookupTagBasedType
+        is FirResolvedTypeRef -> coneType.lowerBoundIfFlexible() as? ConeLookupTagBasedType
         else -> null
     }
 
@@ -123,9 +144,9 @@ private fun FirTypeRef.isBuiltinType(classId: ClassId, isNullable: Boolean): Boo
 
 val FirFunctionTypeRef.parametersCount: Int
     get() = if (receiverTypeRef != null)
-        parameters.size + contextReceiverTypeRefs.size + 1
+        parameters.size + contextParameterTypeRefs.size + 1
     else
-        parameters.size + contextReceiverTypeRefs.size
+        parameters.size + contextParameterTypeRefs.size
 
 private fun FirAnnotation.isOfType(classId: ClassId): Boolean {
     return (annotationTypeRef as? FirResolvedTypeRef)?.let { typeRef ->
@@ -166,6 +187,9 @@ fun FirTypeProjection.toConeTypeProjection(): ConeTypeProjection = when (this) {
     }
 }
 
+fun ConeTypeParameterLookupTag(typeParameterSymbol: FirTypeParameterSymbol): ConeTypeParameterLookupTag =
+    ConeTypeParameterLookupTagImpl(typeParameterSymbol)
+
 fun ConeKotlinType.arrayElementType(checkUnsignedArrays: Boolean = true): ConeKotlinType? {
     return when (val argument = arrayElementTypeArgument(checkUnsignedArrays)) {
         is ConeKotlinTypeProjection -> argument.type
@@ -183,9 +207,5 @@ fun ConeKotlinType.arrayElementTypeArgument(checkUnsignedArrays: Boolean = true)
     val elementType = StandardClassIds.elementTypeByPrimitiveArrayType[classId] ?: runIf(checkUnsignedArrays) {
         StandardClassIds.elementTypeByUnsignedArrayType[classId]
     }
-    if (elementType != null) {
-        return elementType.constructClassLikeType(emptyArray(), isMarkedNullable = false)
-    }
-
-    return null
+    return elementType?.constructClassLikeType()
 }

@@ -9,12 +9,13 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.*
+import org.gradle.process.CommandLineArgumentProvider
 import org.gradle.work.Incremental
 import org.gradle.work.InputChanges
 import org.gradle.work.NormalizeLineEndings
 import org.jetbrains.kotlin.build.report.metrics.BuildMetricsReporter
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.build.report.metrics.BuildPerformanceMetric
+import org.jetbrains.kotlin.build.report.metrics.BuildTimeMetric
 import org.jetbrains.kotlin.gradle.internal.kapt.incremental.ClasspathSnapshot
 import org.jetbrains.kotlin.gradle.internal.kapt.incremental.KaptClasspathChanges
 import org.jetbrains.kotlin.gradle.internal.kapt.incremental.KaptIncrementalChanges
@@ -24,7 +25,6 @@ import org.jetbrains.kotlin.gradle.plugin.CompilerPluginConfig
 import org.jetbrains.kotlin.gradle.report.GradleBuildMetricsReporter
 import org.jetbrains.kotlin.gradle.tasks.*
 import org.jetbrains.kotlin.gradle.utils.*
-import org.jetbrains.kotlin.utils.addToStdlib.cast
 import java.io.File
 import java.util.jar.JarFile
 import javax.inject.Inject
@@ -57,7 +57,10 @@ abstract class KaptTask @Inject constructor(
     @get:Nested
     abstract val kaptPluginOptions: ListProperty<CompilerPluginConfig>
 
-    @get:Nested
+    @Deprecated(
+        "Use annotationProcessorOptionsProviders instead. Scheduled for removal in Kotlin 2.4.",
+        replaceWith = ReplaceWith("annotationProcessorOptionsProviders")
+    )
     override val annotationProcessorOptionProviders: MutableList<Any> = mutableListOf()
 
     @get:Input
@@ -101,7 +104,7 @@ abstract class KaptTask @Inject constructor(
     var useBuildCache: Boolean = false
 
     @get:Internal
-    override val metrics: Property<BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>> = project.objects
+    override val metrics: Property<BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>> = project.objects
         .property(GradleBuildMetricsReporter())
 
     @get:Input
@@ -111,10 +114,11 @@ abstract class KaptTask @Inject constructor(
         if (!includeCompileClasspath.get()) return
 
         val kaptClasspath = kaptClasspath.toSet()
-        val processorsFromCompileClasspath = classpath.files.filterTo(LinkedHashSet()) {
-            hasAnnotationProcessors(it)
-        }
-        val processorsAbsentInKaptClasspath = processorsFromCompileClasspath.filter { it !in kaptClasspath }
+        // Discard the entries already on the kapt classpath *before* opening anything: this check only
+        // reports entries missing from it, and `hasAnnotationProcessors` opens every jar it is given.
+        val processorsAbsentInKaptClasspath = classpath.files
+            .filterTo(LinkedHashSet()) { it !in kaptClasspath }
+            .filter { hasAnnotationProcessors(it) }
         if (processorsAbsentInKaptClasspath.isNotEmpty()) {
             if (logger.isInfoEnabled) {
                 logger.warn(

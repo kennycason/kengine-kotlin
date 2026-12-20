@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun invokeLater(x: () -> Unit) {
     x()
 }
@@ -41,3 +41,6 @@ fun nestedFinallyAndLambda3() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, functionDeclaration, functionalType, lambdaLiteral, localProperty,
+propertyDeclaration, stringLiteral, tryExpression */

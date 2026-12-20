@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION
 
 fun ifExpr() = try {
@@ -182,3 +182,6 @@ fun ifExpr3() {
         if (true) 5
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, integerLiteral, localProperty, propertyDeclaration,
+tryExpression, whenExpression */

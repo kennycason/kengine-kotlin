@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 @Target(AnnotationTarget.TYPE)
 annotation class Ann1
 
@@ -12,3 +12,6 @@ typealias TestAnnGen3 = AnnGenList<@Ann1 String> // KT-62602: should REPEATED_AN
 
 fun useAnnGen1(x: TestAnnGen1) = x
 fun useAnnGen2(x: TestAnnGen2) = x
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, nullableType, typeAliasDeclaration,
+typeParameter */

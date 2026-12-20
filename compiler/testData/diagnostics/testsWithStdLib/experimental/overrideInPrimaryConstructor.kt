@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
 annotation class E
@@ -13,3 +12,6 @@ class SubFoo(
     @OptIn(E::class)
     override val bar: String,
 ) : Foo()
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, override, primaryConstructor,
+propertyDeclaration */

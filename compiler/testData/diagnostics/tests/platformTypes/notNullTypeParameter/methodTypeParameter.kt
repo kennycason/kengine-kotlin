@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: A.java
 
 import org.jetbrains.annotations.NotNull;
@@ -17,3 +17,5 @@ fun test() {
     A.bar<String?>(<!NULL_FOR_NONNULL_TYPE!>null<!>, "")
     A.bar(<!NULL_FOR_NONNULL_TYPE!>null<!>, A.platformString())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, nullableType, stringLiteral */

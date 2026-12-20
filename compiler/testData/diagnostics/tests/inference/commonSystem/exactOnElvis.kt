@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 interface SelectBuilder<in X> {
     fun foo(block: () -> X)
 }
@@ -27,3 +26,6 @@ fun <H> bar(w1: H?, w2: H?) {
         throw RuntimeException()
     }
 }
+
+/* GENERATED_FIR_TAGS: dnnType, elvisExpression, functionDeclaration, functionalType, in, interfaceDeclaration,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, tryExpression, typeParameter, typeWithExtension */

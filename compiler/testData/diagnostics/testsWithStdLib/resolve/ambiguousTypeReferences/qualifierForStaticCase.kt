@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-56520 (case 7)
 // FIR_DUMP
 // JDK_KIND: FULL_JDK_17
@@ -50,3 +50,6 @@ fun test3() = Map.of<String, String>()
 import some.Map
 
 fun test4() = Map.of()
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, flexibleType, functionDeclaration, integerLiteral,
+javaFunction, objectDeclaration */

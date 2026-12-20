@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-776 Wrong detection of unreachable code
 
 package kt776
@@ -37,3 +37,6 @@ fun test1() : Int {
 }
 
 fun doSmth() {}
+
+/* GENERATED_FIR_TAGS: assignment, break, comparisonExpression, continue, functionDeclaration, ifExpression,
+incrementDecrementExpression, integerLiteral, localProperty, propertyDeclaration, tryExpression, whileLoop */

@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 
 class A {
     companion object {
@@ -16,11 +16,11 @@ object Obj {
 }
 
 fun main() {
-    <!INCORRECT_CALLABLE_REFERENCE_RESOLUTION_FOR_COMPANION_LHS!>A::foo<!>.invoke(A())
-    <!INCORRECT_CALLABLE_REFERENCE_RESOLUTION_FOR_COMPANION_LHS!>A::foo<!>.invoke<!NO_VALUE_FOR_PARAMETER!>()<!>
-    val x = <!INCORRECT_CALLABLE_REFERENCE_RESOLUTION_FOR_COMPANION_LHS!>A::foo<!>
-    x.invoke(A())
-    x.invoke<!NO_VALUE_FOR_PARAMETER!>()<!>
+    A::foo.invoke(<!TOO_MANY_ARGUMENTS!>A()<!>)
+    A::foo.invoke()
+    val x = A::foo
+    x.invoke(<!TOO_MANY_ARGUMENTS!>A()<!>)
+    x.invoke()
 
     A.Companion::foo.invoke()
     val x0 = A.Companion::foo
@@ -45,11 +45,11 @@ fun main() {
 }
 
 fun mainProp() {
-    <!INCORRECT_CALLABLE_REFERENCE_RESOLUTION_FOR_COMPANION_LHS!>A::companionProp<!>.invoke(A())
-    <!INCORRECT_CALLABLE_REFERENCE_RESOLUTION_FOR_COMPANION_LHS!>A::companionProp<!>.invoke<!NO_VALUE_FOR_PARAMETER!>()<!>
-    val x = <!INCORRECT_CALLABLE_REFERENCE_RESOLUTION_FOR_COMPANION_LHS!>A::companionProp<!>
-    x.invoke(A())
-    x.invoke<!NO_VALUE_FOR_PARAMETER!>()<!>
+    A::companionProp.invoke(<!TOO_MANY_ARGUMENTS!>A()<!>)
+    A::companionProp.invoke()
+    val x = A::companionProp
+    x.invoke(<!TOO_MANY_ARGUMENTS!>A()<!>)
+    x.invoke()
 
     A.Companion::companionProp.invoke()
     val x0 = A.Companion::companionProp
@@ -77,3 +77,6 @@ fun <E> id(e: E): E = e
 
 fun bar(x: () -> Int) {}
 fun bam(x: A.() -> Int) {}
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, companionObject, functionDeclaration, functionalType,
+integerLiteral, localProperty, nullableType, objectDeclaration, propertyDeclaration, typeParameter, typeWithExtension */

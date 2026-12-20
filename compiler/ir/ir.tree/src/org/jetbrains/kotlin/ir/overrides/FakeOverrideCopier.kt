@@ -5,35 +5,38 @@
 
 package org.jetbrains.kotlin.ir.overrides
 
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.IrValueParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrFieldSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrTypeParameterSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrValueParameterSymbolImpl
+import org.jetbrains.kotlin.ir.util.SYNTHETIC_OFFSET
 import org.jetbrains.kotlin.ir.util.TypeRemapper
 import org.jetbrains.kotlin.ir.util.copyAnnotations
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.ir.visitors.acceptVoid
 
 internal class FakeOverrideCopier(
     private val valueParameters: MutableMap<IrValueParameterSymbol, IrValueParameterSymbol>,
     private val typeParameters: MutableMap<IrTypeParameterSymbol, IrTypeParameterSymbol>,
     private val typeRemapper: TypeRemapper,
-    private val parentClass: IrClass,
-    private val unimplementedOverridesStrategy: IrUnimplementedOverridesStrategy
+    private val parentClass: IrClass
 ) {
     fun copySimpleFunction(declaration: IrSimpleFunction): IrSimpleFunction {
-        val customization = unimplementedOverridesStrategy.computeCustomization(declaration, parentClass)
-
         return declaration.factory.createFunctionWithLateBinding(
-            startOffset = parentClass.startOffset,
-            endOffset = parentClass.endOffset,
-            origin = customization.origin ?: IrDeclarationOrigin.FAKE_OVERRIDE,
+            startOffset = SYNTHETIC_OFFSET,
+            endOffset = SYNTHETIC_OFFSET,
+            origin = IrDeclarationOrigin.FAKE_OVERRIDE,
             name = declaration.name,
             visibility = declaration.visibility,
             isInline = declaration.isInline,
             isExpect = declaration.isExpect,
             returnType = declaration.returnType,
-            modality = customization.modality ?: declaration.modality,
+            modality = declaration.modality,
             isTailrec = declaration.isTailrec,
             isSuspend = declaration.isSuspend,
             isOperator = declaration.isOperator,
@@ -41,29 +44,24 @@ internal class FakeOverrideCopier(
             isExternal = declaration.isExternal,
         ).apply {
             parent = parentClass
-            contextReceiverParametersCount = declaration.contextReceiverParametersCount
-            annotations = declaration.copyAnnotations()
+            annotations = declaration.copyAnnotations().withSyntheticOffsets()
             typeParameters = declaration.typeParameters.map { copyTypeParameter(it, this) }
-            for ((i, thisTypeParameter) in typeParameters.withIndex()) {
+            for ([i, thisTypeParameter] in typeParameters.withIndex()) {
                 val otherTypeParameter = declaration.typeParameters[i]
                 thisTypeParameter.superTypes = otherTypeParameter.superTypes.map(typeRemapper::remapType)
             }
-            dispatchReceiverParameter = declaration.dispatchReceiverParameter?.let { copyValueParameter(it, this) }
-            extensionReceiverParameter = declaration.extensionReceiverParameter?.let { copyValueParameter(it, this) }
+            parameters = declaration.parameters.map { copyValueParameter(it, this) }
             returnType = typeRemapper.remapType(declaration.returnType)
-            valueParameters = declaration.valueParameters.map { copyValueParameter(it, this) }
         }
     }
 
     fun copyProperty(declaration: IrProperty): IrProperty {
-        val customization = unimplementedOverridesStrategy.computeCustomization(declaration, parentClass)
-
         return declaration.factory.createPropertyWithLateBinding(
-            parentClass.startOffset, parentClass.endOffset,
-            customization.origin ?: IrDeclarationOrigin.FAKE_OVERRIDE,
+            SYNTHETIC_OFFSET, SYNTHETIC_OFFSET,
+            IrDeclarationOrigin.FAKE_OVERRIDE,
             declaration.name,
             declaration.visibility,
-            customization.modality ?: declaration.modality,
+            declaration.modality,
             isVar = declaration.isVar,
             isConst = declaration.isConst,
             isLateinit = declaration.isLateinit,
@@ -72,7 +70,7 @@ internal class FakeOverrideCopier(
             isExternal = declaration.isExternal,
         ).apply {
             parent = parentClass
-            annotations = declaration.copyAnnotations()
+            annotations = declaration.copyAnnotations().withSyntheticOffsets()
             getter = declaration.getter?.let(::copySimpleFunction)
             setter = declaration.setter?.let(::copySimpleFunction)
             if (getter == null) {
@@ -83,9 +81,10 @@ internal class FakeOverrideCopier(
 
     private fun copyValueParameter(declaration: IrValueParameter, newParent: IrDeclarationParent): IrValueParameter =
         declaration.factory.createValueParameter(
-            startOffset = parentClass.startOffset,
-            endOffset = parentClass.endOffset,
+            startOffset = SYNTHETIC_OFFSET,
+            endOffset = SYNTHETIC_OFFSET,
             origin = IrDeclarationOrigin.DEFINED,
+            kind = declaration.kind,
             name = declaration.name,
             type = typeRemapper.remapType(declaration.type),
             isAssignable = declaration.isAssignable,
@@ -97,14 +96,14 @@ internal class FakeOverrideCopier(
         ).apply {
             valueParameters[declaration.symbol] = symbol
             parent = newParent
-            annotations = declaration.copyAnnotations()
+            annotations = declaration.copyAnnotations().withSyntheticOffsets()
             // Don't set the default value for fake overrides.
         }
 
     private fun copyTypeParameter(declaration: IrTypeParameter, newParent: IrDeclarationParent): IrTypeParameter =
         declaration.factory.createTypeParameter(
-            startOffset = declaration.startOffset,
-            endOffset = declaration.endOffset,
+            startOffset = SYNTHETIC_OFFSET,
+            endOffset = SYNTHETIC_OFFSET,
             origin = declaration.origin,
             name = declaration.name,
             symbol = IrTypeParameterSymbolImpl(null),
@@ -114,13 +113,13 @@ internal class FakeOverrideCopier(
         ).apply {
             typeParameters[declaration.symbol] = symbol
             parent = newParent
-            annotations = declaration.copyAnnotations()
+            annotations = declaration.copyAnnotations().withSyntheticOffsets()
         }
 
     private fun copyBackingField(declaration: IrField): IrField =
         declaration.factory.createField(
-            startOffset = parentClass.startOffset,
-            endOffset = parentClass.endOffset,
+            startOffset = SYNTHETIC_OFFSET,
+            endOffset = SYNTHETIC_OFFSET,
             origin = declaration.origin,
             name = declaration.name,
             visibility = declaration.visibility,
@@ -132,4 +131,14 @@ internal class FakeOverrideCopier(
         ).apply {
             parent = parentClass
         }
+
+    private fun List<IrAnnotation>.withSyntheticOffsets(): List<IrAnnotation> = onEach { annotation ->
+        annotation.acceptVoid(object : IrVisitorVoid() {
+            override fun visitElement(element: IrElement) {
+                element.startOffset = SYNTHETIC_OFFSET
+                element.endOffset = SYNTHETIC_OFFSET
+                element.acceptChildrenVoid(this)
+            }
+        })
+    }
 }

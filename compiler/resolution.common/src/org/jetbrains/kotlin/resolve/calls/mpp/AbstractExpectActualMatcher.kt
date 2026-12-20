@@ -7,6 +7,7 @@ package org.jetbrains.kotlin.resolve.calls.mpp
 
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.mpp.*
+import org.jetbrains.kotlin.resolve.calls.mpp.AbstractExpectActualChecker.sizesAreEqualAndElementsNotEqualBy
 import org.jetbrains.kotlin.resolve.multiplatform.ExpectActualMatchingCompatibility
 import org.jetbrains.kotlin.types.model.KotlinTypeMarker
 import org.jetbrains.kotlin.types.model.TypeSubstitutorMarker
@@ -106,7 +107,7 @@ object AbstractExpectActualMatcher {
 
         val matched = ArrayList<DeclarationSymbolMarker>()
         val mismatched = HashMap<ExpectActualMatchingCompatibility.Mismatch, MutableList<DeclarationSymbolMarker>>()
-        for ((actualMember, compatibility) in mapping) {
+        for ([actualMember, compatibility] in mapping) {
             when (compatibility) {
                 ExpectActualMatchingCompatibility.MatchedSuccessfully -> {
                     onMatchedMembers(expectMember, actualMember, expectClassSymbol, actualClassSymbol)
@@ -160,6 +161,12 @@ object AbstractExpectActualMatcher {
             return ExpectActualMatchingCompatibility.ParameterCount
         }
 
+        val expectedContextParameters = expectDeclaration.contextParameters
+        val actualContextParameters = actualDeclaration.contextParameters
+        if (expectedContextParameters.size != actualContextParameters.size) {
+            return ExpectActualMatchingCompatibility.ContextParameterCount
+        }
+
         val expectedTypeParameters = expectDeclaration.typeParameters
         val actualTypeParameters = actualDeclaration.typeParameters
         if (expectedTypeParameters.size != actualTypeParameters.size) {
@@ -185,9 +192,26 @@ object AbstractExpectActualMatcher {
         ) {
             return ExpectActualMatchingCompatibility.ParameterTypes
         }
+        if (
+            !areCompatibleTypeLists(
+                toTypeList(expectedContextParameters, substitutor),
+                toTypeList(actualContextParameters, createEmptySubstitutor()),
+                insideAnnotationClass
+            )
+        ) {
+            return ExpectActualMatchingCompatibility.ContextParameterTypes
+        }
 
         if (!areCompatibleTypeParameterUpperBounds(expectedTypeParameters, actualTypeParameters, substitutor)) {
             return ExpectActualMatchingCompatibility.FunctionTypeParameterUpperBounds
+        }
+
+        if (
+            actualDeclaration.shouldMatchByParameterNames &&
+            expectDeclaration.shouldMatchByParameterNames &&
+            sizesAreEqualAndElementsNotEqualBy(expectedValueParameters, actualValueParameters) { nameOf(it) }
+        ) {
+            return ExpectActualMatchingCompatibility.ParameterNames
         }
 
         return ExpectActualMatchingCompatibility.MatchedSuccessfully

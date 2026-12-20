@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65300
 // CHECK_TYPE_WITH_EXACT
 
@@ -21,3 +21,7 @@ interface Buildee<TV>
 fun <PTV> build(instructions: Buildee<PTV>.() -> Unit): Buildee<PTV> {
     return (object: Buildee<PTV> {}).apply(instructions)
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, functionalType,
+inheritanceDelegation, interfaceDeclaration, lambdaLiteral, localClass, localProperty, nullableType, propertyDeclaration,
+stringLiteral, thisExpression, typeParameter, typeWithExtension */

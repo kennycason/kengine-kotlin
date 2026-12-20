@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -22,3 +22,6 @@ actual abstract class AbstractMap() : Map {
 }
 
 actual class HashMap : AbstractMap(), Map
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, integerLiteral, interfaceDeclaration, override,
+primaryConstructor, propertyDeclaration */

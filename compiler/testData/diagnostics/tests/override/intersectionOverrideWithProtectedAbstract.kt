@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 public abstract class A {
     protected abstract fun bar(): String
 }
@@ -8,3 +8,5 @@ public interface B {
 }
 
 public abstract class C: A(), B
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration */

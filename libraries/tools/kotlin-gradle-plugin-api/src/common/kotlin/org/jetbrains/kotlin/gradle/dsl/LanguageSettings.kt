@@ -20,7 +20,7 @@ interface LanguageSettings {
     /**
      * Provide source compatibility with the specified version of Kotlin.
      *
-     * Possible values: "1.4 (deprecated)", "1.5 (deprecated)", "1.6 (deprecated)", "1.7", "1.8", "1.9", "2.0", "2.1 (experimental)"
+     * Possible values: "2.0 (deprecated)", "2.1", "2.2", "2.3", "2.4", "2.5"
      *
      * Default value: `null`
      */
@@ -29,7 +29,7 @@ interface LanguageSettings {
     /**
      * Allow using declarations only from the specified version of bundled libraries.
      *
-     * Possible values: "1.4 (deprecated)", "1.5 (deprecated)", "1.6 (deprecated)", "1.7", "1.8", "1.9", "2.0", "2.1 (experimental)"
+     * Possible values: "2.0 (deprecated)", "2.1", "2.2", "2.3", "2.4", "2.5"
      *
      * Default value: `null`
      */
@@ -51,6 +51,10 @@ interface LanguageSettings {
     /**
      * @suppress
      */
+    @Deprecated(
+        "Configures internal Kotlin compiler argument and should not be used in the projects",
+        level = DeprecationLevel.ERROR
+    )
     val enabledLanguageFeatures: Set<String>
 
     /**

@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.backend.konan
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.konan.KonanBuiltIns
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
@@ -16,6 +17,7 @@ object InteropFqNames {
 
     const val cPointerName = "CPointer"
     const val nativePointedName = "NativePointed"
+    const val cVariableName = "CVariable"
 
     const val objCObjectBaseName = "ObjCObjectBase"
     const val objCOverrideInitName = "OverrideInit"
@@ -44,8 +46,6 @@ object InteropFqNames {
     const val objCClassOfName = "ObjCClassOf"
     const val objCProtocolName = "ObjCProtocol"
     const val nativeMemUtilsName = "nativeMemUtils"
-    const val cPlusPlusClassName = "CPlusPlusClass"
-    const val skiaRefCntName = "SkiaRefCnt"
     const val TypeName = "Type"
 
     const val cstrPropertyName = "cstr"
@@ -69,7 +69,11 @@ object InteropFqNames {
     const val cValueReadFunName = "readValue"
     const val allocTypeFunName = "alloc"
 
+    const val cToKotlinBridgeName = "CToKotlinBridge"
+    const val kotlinToCBridgeName = "KotlinToCBridge"
+
     val packageName = FqName("kotlinx.cinterop")
+    val internalPackageName = FqName("kotlinx.cinterop.internal")
 
     val cPointer = packageName.child(cPointerName).toUnsafe()
     val nativePointed = packageName.child(nativePointedName).toUnsafe()
@@ -89,11 +93,15 @@ object InteropFqNames {
 
     val interopStubs = packageName.child(interopStubsName)
     val managedType = packageName.child(managedTypeName)
+
+    val cToKotlinBridge = internalPackageName.child(cToKotlinBridgeName)
+    val kotlinToCBridge = internalPackageName.child(kotlinToCBridgeName)
 }
 
 private fun FqName.child(nameIdent: String) = child(Name.identifier(nameIdent))
 
 @InternalKotlinNativeApi
+@OptIn(K1Deprecation::class)
 class InteropBuiltIns(builtIns: KonanBuiltIns) {
 
     private val packageScope = builtIns.builtInsModule.getPackage(InteropFqNames.packageName).memberScope
@@ -111,4 +119,3 @@ internal fun MemberScope.getContributedClass(name: String): ClassDescriptor =
 
 private fun MemberScope.getContributedFunctions(name: String) =
     this.getContributedFunctions(Name.identifier(name), NoLookupLocation.FROM_BUILTINS)
-

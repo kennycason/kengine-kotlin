@@ -6,14 +6,16 @@
 package org.jetbrains.kotlin.codegen.inline
 
 import org.jetbrains.kotlin.codegen.*
-import org.jetbrains.kotlin.codegen.coroutines.CONTINUATION_ASM_TYPE
+import org.jetbrains.kotlin.codegen.coroutines.withInstructionAdapter
 import org.jetbrains.kotlin.codegen.inline.FieldRemapper.Companion.foldName
 import org.jetbrains.kotlin.codegen.inline.coroutines.CoroutineTransformer
 import org.jetbrains.kotlin.codegen.inline.coroutines.markNoinlineLambdaIfSuspend
 import org.jetbrains.kotlin.codegen.inline.coroutines.surroundInvokesWithSuspendMarkersIfNeeded
 import org.jetbrains.kotlin.codegen.optimization.ApiVersionCallsPreprocessingMethodTransformer
 import org.jetbrains.kotlin.codegen.optimization.FixStackWithLabelNormalizationMethodTransformer
-import org.jetbrains.kotlin.codegen.optimization.common.*
+import org.jetbrains.kotlin.codegen.optimization.common.isMeaningful
+import org.jetbrains.kotlin.codegen.optimization.common.nodeType
+import org.jetbrains.kotlin.codegen.optimization.common.removeEmptyCatchBlocks
 import org.jetbrains.kotlin.codegen.optimization.fixStack.*
 import org.jetbrains.kotlin.codegen.optimization.nullCheck.isCheckParameterIsNotNull
 import org.jetbrains.kotlin.codegen.optimization.temporaryVals.TemporaryVariablesEliminationTransformer
@@ -21,7 +23,6 @@ import org.jetbrains.kotlin.codegen.pseudoInsns.PseudoInsn
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.load.java.JvmAbi
 import org.jetbrains.kotlin.resolve.jvm.AsmTypes
-import org.jetbrains.kotlin.resolve.jvm.AsmTypes.OBJECT_TYPE
 import org.jetbrains.kotlin.utils.SmartList
 import org.jetbrains.kotlin.utils.SmartSet
 import org.jetbrains.org.objectweb.asm.Label
@@ -50,10 +51,15 @@ class MethodInliner(
     private val isInlineOnlyMethod: Boolean = false,
     private val shouldPreprocessApiVersionCalls: Boolean = false,
     private val defaultMaskStart: Int = -1,
-    private val defaultMaskEnd: Int = -1
+    private val defaultMaskEnd: Int = -1,
+    private val skipLineNumbers: Boolean = false,
+    // Whether this is the call to the underlying function in a `$default` stub, which
+    // could not be handled because the two disagree on the JVM parameter layout. See KT-89206.
+    private val skipParameterLocalVariables: Boolean = false,
 ) {
-    private val languageVersionSettings = inliningContext.state.languageVersionSettings
+    private val languageVersionSettings = inliningContext.state.config.languageVersionSettings
     private val invokeCalls = ArrayList<InvokeCall>()
+    private val anonymousObjectCapturedFieldsByConstructorArgumentCache = hashMapOf<String, List<String?>>()
 
     //keeps order
     private val transformations = ArrayList<TransformationInfo>()
@@ -62,6 +68,16 @@ class MethodInliner(
     private val currentTypeMapping = HashMap<String, String?>()
     private val result = InlineResult.create()
     private var lambdasFinallyBlocks: Int = 0
+
+    // TODO: This data class can be extended to include more info,
+    // TODO: which is currently being stored in the inlining context or
+    // TODO: in the bytecode.
+    private data class PreparedInlineNode(
+        val node: MethodNode,
+        // The renamed marker variable of the node being inlined or null otherwise.
+        // Used by the shared InlineScopesGenerator and will be reused by nested lambda inlining.
+        val inlinedFunctionMarkerVariableName: String?,
+    )
 
     fun doInline(
         adapter: MethodVisitor,
@@ -90,12 +106,12 @@ class MethodInliner(
         finallyDeepShift: Int
     ): InlineResult {
         //analyze body
-        var transformedNode = markPlacesForInlineAndRemoveInlinable(node, returnLabels, finallyDeepShift)
+        val preparedNode = markPlacesForInlineAndRemoveInlinable(node, returnLabels, finallyDeepShift)
 
         //substitute returns with "goto end" instruction to keep non local returns in lambdas
         val end = linkedLabel()
         val isTransformingAnonymousObject = nodeRemapper is RegeneratedLambdaFieldRemapper
-        transformedNode = doInline(transformedNode)
+        val transformedNode = doInline(preparedNode.node, preparedNode.inlinedFunctionMarkerVariableName)
         if (!isTransformingAnonymousObject) {
             //don't remove assertion in transformed anonymous object
             removeClosureAssertions(transformedNode)
@@ -107,7 +123,7 @@ class MethodInliner(
             transformedNode.signature, transformedNode.exceptions?.toTypedArray()
         )
 
-        val visitor = RemapVisitor(resultNode, remapper, nodeRemapper)
+        val visitor = RemapVisitor(resultNode, remapper, nodeRemapper, inliningContext.typeMapper)
 
         try {
             transformedNode.accept(
@@ -138,7 +154,7 @@ class MethodInliner(
         return result
     }
 
-    private fun doInline(node: MethodNode): MethodNode {
+    private fun doInline(node: MethodNode, inlinedFunctionMarkerVariableName: String?): MethodNode {
         val currentInvokes = LinkedList(invokeCalls)
 
         val resultNode = MethodNode(node.access, node.name, node.desc, node.signature, null)
@@ -166,6 +182,8 @@ class MethodInliner(
             }
 
             override fun visitLineNumber(line: Int, start: Label) {
+                if (skipLineNumbers) return
+
                 if (!isInlineOnlyMethod) {
                     currentLineNumber = line
                 }
@@ -194,14 +212,14 @@ class MethodInliner(
                     )
 
                     val transformResult = transformer.doTransform(nodeRemapper)
-                    transformResult.getChangedTypes().forEach { (oldType, newType) ->
+                    transformResult.getChangedTypes().forEach { [oldType, newType] ->
                         // KT-65503 For all changed types, if oldType is a lambda or an anonymous object,
                         // and the newType is a name for an inline call,
                         // it should be added to the remapper to ensure correct inline conversion of nested anonymous objects or lambdas.
                         if (newType.contains(INLINE_CALL_TRANSFORMATION_SUFFIX) &&
                             !oldType.contains(INLINE_CALL_TRANSFORMATION_SUFFIX) &&
                             isAnonymousClass(oldType) &&
-                            !remapper.hasNoAdditionalMapping(oldType)
+                            !remapper.hasPrimaryMapping(oldType)
                         ) {
                             remapper.addMapping(oldType, newType)
                         }
@@ -253,17 +271,10 @@ class MethodInliner(
                         return
                     }
 
-                    val nullableAnyType = inliningContext.state.module.builtIns.nullableAnyType
+                    val nullableAnyType = inliningContext.typeMapper.typeSystem.nullableAnyType()
                     val expectedParameters = info.invokeMethod.argumentTypes
                     val expectedKotlinParameters = info.invokeMethodParameters
-                    val argumentCount = Type.getArgumentTypes(desc).size.let {
-                        if (info is PsiExpressionLambda && info.invokeMethodDescriptor.isSuspend && it < expectedParameters.size) {
-                            // Inlining suspend lambda into a function that takes a non-suspend lambda.
-                            // In the IR backend, this cannot happen as inline lambdas are not lowered.
-                            addFakeContinuationMarker(this)
-                            it + 1
-                        } else it
-                    }
+                    val argumentCount = Type.getArgumentTypes(desc).size
                     assert(argumentCount == expectedParameters.size && argumentCount == expectedKotlinParameters.size) {
                         "inconsistent lambda arguments: $argumentCount on stack, ${expectedParameters.size} expected, " +
                                 "${expectedKotlinParameters.size} Kotlin types"
@@ -272,7 +283,9 @@ class MethodInliner(
                     var valueParamShift = max(nextLocalIndex, markerShift) + expectedParameters.sumOf { it.size }
                     for (index in argumentCount - 1 downTo 0) {
                         val type = expectedParameters[index]
-                        StackValue.coerce(AsmTypes.OBJECT_TYPE, nullableAnyType, type, expectedKotlinParameters[index], this)
+                        StackValue.coerce(
+                            AsmTypes.OBJECT_TYPE, nullableAnyType, type, expectedKotlinParameters[index], this, inliningContext.typeMapper,
+                        )
                         valueParamShift -= type.size
                         store(valueParamShift, type)
                     }
@@ -281,7 +294,7 @@ class MethodInliner(
                     }
 
                     val firstLine = info.node.node.instructions.asSequence().mapNotNull { it as? LineNumberNode }.firstOrNull()?.line ?: -1
-                    if ((info is DefaultLambda != isInlineOnlyMethod) && currentLineNumber >= 0 && firstLine == currentLineNumber) {
+                    if ((info is DefaultLambda != isInlineOnlyMethod) && !skipLineNumbers && currentLineNumber >= 0 && firstLine == currentLineNumber) {
                         // This can happen in two cases:
                         //   1. `someInlineOnlyFunction { singleLineLambda }`: in this case line numbers are removed
                         //      from the inline function, so the entirety of its bytecode has the line number of
@@ -317,7 +330,8 @@ class MethodInliner(
                         if (info is DefaultLambda) isSameModule else true /*cause all nested objects in same module as lambda*/,
                         { "Lambda inlining " + info.lambdaClassType.internalName },
                         SourceMapCopier(sourceMapper.parent, info.node.classSMAP, callSite), inlineCallSiteInfo,
-                        isInlineOnlyMethod = false
+                        isInlineOnlyMethod = false,
+                        skipLineNumbers = skipLineNumbers,
                     )
 
                     val varRemapper = LocalVarRemapper(lambdaParameters, valueParamShift)
@@ -341,7 +355,9 @@ class MethodInliner(
                     inlineScopesGenerator?.apply {
                         inlinedScopes += inlineScopeNumberIncrement
                         currentCallSiteLineNumber =
-                            if (isInlineOnlyMethod) {
+                            if (currentLineNumber == -1)
+                                0
+                            else if (isInlineOnlyMethod) {
                                 currentLineNumber
                             } else {
                                 sourceMapper.mapLineNumber(currentLineNumber)
@@ -357,11 +373,14 @@ class MethodInliner(
                     result.reifiedTypeParametersUsages.mergeAll(lambdaResult.reifiedTypeParametersUsages)
                     result.reifiedTypeParametersUsages.mergeAll(info.reifiedTypeParametersUsages)
 
-                    StackValue.coerce(info.invokeMethod.returnType, info.invokeMethodReturnType, OBJECT_TYPE, nullableAnyType, this)
+                    StackValue.coerce(
+                        info.invokeMethod.returnType, info.invokeMethodReturnType, OBJECT_TYPE, nullableAnyType, this,
+                        inliningContext.typeMapper,
+                    )
                     setLambdaInlining(false)
                     addInlineMarker(this, false)
 
-                    if (currentLineNumber != -1) {
+                    if (currentLineNumber != -1 && !skipLineNumbers) {
                         val endLabel = Label()
                         mv.visitLabel(endLabel)
                         if (isInlineOnlyMethod) {
@@ -435,20 +454,24 @@ class MethodInliner(
         surroundInvokesWithSuspendMarkersIfNeeded(resultNode)
 
         if (inliningContext.inlineScopesGenerator != null && GENERATE_SMAP) {
-            updateCallSiteLineNumbers(resultNode, node)
+            updateCallSiteLineNumbers(resultNode, node, inlinedFunctionMarkerVariableName)
         }
 
         return resultNode
     }
 
-    private fun updateCallSiteLineNumbers(resultNode: MethodNode, inlinedNode: MethodNode) {
+    private fun updateCallSiteLineNumbers(
+        resultNode: MethodNode,
+        inlinedNode: MethodNode,
+        inlinedFunctionMarkerVariableName: String?,
+    ) {
         val inlinedNodeLocalVariables = inlinedNode.localVariables ?: return
         val resultNodeLocalVariables = resultNode.localVariables ?: return
         if (inlinedNodeLocalVariables.isEmpty() || resultNodeLocalVariables.isEmpty()) {
             return
         }
 
-        val markerVariablesFromInlinedNode = inlinedNodeLocalVariables.filter { isFakeLocalVariableForInline(it.name) }
+        val markerVariablesFromInlinedNode = inlinedNodeLocalVariables.filter { JvmAbi.isFakeLocalVariableForInline(it.name) }
         if (markerVariablesFromInlinedNode.isEmpty()) {
             return
         }
@@ -460,20 +483,26 @@ class MethodInliner(
         // the inliner copies the bodies of the regenerated methods and no marker variables are introduced during this process.
         // So in case with anonymous object regeneration we don't have to skip anything.
         if (!isRegeneratingAnonymousObject()) {
-            val labelToIndex = inlinedNode.getLabelToIndexMap()
-            val markerVariableOfInlinedNode = markerVariablesFromInlinedNode.sortedBy { labelToIndex[it.start.label] }.first()
-            markerVariableNamesFromInlinedNode.remove(markerVariableOfInlinedNode.name)
+            if (inlinedFunctionMarkerVariableName != null) {
+                markerVariableNamesFromInlinedNode.remove(inlinedFunctionMarkerVariableName)
+            } else {
+                // Inlining code produced by old compiler versions, where the marker variable of an
+                // inlined method was always the bytecode-first one.
+                val labelToIndex = inlinedNode.getLabelToIndexMap()
+                val markerVariableOfInlinedNode = markerVariablesFromInlinedNode.sortedBy { labelToIndex[it.start.label] }.first()
+                markerVariableNamesFromInlinedNode.remove(markerVariableOfInlinedNode.name)
+            }
         }
 
         for (variable in resultNodeLocalVariables) {
             val name = variable.name
-            if (isFakeLocalVariableForInline(name) && name in markerVariableNamesFromInlinedNode) {
+            if (JvmAbi.isFakeLocalVariableForInline(name) && name in markerVariableNamesFromInlinedNode) {
                 variable.name = updateCallSiteLineNumber(name) { sourceMapper.mapLineNumber(it) }
             }
         }
     }
 
-    private fun prepareNode(node: MethodNode, finallyDeepShift: Int): MethodNode {
+    private fun prepareNode(node: MethodNode, finallyDeepShift: Int): PreparedInlineNode {
         node.instructions.resetLabels()
 
         val capturedParamsSize = parameters.capturedParametersSizeOnStack
@@ -484,7 +513,7 @@ class MethodInliner(
         val oldArgumentTypes = if (reorderIrLambdaParameters) {
             // In IR lambdas, captured variables come before real parameters, but after the extension receiver.
             // Move them to the end of the descriptor instead.
-            Type.getArgumentTypes(inliningContext.lambdaInfo!!.invokeMethod.descriptor)
+            Type.getArgumentTypes(inliningContext.lambdaInfo.invokeMethod.descriptor)
         } else {
             Type.getArgumentTypes(node.desc)
         }
@@ -498,7 +527,11 @@ class MethodInliner(
             node.signature, node.exceptions?.toTypedArray()
         )
 
-        inliningContext.inlineScopesGenerator?.addInlineScopesInfo(node, isRegeneratingAnonymousObject())
+        val inlinedFunctionMarkerVariableName =
+            inliningContext.inlineScopesGenerator?.addInlineScopesInfo(node, isRegeneratingAnonymousObject())
+
+        val skippedParameterLocalVariablesEnd =
+            if (skipParameterLocalVariables) argumentsSize(node.desc, node.access and Opcodes.ACC_STATIC != 0) else 0
 
         val transformationVisitor = object : InlineMethodInstructionAdapter(transformedNode) {
             private val GENERATE_DEBUG_INFO = GENERATE_SMAP && !isInlineOnlyMethod
@@ -507,14 +540,14 @@ class MethodInliner(
 
             private fun getNewIndex(`var`: Int): Int {
                 val lambdaInfo = inliningContext.lambdaInfo
-                @Suppress("USELESS_IS_CHECK") // K2 warning suppression, TODO: KT-62472
-                if (reorderIrLambdaParameters && lambdaInfo is IrExpressionLambda) {
-                    val extensionSize = if (lambdaInfo.isExtensionLambda) lambdaInfo.invokeMethod.argumentTypes[0].size else 0
+                if (reorderIrLambdaParameters) {
+                    val extensionSize = lambdaInfo.invokeMethod.argumentTypes
+                        .slice(0..<lambdaInfo.nonRegularParametersCount).sumOf { it.size }
                     return when {
-                        //                v-- extensionSize     v-- argsSizeOnStack
-                        // |- extension -|- captured -|- real -|- locals -|    old descriptor
-                        // |- extension -|- real -|- captured -|- locals -|    new descriptor
-                        //                         ^-- realParametersSize
+                        //                           v-- extensionSize     v-- argsSizeOnStack
+                        // - context -|- extension -|- captured -|- real -|- locals -|    old descriptor
+                        // - context -|- extension -|- real -|- captured -|- locals -|    new descriptor
+                        //                                    ^-- realParametersSize
                         `var` >= parameters.argsSizeOnStack -> `var`
                         `var` >= extensionSize + capturedParamsSize -> `var` - capturedParamsSize
                         `var` >= extensionSize -> `var` + realParametersSize - extensionSize
@@ -551,7 +584,7 @@ class MethodInliner(
                     for (captured in lambda.capturedVars.asReversed()) {
                         lambda.originalBoundReceiverType?.let {
                             // The receiver is the only captured value; it needs to be boxed.
-                            StackValue.onStack(it).put(captured.type, InstructionAdapter(this))
+                            StackValue.coerce(it, captured.type, InstructionAdapter(this))
                         }
                         super.visitFieldInsn(
                             Opcodes.PUTSTATIC,
@@ -567,6 +600,7 @@ class MethodInliner(
 
             override fun visitLocalVariable(name: String, desc: String, signature: String?, start: Label, end: Label, index: Int) {
                 if (!isInliningLambda && !GENERATE_DEBUG_INFO) return
+                if (index < skippedParameterLocalVariablesEnd) return
 
                 val isInlineFunctionMarker = name.startsWith(JvmAbi.LOCAL_VARIABLE_NAME_PREFIX_INLINE_FUNCTION)
                 val newName = when {
@@ -598,24 +632,22 @@ class MethodInliner(
 
         node.accept(transformationVisitor)
 
-        transformCaptured(transformedNode)
         transformFinallyDeepIndex(transformedNode, finallyDeepShift)
 
-        return transformedNode
+        return PreparedInlineNode(transformedNode, inlinedFunctionMarkerVariableName)
     }
 
     private fun markPlacesForInlineAndRemoveInlinable(
         node: MethodNode, returnLabels: Map<String, Label?>, finallyDeepShift: Int
-    ): MethodNode {
-        val processingNode = prepareNode(node, finallyDeepShift)
+    ): PreparedInlineNode {
+        val preparedNode = prepareNode(node, finallyDeepShift)
+        val processingNode = preparedNode.node
 
         preprocessNodeBeforeInline(processingNode, returnLabels)
 
-        replaceContinuationAccessesWithFakeContinuationsIfNeeded(processingNode)
-
         val sources = analyzeMethodNodeWithInterpreter(processingNode, FunctionalArgumentInterpreter(this))
         val instructions = processingNode.instructions
-        val toDelete = markObsoleteInstruction(instructions, sources)
+        val [toDelete, toReplaceWithPop] = markObsoleteInstruction(instructions, sources)
 
         var awaitClassReification = false
         var currentFinallyDeep = 0
@@ -734,15 +766,13 @@ class MethodInliner(
                             nodeRemapper is InlinedLambdaRemapper &&
                             nodeRemapper.originalLambdaInternalName == fieldInsn.owner
                         ) {
-                            val stackTransformations = mutableSetOf<AbstractInsnNode>()
                             val lambdaInfo = frame.peek(1)?.functionalArgument
-                            if (lambdaInfo is LambdaInfo && stackTransformations.all { it is VarInsnNode }) {
+                            if (lambdaInfo is LambdaInfo) {
                                 assert(lambdaInfo.lambdaClassType.internalName == nodeRemapper.originalLambdaInternalName) {
                                     "Wrong bytecode template for contract template: ${lambdaInfo.lambdaClassType.internalName} != ${nodeRemapper.originalLambdaInternalName}"
                                 }
                                 fieldInsn.name = foldName(fieldInsn.name)
                                 fieldInsn.opcode = Opcodes.PUTSTATIC
-                                toDelete.addAll(stackTransformations)
                             }
                         }
                     }
@@ -760,18 +790,28 @@ class MethodInliner(
             }
         }
 
+        for (instruction in toReplaceWithPop) {
+            processingNode.instructions.insertBefore(instruction, withInstructionAdapter {
+                pop()
+            })
+            toDelete.add(instruction)
+        }
         processingNode.remove(toDelete)
 
         //clean dead try/catch blocks
         processingNode.tryCatchBlocks.removeIf { it.isMeaningless() }
 
-        return processingNode
+        return preparedNode
     }
 
-    private fun markObsoleteInstruction(instructions: InsnList, sources: Array<out Frame<BasicValue>?>): SmartSet<AbstractInsnNode> {
-        return instructions.filterIndexedTo(SmartSet.create()) { index, insn ->
-            // Parameter checks are processed separately
-            !insn.isAloadBeforeCheckParameterIsNotNull() && when (insn.opcode) {
+    private fun markObsoleteInstruction(instructions: InsnList, sources: Array<out Frame<BasicValue>?>): Pair<SmartSet<AbstractInsnNode>, SmartSet<AbstractInsnNode>> {
+        fun isGetLambdaFieldFromCreatedObject(index: Int, insn: AbstractInsnNode): Boolean =
+            insn.opcode == Opcodes.GETFIELD &&
+                    sources[index]?.top() is AnonymousObjectValue &&
+                    sources[index + 1]?.top().functionalArgument is LambdaInfo
+
+        fun isGetOrPutLambdaArgument(index: Int, insn: AbstractInsnNode): Boolean =
+            when (insn.opcode) {
                 Opcodes.GETFIELD, Opcodes.GETSTATIC, Opcodes.ALOAD ->
                     sources[index + 1]?.top().functionalArgument is LambdaInfo
                 Opcodes.PUTFIELD, Opcodes.PUTSTATIC, Opcodes.ASTORE ->
@@ -780,136 +820,48 @@ class MethodInliner(
                     sources[index]?.peek(0).functionalArgument is LambdaInfo || sources[index]?.peek(1).functionalArgument is LambdaInfo
                 else -> false
             }
-        }
-    }
 
-    // Replace ALOAD 0
-    // with
-    //   ICONST fakeContinuationMarker
-    //   INVOKESTATIC InlineMarker.mark
-    //   ACONST_NULL
-    // iff this ALOAD 0 is continuation and one of the following conditions is met
-    //   1) it is passed as the last parameter to suspending function
-    //   2) it is ASTORE'd right after
-    //   3) it is passed to invoke of lambda
-    private fun replaceContinuationAccessesWithFakeContinuationsIfNeeded(processingNode: MethodNode) {
-        // in ir backend inline suspend lambdas do not use ALOAD 0 to get continuation, since they are generated as static functions
-        // instead they get continuation from parameter.
-        val lambdaInfo = inliningContext.lambdaInfo ?: return
-        if (lambdaInfo !is PsiExpressionLambda || !lambdaInfo.invokeMethodDescriptor.isSuspend) return
-        val sources = analyzeMethodNodeWithInterpreter(processingNode, Aload0Interpreter(processingNode))
-        val cfg = ControlFlowGraph.build(processingNode)
-        val aload0s = processingNode.instructions.asSequence().filter { it.opcode == Opcodes.ALOAD && (it as? VarInsnNode)?.`var` == 0 }
+        fun isCallGetAccessorOfLambdaFieldFromCreatedObject(index: Int, insn: AbstractInsnNode): Boolean =
+            insn.opcode == Opcodes.INVOKESTATIC &&
+                    sources[index]?.top() is AnonymousObjectValue &&
+                    sources[index + 1]?.top().functionalArgument is LambdaInfo
 
-        val visited = hashSetOf<AbstractInsnNode>()
-        fun findMeaningfulSuccs(insn: AbstractInsnNode): Collection<AbstractInsnNode> {
-            if (!visited.add(insn)) return emptySet()
-            val res = hashSetOf<AbstractInsnNode>()
-            for (succIndex in cfg.getSuccessorsIndices(insn)) {
-                val succ = processingNode.instructions[succIndex]
-                if (succ.isMeaningful) res.add(succ)
-                else res.addAll(findMeaningfulSuccs(succ))
-            }
-            return res
-        }
-
-        // After inlining suspendCoroutineUninterceptedOrReturn there will be suspension point, which is not a MethodInsnNode.
-        // So, it is incorrect to expect MethodInsnNodes only
-        val suspensionPoints = processingNode.instructions.asSequence()
-            .filter { isBeforeSuspendMarker(it) }
-            .flatMap { findMeaningfulSuccs(it).asSequence() }
-            .filter { it is MethodInsnNode }
-
-        val toReplace = hashSetOf<AbstractInsnNode>()
-        for (suspensionPoint in suspensionPoints) {
-            assert(suspensionPoint is MethodInsnNode) {
-                "suspensionPoint shall be MethodInsnNode, but instead $suspensionPoint"
-            }
-            suspensionPoint as MethodInsnNode
-            assert(Type.getReturnType(suspensionPoint.desc) == OBJECT_TYPE) {
-                "suspensionPoint shall return $OBJECT_TYPE, but returns ${Type.getReturnType(suspensionPoint.desc)}"
-            }
-            val frame = sources[processingNode.instructions.indexOf(suspensionPoint)] ?: continue
-            val paramTypes = Type.getArgumentTypes(suspensionPoint.desc)
-            if (suspensionPoint.name.endsWith(JvmAbi.DEFAULT_PARAMS_IMPL_SUFFIX)) {
-                // Expected pattern here:
-                //     ALOAD 0
-                //     (ICONST or other integers creating instruction)
-                //     (ACONST_NULL or ALOAD)
-                //     ICONST_0
-                //     INVOKESTATIC InlineMarker.mark
-                //     INVOKE* suspendingFunction$default(..., Continuation;ILjava/lang/Object)Ljava/lang/Object;
-                assert(paramTypes.size >= 3) {
-                    "${suspensionPoint.name}${suspensionPoint.desc} shall have 3+ parameters"
+        val toDelete = SmartSet.create<AbstractInsnNode>()
+        val toReplaceWithPop = SmartSet.create<AbstractInsnNode>()
+        for ([index, insn] in instructions.withIndex()) {
+            when {
+                insn.isAloadBeforeCheckParameterIsNotNull() -> {
+                    // Parameter checks are processed separately
                 }
-            } else {
-                // Expected pattern here:
-                //     ALOAD 0
-                //     ICONST_0
-                //     INVOKESTATIC InlineMarker.mark
-                //     INVOKE* suspendingFunction(..., Continuation;)Ljava/lang/Object;
-                assert(paramTypes.isNotEmpty()) {
-                    "${suspensionPoint.name}${suspensionPoint.desc} shall have 1+ parameters"
+                isGetLambdaFieldFromCreatedObject(index, insn) -> {
+                    // no need to recognize/delete ALOAD+GETFIELD patterns, as ALOAD+POP will be cleaned away on later stages
+                    toReplaceWithPop.add(insn)
                 }
-            }
-
-            for ((index, param) in paramTypes.reversed().withIndex()) {
-                if (param != CONTINUATION_ASM_TYPE && param != OBJECT_TYPE) continue
-                val sourceIndices = (frame.getStack(frame.stackSize - index - 1) as? Aload0BasicValue)?.indices ?: continue
-                for (sourceIndex in sourceIndices) {
-                    val src = processingNode.instructions[sourceIndex]
-                    if (src in aload0s) {
-                        toReplace.add(src)
-                    }
+                isCallGetAccessorOfLambdaFieldFromCreatedObject(index, insn) -> {
+                    // same as above, but accesses the field through synthetic accessor
+                    toReplaceWithPop.add(insn)
                 }
+                isGetOrPutLambdaArgument(index, insn) -> toDelete.add(insn)
             }
         }
-
-        // Expected pattern here:
-        //     ALOAD 0
-        //     ASTORE N
-        // This pattern may occur after multiple inlines
-        // Note, that this is not a suspension point, thus we check it separately
-        toReplace.addAll(aload0s.filter { it.next?.opcode == Opcodes.ASTORE })
-        // Expected pattern here:
-        //     ALOAD 0
-        //     INVOKEINTERFACE kotlin/jvm/functions/FunctionN.invoke (...,Ljava/lang/Object;)Ljava/lang/Object;
-        toReplace.addAll(aload0s.filter { isLambdaCall(it.next) })
-        replaceContinuationsWithFakeOnes(toReplace, processingNode)
-    }
-
-    private fun isLambdaCall(invoke: AbstractInsnNode?): Boolean {
-        if (invoke?.opcode != Opcodes.INVOKEINTERFACE) return false
-        invoke as MethodInsnNode
-        if (!invoke.owner.startsWith("kotlin/jvm/functions/Function")) return false
-        if (invoke.name != "invoke") return false
-        if (Type.getReturnType(invoke.desc) != OBJECT_TYPE) return false
-        return Type.getArgumentTypes(invoke.desc).let { it.isNotEmpty() && it.last() == OBJECT_TYPE }
-    }
-
-    private fun replaceContinuationsWithFakeOnes(
-        continuations: Collection<AbstractInsnNode>,
-        node: MethodNode
-    ) {
-        for (toReplace in continuations) {
-            insertNodeBefore(createFakeContinuationMethodNodeForInline(), node, toReplace)
-            node.instructions.remove(toReplace)
-        }
+        return toDelete to toReplaceWithPop
     }
 
     private fun preprocessNodeBeforeInline(node: MethodNode, returnLabels: Map<String, Label?>) {
         try {
             InplaceArgumentsMethodTransformer().transform("fake", node)
             FixStackWithLabelNormalizationMethodTransformer().transform("fake", node)
-            TemporaryVariablesEliminationTransformer(inliningContext.state).transform("fake", node)
+            TemporaryVariablesEliminationTransformer().transform("fake", node)
         } catch (e: Throwable) {
             throw wrapException(e, node, "couldn't inline method call")
         }
 
         if (shouldPreprocessApiVersionCalls) {
-            val targetApiVersion = inliningContext.state.languageVersionSettings.apiVersion
+            val targetApiVersion = inliningContext.state.config.languageVersionSettings.apiVersion
             ApiVersionCallsPreprocessingMethodTransformer(targetApiVersion).transform("fake", node)
         }
+
+        transformCaptured(node)
 
         removeFakeVariablesInitializationIfPresent(node)
 
@@ -918,7 +870,7 @@ class MethodInliner(
 
         val localReturnsNormalizer = LocalReturnsNormalizer()
 
-        for ((index, insnNode) in node.instructions.toArray().withIndex()) {
+        for ([index, insnNode] in node.instructions.toArray().withIndex()) {
             val frame = frames[index] ?: continue
             // Don't care about dead code, it will be eliminated
 
@@ -1039,7 +991,15 @@ class MethodInliner(
     }
 
     private fun isAlreadyRegenerated(owner: String): Boolean {
-        return inliningContext.typeRemapper.hasNoAdditionalMapping(owner)
+        return inliningContext.typeRemapper.hasPrimaryMapping(owner)
+    }
+
+    internal fun resolveAnonymousObjectCapturedFieldsByConstructorArgument(ownerInternalName: String): List<String?> {
+        require(isAnonymousClass(ownerInternalName)) { "An anonymous object class name is expected, but got $ownerInternalName" }
+        return anonymousObjectCapturedFieldsByConstructorArgumentCache.getOrPut(ownerInternalName) {
+            inliningContext.root.sourceCompilerForInline.resolveAnonymousObjectCapturedFieldsByConstructorArgument(ownerInternalName)
+                ?: getAnonymousObjectCapturedFieldsByConstructorArgumentFromBytecode(inliningContext.state, ownerInternalName)
+        }
     }
 
     internal fun getFunctionalArgumentIfExists(insnNode: FieldInsnNode): FunctionalArgument? {
@@ -1093,25 +1053,21 @@ class MethodInliner(
         }
 
         // Fold all captured variables access chains
-        //          ALOAD 0
-        //          [ALOAD this$0]*
-        //          GETFIELD $captured
+        //          ALOAD 0 // or local alias of `this` previously stored to another local
+        //          [GETFIELD this$0]*
+        //          GETFIELD $captured || INVOKESTATIC $access$get$captured$p
         //  to GETFIELD $$$$captured
         // On future decoding this field could be inlined or unfolded to another field access chain
         // (this chain could differ cause some of this$0 could be inlined)
-        var cur: AbstractInsnNode? = node.instructions.first
-        while (cur != null) {
+        val thisAliasFrames = analyzeThisAliases(node)
+        for ([index, cur] in node.instructions.toArray().withIndex()) {
             if (cur is VarInsnNode && cur.opcode == Opcodes.ALOAD) {
-                val varIndex = cur.`var`
-                if (varIndex == 0 || nodeRemapper.shouldProcessNonAload0FieldAccessChains()) {
+                val isLoadThis = cur.`var` == 0 || thisAliasFrames[index]?.isThisValue(cur.`var`) == true
+                if (isLoadThis || nodeRemapper.shouldProcessNonAload0FieldAccessChains()) {
                     val accessChain = getCapturedFieldAccessChain((cur as VarInsnNode?)!!)
-                    val insnNode = nodeRemapper.foldFieldAccessChainIfNeeded(accessChain, node)
-                    if (insnNode != null) {
-                        cur = insnNode
-                    }
+                    nodeRemapper.foldFieldAccessChainIfNeeded(accessChain, node)
                 }
             }
-            cur = cur.next
         }
     }
 
@@ -1221,10 +1177,10 @@ class MethodInliner(
                 if (methodInsnNode.isCheckParameterIsNotNull()) {
                     val prev = methodInsnNode.previous
                     assert(Opcodes.LDC == prev?.opcode) { "'${methodInsnNode.name}' should go after LDC but $prev" }
-                    val prevPev = methodInsnNode.previous.previous
-                    assert(Opcodes.ALOAD == prevPev?.opcode) { "'${methodInsnNode.name}' should be invoked on local var, but $prev" }
+                    val prevPrev = methodInsnNode.previous.previous
+                    assert(Opcodes.ALOAD == prevPrev?.opcode) { "'${methodInsnNode.name}' should be invoked on local var, but $prevPrev" }
 
-                    toDelete.add(prevPev)
+                    toDelete.add(prevPrev)
                     toDelete.add(prev)
                     toDelete.add(methodInsnNode)
                 }
@@ -1250,15 +1206,15 @@ class MethodInliner(
             }
         }
 
-        private fun getCapturedFieldAccessChain(aload0: VarInsnNode): List<AbstractInsnNode> {
-            val lambdaAccessChain = mutableListOf<AbstractInsnNode>(aload0).apply {
-                addAll(InsnSequence(aload0.next, null).filter { it.isMeaningful }.takeWhile { insnNode ->
+        private fun getCapturedFieldAccessChain(aloadThis: VarInsnNode): List<AbstractInsnNode> {
+            val lambdaAccessChain = mutableListOf<AbstractInsnNode>(aloadThis).apply {
+                addAll(InsnSequence(aloadThis.next, null).filter { it.isMeaningful }.takeWhile { insnNode ->
                     insnNode is FieldInsnNode && AsmUtil.CAPTURED_THIS_FIELD == insnNode.name
                 }.toList())
             }
 
             return lambdaAccessChain.apply {
-                last().getNextMeaningful().takeIf { insn -> insn is FieldInsnNode }?.also {
+                last().getNextMeaningful()?.takeIf { insn -> insn is FieldInsnNode || insn.isCallGetAccessorToCapturedField() }?.also {
                     //captured field access
                         insn ->
                     add(insn)
@@ -1325,7 +1281,7 @@ private fun incrementScopeNumbersOfVariables(node: MethodNode, label: Label): In
     var inlineScopeNumberIncrement = 0
     for (variable in localVariables) {
         val variableStartIndex = labelToIndex[variable.start.label] ?: continue
-        if (variableStartIndex < currentIndex && isFakeLocalVariableForInline(variable.name)) {
+        if (variableStartIndex <= currentIndex && JvmAbi.isFakeLocalVariableForInline(variable.name)) {
             inlineScopeNumberIncrement += 1
         }
 

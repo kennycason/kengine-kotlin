@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-23873
 // WITH_STDLIB
 data class Holder<T>(val data: T)
@@ -11,5 +12,8 @@ fun test_1() {
 }
 
 fun test_2() {
-    data[test <!USELESS_CAST!>as Holder<*><!>]
+    data[test as Holder<*>]
 }
+
+/* GENERATED_FIR_TAGS: asExpression, checkNotNullCall, classDeclaration, data, functionDeclaration, integerLiteral,
+nullableType, outProjection, primaryConstructor, propertyDeclaration, starProjection, typeParameter */

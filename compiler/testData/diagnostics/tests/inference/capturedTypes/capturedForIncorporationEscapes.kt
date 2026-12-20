@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65050
 
 interface HttpResponse<T>
@@ -16,3 +16,6 @@ fun loadMergeRequests(boolean: Boolean) {
         loadList()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, inline, interfaceDeclaration, localProperty,
+nullableType, outProjection, propertyDeclaration, reified, typeParameter */

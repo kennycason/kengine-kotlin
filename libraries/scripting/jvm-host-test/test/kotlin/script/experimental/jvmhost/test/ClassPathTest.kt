@@ -7,59 +7,65 @@
 
 package kotlin.script.experimental.jvmhost.test
 
-import junit.framework.TestCase
-import org.junit.Assert
-import org.junit.Test
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.file.Path
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import java.util.jar.Manifest
+import kotlin.io.deleteRecursively
 import kotlin.io.path.*
 import kotlin.script.experimental.jvm.util.classPathFromTypicalResourceUrls
 import kotlin.script.experimental.jvm.util.classpathFromClass
 import kotlin.script.experimental.jvm.util.classpathFromClassloader
 import kotlin.script.experimental.jvm.util.scriptCompilationClasspathFromContextOrNull
+import kotlin.test.Test
+import kotlin.test.BeforeTest
+import kotlin.test.AfterTest
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
-class ClassPathTest : TestCase() {
+class ClassPathTest {
 
     lateinit var tempDir: Path
 
-    override fun setUp() {
+    @BeforeTest
+    fun setUp() {
         tempDir = createTempDirectory(ClassPathTest::class.simpleName!!)
-        super.setUp()
     }
 
-    override fun tearDown() {
-        super.tearDown()
+    @AfterTest
+    fun tearDown() {
         tempDir.toFile().deleteRecursively()
     }
 
     @Test
     fun testExtractFromFat() {
-        val collection = createTempFile(directory = tempDir, "col", ".jar").apply { createCollectionJar(emulatedCollectionFiles, "BOOT-INF") }
-        val cl = URLClassLoader(arrayOf(collection.toUri().toURL()), null)
-        val cp = classpathFromClassloader(cl, true)
-        Assert.assertTrue(cp != null && cp.isNotEmpty())
+        val collection =
+            createTempFile(directory = tempDir, "col", ".jar").apply { createCollectionJar(emulatedCollectionFiles, "BOOT-INF") }
+        val cp = URLClassLoader(arrayOf(collection.toUri().toURL()), null).use { cl ->
+            classpathFromClassloader(cl, true)
+        }
+        assertTrue(cp != null && cp.isNotEmpty())
 
-        testUnpackedCollection(cp!!, emulatedCollectionFiles)
+        testUnpackedCollection(cp, emulatedCollectionFiles)
     }
 
     @Test
     fun testDetectClasspathFromResources() {
         val root1 = createTempDirectory(directory = tempDir, "root1")
         val jar = createTempFile(directory = tempDir, "jar1", ".jar").apply { createJarWithManifest() }
-        val cl = URLClassLoader(
+        val cp = URLClassLoader(
             (emulatedClasspath.map { (root1 / it).apply { createDirectories() }.toUri().toURL() }
                     + jar.toUri().toURL()).toTypedArray(),
             null
-        )
-        val cp = cl.classPathFromTypicalResourceUrls().toList().map { it.canonicalFile }
+        ).use { cl ->
+            cl.classPathFromTypicalResourceUrls().toList().map { it.canonicalFile }
+        }
 
-        Assert.assertTrue(cp.contains(jar.toFile().canonicalFile))
+        assertTrue(cp.contains(jar.toFile().canonicalFile))
         for (el in emulatedClasspath) {
-            Assert.assertTrue(cp.contains((root1 / el).toFile().canonicalFile))
+            assertTrue(cp.contains((root1 / el).toFile().canonicalFile))
         }
     }
 
@@ -74,12 +80,11 @@ class ClassPathTest : TestCase() {
             )
             files.forEach { it.createDirectories() }
 
-            val classloader = URLClassLoader(files.map { it.toUri().toURL() }.toTypedArray(), null)
-
-            val classpath =
+            val classpath = URLClassLoader(files.map { it.toUri().toURL() }.toTypedArray(), null).use { classloader ->
                 scriptCompilationClasspathFromContextOrNull("projX", classLoader = classloader)!!.map { it.toPath().relativeTo(tempDir) }
+            }
 
-            Assert.assertEquals(files.dropLast(1).map { it.relativeTo(tempDir) }, classpath)
+            assertEquals(files.dropLast(1).map { it.relativeTo(tempDir) }, classpath)
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -90,8 +95,8 @@ class ClassPathTest : TestCase() {
         val cpFromThis = classpathFromClass(this::class)
         val expectedSuffix = File("classes/kotlin/test").path
         assertTrue(
-            "Path should end with $expectedSuffix, got: $cpFromThis",
-            cpFromThis!!.first().absoluteFile.path.endsWith(expectedSuffix)
+            cpFromThis!!.first().absoluteFile.path.endsWith(expectedSuffix),
+            "Path should end with $expectedSuffix, got: $cpFromThis"
         )
     }
 }
@@ -123,13 +128,13 @@ fun testUnpackedCollection(classpath: List<File>, fileNames: Array<String>) {
 
     fun List<String>.checkFiles(root: File) = forEach {
         val file = File(root, it)
-        Assert.assertTrue(file.exists())
-        Assert.assertEquals(it, file.readText())
+        assertTrue(file.exists())
+        assertEquals(it, file.readText())
     }
 
-    val (classes, jars) = fileNames.partition { it.startsWith("classes") }
-    val (cpClasses, cpJars) = classpath.partition { it.isDirectory && it.name == "classes" }
-    Assert.assertTrue(cpClasses.size == 1)
+    val [classes, jars] = fileNames.partition { it.startsWith("classes") }
+    val [cpClasses, cpJars] = classpath.partition { it.isDirectory && it.name == "classes" }
+    assertTrue(cpClasses.size == 1)
     classes.checkFiles(cpClasses.first().parentFile)
     jars.checkFiles(cpJars.first().parentFile.parentFile)
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // API_VERSION: 1.4
 // ALLOW_KOTLIN_PACKAGE
 
@@ -37,3 +37,5 @@ fun usage() {
     funNext()
     valNext
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, propertyDeclaration, stringLiteral */

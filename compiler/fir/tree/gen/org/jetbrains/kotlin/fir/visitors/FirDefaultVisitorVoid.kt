@@ -9,10 +9,7 @@
 package org.jetbrains.kotlin.fir.visitors
 
 import org.jetbrains.kotlin.fir.FirTargetElement
-import org.jetbrains.kotlin.fir.contracts.FirEffectDeclaration
-import org.jetbrains.kotlin.fir.contracts.FirLegacyRawContractDescription
-import org.jetbrains.kotlin.fir.contracts.FirRawContractDescription
-import org.jetbrains.kotlin.fir.contracts.FirResolvedContractDescription
+import org.jetbrains.kotlin.fir.contracts.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.references.*
@@ -90,6 +87,10 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
         visitExpression(literalExpression)
     }
 
+    override fun visitNumericClassConversion(numericClassConversion: FirNumericClassConversion) {
+        visitExpression(numericClassConversion)
+    }
+
     override fun visitIntegerLiteralOperatorCall(integerLiteralOperatorCall: FirIntegerLiteralOperatorCall) {
         visitFunctionCall(integerLiteralOperatorCall)
     }
@@ -118,6 +119,10 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
         visitExpression(anonymousObjectExpression)
     }
 
+    override fun visitTypeAlias(typeAlias: FirTypeAlias) {
+        visitClassLikeDeclaration(typeAlias)
+    }
+
     override fun visitAnonymousFunctionExpression(anonymousFunctionExpression: FirAnonymousFunctionExpression) {
         visitExpression(anonymousFunctionExpression)
     }
@@ -143,7 +148,7 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
     }
 
     override fun visitReceiverParameter(receiverParameter: FirReceiverParameter) {
-        visitAnnotationContainer(receiverParameter)
+        visitDeclaration(receiverParameter)
     }
 
     override fun visitScriptReceiverParameter(scriptReceiverParameter: FirScriptReceiverParameter) {
@@ -156,6 +161,26 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
 
     override fun visitCodeFragment(codeFragment: FirCodeFragment) {
         visitDeclaration(codeFragment)
+    }
+
+    override fun visitReplSnippet(replSnippet: FirReplSnippet) {
+        visitDeclaration(replSnippet)
+    }
+
+    override fun visitReplDeclarationReference(replDeclarationReference: FirReplDeclarationReference) {
+        visitStatement(replDeclarationReference)
+    }
+
+    override fun visitReplExpressionReference(replExpressionReference: FirReplExpressionReference) {
+        visitExpression(replExpressionReference)
+    }
+
+    override fun visitReplPropertyInitializer(replPropertyInitializer: FirReplPropertyInitializer) {
+        visitStatement(replPropertyInitializer)
+    }
+
+    override fun visitReplPropertyDelegate(replPropertyDelegate: FirReplPropertyDelegate) {
+        visitStatement(replPropertyDelegate)
     }
 
     override fun visitResolvedImport(resolvedImport: FirResolvedImport) {
@@ -214,8 +239,8 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
         visitExpression(varargArgumentsExpression)
     }
 
-    override fun visitSamConversionExpression(samConversionExpression: FirSamConversionExpression) {
-        visitExpression(samConversionExpression)
+    override fun visitFunctionTypeConversionExpression(functionTypeConversionExpression: FirFunctionTypeConversionExpression) {
+        visitExpression(functionTypeConversionExpression)
     }
 
     override fun visitResolvedQualifier(resolvedQualifier: FirResolvedQualifier) {
@@ -235,7 +260,7 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
     }
 
     override fun visitWhenSubjectExpression(whenSubjectExpression: FirWhenSubjectExpression) {
-        visitExpression(whenSubjectExpression)
+        visitPropertyAccessExpression(whenSubjectExpression)
     }
 
     override fun visitDesugaredAssignmentValueReferenceExpression(desugaredAssignmentValueReferenceExpression: FirDesugaredAssignmentValueReferenceExpression) {
@@ -264,6 +289,10 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
 
     override fun visitResolvedNamedReference(resolvedNamedReference: FirResolvedNamedReference) {
         visitNamedReference(resolvedNamedReference)
+    }
+
+    override fun visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference: FirPropertyWithExplicitBackingFieldResolvedNamedReference) {
+        visitResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference)
     }
 
     override fun visitResolvedCallableReference(resolvedCallableReference: FirResolvedCallableReference) {
@@ -298,20 +327,20 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
         visitTypeRef(resolvedTypeRef)
     }
 
-    override fun visitTypeRefWithNullability(typeRefWithNullability: FirTypeRefWithNullability) {
-        visitTypeRef(typeRefWithNullability)
+    override fun visitUnresolvedTypeRef(unresolvedTypeRef: FirUnresolvedTypeRef) {
+        visitTypeRef(unresolvedTypeRef)
     }
 
     override fun visitUserTypeRef(userTypeRef: FirUserTypeRef) {
-        visitTypeRefWithNullability(userTypeRef)
+        visitUnresolvedTypeRef(userTypeRef)
     }
 
     override fun visitFunctionTypeRef(functionTypeRef: FirFunctionTypeRef) {
-        visitTypeRefWithNullability(functionTypeRef)
+        visitUnresolvedTypeRef(functionTypeRef)
     }
 
     override fun visitDynamicTypeRef(dynamicTypeRef: FirDynamicTypeRef) {
-        visitTypeRefWithNullability(dynamicTypeRef)
+        visitUnresolvedTypeRef(dynamicTypeRef)
     }
 
     override fun visitImplicitTypeRef(implicitTypeRef: FirImplicitTypeRef) {
@@ -323,11 +352,19 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
     }
 
     override fun visitIntersectionTypeRef(intersectionTypeRef: FirIntersectionTypeRef) {
-        visitTypeRefWithNullability(intersectionTypeRef)
+        visitUnresolvedTypeRef(intersectionTypeRef)
+    }
+
+    override fun visitUnionTypeRef(unionTypeRef: FirUnionTypeRef) {
+        visitUnresolvedTypeRef(unionTypeRef)
     }
 
     override fun visitThisReceiverExpression(thisReceiverExpression: FirThisReceiverExpression) {
         visitQualifiedAccessExpression(thisReceiverExpression)
+    }
+
+    override fun visitSuperReceiverExpression(superReceiverExpression: FirSuperReceiverExpression) {
+        visitQualifiedAccessExpression(superReceiverExpression)
     }
 
     override fun visitTypeProjectionWithVariance(typeProjectionWithVariance: FirTypeProjectionWithVariance) {
@@ -356,6 +393,14 @@ abstract class FirDefaultVisitorVoid : FirVisitorVoid() {
 
     override fun visitLegacyRawContractDescription(legacyRawContractDescription: FirLegacyRawContractDescription) {
         visitContractDescription(legacyRawContractDescription)
+    }
+
+    override fun visitLazyContractDescription(lazyContractDescription: FirLazyContractDescription) {
+        visitLegacyRawContractDescription(lazyContractDescription)
+    }
+
+    override fun visitErrorContractDescription(errorContractDescription: FirErrorContractDescription) {
+        visitContractDescription(errorContractDescription)
     }
 
 }

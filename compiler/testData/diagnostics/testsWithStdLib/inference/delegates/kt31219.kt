@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ISSUE: KT-31219
 
@@ -14,3 +14,6 @@ class Foo {
         object : LocalIntf() {}
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, interfaceDeclaration, lambdaLiteral, localClass,
+nullableType, propertyDeclaration, propertyDelegate, typeParameter */

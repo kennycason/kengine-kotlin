@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 class Controller<T> {
     fun yield(t: T): Boolean = true
@@ -18,3 +18,6 @@ fun main(key: String?, v: Number) {
     }.length
 }
 
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, elvisExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, lambdaLiteral, nullableType, propertyDeclaration, stringLiteral, suspend, typeParameter,
+typeWithExtension */

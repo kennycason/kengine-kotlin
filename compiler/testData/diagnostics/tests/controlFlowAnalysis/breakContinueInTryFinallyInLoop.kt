@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51759
 
 fun testBreak(b: Boolean, s: String?) {
@@ -7,7 +8,7 @@ fun testBreak(b: Boolean, s: String?) {
             x = s ?: break
         } finally {
         }
-        x!!.length
+        x<!UNNECESSARY_NOT_NULL_ASSERTION!>!!<!>.length
     }
 }
 
@@ -18,6 +19,9 @@ fun testContinue(b: Boolean, s: String?) {
             x = s ?: continue
         } finally {
         }
-        x!!.length
+        x<!UNNECESSARY_NOT_NULL_ASSERTION!>!!<!>.length
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, break, checkNotNullCall, continue, elvisExpression, functionDeclaration,
+localProperty, nullableType, propertyDeclaration, smartcast, tryExpression, whileLoop */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // FILE: A.java
 public class A {
@@ -19,3 +19,6 @@ fun test11() {
     A.foo()!! checkType { _<String>() }
     A.foo()!! checkType { <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>_<!><String?>() }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, javaFunction, lambdaLiteral, nullableType, typeConstraint, typeParameter, typeWithExtension */

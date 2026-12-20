@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // TARGET_BACKEND: JVM
 
 // FILE: IntCollection.java
@@ -33,3 +33,5 @@ public abstract class AbstractIntSet extends AbstractIntCollection implements In
 // FILE: Main.kt
 
 class KotlinClass : AbstractIntSet()
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

@@ -24,7 +24,7 @@ import org.jetbrains.kotlin.fir.types.ConeKotlinType
 @FirBuilderDsl
 class FirSpreadArgumentExpressionBuilder : FirAnnotationContainerBuilder, FirExpressionBuilder {
     override var source: KtSourceElement? = null
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
+    override val annotations: MutableList<FirAnnotation> = []
     lateinit var expression: FirExpression
     var isNamed: Boolean = false
     var isFakeSpread: Boolean = false
@@ -54,4 +54,18 @@ inline fun buildSpreadArgumentExpression(init: FirSpreadArgumentExpressionBuilde
         callsInPlace(init, InvocationKind.EXACTLY_ONCE)
     }
     return FirSpreadArgumentExpressionBuilder().apply(init).build()
+}
+
+@OptIn(ExperimentalContracts::class)
+inline fun buildSpreadArgumentExpressionCopy(original: FirSpreadArgumentExpression, init: FirSpreadArgumentExpressionBuilder.() -> Unit): FirSpreadArgumentExpression {
+    contract {
+        callsInPlace(init, InvocationKind.EXACTLY_ONCE)
+    }
+    val copyBuilder = FirSpreadArgumentExpressionBuilder()
+    copyBuilder.source = original.source
+    copyBuilder.annotations.addAll(original.annotations)
+    copyBuilder.expression = original.expression
+    copyBuilder.isNamed = original.isNamed
+    copyBuilder.isFakeSpread = original.isFakeSpread
+    return copyBuilder.apply(init).build()
 }

@@ -21,7 +21,7 @@ import org.jetbrains.kotlin.fir.resolve.substitution.substitutorByMap
 import org.jetbrains.kotlin.fir.symbols.impl.FirFunctionSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.types.TypeApproximatorConfiguration
 import org.jetbrains.kotlin.types.model.typeConstructor
@@ -47,7 +47,8 @@ import kotlin.math.min
  */
 object FirJavaGenericVarianceViolationTypeChecker : FirFunctionCallChecker(MppCheckerKind.Common) {
 
-    override fun check(expression: FirFunctionCall, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirFunctionCall) {
         val calleeFunction = expression.calleeReference.toResolvedCallableSymbol() as? FirFunctionSymbol<*> ?: return
         if (!calleeFunction.originalOrSelf().isJavaOrEnhancement) {
             return
@@ -61,7 +62,7 @@ object FirJavaGenericVarianceViolationTypeChecker : FirFunctionCallChecker(MppCh
             }
         }
         val typeParameterSubstitutor = substitutorByMap(typeArgumentMap, context.session)
-        for ((arg, param) in argumentMapping) {
+        for ([arg, param] in argumentMapping) {
             val expectedType = typeParameterSubstitutor.substituteOrSelf(param.returnTypeRef.coneType)
 
             // optimization: if no arguments or flexibility, everything is OK
@@ -75,8 +76,8 @@ object FirJavaGenericVarianceViolationTypeChecker : FirFunctionCallChecker(MppCh
             val lowerBound = expectedType.lowerBound
             val upperBound = expectedType.upperBound
             val typeContext = context.session.typeContext
-            val lowerConstructor = lowerBound.typeConstructor(typeContext)
-            val upperConstructor = upperBound.typeConstructor(typeContext)
+            val lowerConstructor = lowerBound.typeConstructor(c = typeContext)
+            val upperConstructor = upperBound.typeConstructor(c = typeContext)
 
             // Use site variance projection is always the same for flexible types. So there is no need to check if declaration site is the
             // same.
@@ -108,8 +109,8 @@ object FirJavaGenericVarianceViolationTypeChecker : FirFunctionCallChecker(MppCh
             // actually created because of type projection from `get`. Hence, to workaround this problem, we simply remove all the out
             // projection and type capturing and compare the types after such erasure. This way, we won't incorrectly reject any valid code
             // though we may accept some invalid code. But in presence of the unsound flexible types, we are allowing invalid code already.
-            val argTypeWithoutOutProjection = argType.approximate(context).removeOutProjection(isCovariant = true)
-            val lowerBoundWithoutCapturing = lowerBound.approximate(context)
+            val argTypeWithoutOutProjection = argType.approximate().removeOutProjection(context.session.typeContext, isCovariant = true)
+            val lowerBoundWithoutCapturing = lowerBound.approximate()
 
             if (!AbstractTypeChecker.isSubtypeOf(
                     typeContext,
@@ -117,54 +118,45 @@ object FirJavaGenericVarianceViolationTypeChecker : FirFunctionCallChecker(MppCh
                     lowerBoundWithoutCapturing.withNullability(nullable = true, typeContext)
                 )
             ) {
-                reporter.reportOn(arg.source, FirJvmErrors.JAVA_TYPE_MISMATCH, expectedType, argType, context)
+                reporter.reportOn(arg.source, FirJvmErrors.JAVA_TYPE_MISMATCH, expectedType, argType)
             }
         }
     }
 
-    private fun ConeKotlinType.approximate(context: CheckerContext): ConeKotlinType {
+    context(context: CheckerContext)
+    private fun ConeKotlinType.approximate(): ConeKotlinType {
         return context.session.typeApproximator.approximateToSuperType(
             this,
             TypeApproximatorConfiguration.FinalApproximationAfterResolutionAndInference
         ) ?: this
     }
 
-    private fun ConeKotlinType.removeOutProjection(isCovariant: Boolean): ConeKotlinType {
+    private fun ConeKotlinType.removeOutProjection(typeContext: ConeTypeContext, isCovariant: Boolean): ConeKotlinType {
         return when (this) {
-            is ConeFlexibleType -> ConeFlexibleType(
-                lowerBound.removeOutProjection(isCovariant),
-                upperBound.removeOutProjection(isCovariant)
-            )
-            is ConeRigidType -> removeOutProjection(isCovariant)
+            is ConeFlexibleType -> mapTypesOrSelf(typeContext) { it.removeOutProjection(typeContext, isCovariant) }
+            is ConeRigidType -> removeOutProjection(typeContext, isCovariant)
         }
     }
 
-    private fun ConeRigidType.removeOutProjection(isCovariant: Boolean): ConeRigidType {
+    private fun ConeRigidType.removeOutProjection(typeContext: ConeTypeContext, isCovariant: Boolean): ConeRigidType {
         return when (this) {
-            is ConeSimpleKotlinType -> removeOutProjection(isCovariant)
-            is ConeDefinitelyNotNullType -> ConeDefinitelyNotNullType(original.removeOutProjection(isCovariant))
+            is ConeSimpleKotlinType -> removeOutProjection(typeContext, isCovariant)
+            is ConeDefinitelyNotNullType -> ConeDefinitelyNotNullType(original.removeOutProjection(typeContext, isCovariant))
         }
     }
 
-    private fun ConeSimpleKotlinType.removeOutProjection(isCovariant: Boolean): ConeSimpleKotlinType {
+    private fun ConeSimpleKotlinType.removeOutProjection(typeContext: ConeTypeContext, isCovariant: Boolean): ConeSimpleKotlinType {
         return when (this) {
-            is ConeCapturedType -> copy(
-                lowerType = lowerType?.removeOutProjection(isCovariant),
-                constructor = constructor.apply {
-                    ConeCapturedTypeConstructor(
-                        projection.removeOutProjection(isCovariant),
-                        supertypes?.map { it.removeOutProjection(isCovariant) },
-                        typeParameterMarker
-                    )
-                },
-            )
-            is ConeIntersectionType -> mapTypes { it.removeOutProjection(isCovariant) }
-            is ConeClassLikeTypeImpl -> ConeClassLikeTypeImpl(
+            is ConeIntersectionType -> mapTypes { it.removeOutProjection(typeContext, isCovariant) }
+            is ConeClassLikeType -> ConeClassLikeTypeImpl(
                 lookupTag,
-                typeArguments.map { it.removeOutProjection(isCovariant) }.toTypedArray(),
+                typeArguments.map { it.removeOutProjection(typeContext, isCovariant) }.toTypedArray(),
                 isMarkedNullable,
                 attributes
             )
+            is ConeCapturedType -> error("There shouldn't be any captured types here as we call `approximate()`")
+            // Type parameter-based types don't have projections themselves
+            is ConeTypeParameterType -> this
             else -> this
         }
     }
@@ -175,10 +167,10 @@ object FirJavaGenericVarianceViolationTypeChecker : FirFunctionCallChecker(MppCh
      * This function only remove out projections in covariant context.
      * 'in' projections are never removed, nor would an out projection in a contravariant context.
      */
-    private fun ConeTypeProjection.removeOutProjection(isCovariant: Boolean): ConeTypeProjection {
+    private fun ConeTypeProjection.removeOutProjection(typeContext: ConeTypeContext, isCovariant: Boolean): ConeTypeProjection {
         return when (this) {
             is ConeKotlinTypeProjectionOut -> if (isCovariant) type else this
-            is ConeKotlinTypeProjectionIn -> ConeKotlinTypeProjectionIn(type.removeOutProjection(!isCovariant))
+            is ConeKotlinTypeProjectionIn -> ConeKotlinTypeProjectionIn(type.removeOutProjection(typeContext, !isCovariant))
             is ConeStarProjection -> if (isCovariant) StandardTypes.NullableAny else this
             // Don't remove nested projections for types at invariant position.
             is ConeKotlinTypeConflictingProjection,

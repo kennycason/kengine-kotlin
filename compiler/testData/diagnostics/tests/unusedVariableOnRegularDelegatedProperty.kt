@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: +UNUSED_VARIABLE
 
 import kotlin.reflect.KProperty
@@ -7,8 +8,8 @@ class Example {
     val varProp: String by Delegate()
 
     fun foo() {
-        val <!UNUSED_VARIABLE!>valVariable<!> by Delegate()
-        val <!UNUSED_VARIABLE!>varVariable<!> by Delegate()
+        val valVariable by Delegate()
+        val varVariable by Delegate()
     }
 }
 
@@ -19,3 +20,6 @@ class Delegate {
         // setValue
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, localProperty, nullableType, operator, propertyDeclaration,
+propertyDelegate, starProjection, stringLiteral */

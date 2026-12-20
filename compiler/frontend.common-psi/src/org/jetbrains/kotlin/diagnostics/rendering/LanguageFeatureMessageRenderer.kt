@@ -23,19 +23,23 @@ class LanguageFeatureMessageRenderer @JvmOverloads constructor(
     }
 
     override fun render(obj: Pair<LanguageFeature, LanguageVersionSettings>, renderingContext: RenderingContext): String {
-        val (feature, settings) = obj
+        val [feature, settings] = obj
         val since = feature.sinceVersion
 
         val sb = StringBuilder()
         sb.append("The feature \"").append(feature.presentableName).append("\" is ")
+
+        val featureFlag = featureToEnablingFlagMap[feature] ?: "-XXLanguage:+${feature.name}"
 
         when (type) {
             Type.UNSUPPORTED ->
                 when {
                     settings.supportsFeature(feature) && settings.languageVersion < LanguageVersion.KOTLIN_2_0 ->
                         sb.append("not supported in language versions 1.*, please use version 2.0 or later")
+                    feature.testOnly ->
+                        sb.append("unsupported.")
                     since == null ->
-                        sb.append("experimental and should be enabled explicitly")
+                        sb.append("experimental and should be enabled explicitly. This can be done by supplying the compiler argument '$featureFlag', but note that no stability guarantees are provided.")
                     since > settings.languageVersion ->
                         sb.append("only available since language version ").append(since.versionString)
                     feature.sinceApiVersion > settings.apiVersion ->
@@ -45,15 +49,6 @@ class LanguageFeatureMessageRenderer @JvmOverloads constructor(
                 }
 
             Type.WARNING -> sb.append("experimental")
-        }
-
-        val hintUrl = feature.hintUrl
-        if (hintUrl != null) {
-            if (useHtml) {
-                sb.append(" (").append("see more <a href=\"").append(hintUrl).append("\">here</a>)")
-            } else {
-                sb.append(" (see: ").append(hintUrl).append(")")
-            }
         }
 
         if (feature in additionalFeatureMessages) {

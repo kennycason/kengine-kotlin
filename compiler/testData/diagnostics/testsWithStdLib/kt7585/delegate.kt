@@ -1,6 +1,4 @@
-// FIR_IDENTICAL
-// NI_EXPECTED_FILE
-// JAVAC_EXPECTED_FILE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Base.java
 
 public interface Base {}
@@ -78,3 +76,8 @@ class My(val x: Int) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, comparisonExpression, flexibleType, functionDeclaration,
+integerLiteral, intersectionType, javaFunction, javaType, lambdaLiteral, localProperty, objectDeclaration, out,
+primaryConstructor, propertyDeclaration, propertyDelegate, starProjection, stringLiteral, typeConstraint, typeParameter,
+whenExpression */

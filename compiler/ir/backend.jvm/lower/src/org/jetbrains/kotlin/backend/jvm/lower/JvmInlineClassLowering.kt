@@ -5,19 +5,27 @@
 
 package org.jetbrains.kotlin.backend.jvm.lower
 
+import org.jetbrains.kotlin.backend.common.FileLoweringPass
+import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.irBlockBody
 import org.jetbrains.kotlin.backend.common.lower.loops.ForLoopsLowering
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
+import org.jetbrains.kotlin.backend.common.pop
+import org.jetbrains.kotlin.backend.common.push
 import org.jetbrains.kotlin.backend.jvm.*
-import org.jetbrains.kotlin.backend.jvm.ir.erasedUpperBound
+import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin.INLINE_CLASS_CONSTRUCTOR_SYNTHETIC_PARAMETER
+import org.jetbrains.kotlin.backend.jvm.ir.*
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.config.ApiVersion
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
+import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
+import org.jetbrains.kotlin.ir.builders.declarations.buildConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
@@ -26,9 +34,14 @@ import org.jetbrains.kotlin.ir.symbols.IrValueSymbol
 import org.jetbrains.kotlin.ir.transformStatement
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
+import org.jetbrains.kotlin.load.java.JvmAbi
+import org.jetbrains.kotlin.name.JvmStandardClassIds
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.resolve.JVM_INLINE_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.resolve.JVM_NAME_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 
 /**
  * Adds new constructors, box, and unbox functions to inline classes as well as replacement
@@ -38,37 +51,54 @@ import org.jetbrains.kotlin.resolve.JVM_INLINE_ANNOTATION_FQ_NAME
  * We do not unfold inline class types here. Instead, the type mapper will lower inline class
  * types to the types of their underlying field.
  */
-@PhaseDescription(
-    name = "InlineClasses",
-    description = "Lower inline classes",
-    // forLoopsPhase may produce UInt and ULong which are inline classes.
-    // Standard library replacements are done on the not mangled names for UInt and ULong classes.
+@PhasePrerequisites(
+    // ForLoopsLowering may produce UInt and ULong which are inline classes.
+    ForLoopsLowering::class,
+    // Standard library replacements are done on the non-mangled names for UInt and ULong classes.
+    JvmBuiltInsLowering::class,
     // Collection stubs may require mangling by value class rules.
+    CollectionStubMethodLowering::class,
     // SAM wrappers may require mangling for fun interfaces with value class parameters
-    prerequisite = [
-        ForLoopsLowering::class, JvmBuiltInsLowering::class, CollectionStubMethodLowering::class, JvmSingleAbstractMethodLowering::class
-    ]
+    JvmSingleAbstractMethodLowering::class,
+    // When we check whether to expose a function, we expect already lowered suspend lambdas
+    SuspendLambdaLowering::class,
+    // Exposed no-arg generation interferes with version overloading
+    JvmVersionOverloadsLowering::class,
 )
-internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClassAbstractLowering(context) {
-    override val replacements: MemoizedValueClassAbstractReplacements
+internal class JvmInlineClassLowering(private val context: JvmBackendContext) : FileLoweringPass, IrElementTransformerVoidWithContext() {
+    private val replacements: MemoizedInlineClassReplacements
         get() = context.inlineClassReplacements
 
     private val valueMap = mutableMapOf<IrValueSymbol, IrValueDeclaration>()
 
-    override fun addBindingsFor(original: IrFunction, replacement: IrFunction) {
-        for ((param, newParam) in original.explicitParameters.zip(replacement.explicitParameters)) {
+    private fun addBindingsFor(original: IrFunction, replacement: IrFunction) {
+        for ([param, newParam] in original.parameters.zip(replacement.parameters)) {
             valueMap[param.symbol] = newParam
         }
     }
 
-    override fun createBridgeDeclaration(source: IrSimpleFunction, replacement: IrSimpleFunction, mangledName: Name): IrSimpleFunction =
+    // We may need to add a bridge method for inline class methods with static replacements. Ideally, we'd do this in BridgeLowering,
+    // but unfortunately this is a special case in the old backend. The bridge method is not marked as such and does not follow the normal
+    // visibility rules for bridge methods.
+    private fun createBridgeDeclaration(source: IrSimpleFunction, mangledName: Name): IrSimpleFunction =
         context.irFactory.buildFun {
             updateFrom(source)
             name = mangledName
-            returnType = source.returnType
         }.apply {
-            copyParameterDeclarationsFrom(source)
-            annotations = source.annotations
+            copyFunctionSignatureFrom(source)
+            // Exposed functions should have no @JvmName annotation, since it does not affect them,
+            // but always @JvmExposeBoxed, so users can use reflection to get all exposed functions, if they so desire.
+            if (source.shouldBeExposedByAnnotationOrFlag(context) &&
+                source.origin != IrDeclarationOrigin.GENERATED_INLINE_CLASS_MEMBER
+            ) {
+                annotations = source.annotations.withJvmExposeBoxedAnnotation(source, context).withoutJvmNameAnnotation() +
+                        source.copyPropagatedJvmStaticAnnotation()
+            } else {
+                annotations = source.annotations
+            }
+            // Non-exposed counterparts should lack @JvmExposeBoxed.
+            source.annotations = source.annotations.withoutJvmExposeBoxedAnnotation()
+
             parent = source.parent
             // We need to ensure that this bridge has the same attribute owner as its static inline class replacement, since this
             // is used in [CoroutineCodegen.isStaticInlineClassReplacementDelegatingCall] to identify the bridge and avoid generating
@@ -76,11 +106,16 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
             copyAttributes(source)
         }
 
-    override fun IrClass.isSpecificLoweringLogicApplicable(): Boolean = isSingleFieldValueClass
-
-    override val specificMangle: SpecificMangle
-        get() = SpecificMangle.Inline
-    override fun visitClassNewDeclarationsWhenParallel(declaration: IrDeclaration) = Unit
+    // If a property is annotated with @JvmStatic, we generate static accessors.
+    // Thus, we should expose the accessors. The easiest way to do so is to copy @JvmStatic annotation.
+    private fun IrSimpleFunction.copyPropagatedJvmStaticAnnotation(): List<IrAnnotation> {
+        if (!isPropertyAccessor) return emptyList()
+        if (hasAnnotation(JvmStandardClassIds.Annotations.JvmStatic)) return emptyList()
+        if (!propertyIfAccessor.hasAnnotation(JvmStandardClassIds.Annotations.JvmStatic)) return emptyList()
+        return propertyIfAccessor.annotations
+            .filter { it.isAnnotation(JvmStandardClassIds.Annotations.JvmStatic) }
+            .map { it.deepCopyWithSymbols() }
+    }
 
     override fun visitClassNew(declaration: IrClass): IrClass {
         // The arguments to the primary constructor are in scope in the initializers of IrFields.
@@ -100,20 +135,27 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
             }
         }
 
-        if (declaration.isSpecificLoweringLogicApplicable()) {
+        if (declaration.isInlineClass) {
             handleSpecificNewClass(declaration)
         }
+
+        // Per KEEP, @JvmExposeBoxed annotation is generated only on callables.
+        //   As a result, both annotation processors and runtime reflection do not see @JvmExposeBoxed on the containers (file, class)
+        //   but rather on each individual operation.
+        // So, drop the annotation from classes and files.
+        declaration.annotations = declaration.annotations.withoutJvmExposeBoxedAnnotation()
 
         return declaration
     }
 
-    override fun handleSpecificNewClass(declaration: IrClass) {
+    private fun handleSpecificNewClass(declaration: IrClass) {
         val irConstructor = declaration.primaryConstructor!!
         // The field getter is used by reflection and cannot be removed here unless it is internal.
-        declaration.declarations.removeIf {
+        declaration.declarations.removeAll {
             it == irConstructor || (it is IrFunction && it.isInlineClassFieldGetter && !it.visibility.isPublicAPI)
         }
         buildPrimaryInlineClassConstructor(declaration, irConstructor)
+        declaration.addExposedForJavaSecondaryConstructors()
         buildBoxFunction(declaration)
         buildUnboxFunction(declaration)
         buildSpecializedEqualsMethodIfNeeded(declaration)
@@ -122,20 +164,15 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
 
     private fun addJvmInlineAnnotation(valueClass: IrClass) {
         if (valueClass.hasAnnotation(JVM_INLINE_ANNOTATION_FQ_NAME)) return
-        val constructor = context.ir.symbols.jvmInlineAnnotation.constructors.first()
-        valueClass.annotations = valueClass.annotations + IrConstructorCallImpl.fromSymbolOwner(
-            constructor.owner.returnType,
-            constructor
-        )
+        val constructor = context.symbols.jvmInlineAnnotation.constructors.first()
+        valueClass.annotations += IrAnnotationImpl.fromSymbolOwner(constructor.owner.returnType, constructor)
     }
 
-    override fun createBridgeBody(source: IrSimpleFunction, target: IrSimpleFunction, original: IrFunction, inverted: Boolean) {
+    private fun createBridgeBody(source: IrSimpleFunction, target: IrSimpleFunction, original: IrFunction, inverted: Boolean) {
         source.body = context.createIrBuilder(source.symbol, source.startOffset, source.endOffset).run {
             irExprBody(irCall(target).apply {
                 passTypeArgumentsFrom(source)
-                for ((parameter, newParameter) in source.explicitParameters.zip(target.explicitParameters)) {
-                    putArgument(newParameter, irGet(parameter))
-                }
+                arguments.assignFrom(source.parameters, ::irGet)
             })
         }
     }
@@ -143,8 +180,8 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
     // Secondary constructors for boxed types get translated to static functions returning
     // unboxed arguments. We remove the original constructor.
     // Primary constructors' case is handled at the start of transformFunctionFlat
-    override fun transformSecondaryConstructorFlat(constructor: IrConstructor, replacement: IrSimpleFunction): List<IrDeclaration> {
-        replacement.valueParameters.forEach { it.transformChildrenVoid() }
+    private fun transformSecondaryConstructorFlat(constructor: IrConstructor, replacement: IrSimpleFunction): List<IrDeclaration> {
+        replacement.parameters.forEach { it.transformChildrenVoid() }
         replacement.body = context.createIrBuilder(replacement.symbol, replacement.startOffset, replacement.endOffset).irBlockBody(
             replacement
         ) {
@@ -201,73 +238,144 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
         return listOf(replacement)
     }
 
-    private fun IrMemberAccessExpression<*>.buildReplacement(
-        originalFunction: IrFunction,
-        original: IrMemberAccessExpression<*>,
-        replacement: IrSimpleFunction
-    ) {
+    private fun IrMemberAccessExpression<*>.buildReplacement(original: IrMemberAccessExpression<*>) {
         copyTypeArgumentsFrom(original)
-        val valueParameterMap = originalFunction.explicitParameters.zip(replacement.explicitParameters).toMap()
-        for ((parameter, argument) in typedArgumentList(originalFunction, original)) {
-            if (argument == null) continue
-            val newParameter = valueParameterMap.getValue(parameter)
-            putArgument(replacement, newParameter, argument.transform(this@JvmInlineClassLowering, null))
-        }
-    }
-
-    override fun visitFunctionReference(expression: IrFunctionReference): IrExpression {
-        if (expression.origin == InlineClassAbi.UNMANGLED_FUNCTION_REFERENCE)
-            return super.visitFunctionReference(expression)
-
-        val function = expression.symbol.owner
-        val replacement = context.inlineClassReplacements.getReplacementFunction(function)
-            ?: return super.visitFunctionReference(expression)
-
-        // In case of callable reference to inline class constructor,
-        // type parameters of the replacement include class's type parameters,
-        // however, expression does not. Thus, we should not include them either.
-        return IrFunctionReferenceImpl(
-            expression.startOffset, expression.endOffset, expression.type,
-            replacement.symbol, function.typeParameters.size,
-            expression.reflectionTarget, expression.origin
-        ).apply {
-            buildReplacement(function, expression, replacement)
-        }.copyAttributes(expression)
+        arguments.assignFrom(original.arguments) { it?.transform(this@JvmInlineClassLowering, null) }
     }
 
     override fun visitFunctionAccess(expression: IrFunctionAccessExpression): IrExpression {
         val function = expression.symbol.owner
-        val replacement = context.inlineClassReplacements.getReplacementFunction(function)
-            ?: return super.visitFunctionAccess(expression)
-
-        return IrCallImpl(
-            startOffset = expression.startOffset,
-            endOffset = expression.endOffset,
-            type = function.returnType.substitute(expression.typeSubstitutionMap),
-            symbol = replacement.symbol,
-            typeArgumentsCount = replacement.typeParameters.size,
-            origin = expression.origin,
-            superQualifierSymbol = (expression as? IrCall)?.superQualifierSymbol
-        ).apply {
-            buildReplacement(function, expression, replacement)
+        val replacement = context.inlineClassReplacements.getReplacementFunction(function) ?: return super.visitFunctionAccess(expression)
+        return when (replacement) {
+            is IrConstructor -> {
+                when (expression) {
+                    is IrDelegatingConstructorCall ->
+                        IrDelegatingConstructorCallImpl.fromSymbolOwner(
+                            expression.startOffset, expression.endOffset, expression.type, replacement.symbol, expression.typeArguments.size
+                        ).apply {
+                            buildReplacement(expression)
+                            arguments.add(IrConstImpl.constNull(UNDEFINED_OFFSET, UNDEFINED_OFFSET, context.irBuiltIns.nothingNType))
+                        }
+                    is IrEnumConstructorCall ->
+                        IrEnumConstructorCallImpl(
+                            expression.startOffset, expression.endOffset, expression.type, replacement.symbol, expression.typeArguments.size
+                        ).apply {
+                            buildReplacement(expression)
+                            arguments.add(IrConstImpl.constNull(UNDEFINED_OFFSET, UNDEFINED_OFFSET, context.irBuiltIns.nothingNType))
+                        }
+                    else ->
+                        IrConstructorCallImpl.fromSymbolOwner(
+                            expression.startOffset, expression.endOffset, expression.type, replacement.symbol, expression.origin
+                        ).apply {
+                            buildReplacement(expression)
+                            arguments.add(IrConstImpl.constNull(UNDEFINED_OFFSET, UNDEFINED_OFFSET, context.irBuiltIns.nothingNType))
+                        }
+                }
+            }
+            is IrSimpleFunction -> {
+                IrCallImpl(
+                    startOffset = expression.startOffset,
+                    endOffset = expression.endOffset,
+                    type = function.returnType.substitute(expression.typeSubstitutionMap),
+                    symbol = replacement.symbol,
+                    typeArgumentsCount = replacement.typeParameters.size,
+                    origin = expression.origin,
+                    superQualifierSymbol = (expression as? IrCall)?.superQualifierSymbol
+                ).apply {
+                    buildReplacement(expression)
+                }
+            }
         }
     }
 
     private fun coerceInlineClasses(argument: IrExpression, from: IrType, to: IrType, skipCast: Boolean = false): IrExpression {
-        return IrCallImpl.fromSymbolOwner(UNDEFINED_OFFSET, UNDEFINED_OFFSET, to, context.ir.symbols.unsafeCoerceIntrinsic).apply {
+        return IrCallImpl.fromSymbolOwner(UNDEFINED_OFFSET, UNDEFINED_OFFSET, to, context.symbols.unsafeCoerceIntrinsic).apply {
             val underlyingType = from.erasedUpperBound.inlineClassRepresentation?.underlyingType
             if (underlyingType?.isTypeParameter() == true && !skipCast) {
-                putTypeArgument(0, from)
-                putTypeArgument(1, underlyingType)
-                putValueArgument(
-                    0, IrTypeOperatorCallImpl(
-                        UNDEFINED_OFFSET, UNDEFINED_OFFSET, to, IrTypeOperator.IMPLICIT_CAST, underlyingType, argument
-                    )
+                typeArguments[0] = from
+                typeArguments[1] = underlyingType
+                arguments[0] = IrTypeOperatorCallImpl(
+                    UNDEFINED_OFFSET, UNDEFINED_OFFSET, to, IrTypeOperator.IMPLICIT_CAST, underlyingType, argument
                 )
             } else {
-                putTypeArgument(0, from)
-                putTypeArgument(1, to)
-                putValueArgument(0, argument)
+                typeArguments[0] = from
+                typeArguments[1] = to
+                arguments[0] = argument
+            }
+        }
+    }
+
+    // There are two kinds of exposed constructors - one is for inline classes
+    private fun createExposedConstructor(constructor: IrConstructor, original: IrConstructor): IrConstructor =
+        constructor.parentAsClass.factory.buildConstructor {
+            updateFrom(constructor)
+            isPrimary = false
+        }.apply {
+            copyFunctionSignatureFrom(original)
+            parameters.forEach { it.defaultValue = null }
+            // Only exposed declarations should be annotated with @JvmExposeBoxed in bytecode
+            annotations = original.annotations.withJvmExposeBoxedAnnotation(original, context)
+            body = context.createIrBuilder(this.symbol).irBlockBody(this) {
+                +irDelegatingConstructorCall(constructor).apply {
+                    for ([index, param] in parameters.withIndex()) {
+                        arguments[index] = irGet(param)
+                    }
+                    arguments[constructor.parameters.size - 1] = irNull()
+                }
+            }
+        }
+
+    // The other - of ordinary classes
+    private fun createOrdinaryClassExposedConstructor(constructor: IrConstructor): IrConstructor =
+        constructor.parentAsClass.factory.buildConstructor {
+            updateFrom(constructor)
+            isPrimary = false
+        }.apply {
+            copyFunctionSignatureFrom(constructor)
+            parameters.forEach { it.defaultValue = null }
+            // Only exposed declarations should be annotated with @JvmExposeBoxed in bytecode
+            annotations = constructor.annotations.withJvmExposeBoxedAnnotation(constructor, context)
+            constructor.annotations = constructor.annotations.withoutJvmExposeBoxedAnnotation()
+            body = context.createIrBuilder(this.symbol).irBlockBody(this) {
+                +irDelegatingConstructorCall(constructor).apply {
+                    for ([index, param] in parameters.withIndex()) {
+                        arguments[index] = irGet(param)
+                    }
+                }
+            }
+        }
+
+    private fun createExposedNoArgConstructor(constructor: IrConstructor, original: IrConstructor): IrConstructor? {
+        // No-arg constructor is already generated by version overloading
+        if (original.origin == IrDeclarationOrigin.VERSION_OVERLOAD_WRAPPER) return null
+
+        // No inline class - nothing to expose
+        if (original.parameters.none { it.type.isInlineClassType() }) return null
+
+        // We generate no-arg constructor if all parameters have default value
+        // Unless one of the parameters is an inline class
+        // @JvmExposeBoxed bridges the gap, so, we need to generate no-arg constuctor of all parameter have default value.
+        if (original.parameters.any { it.defaultValue == null }) return null
+
+        // If there is @JvmOverloads, it covers no-arg constructor for us.
+        if (original.hasAnnotation(JvmStandardClassIds.JVM_OVERLOADS_FQ_NAME)) return null
+
+        // As well as @IntroducedAt
+        if (original.parameters.all { it.annotations.hasAnnotation(StandardNames.FqNames.introducedAt) })
+            return null
+
+        return constructor.parentAsClass.factory.buildConstructor {
+            updateFrom(constructor)
+            isPrimary = false
+        }.apply noArg@{
+            copyFunctionSignatureFrom(original)
+            parameters = emptyList()
+            // Only exposed declarations should be annotated with @JvmExposeBoxed in bytecode
+            annotations = original.annotations.withoutJvmExposeBoxedAnnotation()
+            body = context.createIrBuilder(this.symbol).irBlockBody(this) {
+                +irDelegatingConstructorCall(constructor).apply {
+                    arguments[constructor.parameters.size - 1] = irNull()
+                }
             }
         }
     }
@@ -287,6 +395,11 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
         if (!leftIsUnboxed && !rightIsUnboxed)
             return null
 
+        // After transformation, a generic inline class field getter may produce a type parameter type
+        // (e.g., Wrapper<T>.value has type T). We can't specialize equals for type parameters.
+        if (left.type.classOrNull == null)
+            return null
+
         // Precondition: left is an unboxed inline class type
         fun equals(left: IrExpression, right: IrExpression): IrExpression {
             // Unsigned types use primitive comparisons
@@ -302,8 +415,7 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
             }
 
             return irCall(equalsMethod).apply {
-                putValueArgument(0, left)
-                putValueArgument(1, right)
+                arguments.assignFrom(listOf(left, right))
             }
         }
 
@@ -350,17 +462,8 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
             // Specialize calls to equals when the left argument is a value of inline class type.
             expression.isEqEqCallOnInlineClass || expression.isEqualsMethodCallOnInlineClass -> {
                 expression.transformChildrenVoid()
-                val leftOp: IrExpression
-                val rightOp: IrExpression
-                if (expression.isEqEqCallOnInlineClass) {
-                    leftOp = expression.getValueArgument(0)!!
-                    rightOp = expression.getValueArgument(1)!!
-                } else {
-                    leftOp = expression.dispatchReceiver!!
-                    rightOp = expression.getValueArgument(0)!!
-                }
                 context.createIrBuilder(currentScope!!.scope.scopeOwnerSymbol, expression.startOffset, expression.endOffset)
-                    .specializeEqualsCall(leftOp, rightOp)
+                    .specializeEqualsCall(left = expression.arguments[0]!!, right = expression.arguments[1]!!)
                     ?: expression
             }
             else ->
@@ -371,7 +474,7 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
         get() {
             if (!symbol.owner.isEquals()) return false
             val receiverClass = dispatchReceiver?.type?.classOrNull?.owner
-            return receiverClass?.canUseSpecializedEqMethod ?: false
+            return receiverClass?.canUseSpecializedEqMethod == true
         }
 
     private val IrCall.isEqEqCallOnInlineClass: Boolean
@@ -379,13 +482,13 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
             // Note that reference equality (x === y) is not allowed on values of inline class type,
             // so it is enough to check for eqeq.
             if (symbol != context.irBuiltIns.eqeqSymbol) return false
-            val leftOperandClass = getValueArgument(0)?.type?.classOrNull?.owner
-            return leftOperandClass?.canUseSpecializedEqMethod ?: false
+            val leftOperandClass = arguments[0]?.type?.classOrNull?.owner ?: return false
+            return leftOperandClass.canUseSpecializedEqMethod
         }
 
     private val IrClass.canUseSpecializedEqMethod: Boolean
         get() {
-            if (!isSingleFieldValueClass) return false
+            if (!isInlineClass) return false
             // Before version 1.4, we cannot rely on the Result.equals-impl0 method
             return !isClassWithFqName(StandardNames.RESULT_FQ_NAME) ||
                     context.config.languageVersionSettings.apiVersion >= ApiVersion.KOTLIN_1_4
@@ -396,7 +499,7 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
         val parent = field.parent
         if (field.origin == IrDeclarationOrigin.PROPERTY_BACKING_FIELD &&
             parent is IrClass &&
-            parent.isSingleFieldValueClass &&
+            parent.isInlineClass &&
             field.name == parent.inlineClassFieldName
         ) {
             val receiver = expression.receiver!!.transform(this, null)
@@ -431,36 +534,56 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
 
     private fun buildPrimaryInlineClassConstructor(valueClass: IrClass, irConstructor: IrConstructor) {
         // Add the default primary constructor
-        valueClass.addConstructor {
+        val primaryConstructor = valueClass.addConstructor {
             updateFrom(irConstructor)
             visibility = DescriptorVisibilities.PRIVATE
             origin = JvmLoweredDeclarationOrigin.SYNTHETIC_INLINE_CLASS_MEMBER
-            returnType = irConstructor.returnType
         }.apply {
+            copyFunctionSignatureFrom(irConstructor)
             // Don't create a default argument stub for the primary constructor
-            irConstructor.valueParameters.forEach { it.defaultValue = null }
-            copyParameterDeclarationsFrom(irConstructor)
-            annotations = irConstructor.annotations
+            parameters.forEach { it.defaultValue = null }
+            if (irConstructor.shouldBeExposedByAnnotationOrFlag(context)) {
+                addValueParameter {
+                    origin = INLINE_CLASS_CONSTRUCTOR_SYNTHETIC_PARAMETER
+                    name = Name.identifier($$"$nonExposedMarker")
+                    type = context.symbols.boxingConstructorMarkerClass.defaultType
+                }
+            }
+            // Only exposed declarations should be annotated with @JvmExposeBoxed in bytecode
+            annotations = irConstructor.annotations.withoutJvmExposeBoxedAnnotation()
+            // A Valhalla value class has a strict backing field (JEP 401), which must be assigned before super().
+            val fieldInitBeforeSuper = valueClass.isKotlinValhallaValueClass(context.config.languageVersionSettings)
             body = context.createIrBuilder(this.symbol).irBlockBody(this) {
-                +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
-                +irSetField(
+                val superCall = irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
+                val fieldInit = irSetField(
                     irGet(valueClass.thisReceiver!!),
                     getInlineClassBackingField(valueClass),
-                    irGet(this@apply.valueParameters[0])
+                    irGet(this@apply.parameters[0])
                 )
+                if (fieldInitBeforeSuper) {
+                    +fieldInit
+                    +superCall
+                } else {
+                    +superCall
+                    +fieldInit
+                }
             }
         }
 
         // Add a static bridge method to the primary constructor. This contains
         // null-checks, default arguments, and anonymous initializers.
-        val function = context.inlineClassReplacements.getReplacementFunction(irConstructor)!!
+        val function = context.inlineClassReplacements.getReplacementFunction(irConstructor)
+
+        require(function is IrSimpleFunction) {
+            "Expected ${irConstructor.render()} to be replaced by simple function, but got ${function?.render()}"
+        }
 
         val initBlocks = valueClass.declarations.filterIsInstance<IrAnonymousInitializer>()
             .filterNot { it.isStatic }
 
-        function.valueParameters.forEach { it.transformChildrenVoid() }
+        function.parameters.forEach { it.transformChildrenVoid() }
         function.body = context.createIrBuilder(function.symbol).irBlockBody {
-            val argument = function.valueParameters[0]
+            val argument = function.parameters[0]
             val thisValue = irTemporary(coerceInlineClasses(irGet(argument), argument.type, function.returnType, skipCast = true))
             valueMap[valueClass.thisReceiver!!.symbol] = thisValue
             for (initBlock in initBlocks) {
@@ -473,7 +596,142 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
 
         valueClass.declarations.removeAll(initBlocks)
         valueClass.declarations += function
+
+        if (irConstructor.shouldBeExposedByAnnotationOrFlag(context)) {
+            valueClass.addExposedForJavaConstructor(irConstructor, primaryConstructor, function)
+        }
     }
+
+    private fun IrClass.addExposedForJavaConstructor(
+        irConstructor: IrConstructor,
+        primaryConstructor: IrConstructor,
+        function: IrSimpleFunction,
+    ) {
+        addConstructor {
+            updateFrom(irConstructor)
+            isPrimary = false
+            origin = JvmLoweredDeclarationOrigin.EXPOSED_INLINE_CLASS_CONSTRUCTOR
+        }.apply {
+            // Don't create a default argument stub for the exposed constructor
+            copyFunctionSignatureFrom(irConstructor)
+            parameters.forEach { it.defaultValue = null }
+            annotations = irConstructor.annotations.withJvmExposeBoxedAnnotation(irConstructor, this@JvmInlineClassLowering.context)
+            body = this@JvmInlineClassLowering.context.createIrBuilder(symbol).irBlockBody(this) {
+                // Call private constructor
+                +irDelegatingConstructorCall(primaryConstructor).apply {
+                    passTypeArgumentsFrom(primaryConstructor)
+                    arguments[0] = irGet(parameters[0])
+                    arguments[1] = irNull()
+                }
+                // Call constructor-impl to run init blocks
+                +irCall(function).apply {
+                    arguments[0] = irGet(parameters[0])
+                    passTypeArgumentsFrom(primaryConstructor)
+                }
+            }
+        }
+
+        // Add no-arg constructor for usage by something like Hibernate
+        val defaultValue = irConstructor.parameters.singleOrNull()?.defaultValue
+        if (defaultValue != null) {
+            addConstructor {
+                updateFrom(irConstructor)
+                isPrimary = false
+                origin = JvmLoweredDeclarationOrigin.EXPOSED_INLINE_CLASS_CONSTRUCTOR
+                returnType = irConstructor.returnType
+            }.apply {
+                copyTypeParametersFrom(irConstructor)
+                annotations = irConstructor.annotations.withJvmExposeBoxedAnnotation(irConstructor, this@JvmInlineClassLowering.context)
+                body = this@JvmInlineClassLowering.context.createIrBuilder(symbol).irBlockBody(this) {
+                    // Delegate to exposed constructor-impl$default
+                    val tmp = irUnderlyingValueFromConstructorImpl(function, primaryConstructor) {
+                        arguments[0] = null
+                        passTypeArgumentsFrom(primaryConstructor)
+                    }
+                    +irDelegatingConstructorCall(primaryConstructor).apply {
+                        passTypeArgumentsFrom(primaryConstructor)
+                        arguments[0] = irGet(tmp)
+                        arguments[1] = irNull()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun IrStatementsBuilder<*>.irUnderlyingValueFromConstructorImpl(
+        constructorImpl: IrSimpleFunction,
+        primaryConstructor: IrConstructor,
+        configureCall: IrFunctionAccessExpression.() -> Unit,
+    ): IrVariable {
+        val underlyingType = primaryConstructor.parameters[0].type
+        return irTemporary(
+            coerceInlineClasses(
+                irCall(constructorImpl).apply(configureCall),
+                constructorImpl.returnType,
+                underlyingType,
+            ),
+            irType = underlyingType,
+        )
+    }
+
+    private fun IrClass.addExposedForJavaSecondaryConstructors() {
+        val primaryConstructor = primaryConstructor!!
+
+        val exposedSecondaryConstructors = declarations.filterIsInstance<IrSimpleFunction>()
+            .filter { it.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_CONSTRUCTOR }
+            .mapNotNull { ctor ->
+                val constructor = ctor.originalFunctionOfStaticInlineClassReplacement as? IrConstructor ?: return@mapNotNull null
+                if (constructor.isPrimary || !constructor.shouldBeExposedByAnnotationOrFlag(context)) return@mapNotNull null
+                constructor to ctor
+            }
+
+        for ([constructor, replacement] in exposedSecondaryConstructors) {
+            addExposedForJavaSecondaryConstructor(constructor, primaryConstructor, replacement)
+        }
+    }
+
+    private fun IrClass.addExposedForJavaSecondaryConstructor(
+        constructor: IrConstructor,
+        primaryConstructor: IrConstructor,
+        constructorImpl: IrSimpleFunction,
+    ) {
+        addConstructor {
+            updateFrom(constructor)
+            isPrimary = false
+            origin = JvmLoweredDeclarationOrigin.EXPOSED_INLINE_CLASS_CONSTRUCTOR
+        }.apply {
+            copyFunctionSignatureFrom(constructor)
+            // Don't create a default argument stub for the exposed constructor
+            parameters.forEach { it.defaultValue = null }
+            annotations = constructor.annotations.withJvmExposeBoxedAnnotation(constructor, this@JvmInlineClassLowering.context)
+            val exposedParameters = parameters
+            body = this@JvmInlineClassLowering.context.createIrBuilder(symbol).irBlockBody(this) {
+                val underlying = irUnderlyingValueFromConstructorImpl(constructorImpl, primaryConstructor) {
+                    passTypeArgumentsFrom(primaryConstructor)
+                    for ([index, parameter] in exposedParameters.withIndex()) {
+                        arguments[index] = irGet(parameter)
+                    }
+                }
+                +irDelegatingConstructorCall(primaryConstructor).apply {
+                    passTypeArgumentsFrom(primaryConstructor)
+                    arguments[0] = irGet(underlying)
+                    if (hasNonExposedPrimaryConstructorWithMarker) {
+                        arguments[1] = irNull()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun List<IrAnnotation>.withoutJvmNameAnnotation(): List<IrAnnotation> =
+        this.toMutableList().apply {
+            removeAll {
+                it.isAnnotationWithEqualFqName(JVM_NAME_ANNOTATION_FQ_NAME)
+            }
+        }
+
+    private val IrClass.hasNonExposedPrimaryConstructorWithMarker: Boolean
+        get() = primaryConstructor?.parameters?.lastOrNull()?.origin == INLINE_CLASS_CONSTRUCTOR_SYNTHETIC_PARAMETER
 
     private fun buildBoxFunction(valueClass: IrClass) {
         val function = context.inlineClassReplacements.getBoxFunction(valueClass)
@@ -481,7 +739,10 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
             function.body = irExprBody(
                 irCall(valueClass.primaryConstructor!!.symbol).apply {
                     passTypeArgumentsFrom(function)
-                    putValueArgument(0, irGet(function.valueParameters[0]))
+                    arguments[0] = irGet(function.parameters[0])
+                    if (valueClass.hasNonExposedPrimaryConstructorWithMarker) {
+                        arguments[1] = irNull()
+                    }
                 }
             )
         }
@@ -504,8 +765,7 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
         val function = context.inlineClassReplacements.getSpecializedEqualsMethod(valueClass, context.irBuiltIns)
         // Return if we have already built specialized equals as static replacement of typed equals
         if (function.body != null) return
-        val left = function.valueParameters[0]
-        val right = function.valueParameters[1]
+        val [left, right] = function.parameters
         val type = left.type.unboxInlineClass()
 
         val untypedEquals = valueClass.functions.single { it.isEquals() }
@@ -517,21 +777,21 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
                 if (untypedEquals.origin == IrDeclarationOrigin.DEFINED) {
                     val boxFunction = context.inlineClassReplacements.getBoxFunction(valueClass)
 
-                    fun irBox(expr: IrExpression) = irCall(boxFunction).apply { putValueArgument(0, expr) }
+                    fun irBox(expr: IrExpression) = irCall(boxFunction).apply { arguments[0] = expr }
 
                     irCall(untypedEquals).apply {
-                        dispatchReceiver = irBox(coerceInlineClasses(irGet(left), left.type, underlyingType))
-                        putValueArgument(0, irBox(coerceInlineClasses(irGet(right), right.type, underlyingType)))
+                        arguments[0] = irBox(coerceInlineClasses(irGet(left), left.type, underlyingType))
+                        arguments[1] = irBox(coerceInlineClasses(irGet(right), right.type, underlyingType))
                     }
                 } else {
                     val underlyingClass = underlyingType.getClass()
                     // We can't directly compare unboxed values of underlying inline class as this class can have custom equals
-                    if (underlyingClass?.isSingleFieldValueClass == true && !underlyingType.isNullable()) {
+                    if (underlyingClass?.isInlineClass == true && !underlyingType.isNullable()) {
                         val underlyingClassEq =
                             context.inlineClassReplacements.getSpecializedEqualsMethod(underlyingClass, context.irBuiltIns)
                         irCall(underlyingClassEq).apply {
-                            putValueArgument(0, coerceInlineClasses(irGet(left), left.type, underlyingType))
-                            putValueArgument(1, coerceInlineClasses(irGet(right), right.type, underlyingType))
+                            arguments[0] = coerceInlineClasses(irGet(left), left.type, underlyingType)
+                            arguments[1] = coerceInlineClasses(irGet(right), right.type, underlyingType)
                         }
                     } else {
                         irEquals(coerceInlineClasses(irGet(left), left.type, type), coerceInlineClasses(irGet(right), right.type, type))
@@ -543,4 +803,244 @@ internal class JvmInlineClassLowering(context: JvmBackendContext) : JvmValueClas
         valueClass.declarations += function
     }
 
+    override fun lower(irFile: IrFile) = withinScope(irFile) {
+        irFile.transformChildrenVoid()
+    }
+
+    private fun transformFunctionFlat(function: IrFunction): List<IrDeclaration>? {
+        if (function is IrConstructor && function.isPrimary && function.constructedClass.isInlineClass) {
+            return null
+        }
+
+        return when (val replacement = replacements.getReplacementFunction(function)) {
+            null -> {
+                function.transformChildrenVoid()
+
+                if (function is IrConstructor && function.constructedClass.modality == Modality.SEALED) {
+                    // A sealed class constructor is never exposed - sealed class cannot be instantiated by itself.
+                    function.annotations = function.annotations.withoutJvmExposeBoxedAnnotation()
+                }
+
+                if (function is IrConstructor && function.shouldBeExposed()) {
+                    if (function.parameters.filter { it.type.isInlineClassType() }.all { it.type.isBoxedInlineClassType() }) {
+                        // If all inline class types of exposed ordinary class constructor are boxed,
+                        // the constructor is already exposed - no need to duplicate it.
+                        // However, since it is exposed constructor, propagate @JvmExposeBoxed to it
+                        function.annotations = function.annotations.withJvmExposeBoxedAnnotation(function, context)
+                        return null
+                    }
+
+                    return listOf(function, createOrdinaryClassExposedConstructor(function))
+                }
+
+                // Non-mangled functions can override mangled functions under some conditions, e.g., a function
+                // `fun f(): Nothing` can override a function `fun f(): UInt`. The former is not mangled, while
+                // the latter is.
+                //
+                // This is a potential problem for bridge generation, where we have to ensure that the overridden
+                // symbols are always up to date. Right now they might not be since we lower each file independently
+                // and since deserialized declarations are not mangled at all.
+                if (function is IrSimpleFunction) {
+                    function.overriddenSymbols = replacements.replaceOverriddenSymbols(function)
+                }
+                null
+            }
+            is IrConstructor -> {
+                require(function is IrConstructor) {
+                    "Expected ${replacement.render()} to be a replacement of constructor, but got ${function.render()}"
+                }
+                addBindingsFor(function, replacement)
+                val declarations = transformFlattenedConstructor(function, replacement)
+                declarations + if (function.shouldBeExposed()) {
+                    listOfNotNull(
+                        createExposedConstructor(replacement, function),
+                        createExposedNoArgConstructor(replacement, function),
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            is IrSimpleFunction -> {
+                if (function is IrSimpleFunction && function.overriddenSymbols.any { it.owner.parentAsClass.isFun }) {
+                    // If fun interface methods are already mangled, do not mangle them twice.
+                    val suffix = function.hashSuffix()
+                    if (suffix != null && function.name.asString().endsWith(suffix)) {
+                        function.transformChildrenVoid()
+                        return null
+                    }
+                }
+
+                addBindingsFor(function, replacement)
+                when (function) {
+                    is IrSimpleFunction -> transformSimpleFunctionFlat(function, replacement)
+                    is IrConstructor -> transformSecondaryConstructorFlat(function, replacement)
+                }
+            }
+        }
+    }
+
+    // Returns true if not just an annotation exists, but if it is also applicable to the constructor
+    private fun IrConstructor.shouldBeExposed(): Boolean =
+        shouldBeExposedByAnnotationOrFlag(context) &&
+                parameters.any { it.type.isInlineClassType() } &&
+                !constructedClass.isInlineClass
+
+    private fun transformFlattenedConstructor(function: IrConstructor, replacement: IrConstructor): List<IrDeclaration> {
+        replacement.parameters.forEach {
+            it.defaultValue?.patchDeclarationParents(replacement)
+            it.transformChildrenVoid()
+        }
+        allScopes.push(createScope(replacement))
+        replacement.body = function.body?.transform(this, null)?.patchDeclarationParents(replacement)
+        allScopes.pop()
+        return listOf(replacement)
+    }
+
+    private fun IrFunction.hashSuffix(): String? = InlineClassAbi.hashSuffix(
+        this,
+        context.config.functionsWithInlineClassReturnTypesMangled,
+        context.config.useOldManglingSchemeForFunctionsWithInlineClassesInSignatures
+    )
+
+    private fun transformSimpleFunctionFlat(function: IrSimpleFunction, replacement: IrSimpleFunction): List<IrDeclaration> {
+        replacement.parameters.forEach {
+            it.defaultValue?.patchDeclarationParents(replacement)
+            it.transformChildrenVoid()
+        }
+        allScopes.push(createScope(replacement))
+        replacement.body = function.body?.transform(this, null)?.patchDeclarationParents(replacement)
+        allScopes.pop()
+        replacement.copyAttributes(function)
+
+        // Don't create a wrapper for functions which are only used in an unboxed context
+        if (!(function.shouldBeExposedByAnnotationOrFlag(context) && !function.isFakeOverride) &&
+            (function.overriddenSymbols.isEmpty() || replacement.dispatchReceiverParameter != null)
+        ) {
+            return listOf(replacement)
+        } else if (function.shouldBeExposedByAnnotationOrFlag(context) &&
+            function.acceptsNullableResultWithoutRenaming()
+        ) {
+            // Propagate @JvmExposeBoxed annotation
+            replacement.annotations = replacement.annotations.withJvmExposeBoxedAnnotation(replacement, context)
+            return listOf(replacement)
+        }
+
+        val bridgeFunction = createBridgeFunction(function, replacement)
+
+        return listOf(replacement, bridgeFunction)
+    }
+
+    // There is only one special case with `kotlin.Result` class - when the type is nullable.
+    // If it is not nullable, there is no clash between non-exposed and exposed methods.
+    // One accepts `java/lang/Object`, while the other - `kotlin/Result`.
+    //
+    // However, when Result is nullable, they both accept `kotlin/Result`, leading to a clash.
+    private fun IrSimpleFunction.acceptsNullableResultWithoutRenaming(): Boolean {
+        if (parameters.none { it.type.isKotlinResult(nullable = true) }) return false
+        // Not-null `Result` does not lead to clash - see comment above.
+        if (hasMangledParameters() || parameters.any { it.type.isKotlinResult(nullable = false) }) return false
+        // Renaming fixes clashing issue
+        return getJvmNameFromJvmExposeBoxedAnnotation() == null
+    }
+
+    private fun IrType.isKotlinResult(nullable: Boolean): Boolean {
+        if (!nullable && isNullable() || nullable && !isNullable()) return false
+        return upperBound.isKotlinResult()
+    }
+
+    override fun visitReturn(expression: IrReturn): IrExpression {
+        val target = expression.returnTargetSymbol.owner
+        if (target is IrFunction) {
+            val suffix = target.hashSuffix()
+            if (suffix == null || !target.name.asString().endsWith(suffix)) {
+                replacements.getReplacementFunction(target)?.let { expression.returnTargetSymbol = it.symbol }
+            }
+        }
+        return super.visitReturn(expression)
+    }
+
+    private fun visitStatementContainer(container: IrStatementContainer) {
+        container.statements.transformFlat { statement ->
+            if (statement is IrFunction) withinScope(statement) { transformFunctionFlat(statement) }
+            else listOf(statement.transformStatement(this))
+        }
+    }
+
+    override fun visitContainerExpression(expression: IrContainerExpression): IrExpression {
+        visitStatementContainer(expression)
+        return expression
+    }
+
+    override fun visitBlockBody(body: IrBlockBody): IrBody {
+        visitStatementContainer(body)
+        return body
+    }
+
+    // Anonymous initializers in inline classes are processed when building the primary constructor.
+    override fun visitAnonymousInitializerNew(declaration: IrAnonymousInitializer): IrStatement =
+        if ((declaration.parent as? IrClass)?.isInlineClass == true && !declaration.isStatic)
+            declaration
+        else
+            super.visitAnonymousInitializerNew(declaration)
+
+    private fun createBridgeFunction(
+        function: IrSimpleFunction,
+        replacement: IrSimpleFunction,
+    ): IrSimpleFunction {
+        val bridgeFunction = createBridgeDeclaration(
+            function,
+            when {
+                function.isValueClassTypedEquals -> InlineClassAbi.mangledNameFor(
+                    function,
+                    mangleReturnTypes = false,
+                    useOldMangleRules = false
+                )
+                // If the original function has signature which need mangling we still need to replace it with a mangled version.
+                (!function.isFakeOverride ||
+                        context.cachedDeclarations.getClassFakeOverrideReplacement(function) != ClassFakeOverrideReplacement.None) &&
+                        function.signatureRequiresMangling()
+                    -> replacement.name
+                // Since we remove the corresponding property symbol from the bridge we need to resolve getter/setter
+                // names at this point.
+                replacement.isGetter ->
+                    Name.identifier(JvmAbi.getterName(replacement.correspondingPropertySymbol!!.owner.name.asString()))
+
+                replacement.isSetter ->
+                    Name.identifier(JvmAbi.setterName(replacement.correspondingPropertySymbol!!.owner.name.asString()))
+
+                else ->
+                    function.name
+            }
+        )
+
+        // Update the overridden symbols to point to their value class replacements
+        bridgeFunction.overriddenSymbols = replacement.overriddenSymbols
+
+        // Replace the function body with a wrapper
+        if (bridgeFunction.isFakeOverride && bridgeFunction.parentAsClass.isInlineClass) {
+            // Fake overrides redirect from the replacement to the original function, which is in turn replaced during interfacePhase.
+            createBridgeBody(replacement, bridgeFunction, function, true)
+        } else {
+            createBridgeBody(bridgeFunction, replacement, function, false)
+        }
+        return bridgeFunction
+    }
+
+    private fun IrSimpleFunction.signatureRequiresMangling(): Boolean {
+        if (shouldBeExposedByAnnotationOrFlag(context)) return false
+        return nonDispatchParameters.any { it.type.getRequiresMangling() } ||
+                context.config.functionsWithInlineClassReturnTypesMangled &&
+                returnType.getRequiresMangling()
+    }
+
+    // forbid other overrides without modifying dispatcher file JvmValueClassLoweringDispatcher.kt
+
+    override fun visitRawFunctionReference(expression: IrRawFunctionReference): IrExpression {
+        if (expression.needsDummySignature) return super.visitRawFunctionReference(expression)
+        val function = expression.symbol.owner
+
+        val replacement = replacements.getReplacementFunction(function) ?: return super.visitRawFunctionReference(expression)
+        expression.symbol = replacement.symbol
+        return super.visitRawFunctionReference(expression)
+    }
 }

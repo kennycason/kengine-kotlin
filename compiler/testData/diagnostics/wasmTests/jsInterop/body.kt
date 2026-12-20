@@ -1,4 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
+// OPT_IN: kotlin.js.ExperimentalWasmJsInterop
+
 external fun foo(): Int = definedExternally
 
 external fun bar(): Unit {

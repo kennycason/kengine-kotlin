@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 import kotlin.reflect.KProperty
 
 annotation class Ann
@@ -38,3 +38,7 @@ class SomeClass {
     }
 
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetSetterParameter, classDeclaration,
+functionDeclaration, getter, integerLiteral, localProperty, nullableType, operator, propertyDeclaration,
+propertyDelegate, secondaryConstructor, setter, starProjection, stringLiteral */

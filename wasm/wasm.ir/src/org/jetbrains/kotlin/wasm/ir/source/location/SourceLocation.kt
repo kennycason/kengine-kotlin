@@ -6,22 +6,26 @@
 package org.jetbrains.kotlin.wasm.ir.source.location
 
 sealed class SourceLocation {
+    sealed interface WithFileAndLineNumberInformation {
+        val file: String
+        val line: Int
+        val column: Int
+    }
+
     object NoLocation : SourceLocation()
+    object NextLocation : SourceLocation()
+    object IgnoredLocation : SourceLocation(), WithFileAndLineNumberInformation {
+        override val file = "NATIVE_IMPLEMENTATIONS.kt"
+        override val line = 0
+        override val column = 0
+    }
 
     // Both line and column are zero-based
-    data class Location(
-        val module: String,
-        val file: String,
-        val line: Int,
-        val column: Int
-    ) : SourceLocation()
-
-    data class IgnoredLocation(
-        val module: String,
-        val file: String,
-        val line: Int,
-        val column: Int
-    ) : SourceLocation()
+    data class DefinedLocation(
+        override val file: String,
+        override val line: Int,
+        override val column: Int
+    ) : SourceLocation(), WithFileAndLineNumberInformation
 
     companion object {
         @Suppress("FunctionName", "UNUSED_PARAMETER")

@@ -1,17 +1,32 @@
 package org.jetbrains.kotlin.gradle
 
 import org.gradle.api.logging.LogLevel
+import org.gradle.kotlin.dsl.kotlin
+import org.gradle.kotlin.dsl.withType
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.internals.asFinishLogMessage
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
+import org.jetbrains.kotlin.gradle.plugin.extraProperties
+import org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.util.checkedReplace
+import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.DisplayName
+import kotlin.io.path.absolutePathString
 import kotlin.io.path.appendText
+import kotlin.io.path.createFile
+import kotlin.io.path.createParentDirectories
+import kotlin.io.path.writeText
+import kotlin.test.fail
 
 @DisplayName("Kotlin JS compile execution strategy")
 class ExecutionStrategyJsIT : ExecutionStrategyIT() {
+    override val defaultBuildOptions: BuildOptions
+        // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+        get() = super.defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
+
     override fun setupProject(project: TestProject) {
         super.setupProject(project)
 
@@ -117,9 +132,11 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
                 "build",
                 "-Pkotlin.daemon.jvmargs=-Xmxqwerty",
             ) {
+                assertHasDiagnostic(KotlinToolingDiagnostics.KotlinCompilationInDaemonHasFailed)
+
                 assertOutputContains("Invalid maximum heap size: -Xmxqwerty")
-                assertOutputContains("Failed to compile with Kotlin daemon.")
-                assertOutputContains("Fallback strategy (compiling without Kotlin daemon) is turned off.")
+                assertOutputContains("Failed to compile with Kotlin daemon")
+                assertOutputContains("Fallback strategy (kotlin.daemon.useFallbackStrategy=false, compiling without Kotlin daemon) is turned off.")
             }
         }
     }
@@ -131,7 +148,8 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
             projectName = "kotlinBuiltins",
             gradleVersion = gradleVersion,
             enableKotlinDaemonMemoryLimitInMb = null,
-            addHeapDumpOptions = false
+            addHeapDumpOptions = false,
+            buildOptions = defaultBuildOptions.copy(isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED)
         ) {
             setupProject(this)
 
@@ -152,9 +170,11 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
                 "build",
                 "-Pkotlin.daemon.jvmargs=-Xmxqwerty",
             ) {
+                assertHasDiagnostic(KotlinToolingDiagnostics.KotlinCompilationInDaemonHasFailed)
+
                 assertOutputContains("Invalid maximum heap size: -Xmxqwerty")
-                assertOutputContains("Failed to compile with Kotlin daemon.")
-                assertOutputContains("Fallback strategy (compiling without Kotlin daemon) is turned off.")
+                assertOutputContains("Failed to compile with Kotlin daemon")
+                assertOutputContains("Fallback strategy (kotlin.daemon.useFallbackStrategy=false, compiling without Kotlin daemon) is turned off.")
             }
         }
     }
@@ -170,17 +190,11 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
             // This task configuration action is registered before all the KGP configuration actions,
             // so this test also checks if KGP doesn't override value that is set before KGP configuration actions
             // KT-53617
-            //language=Gradle
-            buildGradle.append(
-                """
-                subprojects {
-                    tasks.withType(org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompile).configureEach {
-                        compilerExecutionStrategy = org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy.IN_PROCESS
-                    }
+            subProject("app").buildScriptInjection {
+                project.tasks.withType<AbstractKotlinCompile<*>>().configureEach { task ->
+                    task.compilerExecutionStrategy.set(KotlinCompilerExecutionStrategy.IN_PROCESS)
                 }
-                """.trimIndent()
-            )
-
+            }
         }
     }
 
@@ -193,13 +207,42 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
         )
     }
 
-    @DisplayName("Compilation via separate compiler process")
+    @DisplayName("KT-75820: The legacy in-process mode properly reports compilation warnings/errors")
     @GradleTest
-    fun testOutOfProcess(gradleVersion: GradleVersion) {
-        doTestExecutionStrategy(
-            gradleVersion,
-            KotlinCompilerExecutionStrategy.OUT_OF_PROCESS
-        )
+    fun testInProcessWithCompilationWarning(gradleVersion: GradleVersion) {
+        project(
+            projectName = "kotlinBuiltins",
+            gradleVersion = gradleVersion,
+            buildOptions = defaultBuildOptions.copy(
+                compilerExecutionStrategy = KotlinCompilerExecutionStrategy.IN_PROCESS,
+                runViaBuildToolsApi = false,
+            )
+        ) {
+            subProject("app").kotlinSourcesDir().resolve("classes.kt").modify {
+                it.replace(
+                    //language=kotlin
+                    "class A",
+                    //language=kotlin
+                    "@Deprecated(\"deprecated for test\") class A",
+                )
+            }
+            build("build") {
+                val mainKt = subProject("app").kotlinSourcesDir().resolve("main.kt")
+                // ensure warnings are properly parsed
+                if (gradleVersion == GradleVersion.version(TestVersions.Gradle.G_8_14)) {
+                    assertOutputContains("w: ${mainKt.toRealPath().toUri()}:9:5 'constructor(): A' is deprecated. deprecated for test")
+                } else {
+                    assertOutputContains(
+                        """
+                        Problem found: Kotlin compiler: DEPRECATION (id: kotlin:compiler:warning:DEPRECATION)
+                          Kotlin compiler warning
+                            'constructor(): A' is deprecated. deprecated for test.
+                            Location: ${mainKt.toRealPath().absolutePathString().normalizePath()}
+                        """.trimIndent().normalizeLineEndings()
+                    )
+                }
+            }
+        }
     }
 
     private fun doTestExecutionStrategy(
@@ -245,21 +288,23 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
             } else {
                 emptyArray()
             }
-            val expectedFinishStrategy = if (testFallbackStrategy) KotlinCompilerExecutionStrategy.OUT_OF_PROCESS else executionStrategy
+            val expectedFinishStrategy = when {
+                testFallbackStrategy -> KotlinCompilerExecutionStrategy.IN_PROCESS
+                else -> executionStrategy
+            }
             val finishMessage = expectedFinishStrategy.asFinishLogMessage
 
             build("build", *args) {
                 assertOutputContains(expectedFinishStrategy.asFinishLogMessage)
                 checkOutput(this@project)
-                assertNoBuildWarnings()
+
 
                 if (testFallbackStrategy) {
+                    assertHasDiagnostic(KotlinToolingDiagnostics.KotlinCompilationInDaemonHasFailed)
                     assertOutputContains("Invalid maximum heap size: -Xmxqwerty")
-                    assertOutputContains("Using fallback strategy: Compile without Kotlin daemon")
+                    assertOutputContains("Using fallback strategy (kotlin.daemon.useFallbackStrategy=true): Compile without Kotlin daemon")
                 } else if (executionStrategy == KotlinCompilerExecutionStrategy.DAEMON) {
-                    // 256m is the default value for Gradle 5.0+
-                    val defaultJvmSettingsForGivenGradleVersion =
-                        if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_8_0)) "256" else "384"
+                    val defaultJvmSettingsForGivenGradleVersion = "384"
                     assertKotlinDaemonJvmOptions(
                         listOf("-XX:MaxMetaspaceSize=${defaultJvmSettingsForGivenGradleVersion}m", "-ea")
                     )
@@ -273,7 +318,6 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
             build("build", *args) {
                 assertOutputContains(finishMessage)
                 checkOutputAfterChange(this@project)
-                assertNoBuildWarnings()
             }
         }
     }
@@ -301,4 +345,80 @@ abstract class ExecutionStrategyIT : KGPDaemonsBaseTest() {
 
     protected abstract fun BuildResult.checkOutput(project: TestProject)
     protected abstract fun BuildResult.checkOutputAfterChange(project: TestProject)
+}
+
+class NoActiveThreadsAfterCompilerInvocationIT : KGPDaemonsBaseTest() {
+    @DisplayName("KT-84152: [BTA] In-process compilation should not leave active threads")
+    @Disabled("FIXME: cover with tests when KT-84566 is fixed")
+    @GradleTest
+    fun testBta(gradleVersion: GradleVersion) = test(gradleVersion, buildOptions = defaultBuildOptions.copy(runViaBuildToolsApi = true))
+
+    private fun test(
+        gradleVersion: GradleVersion,
+        buildOptions: BuildOptions
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildOptions = buildOptions.copy(
+                // model builder below breaks configuration cache in Gradle 9+,
+                // making it configuration cache friendly isn't necessary for this test
+                configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED,
+                isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+                compilerExecutionStrategy = KotlinCompilerExecutionStrategy.IN_PROCESS
+            )
+        ) {
+            plugins {
+                kotlin("jvm")
+            }
+
+            kotlinSourcesDir().resolve("Foo.kt")
+                .createParentDirectories()
+                .createFile()
+                .writeText("class Foo")
+
+            buildScriptInjection {
+                fun makeThreadsSnapshot(): Set<String> = Thread
+                    .getAllStackTraces()
+                    .keys.groupBy { it.javaClass.name + ":" + it.name }
+                    .map { (name, threads) -> "$name (total ${threads.size})" }.toSet()
+
+                project.tasks.named("compileKotlin").configure {
+                    it.doFirst {
+                        project.extraProperties.set("threadsBeforeKotlinCompile", makeThreadsSnapshot())
+                    }
+
+                    it.doLast {
+                        project.extraProperties.set("threadsAfterKotlinCompile", makeThreadsSnapshot())
+                    }
+                }
+            }
+
+            val newThreadsAfterExecution = buildModel("compileKotlin") { project ->
+                @Suppress("UNCHECKED_CAST")
+                val threadsBefore = project.extraProperties.get("threadsBeforeKotlinCompile") as Set<String>
+                check(threadsBefore.isNotEmpty()) { "[threadsBefore] snapshot must not be empty" }
+
+                @Suppress("UNCHECKED_CAST")
+                val threadsAfter = project.extraProperties.get("threadsAfterKotlinCompile") as Set<String>
+                check(threadsAfter.isNotEmpty()) { "[threadsAfter] snapshot must not be empty" }
+
+                threadsAfter - threadsBefore
+            }
+
+            val expectedGradleWorkerThreads = listOf(
+                """java\.lang\.Thread:pool-\d+-thread-\d+ \(total \d+\)""".toRegex(),
+                """java\.lang\.Thread:WorkerExecutor Queue \(total 1\)""".toRegex(),
+                """java\.lang\.Thread:Unconstrained build operations Thread \d+ \(total \d+\)""".toRegex(),
+            )
+
+            val newThreadsAfterExecutionFiltered = newThreadsAfterExecution.filter { threadInfo ->
+                expectedGradleWorkerThreads.all { !threadInfo.matches(it) }
+            }
+
+            if (newThreadsAfterExecutionFiltered.isNotEmpty()) {
+                fail("Threads were left active after compilation: $newThreadsAfterExecutionFiltered")
+            }
+        }
+    }
 }

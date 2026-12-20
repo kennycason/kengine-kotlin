@@ -95,6 +95,16 @@ class StringTest {
         testStringFromChars("Ц月語Ŭᎍ🀺", chars)
         testStringFromChars("月", chars, 1, 1)
         testStringFromChars("Ŭᎍ🀺", chars, 3, 4)
+
+        // U+1F600 = 0xD83D+0xDE00
+        // With the K/JS implementation, the surrogate pair is split into different chunks 3 times at indexes:
+        // - 16383-16384
+        // - 36863-36864
+        // - 57343-57344
+        val longString = "Kot\uD83D\uDE00".repeat(15_000)
+        val longChars = longString.toCharArray()
+        testStringFromChars(longString, longChars)
+        testStringFromChars("Kot\uD83D\uDE00Kot", longChars, offset = 16_380, length = 8)
     }
 
     @Suppress("DEPRECATION_ERROR")
@@ -422,6 +432,30 @@ class StringTest {
 
     }
 
+    @Test fun substringWithInvalidIndices() {
+        // String.substring behavior on JS diverges from other targets: KT-17831
+        if (TestPlatform.current == TestPlatform.Js) return
+
+        assertFailsWith<IndexOutOfBoundsException> { "think positive".substring(-3, -1) }
+        assertFailsWith<IndexOutOfBoundsException> { "think positive".substring(-1, 3) }
+        assertFailsWith<IndexOutOfBoundsException> { "think positive".substring(-1) }
+        assertFailsWith<IndexOutOfBoundsException> { "too short to be a substring".substring(0, 42) }
+        assertFailsWith<IndexOutOfBoundsException> { "too short to be a substring".substring(42, 43) }
+        assertFailsWith<IndexOutOfBoundsException> { "too short to be a substring".substring(42) }
+        assertFailsWith<IndexOutOfBoundsException> { "dlrow olleh".substring(3, 1) }
+    }
+
+    @Test fun subsequenceWithInvalidIndices() {
+        // String.subSequence behavior on JS diverges from other targets: KT-17831
+        if (TestPlatform.current == TestPlatform.Js) return
+
+        assertFailsWith<IndexOutOfBoundsException> { "think positive".subSequence(-3, -1) }
+        assertFailsWith<IndexOutOfBoundsException> { "think positive".subSequence(-1, 3) }
+        assertFailsWith<IndexOutOfBoundsException> { "too short to be a substring".subSequence(0, 42) }
+        assertFailsWith<IndexOutOfBoundsException> { "too short to be a substring".subSequence(42, 43) }
+        assertFailsWith<IndexOutOfBoundsException> { "dlrow olleh".subSequence(3, 1) }
+    }
+
     @Test fun replaceDelimited() {
         val s = "/user/folder/file.extension"
         // chars
@@ -518,7 +552,7 @@ class StringTest {
             " \u00A0 a \u00A0 "
         )
 
-        for ((source, example) in examples.map { it to arg1(it) }) {
+        for ([source, example] in examples.map { it to arg1(it) }) {
             assertContentEquals(source.trimEnd().trimStart(), example.trim())
             assertContentEquals(source.trimStart().trimEnd(), example.trim())
         }
@@ -530,7 +564,7 @@ class StringTest {
 
         val trimChars = charArrayOf('-', '=')
         val trimPredicate = { it: Char -> !it.isAsciiDigit() }
-        for ((source, example) in examplesForPredicate.map { it to arg1(it) }) {
+        for ([source, example] in examplesForPredicate.map { it to arg1(it) }) {
             assertContentEquals(source.trimStart(*trimChars).trimEnd(*trimChars), example.trim(*trimChars))
             assertContentEquals(source.trimStart(trimPredicate).trimEnd(trimPredicate), example.trim(trimPredicate))
         }
@@ -902,7 +936,7 @@ class StringTest {
             assertCompareResult(expectedResultIgnoreCase, v1, v2, true)
         }
 
-        val (EQ, LT, GT) = listOf(0, -1, 1)
+        val [EQ, LT, GT] = listOf(0, -1, 1)
 
         assertCompareResult(EQ, EQ, "ABC", "ABC")
         assertCompareResult(LT, EQ, "ABC", "ABc")
@@ -977,7 +1011,7 @@ class StringTest {
             }
         }.sorted()
 
-        assertTrue(strings.zipWithNext().all { (s1, s2) ->
+        assertTrue(strings.zipWithNext().all { [s1, s2] ->
             val chars1 = s1.toCharArray()
             val chars2 = s2.toCharArray()
             for (i in 0 until minOf(chars1.size, chars2.size)) {
@@ -1007,7 +1041,7 @@ class StringTest {
         assertEquals("-a-b-b-A-b-", input.replace("", "-", ignoreCase = true))
 
         fun testIgnoreCase(chars: String) {
-            for ((i, c) in chars.withIndex()) {
+            for ([i, c] in chars.withIndex()) {
                 val message = "Char: $c (${c.code})"
                 val expectOneReplaced = chars.replaceRange(i..i, "_")
                 val expectAllReplaced = "_".repeat(chars.length)

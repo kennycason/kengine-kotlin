@@ -9,8 +9,11 @@ public class A
         /* ACCESSOR use-site */ access$<get-privateExtensionVar>($this = <this>, $receiver = 21)
     private val Int.privateExtensionVar: Int
         /* TARGET declaration */ private fun Int.<get-privateExtensionVar>(): Int
-    /* ACCESSOR declaration */ public /* static */ fun access$<get-privateExtensionVar>($this: A, $receiver: Int): Int
-        /* TARGET use-site */ ($this, $receiver).<get-privateExtensionVar>()
+    /* ACCESSOR declaration */ internal companion fun access$<get-privateExtensionVar>($this: A, $receiver: Int): Int
+        /* TARGET use-site */ $this.<get-privateExtensionVar>(/* <this> = $receiver */)
 /* TARGET declaration */ private fun A.privateExtension(): Int
-/* ACCESSOR declaration */ public fun access$privateExtension$tUsePrivateExtensionFromInternalInlineKt($receiver: A): Int
-    /* TARGET use-site */ $receiver.privateExtension()
+public fun box(): String
+    /* ACCESSOR use-site */ access$privateExtension$tUsePrivateExtensionFromInternalInlineKt($receiver = this)
+    /* ACCESSOR use-site */ access$<get-privateExtensionVar>($this = this, $receiver = 21)
+/* ACCESSOR declaration */ internal fun access$privateExtension$tUsePrivateExtensionFromInternalInlineKt($receiver: A): Int
+    /* TARGET use-site */ privateExtension(/* <this> = $receiver */)

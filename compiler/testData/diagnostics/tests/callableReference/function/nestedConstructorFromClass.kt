@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_EXPRESSION
 import kotlin.reflect.KFunction0
@@ -32,3 +32,7 @@ class B {
         checkSubtype<KFunction0<A.Nested>>(y)
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, companionObject, funWithExtensionReceiver,
+functionDeclaration, functionalType, infix, localProperty, nestedClass, nullableType, objectDeclaration,
+propertyDeclaration, typeParameter, typeWithExtension */

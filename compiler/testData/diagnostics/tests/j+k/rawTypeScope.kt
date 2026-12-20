@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 
 public class A {
@@ -16,3 +15,5 @@ public class B<E> {
 fun main(x: Map<Any, Any>) {
     A.getB().foo(x)
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction */

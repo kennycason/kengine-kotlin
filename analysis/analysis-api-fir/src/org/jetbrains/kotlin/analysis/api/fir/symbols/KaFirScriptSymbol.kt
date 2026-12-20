@@ -1,18 +1,16 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.fir.symbols
 
-import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationList
 import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
 import org.jetbrains.kotlin.analysis.api.fir.symbols.pointers.KaFirScriptSymbolPointer
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
-import org.jetbrains.kotlin.fir.realPsi
 import org.jetbrains.kotlin.fir.symbols.impl.FirScriptSymbol
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirSymbolEntry
 import org.jetbrains.kotlin.name.Name
@@ -31,12 +29,10 @@ internal class KaFirScriptSymbol private constructor(
     )
 
     constructor(symbol: FirScriptSymbol, session: KaFirSession) : this(
-        backingPsi = symbol.fir.realPsi as? KtScript,
+        backingPsi = symbol.backingPsiIfApplicable as? KtScript,
         lazyFirSymbol = lazyOf(symbol),
         analysisSession = session,
     )
-
-    override val psi: PsiElement? get() = withValidityAssertion { backingPsi }
 
     override val annotations: KaAnnotationList
         get() = withValidityAssertion { psiOrSymbolAnnotationList() }
@@ -56,7 +52,7 @@ internal class KaFirScriptSymbol private constructor(
                 withFirSymbolEntry("firScript", firSymbol)
             }
 
-            file.createPointer().let(::KaFirScriptSymbolPointer)
+            KaFirScriptSymbolPointer(file.createPointer(), this@KaFirScriptSymbol)
         }
     }
 

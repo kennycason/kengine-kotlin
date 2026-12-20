@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,6 +8,7 @@ package org.jetbrains.kotlin.analysis.api.impl.base
 import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.components.*
+import org.jetbrains.kotlin.analysis.api.internals.KaInternals
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolProvider
 
@@ -30,21 +31,21 @@ abstract class KaBaseSession(
     expressionInformationProvider: KaExpressionInformationProvider,
     evaluator: KaEvaluator,
     referenceShortener: KaReferenceShortener,
-    importOptimizer: KaImportOptimizer,
     renderer: KaRenderer,
     visibilityChecker: KaVisibilityChecker,
-    originalPsiProvider: KaOriginalPsiProvider,
     typeCreator: KaTypeCreator,
+    typeCreatorProvider: KaTypeCreatorProvider,
     analysisScopeProvider: KaAnalysisScopeProvider,
     signatureSubstitutor: KaSignatureSubstitutor,
     resolveExtensionInfoProvider: KaResolveExtensionInfoProvider,
     compilerPluginGeneratedDeclarationsProvider: KaCompilerPluginGeneratedDeclarationsProvider,
     compilerFacility: KaCompilerFacility,
-    metadataCalculator: KaMetadataCalculator,
     substitutorProvider: KaSubstitutorProvider,
     dataFlowProvider: KaDataFlowProvider,
     sourceProvider: KaSourceProvider,
+    kDocProvider: KaKDocProvider,
 ) : KaSession,
+    KaInternals,
     KaResolver by resolver,
     KaSymbolRelationProvider by symbolRelationProvider,
     KaDiagnosticProvider by diagnosticProvider,
@@ -60,17 +61,16 @@ abstract class KaBaseSession(
     KaExpressionInformationProvider by expressionInformationProvider,
     KaEvaluator by evaluator,
     KaReferenceShortener by referenceShortener,
-    KaImportOptimizer by importOptimizer,
     KaRenderer by renderer,
     KaVisibilityChecker by visibilityChecker,
-    KaOriginalPsiProvider by originalPsiProvider,
     KaTypeCreator by typeCreator,
+    KaTypeCreatorProvider by typeCreatorProvider,
     KaAnalysisScopeProvider by analysisScopeProvider,
     KaSignatureSubstitutor by signatureSubstitutor,
     KaResolveExtensionInfoProvider by resolveExtensionInfoProvider,
     KaCompilerPluginGeneratedDeclarationsProvider by compilerPluginGeneratedDeclarationsProvider,
     KaCompilerFacility by compilerFacility,
-    KaMetadataCalculator by metadataCalculator,
     KaSubstitutorProvider by substitutorProvider,
     KaDataFlowProvider by dataFlowProvider,
-    KaSourceProvider by sourceProvider
+    KaSourceProvider by sourceProvider,
+    KaKDocProvider by kDocProvider

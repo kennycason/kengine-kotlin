@@ -5,16 +5,17 @@
 
 package org.jetbrains.kotlin.fir.analysis.checkers
 
+import org.jetbrains.kotlin.fir.analysis.checkers.declaration.FirCoroutineContextAsContextParameterTypeRefChecker
 import org.jetbrains.kotlin.fir.analysis.checkers.type.*
 
 object CommonTypeCheckers : TypeCheckers() {
     override val typeRefCheckers: Set<FirTypeRefChecker> = setOf(
         FirSuspendModifierChecker,
+        FirCoroutineContextAsContextParameterTypeRefChecker,
     )
 
     override val resolvedTypeRefCheckers: Set<FirResolvedTypeRefChecker> = setOf(
         FirTypeAnnotationChecker,
-        FirSuspendModifierChecker,
         FirDeprecatedTypeChecker,
         FirOptInUsageTypeRefChecker,
         FirStarProjectionModifierChecker,
@@ -22,11 +23,18 @@ object CommonTypeCheckers : TypeCheckers() {
         FirDuplicateParameterNameInFunctionTypeChecker,
         FirOptionalExpectationTypeChecker,
         FirIncompatibleClassTypeChecker,
-        FirContextReceiversTypeChecker,
-        FirContextReceiversDeprecatedTypeChecker,
+        FirContextualFunctionTypeChecker,
         FirKotlinActualAnnotationHasNoEffectInKotlinTypeChecker,
         FirProjectionRelationChecker,
+        FirUpperBoundViolatedTypeChecker,
         FirArrayOfNothingTypeChecker,
+        FirInlineExposedLessVisibleTypeChecker,
+        RedundantNullableChecker,
+        PlatformClassMappedToKotlinTypeRefChecker,
+        FirMissingDependencyClassInTypeAliasTypeChecker,
+        FirRootIdePackageDeprecatedInCliTypeChecker,
+        TypeArgumentsInPackagesTypeRefChecker,
+        FirResolvedUnionTypeRefChecker,
     )
 
     override val intersectionTypeRefCheckers: Set<FirIntersectionTypeRefChecker> = setOf(
@@ -36,5 +44,10 @@ object CommonTypeCheckers : TypeCheckers() {
     override val functionTypeRefCheckers: Set<FirFunctionTypeRefChecker> = setOf(
         FirUnsupportedDefaultValueInFunctionTypeParameterChecker,
         FirUnsupportedModifiersInFunctionTypeParameterChecker,
+        FirDslMarkerPropagationChecker,
+    )
+
+    override val unionTypeRefCheckers: Set<FirUnionTypeRefChecker> = setOf(
+        FirUnionTypeChecker,
     )
 }

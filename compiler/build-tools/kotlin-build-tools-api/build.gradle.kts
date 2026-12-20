@@ -1,21 +1,26 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
+    id("common-configuration")
     kotlin("jvm")
-    id("jps-compatible")
     id("org.jetbrains.kotlinx.binary-compatibility-validator")
+    id("generated-sources")
 }
 
 configureKotlinCompileTasksGradleCompatibility()
 
 dependencies {
-    compileOnly(kotlinStdlib())
+    val coreDepsVersion = libs.versions.kotlin.`for`.gradle.plugins.compilation.get()
+    compileOnly(kotlin("stdlib", coreDepsVersion))
     compileOnly(project(":compiler:build-tools:kotlin-build-tools-jdk-utils"))
+    embedded(project(":compiler:build-tools:kotlin-build-tools-api-backports")) { isTransitive = false }
     embedded(project(":compiler:build-tools:kotlin-build-tools-jdk-utils"))
-    testApi(platform(libs.junit.bom))
+    testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testImplementation(kotlinStdlib())
+    testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(kotlin("stdlib", coreDepsVersion))
     testImplementation(project(":compiler:build-tools:kotlin-build-tools-jdk-utils"))
 }
 
@@ -29,7 +34,7 @@ standardPublicJars()
 
 tasks.compileKotlin {
     compilerOptions {
-        freeCompilerArgs.add("-Xjvm-default=all")
+        jvmDefault = JvmDefaultMode.NO_COMPATIBILITY
     }
 }
 
@@ -39,6 +44,20 @@ tasks.named<KotlinCompile>("compileTestKotlin") {
     }
 }
 
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    useJUnitPlatform()
+projectTests {
+    testTask()
 }
+
+generatedSourcesTask(
+    taskName = "generateBtaSources",
+    generatorProject = ":compiler:build-tools:kotlin-build-tools-generator",
+    generatorMainClass = "org.jetbrains.kotlin.buildtools.generator.MainKt",
+    argsProvider = { generationRoot ->
+        listOf(
+            generationRoot.toString(),
+            version.toString(),
+            "api",
+            "jvmCompilerArguments,wasmArguments,jsArguments,metadataArguments",
+        )
+    }
+)

@@ -11,15 +11,15 @@
 #include <vector>
 
 #include "AtomicStack.hpp"
-#include "ExtraObjectPage.hpp"
-#include "GCStatistics.hpp"
+#include "gc/GCStatistics.hpp"
+#include "FixedBlockPage.hpp"
 
 namespace kotlin::alloc {
 
-template <class T>
+template <class T, typename SweepTraits>
 class PageStore {
 public:
-    using GCSweepScope = typename T::GCSweepScope;
+    using GCSweepScope = typename SweepTraits::GCSweepScope;
 
     void PrepareForGC() noexcept {
         unswept_.TransferAllFrom(std::move(ready_));
@@ -48,7 +48,7 @@ public:
 
             if ((page = unswept_.Pop())) {
                 // If there're unswept_ pages, the GC is in progress.
-                GCSweepScope sweepHandle = T::currentGCSweepScope(*handle);
+                auto sweepHandle = SweepTraits::currentGCSweepScope(*handle);
                 if ((page = SweepSingle(sweepHandle, page, unswept_, used_, finalizerQueue))) {
                     return page;
                 }
@@ -86,7 +86,7 @@ private:
             return nullptr;
         }
         do {
-            if (page->Sweep(sweepHandle, finalizerQueue)) {
+            if (page->template Sweep<SweepTraits>(sweepHandle, finalizerQueue)) {
                 to.Push(page);
                 return page;
             }
@@ -125,26 +125,34 @@ private:
     AtomicStack<T> unswept_;
 };
 
-template <>
-class PageStore<SingleObjectPage> {
+template <typename SweepTraits>
+class PageStore<SingleObjectPage, SweepTraits> {
 public:
-    using GCSweepScope = typename SingleObjectPage::GCSweepScope;
+    using GCSweepScope = typename SweepTraits::GCSweepScope;
 
     void PrepareForGC() noexcept {
-        unswept_.TransferAllFrom(std::move(used_));
+        unswept_.TransferAllFrom(std::move(newlyAllocated_));
+        // used_ is not accessed by mutators and will be processed directly in Sweep
     }
 
     void Sweep(GCSweepScope& sweepHandle, FinalizerQueue& finalizerQueue) noexcept {
-        while (auto* page = unswept_.Pop()) {
-            if (page->SweepAndDestroy(sweepHandle, finalizerQueue)) {
-                used_.Push(page);
+        AtomicStack<SingleObjectPage> survived_{};
+        while (auto* page = unswept_.PopNonAtomic()) {
+            if (page->SweepAndDestroy<SweepTraits>(sweepHandle, finalizerQueue)) {
+                survived_.PushNonAtomic(page);
             }
         }
+        while (auto* page = used_.PopNonAtomic()) {
+            if (page->SweepAndDestroy<SweepTraits>(sweepHandle, finalizerQueue)) {
+                survived_.PushNonAtomic(page);
+            }
+        }
+        used_.TransferAllFrom(std::move(survived_));
     }
 
     SingleObjectPage* NewPage(uint64_t cellCount) noexcept {
         auto* page = SingleObjectPage::Create(cellCount);
-        used_.Push(page);
+        newlyAllocated_.Push(page);
         return page;
     }
 
@@ -162,22 +170,26 @@ private:
     // Testing method
     std::vector<SingleObjectPage*> GetPages() noexcept {
         std::vector<SingleObjectPage*> pages;
+        for (auto* page : newlyAllocated_.GetElements()) pages.push_back(page);
         for (auto* page : used_.GetElements()) pages.push_back(page);
         for (auto* page : unswept_.GetElements()) pages.push_back(page);
         return pages;
     }
 
     void Clear() noexcept {
-        while (auto* page = used_.Pop()) page->Destroy();
-        while (auto* page = unswept_.Pop()) page->Destroy();
+        while (auto* page = newlyAllocated_.Pop()) page->Destroy<SweepTraits>();
+        while (auto* page = used_.Pop()) page->Destroy<SweepTraits>();
+        while (auto* page = unswept_.Pop()) page->Destroy<SweepTraits>();
     }
 
     template <typename F>
     void TraversePages(F process) noexcept(noexcept(process(std::declval<SingleObjectPage*>()))) {
+        newlyAllocated_.TraverseElements(process);
         used_.TraverseElements(process);
         unswept_.TraverseElements(process);
     }
 
+    AtomicStack<SingleObjectPage> newlyAllocated_;
     AtomicStack<SingleObjectPage> used_;
     AtomicStack<SingleObjectPage> unswept_;
 };

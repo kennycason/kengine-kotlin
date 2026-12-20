@@ -5,9 +5,11 @@
 
 package org.jetbrains.kotlin.types
 
+import org.jetbrains.kotlin.builtins.functions.AllowedToUsedOnlyInK1
 import org.jetbrains.kotlin.types.TypeCheckerState.LowerCapturedTypePolicy.*
 import org.jetbrains.kotlin.types.TypeCheckerState.SupertypesPolicy
 import org.jetbrains.kotlin.types.model.*
+import org.jetbrains.kotlin.util.context
 import org.jetbrains.kotlin.utils.SmartList
 import org.jetbrains.kotlin.utils.SmartSet
 import java.util.*
@@ -20,10 +22,18 @@ import java.util.*
  *
  * Once some type-checker operation is performed using a [TypeCheckerProviderContext], for example a [AbstractTypeChecker.isSubtypeOf],
  * new instance of particular [TypeCheckerState] should be created, with properly specified type system context
+ *
  */
 open class TypeCheckerState(
     val isErrorTypeEqualsToAnything: Boolean,
     val isStubTypeEqualsToAnything: Boolean,
+    /**
+     * Hacky flag related to overrides binding against Java [KT-74049](https://youtrack.jetbrains.com/issue/KT-74049).
+     * Normally should be false. Its true state makes true the predicate that is normally false: `T & Any = T .. T?`.
+     * This is required sometimes to avoid nullability warnings [KT-58933](https://youtrack.jetbrains.com/issue/KT-58933)
+     * or even to compile the code [KT-73760](https://youtrack.jetbrains.com/issue/KT-73760) when T! and T & Any from Java are intersected.
+     */
+    val isDnnTypesEqualToFlexible: Boolean,
     val allowedTypeVariable: Boolean,
     val typeSystemContext: TypeSystemContext,
     val kotlinTypePreparator: AbstractTypePreparator,
@@ -38,7 +48,11 @@ open class TypeCheckerState(
         return kotlinTypePreparator.prepareType(type)
     }
 
-    open fun customIsSubtypeOf(subType: KotlinTypeMarker, superType: KotlinTypeMarker): Boolean = true
+    /**
+     * `null` returned means that the regular algorithm should be used.
+     */
+    fun customIsSubtypeOf(subType: KotlinTypeMarker, superType: KotlinTypeMarker): Boolean? =
+        typeSystemContext.customSubtypingCallback?.invoke(subType, superType)
 
     protected var argumentsDepth = 0
 
@@ -61,6 +75,12 @@ open class TypeCheckerState(
         superType: KotlinTypeMarker,
         isFromNullabilityConstraint: Boolean = false
     ): Boolean? = null
+
+    open fun runForEquality(
+        a: KotlinTypeMarker,
+        b: KotlinTypeMarker,
+        block: () -> Boolean,
+    ): Boolean = block()
 
     // Handling cases like A<Int> & A<T> <: A<F_var>
     // There are two possible solutions for F_var (Int and T) and both of them may work well or not with other constrains
@@ -243,9 +263,13 @@ object AbstractTypeChecker {
         context: TypeCheckerProviderContext,
         a: KotlinTypeMarker,
         b: KotlinTypeMarker,
-        stubTypesEqualToAnything: Boolean = true
+        stubTypesEqualToAnything: Boolean = true,
+        dnnTypesEqualToFlexible: Boolean = false,
     ): Boolean {
-        return equalTypes(context.newTypeCheckerState(false, stubTypesEqualToAnything), a, b)
+        return equalTypes(
+            context.newTypeCheckerState(errorTypesEqualToAnything = false, stubTypesEqualToAnything, dnnTypesEqualToFlexible),
+            a, b
+        )
     }
 
     @JvmOverloads
@@ -257,16 +281,18 @@ object AbstractTypeChecker {
     ): Boolean {
         if (subType === superType) return true
 
-        if (!state.customIsSubtypeOf(subType, superType)) return false
+        state.customIsSubtypeOf(subType, superType)?.let { return it }
 
-        return completeIsSubTypeOf(state, subType, superType, isFromNullabilityConstraint)
+        return context(state, state.typeSystemContext) {
+            completeIsSubTypeOf(subType, superType, isFromNullabilityConstraint)
+        }
     }
 
     fun equalTypes(state: TypeCheckerState, a: KotlinTypeMarker, b: KotlinTypeMarker): Boolean =
         with(state.typeSystemContext) {
             if (a === b) return true
 
-            if (isCommonDenotableType(a) && isCommonDenotableType(b)) {
+            if (a.isCommonDenotableType() && b.isCommonDenotableType()) {
                 val refinedA = state.prepareType(state.refineType(a))
                 val refinedB = state.prepareType(state.refineType(b))
                 val simpleA = refinedA.lowerBoundIfFlexible()
@@ -278,20 +304,32 @@ object AbstractTypeChecker {
                 }
             }
 
-            return isSubtypeOf(state, a, b) && isSubtypeOf(state, b, a)
+            return state.runForEquality(a, b) {
+                isSubtypeOf(state, a, b) && isSubtypeOf(state, b, a)
+            }
         }
 
 
+    context(state: TypeCheckerState, c: TypeSystemContext)
     private fun completeIsSubTypeOf(
-        state: TypeCheckerState,
         subType: KotlinTypeMarker,
         superType: KotlinTypeMarker,
         isFromNullabilityConstraint: Boolean
-    ): Boolean = with(state.typeSystemContext) {
+    ): Boolean {
         val preparedSubType = state.prepareType(state.refineType(subType))
         val preparedSuperType = state.prepareType(state.refineType(superType))
 
-        checkSubtypeForSpecialCases(state, preparedSubType.lowerBoundIfFlexible(), preparedSuperType.upperBoundIfFlexible())?.let {
+        // With this flag (true for override matching), `T .. T? <: T & Any` is true (normally it's not so).
+        // Together with `T & Any <: T .. T?` being satisfied via regular subtyping, we get `T .. T? = T & Any` for override matching.
+        if (state.isDnnTypesEqualToFlexible && preparedSubType.isFlexible() && preparedSuperType.isDefinitelyNotNullType()) {
+            return completeIsSubTypeOf(
+                preparedSubType.asFlexibleType()!!.lowerBound(),
+                preparedSuperType.asRigidType()!!.originalIfDefinitelyNotNullable(),
+                isFromNullabilityConstraint
+            )
+        }
+
+        checkSubtypeForSpecialCases(preparedSubType.lowerBoundIfFlexible(), preparedSuperType.upperBoundIfFlexible())?.let {
             state.addSubtypeConstraint(preparedSubType, preparedSuperType, isFromNullabilityConstraint)
             return it
         }
@@ -299,14 +337,14 @@ object AbstractTypeChecker {
         // we should add constraints with flexible types, otherwise we never get flexible type as answer in constraint system
         state.addSubtypeConstraint(preparedSubType, preparedSuperType, isFromNullabilityConstraint)?.let { return it }
 
-        return isSubtypeOfForSingleClassifierType(state, preparedSubType.lowerBoundIfFlexible(), preparedSuperType.upperBoundIfFlexible())
+        return isSubtypeOfForSingleClassifierType(preparedSubType.lowerBoundIfFlexible(), preparedSuperType.upperBoundIfFlexible())
     }
 
+    context(state: TypeCheckerState, c: TypeSystemContext)
     private fun checkSubtypeForIntegerLiteralType(
-        state: TypeCheckerState,
         subType: RigidTypeMarker,
         superType: RigidTypeMarker
-    ): Boolean? = with(state.typeSystemContext) {
+    ): Boolean? {
         if (!subType.isIntegerLiteralType() && !superType.isIntegerLiteralType()) return null
 
         fun isTypeInIntegerLiteralType(integerLiteralType: RigidTypeMarker, type: RigidTypeMarker, checkSupertypes: Boolean): Boolean =
@@ -352,7 +390,8 @@ object AbstractTypeChecker {
         return null
     }
 
-    private fun hasNothingSupertype(state: TypeCheckerState, type: RigidTypeMarker): Boolean = with(state.typeSystemContext) {
+    context(state: TypeCheckerState, c: TypeSystemContext)
+    private fun hasNothingSupertype(type: RigidTypeMarker): Boolean {
         val typeConstructor = type.typeConstructor()
         if (typeConstructor.isClassTypeConstructor()) {
             return typeConstructor.isNothingConstructor()
@@ -366,11 +405,11 @@ object AbstractTypeChecker {
         }
     }
 
+    context(state: TypeCheckerState, c: TypeSystemContext)
     private fun isSubtypeOfForSingleClassifierType(
-        state: TypeCheckerState,
         subType: RigidTypeMarker,
         superType: RigidTypeMarker
-    ): Boolean = with(state.typeSystemContext) {
+    ): Boolean {
         if (RUN_SLOW_ASSERTIONS) {
             assert(subType.isSingleClassifierType() || subType.typeConstructor().isIntersection() || state.isAllowedTypeVariable(subType)) {
                 "Not singleClassifierType and not intersection subType: $subType"
@@ -382,62 +421,120 @@ object AbstractTypeChecker {
 
         if (!AbstractNullabilityChecker.isPossibleSubtype(state, subType, superType)) return false
 
-        checkSubtypeForIntegerLiteralType(state, subType, superType)?.let {
+        checkSubtypeForIntegerLiteralType(subType, superType)?.let {
             state.addSubtypeConstraint(subType, superType)
             return it
         }
 
         val superConstructor = superType.typeConstructor()
 
-        if (areEqualTypeConstructors(subType.typeConstructor(), superConstructor) && superConstructor.parametersCount() == 0) return true
-        if (superType.typeConstructor().isAnyConstructor()) return true
+        if (c.areEqualTypeConstructors(subType.typeConstructor(), superConstructor) && superConstructor.parametersCount() == 0) return true
+        if (superConstructor.isAnyConstructor()) return true
 
-        val supertypesWithSameConstructor = with(findCorrespondingSupertypes(state, subType, superConstructor)) {
-            // Note: in K1, we can have partially computed types here, like SomeType<NON COMPUTED YET>
-            // (see e.g. interClassesRecursion.kt from diagnostic tests)
-            // In this case we don't want to affect lazy computation in normal case (size <= 1), that's why we don't create a set
-            // (adding to a hash set requires hash-code calculation for each set element)
-
-            if (size > 1 && (state.typeSystemContext as? TypeSystemInferenceExtensionContext)?.isK2 == true) {
-                // Here we want to filter out equivalent types to avoid unnecessary forking
-                mapTo(mutableSetOf()) { state.prepareType(it).asRigidType() ?: it }
-            } else {
-                // TODO: drop this branch together with K1 code
-                map { state.prepareType(it).asRigidType() ?: it }
-            }
+        if (superConstructor.isNonErrorConstructor()) {
+            return state.anySupertype(
+                subType,
+                supertypesPolicy = { LowerIfFlexible },
+                predicate = {
+                    val typeConstructor = it.typeConstructor()
+                    typeConstructor.isClassTypeConstructor() &&
+                            !typeConstructor.isAnyConstructor() &&
+                            !typeConstructor.isRichErrorConstructor() &&
+                            !typeConstructor.isRichErrorClass()
+                }
+            )
         }
+
+        val supertypesWithSameConstructor = filterOutEquivalentSupertypesWithSameConstructor(
+            findCorrespondingSupertypes(subType, superConstructor)
+        )
+
         when (supertypesWithSameConstructor.size) {
-            0 -> return hasNothingSupertype(state, subType) // todo Nothing & Array<Number> <: Array<String>
-            1 -> return state.isSubtypeForSameConstructor(supertypesWithSameConstructor.first().asArgumentList(), superType)
+            0 -> return hasNothingSupertype(subType) // todo Nothing & Array<Number> <: Array<String>
+            1 -> return isSubtypeForSameConstructor(supertypesWithSameConstructor.first().asArgumentList(), superType)
 
             else -> { // at least 2 supertypes with same constructors. Such case is rare
-                val newArguments = ArgumentList(superConstructor.parametersCount())
-                var anyNonOutParameter = false
-                for (index in 0 until superConstructor.parametersCount()) {
-                    anyNonOutParameter = anyNonOutParameter || superConstructor.getParameter(index).getVariance() != TypeVariance.OUT
-                    if (anyNonOutParameter) continue
-                    val allProjections = supertypesWithSameConstructor.map {
-                        it.getArgumentOrNull(index)?.takeIf { it.getVariance() == TypeVariance.INV }?.getType()
-                            ?: error("Incorrect type: $it, subType: $subType, superType: $superType")
-                    }
-
-                    // todo discuss
-                    val intersection = intersectTypes(allProjections).asTypeArgument()
-                    newArguments.add(intersection)
+                if (isSubtypeForSameConstructorWithIntersectedTypeArguments(
+                        subType,
+                        superType,
+                        superConstructor,
+                        supertypesWithSameConstructor
+                    )
+                ) {
+                    return true
                 }
-
-                if (!anyNonOutParameter && state.isSubtypeForSameConstructor(newArguments, superType)) return true
 
                 return state.runForkingPoint {
                     for (subTypeArguments in supertypesWithSameConstructor) {
-                        fork { state.isSubtypeForSameConstructor(subTypeArguments.asArgumentList(), superType) }
+                        fork { isSubtypeForSameConstructor(subTypeArguments.asArgumentList(), superType) }
                     }
                 }
             }
         }
     }
 
-    private fun TypeSystemContext.isTypeVariableAgainstStarProjectionForSelfType(
+    context(state: TypeCheckerState, c: TypeSystemContext)
+    private fun filterOutEquivalentSupertypesWithSameConstructor(
+        correspondingSupertypes: List<RigidTypeMarker>
+    ): Collection<RigidTypeMarker> {
+        if (correspondingSupertypes.size > 1 && (state.typeSystemContext as? TypeSystemInferenceExtensionContext)?.isK2 == true) {
+            // Here we want to filter out equivalent types to avoid unnecessary forking
+            val withoutEquivalent = correspondingSupertypes.mapTo(mutableSetOf()) { state.prepareType(it).asRigidType() ?: it }
+            if (withoutEquivalent.size == 1) {
+                return withoutEquivalent
+            } else {
+                // Additional filtering to drop EnhancedNullability (and maybe other attributes, see KT-83981)
+                // More precisely, here we keep withoutEquivalent set,
+                // but always drop one type from pairs like [Generic<Type> / Generic<@EnhancedNullability Type>]
+                val result = mutableSetOf<RigidTypeMarker>()
+                val cleanedSet = mutableSetOf<RigidTypeMarker>()
+                for (supertype in withoutEquivalent) {
+                    @OptIn(K2Only::class)
+                    val cleaned = state.kotlinTypePreparator.clearTypeFromUnnecessaryAttributes(supertype)
+                    if (cleanedSet.add(cleaned)) {
+                        result.add(supertype)
+                    }
+                }
+                return result
+            }
+        } else {
+            // Note: in K1, we can have partially computed types here, like SomeType<NON COMPUTED YET>
+            // (see e.g. interClassesRecursion.kt from diagnostic tests)
+            // In this case we don't want to affect lazy computation in normal case (size <= 1), that's why we don't create a set
+            // (adding to a hash set requires hash-code calculation for each set element)
+            // TODO: drop this branch together with K1 code (we could use then branch instead even if size == 1)
+            return correspondingSupertypes.map { state.prepareType(it).asRigidType() ?: it }
+        }
+    }
+
+    // TODO(KT-82633) try to get rid of it.
+    context(c: TypeSystemContext, state: TypeCheckerState)
+    private fun isSubtypeForSameConstructorWithIntersectedTypeArguments(
+        subType: RigidTypeMarker,
+        superType: RigidTypeMarker,
+        superConstructor: TypeConstructorMarker,
+        supertypesWithSameConstructor: Collection<RigidTypeMarker>,
+    ): Boolean {
+        val newArguments = ArgumentList(superConstructor.parametersCount())
+
+        for (index in 0 until superConstructor.parametersCount()) {
+            if (superConstructor.getParameter(index).getVariance() != TypeVariance.OUT) return false
+
+            val allProjections = supertypesWithSameConstructor.map { it ->
+                it.getArgumentOrNull(index)?.takeIf { argument -> argument.getVariance() == TypeVariance.INV }?.getType()
+                    ?: error("Incorrect type: $it, subType: $subType, superType: $superType")
+            }
+
+            val intersection = c.intersectTypes(allProjections).asTypeArgument()
+            newArguments.add(intersection)
+        }
+
+        return isSubtypeForSameConstructor(newArguments, superType)
+    }
+
+
+    context(context: TypeSystemContext)
+    private fun isTypeVariableAgainstStarProjectionForSelfType(
         subArgumentType: KotlinTypeMarker,
         superArgumentType: KotlinTypeMarker,
         selfConstructor: TypeConstructorMarker
@@ -456,10 +553,11 @@ object AbstractTypeChecker {
         return typeVariableConstructor.typeParameter?.hasRecursiveBounds(selfConstructor) == true
     }
 
-    fun TypeCheckerState.isSubtypeForSameConstructor(
+    context(state: TypeCheckerState, c: TypeSystemContext)
+    fun isSubtypeForSameConstructor(
         capturedSubArguments: TypeArgumentListMarker,
         superType: RigidTypeMarker
-    ): Boolean = with(this.typeSystemContext) {
+    ): Boolean {
         // No way to check, as no index sometimes
         //if (capturedSubArguments === superType.arguments) return true
 
@@ -484,7 +582,7 @@ object AbstractTypeChecker {
             }
 
             val variance = effectiveVariance(superTypeConstructor.getParameter(index).getVariance(), superProjection.getVariance())
-                ?: return isErrorTypeEqualsToAnything // todo exception?
+                ?: return state.isErrorTypeEqualsToAnything // todo exception?
 
             val isTypeVariableAgainstStarProjectionForSelfType = if (variance == TypeVariance.INV) {
                 isTypeVariableAgainstStarProjectionForSelfType(subArgumentType, superArgumentType, superTypeConstructor) ||
@@ -501,11 +599,11 @@ object AbstractTypeChecker {
             if (isTypeVariableAgainstStarProjectionForSelfType)
                 continue
 
-            val correctArgument = runWithArgumentsSettings(subArgumentType) {
+            val correctArgument = state.runWithArgumentsSettings(subArgumentType) {
                 when (variance) {
-                    TypeVariance.INV -> equalTypes(this, subArgumentType, superArgumentType)
-                    TypeVariance.OUT -> isSubtypeOf(this, subArgumentType, superArgumentType)
-                    TypeVariance.IN -> isSubtypeOf(this, superArgumentType, subArgumentType)
+                    TypeVariance.INV -> equalTypes(state, subArgumentType, superArgumentType)
+                    TypeVariance.OUT -> isSubtypeOf(state, subArgumentType, superArgumentType)
+                    TypeVariance.IN -> isSubtypeOf(state, superArgumentType, subArgumentType)
                 }
             }
             if (!correctArgument) return false
@@ -514,10 +612,11 @@ object AbstractTypeChecker {
     }
 
     @OptIn(ObsoleteTypeKind::class)
-    private fun TypeSystemContext.isCommonDenotableType(type: KotlinTypeMarker): Boolean =
-        type.typeConstructor().isDenotable() &&
-                !type.isDynamic() && !type.isDefinitelyNotNullType() && !type.isNotNullTypeParameter() &&
-                !type.isFlexibleWithDifferentTypeConstructors()
+    context(context: TypeSystemContext)
+    private fun KotlinTypeMarker.isCommonDenotableType(): Boolean =
+        typeConstructor().isDenotable() &&
+                !isDynamic() && !isDefinitelyNotNullType() && !isNotNullTypeParameter() &&
+                !isFlexibleWithDifferentTypeConstructors()
 
     fun effectiveVariance(declared: TypeVariance, useSite: TypeVariance): TypeVariance? {
         if (declared == TypeVariance.INV) return useSite
@@ -530,7 +629,8 @@ object AbstractTypeChecker {
         return null
     }
 
-    private fun TypeSystemContext.isStubTypeSubtypeOfAnother(a: RigidTypeMarker, b: RigidTypeMarker): Boolean {
+    context(context: TypeSystemContext)
+    private fun isStubTypeSubtypeOfAnother(a: RigidTypeMarker, b: RigidTypeMarker): Boolean {
         if (a.typeConstructor() !== b.typeConstructor()) return false
         if (!a.isDefinitelyNotNullType() && b.isDefinitelyNotNullType()) return false
         if (a.isMarkedNullable() && !b.isMarkedNullable()) return false
@@ -538,20 +638,20 @@ object AbstractTypeChecker {
         return true // A!! == B!!, A? == B? or A == B
     }
 
+    context(state: TypeCheckerState, c: TypeSystemContext)
     private fun checkSubtypeForSpecialCases(
-        state: TypeCheckerState,
         subType: RigidTypeMarker,
         superType: RigidTypeMarker
-    ): Boolean? = with(state.typeSystemContext) {
+    ): Boolean? {
         if (subType.isError() || superType.isError()) {
             if (state.isErrorTypeEqualsToAnything) return true
 
             if (subType.isMarkedNullable() && !superType.isMarkedNullable()) return false
 
             return AbstractStrictEqualityTypeChecker.strictEqualTypes(
-                this,
-                subType.withNullability(false),
-                superType.withNullability(false)
+                c,
+                if (subType.isError()) subType else subType.withNullability(false),
+                if (superType.isError()) superType else superType.withNullability(false)
             )
         }
 
@@ -581,9 +681,31 @@ object AbstractTypeChecker {
 
         val superTypeConstructor = superType.typeConstructor()
         if (superTypeConstructor.isIntersection()) {
-            assert(!superType.isMarkedNullable()) { "Intersection type should not be marked nullable!: $superType" }
-
             return superTypeConstructor.supertypes().all { isSubtypeOf(state, subType, it) }
+        }
+
+        val subTypeConstructor = subType.typeConstructor()
+
+        if (subTypeConstructor.isUnion()) {
+            return isSubtypeOf(state, subTypeConstructor.getPrimaryTypeOfUnion()!!, superType) &&
+                    subTypeConstructor.getRichErrorsOfUnion().all { isSubtypeOf(state, it, superType) }
+        }
+
+        // subType can't be a union type here because it's handled above.
+        if (superTypeConstructor.isUnion()) {
+            val superTypePrimaryType = superTypeConstructor.getPrimaryTypeOfUnion()!!
+
+            // TODO(KT-89099): if we decide to normalize nullable rich error types before subtyping
+            if (!AbstractNullabilityChecker.isSubtypeOfAny(state, subType)) {
+                if (AbstractNullabilityChecker.isSubtypeOfAny(state, superTypePrimaryType)) return false
+
+                val notNullSubType = subType.makeDefinitelyNotNullOrNotNull()
+                return isSubtypeOf(state, notNullSubType, superTypePrimaryType) ||
+                        superTypeConstructor.getRichErrorsOfUnion().any { isSubtypeOf(state, notNullSubType, it) }
+            }
+
+            return isSubtypeOf(state, subType, superTypePrimaryType) ||
+                    superTypeConstructor.getRichErrorsOfUnion().any { isSubtypeOf(state, subType, it) }
         }
 
         /*
@@ -592,12 +714,11 @@ object AbstractTypeChecker {
          * so if CapturedType(out Bar) is the same as a type of Foo's argument and Foo is a self type, then subtyping should return true.
          * If we don't handle this case separately, subtyping may not converge due to the nature of the capturing.
          */
-        val subTypeConstructor = subType.typeConstructor()
         if (subType is CapturedTypeMarker
             || (subTypeConstructor.isIntersection() && subTypeConstructor.supertypes().all { it is CapturedTypeMarker })
         ) {
             val typeParameter =
-                state.typeSystemContext.getTypeParameterForArgumentInBaseIfItEqualToTarget(baseType = superType, targetType = subType)
+                getTypeParameterForArgumentInBaseIfItEqualToTarget(baseType = superType, targetType = subType)
             if (typeParameter != null && typeParameter.hasRecursiveBounds(superType.typeConstructor())) {
                 return true
             }
@@ -606,7 +727,8 @@ object AbstractTypeChecker {
         return null
     }
 
-    private fun TypeSystemContext.getTypeParameterForArgumentInBaseIfItEqualToTarget(
+    context(context: TypeSystemContext)
+    private fun getTypeParameterForArgumentInBaseIfItEqualToTarget(
         baseType: KotlinTypeMarker,
         targetType: KotlinTypeMarker
     ): TypeParameterMarker? {
@@ -625,11 +747,11 @@ object AbstractTypeChecker {
         return null
     }
 
+    context(state: TypeCheckerState, c: TypeSystemContext)
     private fun collectAllSupertypesWithGivenTypeConstructor(
-        state: TypeCheckerState,
         subType: RigidTypeMarker,
         superConstructor: TypeConstructorMarker
-    ): List<RigidTypeMarker> = with(state.typeSystemContext) {
+    ): List<RigidTypeMarker> {
         subType.fastCorrespondingSupertypes(superConstructor)?.let {
             return it
         }
@@ -637,8 +759,8 @@ object AbstractTypeChecker {
         if (!superConstructor.isClassTypeConstructor() && subType.isClassType()) return emptyList()
 
         if (superConstructor.isCommonFinalClassConstructor()) {
-            return if (areEqualTypeConstructors(subType.typeConstructor(), superConstructor))
-                listOf(captureFromArguments(subType, CaptureStatus.FOR_SUBTYPING) ?: subType)
+            return if (c.areEqualTypeConstructors(subType.typeConstructor(), superConstructor))
+                listOf(c.captureFromArguments(subType, CaptureStatus.FOR_SUBTYPING) ?: subType)
             else
                 emptyList()
         }
@@ -647,10 +769,10 @@ object AbstractTypeChecker {
 
         state.anySupertype(subType, { false }) {
 
-            val current = captureFromArguments(it, CaptureStatus.FOR_SUBTYPING) ?: it
+            val current = c.captureFromArguments(it, CaptureStatus.FOR_SUBTYPING) ?: it
 
             when {
-                areEqualTypeConstructors(current.typeConstructor(), superConstructor) -> {
+                c.areEqualTypeConstructors(current.typeConstructor(), superConstructor) -> {
                     result.add(current)
                     SupertypesPolicy.None
                 }
@@ -666,12 +788,12 @@ object AbstractTypeChecker {
         return result
     }
 
+    context(state: TypeCheckerState, c: TypeSystemContext)
     private fun collectAndFilter(
-        state: TypeCheckerState,
         classType: RigidTypeMarker,
         constructor: TypeConstructorMarker
     ) =
-        selectOnlyPureKotlinSupertypes(state, collectAllSupertypesWithGivenTypeConstructor(state, classType, constructor))
+        selectOnlyPureKotlinSupertypes(collectAllSupertypesWithGivenTypeConstructor(classType, constructor))
 
 
     /**
@@ -684,33 +806,40 @@ object AbstractTypeChecker {
      *
      * More tests: javaAndKotlinSuperType & purelyImplementedCollection folder
      */
+    context(c: TypeSystemContext)
     private fun selectOnlyPureKotlinSupertypes(
-        state: TypeCheckerState,
         supertypes: List<RigidTypeMarker>
-    ): List<RigidTypeMarker> = with(state.typeSystemContext) {
+    ): List<RigidTypeMarker> {
         if (supertypes.size < 2) return supertypes
 
         val allPureSupertypes = supertypes.filter {
-            it.asArgumentList().all(this) { it.getType()?.asFlexibleType() == null }
+            it.asArgumentList().all(c) { it.getType()?.asFlexibleType() == null }
         }
         return if (allPureSupertypes.isNotEmpty()) allPureSupertypes else supertypes
     }
 
-
-    // nullability was checked earlier via nullabilityChecker
-    // should be used only if you really sure that it is correct
     fun findCorrespondingSupertypes(
         state: TypeCheckerState,
         subType: RigidTypeMarker,
+        superConstructor: TypeConstructorMarker,
+    ): List<RigidTypeMarker> = context(state, state.typeSystemContext) {
+        findCorrespondingSupertypes(subType, superConstructor)
+    }
+
+    // nullability was checked earlier via nullabilityChecker
+    // should be used only if you really sure that it is correct
+    context(state: TypeCheckerState, c: TypeSystemContext)
+    fun findCorrespondingSupertypes(
+        subType: RigidTypeMarker,
         superConstructor: TypeConstructorMarker
-    ): List<RigidTypeMarker> = with(state.typeSystemContext) {
+    ): List<RigidTypeMarker> {
         if (subType.isClassType()) {
-            return collectAndFilter(state, subType, superConstructor)
+            return collectAndFilter(subType, superConstructor)
         }
 
         // i.e. superType is not a classType
         if (!superConstructor.isClassTypeConstructor() && !superConstructor.isIntegerLiteralTypeConstructor()) {
-            return collectAllSupertypesWithGivenTypeConstructor(state, subType, superConstructor)
+            return collectAllSupertypesWithGivenTypeConstructor(subType, superConstructor)
         }
 
         // todo add tests
@@ -724,7 +853,7 @@ object AbstractTypeChecker {
             }
         }
 
-        return classTypeSupertypes.flatMap { collectAndFilter(state, it, superConstructor) }
+        return classTypeSupertypes.flatMap { collectAndFilter(it, superConstructor) }
     }
 }
 
@@ -769,9 +898,11 @@ object AbstractNullabilityChecker {
 
             // i.e. subType is definitely not null
             @OptIn(ObsoleteTypeKind::class)
-            if (subType.isDefinitelyNotNullType() || subType.isNotNullTypeParameter()) return true
+            if (subType.isNotNullTypeParameter()) return true
+            if (subType.isDefinitelyNotNullType()) return true
 
             // i.e. subType is captured type, projection of which is marked not-null
+            @OptIn(AllowedToUsedOnlyInK1::class) // Here it's quite hard to check if we're in K2, but isProjectionNotNull is always false there
             if (subType is CapturedTypeMarker && subType.isProjectionNotNull()) return true
 
             // i.e. subType is not-nullable
@@ -836,7 +967,8 @@ object AbstractNullabilityChecker {
 
 
 object AbstractFlexibilityChecker {
-    fun TypeSystemCommonSuperTypesContext.hasDifferentFlexibilityAtDepth(types: Collection<KotlinTypeMarker>): Boolean {
+    context(c: TypeSystemCommonSuperTypesContext)
+    fun hasDifferentFlexibilityAtDepth(types: Collection<KotlinTypeMarker>): Boolean {
         if (types.isEmpty()) return false
         if (hasDifferentFlexibility(types)) return true
 
@@ -851,7 +983,8 @@ object AbstractFlexibilityChecker {
         return false
     }
 
-    private fun TypeSystemCommonSuperTypesContext.hasDifferentFlexibility(types: Collection<KotlinTypeMarker>): Boolean {
+    context(c: TypeSystemCommonSuperTypesContext)
+    private fun hasDifferentFlexibility(types: Collection<KotlinTypeMarker>): Boolean {
         val firstType = types.first()
         if (types.all { it === firstType }) return false
 

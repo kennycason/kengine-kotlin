@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // See also KT-10896: Wrong inference of if / else result type
 
@@ -24,11 +25,11 @@ fun <T> bind2(r: Option<T>): Option<T> {
 }
 
 fun <T, R> bind3(r: Option<T>): Option<T> {
-    return if (r is Some) <!TYPE_MISMATCH!>{
+    return <!RETURN_TYPE_MISMATCH!>if (r is Some) {
         // Diagnoses an error correctly
         if (true) None<R>() else r
-    }<!>
-    else r
+    }
+    else r<!>
 }
 
 fun <T> bindWhen(r: Option<T>): Option<T> {
@@ -52,3 +53,7 @@ fun bindNoGeneric(r: SimpleOption): SimpleOption {
     }
     else r
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, ifExpression,
+infix, interfaceDeclaration, isExpression, lambdaLiteral, nullableType, smartcast, typeParameter, typeWithExtension,
+whenExpression, whenWithSubject */

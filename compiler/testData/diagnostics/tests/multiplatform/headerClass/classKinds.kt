@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -24,3 +24,6 @@ actual object Object
 actual class Class
 
 actual enum class En { ENTRY }
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, enumDeclaration, enumEntry, expect,
+interfaceDeclaration, objectDeclaration, primaryConstructor, propertyDeclaration */

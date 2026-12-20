@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-66336
 
 interface A : Comparable<A>
@@ -18,3 +18,7 @@ fun test(b: Base<B>) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, functionDeclaration, functionalType, in, inProjection,
+interfaceDeclaration, lambdaLiteral, nullableType, primaryConstructor, starProjection, stringLiteral, typeConstraint,
+typeParameter, whenExpression, whenWithSubject */

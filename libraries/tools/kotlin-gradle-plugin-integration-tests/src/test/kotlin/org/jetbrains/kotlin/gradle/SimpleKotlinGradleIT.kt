@@ -1,21 +1,26 @@
 package org.jetbrains.kotlin.gradle
 
 import org.gradle.api.logging.LogLevel
+import org.gradle.api.logging.configuration.WarningMode
 import org.gradle.util.GradleVersion
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy
-import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilerExecutionStrategy
+import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.testFederation.MustRunAlways
 import org.jetbrains.kotlin.test.TestMetadata
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.util.zip.ZipFile
-import kotlin.io.path.*
+import kotlin.io.path.absolute
+import kotlin.io.path.appendText
+import kotlin.io.path.invariantSeparatorsPathString
 
 @JvmGradlePluginTests
 @DisplayName("KGP simple tests")
+@MustRunAlways
 class SimpleKotlinGradleIT : KGPBaseTest() {
 
     @GradleTest
@@ -28,7 +33,13 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
         ) {
             build("compileDeployKotlin", "build") {
                 assertOutputContains("Finished executing kotlin compiler using ${KotlinCompilerExecutionStrategy.DAEMON} strategy")
-                assertFileInProjectExists("build/reports/tests/test/classes/demo.TestSource.html")
+                assertFileInProjectExists(
+                    if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_3)) {
+                        "build/reports/tests/test/classes/demo.TestSource.html"
+                    } else {
+                        "build/reports/tests/test/index.html"
+                    }
+                )
                 assertTasksExecuted(":compileKotlin", ":compileTestKotlin", ":compileDeployKotlin")
             }
 
@@ -55,6 +66,21 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
     }
 
     @GradleTest
+    @DisplayName("Warnings with set warningLevel are reported")
+    fun testWarningLevels(gradleVersion: GradleVersion) {
+        project(
+            "warningLevelUsage",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(warningMode = WarningMode.Fail),
+        ) {
+            build("build") {
+                assertTasksExecuted(":compileKotlin")
+                assertOutputContains("""w:.*NOTHING_TO_INLINE.*""".toRegex())
+            }
+        }
+    }
+
+    @GradleTest
     @DisplayName("Plugin should allow to add custom Kotlin directory")
     fun testKotlinCustomDirectory(gradleVersion: GradleVersion) {
         project("customSrcDir", gradleVersion) {
@@ -75,7 +101,7 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
     fun testLanguageVersion(gradleVersion: GradleVersion) {
         project("languageVersion", gradleVersion) {
             buildAndFail("build") {
-                assertOutputContains("The feature \"generic inline class parameter\" is only available since language version 1.8")
+                assertOutputContains("The feature \"unnamed local variables\" is only available since language version 2.5")
             }
         }
     }
@@ -203,42 +229,6 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
         }
     }
 
-    @DisplayName("Proper Gradle plugin variant is used")
-    @GradleTestVersions(
-        additionalVersions = [
-            TestVersions.Gradle.G_7_6,
-            TestVersions.Gradle.G_8_0,
-            TestVersions.Gradle.G_8_1,
-            TestVersions.Gradle.G_8_2,
-            TestVersions.Gradle.G_8_4,
-            TestVersions.Gradle.G_8_5,
-        ],
-    )
-    @GradleTest
-    internal fun pluginVariantIsUsed(gradleVersion: GradleVersion) {
-        project("kotlinProject", gradleVersion) {
-            build("help") {
-                val expectedVariant = when (gradleVersion) {
-                    GradleVersion.version(TestVersions.Gradle.G_8_10) -> "gradle85"
-                    GradleVersion.version(TestVersions.Gradle.G_8_9) -> "gradle85"
-                    GradleVersion.version(TestVersions.Gradle.G_8_8) -> "gradle85"
-                    GradleVersion.version(TestVersions.Gradle.G_8_7) -> "gradle85"
-                    GradleVersion.version(TestVersions.Gradle.G_8_6) -> "gradle85"
-                    GradleVersion.version(TestVersions.Gradle.G_8_5) -> "gradle85"
-                    GradleVersion.version(TestVersions.Gradle.G_8_4) -> "gradle82"
-                    GradleVersion.version(TestVersions.Gradle.G_8_3) -> "gradle82"
-                    GradleVersion.version(TestVersions.Gradle.G_8_2) -> "gradle82"
-                    GradleVersion.version(TestVersions.Gradle.G_8_1) -> "gradle81"
-                    GradleVersion.version(TestVersions.Gradle.G_8_0) -> "gradle80"
-                    GradleVersion.version(TestVersions.Gradle.G_7_6) -> "gradle76"
-                    else -> "main"
-                }
-
-                assertOutputContains("Using Kotlin Gradle Plugin $expectedVariant variant")
-            }
-        }
-    }
-
     @DisplayName("Changing compile task destination directory does not break test compilation")
     @GradleTest
     internal fun customDestinationDir(gradleVersion: GradleVersion) {
@@ -304,7 +294,7 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
             gradleProperties.appendText(
                 """
                 |
-                |kotlin.user.home=${tempDir.resolve("kotlin-cache").absolutePathString().normalizePath()}
+                |kotlin.user.home=${tempDir.resolve("kotlin-cache").absolute().normalize().invariantSeparatorsPathString}
                 """.trimMargin()
             )
 
@@ -318,7 +308,6 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
     }
 
     @DisplayName("KT-63499: source sets conventions are not registered since Gradle 8.2")
-    @GradleTestVersions(minVersion = TestVersions.Gradle.G_8_2)
     @GradleTest
     fun sourceSetsConventionsAreNotRegistered(gradleVersion: GradleVersion) {
         project("simpleProject", gradleVersion) {
@@ -333,7 +322,7 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
                 }
                 """.trimIndent()
             )
-            KotlinSourceSet::customSourceFilesExtensions // ensure the accessed property is available on KotlinSourceSet
+            @Suppress("UNUSED_EXPRESSION") KotlinSourceSet::customSourceFilesExtensions // ensure the accessed property is available on KotlinSourceSet
             buildAndFail("help") {
                 assertOutputContains("Could not get unknown property 'customSourceFilesExtensions' for source set 'main' ")
             }
@@ -349,10 +338,7 @@ class SimpleKotlinGradleIT : KGPBaseTest() {
             subProject("buildSrc").buildScriptInjection {
                 project.dependencies.add("runtimeOnly", "org.jetbrains.kotlin:kotlin-compiler-embeddable:1.7.10")
             }
-            buildAndFail {
-                // example of incompatibility caused by the problem
-                // if it started to fail, feel free to remove/adjust this assertion
-                assertOutputContains("class org.jetbrains.kotlin.build.report.metrics.GradleBuildTime can not implement org.jetbrains.kotlin.build.report.metrics.BuildTime, because it is not an interface")
+            build {
                 assertHasDiagnostic(KotlinToolingDiagnostics.KotlinCompilerEmbeddableIsPresentInClasspath)
             }
         }

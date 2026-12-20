@@ -1,6 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
-// LANGUAGE: +PreferJavaFieldOverload
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: a/JClass.java
 package a;
 public class JClass {
@@ -15,3 +13,5 @@ val foo = 42
 import a.JClass.foo
 import b.foo
 fun test() { <!OVERLOAD_RESOLUTION_AMBIGUITY!>foo<!> }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, propertyDeclaration */

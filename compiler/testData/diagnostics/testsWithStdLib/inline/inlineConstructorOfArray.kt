@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun testArray(b: Boolean) {
     Array(5) { i ->
         if (b) return
@@ -18,3 +18,6 @@ fun testMyArray(b: Boolean) {
 class MyArray<T> {
     constructor(size: Int, init: (Int) -> T)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, ifExpression, integerLiteral,
+lambdaLiteral, nullableType, secondaryConstructor, typeParameter */

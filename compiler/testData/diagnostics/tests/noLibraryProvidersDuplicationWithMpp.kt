@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +MultiPlatformProjects
 // TARGET_BACKEND: JVM
 // WITH_STDLIB
@@ -16,3 +16,5 @@ fun nullIfEmpty(list: List<String>): List<String>? {
         null
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, nullableType */

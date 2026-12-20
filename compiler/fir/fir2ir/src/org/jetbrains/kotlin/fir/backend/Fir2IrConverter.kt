@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -9,60 +9,51 @@ import com.intellij.util.containers.MultiMap
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtPsiSourceFileLinesMapping
 import org.jetbrains.kotlin.KtSourceFileLinesMappingFromLineStartOffsets
-import org.jetbrains.kotlin.backend.common.CommonBackendErrors
+import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.config.LanguageFeature
-import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
-import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.fir.*
-import org.jetbrains.kotlin.fir.analysis.checkers.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.backend.generators.addDeclarationToParent
 import org.jetbrains.kotlin.fir.backend.generators.setParent
-import org.jetbrains.kotlin.fir.backend.utils.conversionData
 import org.jetbrains.kotlin.fir.backend.utils.createFilesWithBuiltinsSyntheticDeclarationsIfNeeded
-import org.jetbrains.kotlin.fir.backend.utils.createFilesWithGeneratedDeclarations
+import org.jetbrains.kotlin.fir.backend.utils.unsubstitutedScope
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.utils.classId
 import org.jetbrains.kotlin.fir.declarations.utils.correspondingValueParameterFromPrimaryConstructor
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.declarations.utils.isSynthetic
-import org.jetbrains.kotlin.fir.descriptors.FirModuleDescriptor
 import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
 import org.jetbrains.kotlin.fir.extensions.declarationGenerators
 import org.jetbrains.kotlin.fir.extensions.extensionService
 import org.jetbrains.kotlin.fir.extensions.generatedMembers
 import org.jetbrains.kotlin.fir.extensions.generatedNestedClassifiers
-import org.jetbrains.kotlin.fir.java.javaElementFinder
 import org.jetbrains.kotlin.fir.references.toResolvedValueParameterSymbol
+import org.jetbrains.kotlin.fir.scopes.processAllFunctions
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.lazyDeclarationResolver
+import org.jetbrains.kotlin.fir.types.isNothingOrNullableNothing
 import org.jetbrains.kotlin.fir.types.resolvedType
-import org.jetbrains.kotlin.ir.KtDiagnosticReporterWithImplicitIrBasedContext
+import org.jetbrains.kotlin.fir.types.toRegularClassSymbol
 import org.jetbrains.kotlin.ir.PsiIrFileEntry
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
 import org.jetbrains.kotlin.ir.declarations.impl.IrFileImpl
-import org.jetbrains.kotlin.ir.declarations.impl.IrModuleFragmentImpl
-import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.impl.IrDelegatingConstructorCallImplWithShape
-import org.jetbrains.kotlin.ir.interpreter.IrInterpreter
-import org.jetbrains.kotlin.ir.interpreter.IrInterpreterConfiguration
-import org.jetbrains.kotlin.ir.interpreter.IrInterpreterEnvironment
-import org.jetbrains.kotlin.ir.interpreter.checker.EvaluationMode
-import org.jetbrains.kotlin.ir.interpreter.transformer.transformConst
+import org.jetbrains.kotlin.ir.fileForTopLevelPluginDeclarations
 import org.jetbrains.kotlin.ir.symbols.IrPropertySymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.symbols.impl.IrConstructorSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
+import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
 import org.jetbrains.kotlin.ir.util.defaultType
-import org.jetbrains.kotlin.ir.util.fileOrNull
-import org.jetbrains.kotlin.ir.util.sourceElement
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.psi.KtFile
 
 class Fir2IrConverter(
-    private val moduleDescriptor: FirModuleDescriptor,
     private val c: Fir2IrComponents,
     private val conversionScope: Fir2IrConversionScope,
 ) : Fir2IrComponents by c {
@@ -71,7 +62,7 @@ class Fir2IrConverter(
 
     private fun runSourcesConversion(
         allFirFiles: List<FirFile>,
-        irModuleFragment: IrModuleFragmentImpl,
+        irModuleFragment: IrModuleFragment,
         fir2irVisitor: Fir2IrVisitor
     ) {
         for (firFile in allFirFiles) {
@@ -141,17 +132,21 @@ class Fir2IrConverter(
                             NaiveSourceBasedFileEntryImpl(file.sourceFile?.path ?: file.sourceFile?.name ?: file.name)
                     }
             is FirDeclarationOrigin.Synthetic -> NaiveSourceBasedFileEntryImpl(file.name)
-            else -> error("Unsupported file origin: ${file.origin}")
+            else -> error("Unsupported file origin ${file.origin}; file: ${file.name}")
         }
         val irFile = IrFileImpl(
             fileEntry,
-            moduleDescriptor.getPackage(file.packageFqName).fragments.first(),
+            moduleFragment.descriptor.getPackage(file.packageFqName).fragments.first(),
             moduleFragment
         )
+        if (file.origin is FirDeclarationOrigin.Synthetic.PluginFile) {
+            irFile.fileForTopLevelPluginDeclarations = true
+        }
         declarationStorage.registerFile(file, irFile)
         for (declaration in file.declarations) {
             when (declaration) {
                 is FirRegularClass -> registerClassAndNestedClasses(declaration, irFile)
+                is FirReplSnippet -> registerClassAndNestedClasses(declaration.snippetClass, irFile)
                 is FirCodeFragment -> classifierStorage.createAndCacheCodeFragmentClass(declaration, irFile)
                 else -> {}
             }
@@ -164,9 +159,8 @@ class Fir2IrConverter(
         file.declarations.forEach {
             when (it) {
                 is FirRegularClass -> processClassAndNestedClassHeaders(it)
-                is FirTypeAlias -> {
-                    classifierStorage.createAndCacheIrTypeAlias(it, irFile)
-                }
+                is FirReplSnippet -> processClassAndNestedClassHeaders(it.snippetClass)
+                is FirTypeAlias -> classifierStorage.createAndCacheIrTypeAlias(it, irFile)
                 else -> {}
             }
         }
@@ -214,11 +208,17 @@ class Fir2IrConverter(
                 addAll(klass.generatedMembers(session))
                 addAll(klass.generatedNestedClassifiers(session))
             }
+            // For kotlin classes mapped to JDK classes, we must create IR for 'enhanced' functions
+            // They might be queried as owners of overridden symbols
+            if (JavaToKotlinClassMap.mapKotlinToJava(klass.classId.asSingleFqName().toUnsafe()) != null) {
+                klass.unsubstitutedScope().processAllFunctions {
+                    // additional check to add IR declarations only in declaring class
+                    if (it.origin == FirDeclarationOrigin.Enhancement && it.callableId.classId == klass.classId) {
+                        add(it.fir)
+                    }
+                }
+            }
         }
-
-        // `irClass` is a source class and definitely is not a lazy class
-        @OptIn(UnsafeDuringIrConstructionAPI::class)
-        irClass.declarations.addAll(classifierStorage.getFieldsWithContextReceiversForClass(irClass, klass))
 
         val irConstructor = klass.primaryConstructorIfAny(session)?.let {
             declarationStorage.createAndCacheIrConstructor(it.fir, { irClass }, isLocal = klass.isLocal)
@@ -236,23 +236,21 @@ class Fir2IrConverter(
         // Add synthetic members *before* fake override generations.
         // Otherwise, redundant members, e.g., synthetic toString _and_ fake override toString, will be added.
         if (klass is FirRegularClass && irConstructor != null && (irClass.isValue || irClass.isData)) {
-            declarationStorage.enterScope(irConstructor.symbol)
-            if (irClass.isSingleFieldValueClass) {
-                allDeclarations += dataClassMembersGenerator.generateSingleFieldValueClassMembers(klass, irClass)
+            declarationStorage.withScope(irConstructor.symbol) {
+                allDeclarations += when (irClass.valueClassRepresentation) {
+                    is InlineClassRepresentation -> dataClassMembersGenerator.generateInlineClassMembers(klass, irClass)
+                    is FullValueClassRepresentation if irClass.modality != Modality.ABSTRACT && irClass.modality != Modality.SEALED ->
+                        dataClassMembersGenerator.generateFullValueClassMembers(klass, irClass)
+                    else if irClass.isData -> dataClassMembersGenerator.generateDataClassMembers(klass, irClass)
+                    else -> emptyList()
+                }
             }
-            if (irClass.isMultiFieldValueClass) {
-                allDeclarations += dataClassMembersGenerator.generateMultiFieldValueClassMembers(klass, irClass)
-            }
-            if (irClass.isData) {
-                allDeclarations += dataClassMembersGenerator.generateDataClassMembers(klass, irClass)
-            }
-            declarationStorage.leaveScope(irConstructor.symbol)
         }
         return irClass
     }
 
     private fun processCodeFragmentMembers(codeFragment: FirCodeFragment, irClass: IrClass): IrClass {
-        val conversionData = codeFragment.conversionData
+        val conversionData = extensions.codeFragmentConversionData(codeFragment)
 
         declarationStorage.enterScope(irClass.symbol)
 
@@ -289,9 +287,6 @@ class Fir2IrConverter(
         }
 
         IrSimpleFunctionSymbolImpl().let { irSymbol ->
-            val lastStatement = codeFragment.block.statements.lastOrNull()
-            val returnType = (lastStatement as? FirExpression)?.resolvedType?.toIrType(c) ?: builtins.unitType
-
             IrFactoryImpl.createSimpleFunction(
                 UNDEFINED_OFFSET, UNDEFINED_OFFSET,
                 IrDeclarationOrigin.DEFINED,
@@ -299,7 +294,7 @@ class Fir2IrConverter(
                 DescriptorVisibilities.PUBLIC,
                 isInline = false,
                 isExpect = false,
-                returnType,
+                computeCodeFragmentReturnType(codeFragment),
                 Modality.FINAL,
                 irSymbol,
                 isTailrec = false,
@@ -312,20 +307,21 @@ class Fir2IrConverter(
             ).apply fragmentFunction@{
                 setParent(irClass)
                 addDeclarationToParent(this, irClass)
-                valueParameters = conversionData.injectedValues.mapIndexed { index, injectedValue ->
+                parameters = conversionData.injectedValues.mapIndexed { index, injectedValue ->
                     val isMutated = injectedValue.isMutated
 
                     IrFactoryImpl.createValueParameter(
                         UNDEFINED_OFFSET, UNDEFINED_OFFSET,
-                        if (isMutated) IrDeclarationOrigin.SHARED_VARIABLE_IN_EVALUATOR_FRAGMENT else IrDeclarationOrigin.DEFINED,
-                        Name.identifier("p$index"),
-                        injectedValue.typeRef.toIrType(typeConverter),
+                        origin = if (isMutated) IrDeclarationOrigin.SHARED_VARIABLE_IN_EVALUATOR_FRAGMENT else IrDeclarationOrigin.DEFINED,
+                        kind = IrParameterKind.Regular,
+                        name = Name.identifier("p$index"),
+                        type = injectedValue.typeRef.toIrType(),
                         isAssignable = isMutated,
-                        injectedValue.irParameterSymbol,
+                        symbol = injectedValue.irParameterSymbol,
                         varargElementType = null,
                         isCrossinline = false,
                         isNoinline = false,
-                        isHidden = false
+                        isHidden = false,
                     ).apply {
                         parent = this@fragmentFunction
                     }
@@ -335,6 +331,21 @@ class Fir2IrConverter(
 
         declarationStorage.leaveScope(irClass.symbol)
         return irClass
+    }
+
+    private fun computeCodeFragmentReturnType(codeFragment: FirCodeFragment): IrType {
+        val lastStatement = codeFragment.block.statements.lastOrNull()
+        if (lastStatement is FirExpression) {
+            val lastStatementType = lastStatement.resolvedType
+            if (lastStatementType.isNothingOrNullableNothing) {
+                // Unless the last statement type is explicitly 'Unit', treat code fragments like they have a return value.
+                return builtins.anyType.makeNullable()
+            }
+
+            return lastStatementType.toIrType()
+        }
+
+        return builtins.unitType
     }
 
     // `irClass` is a source class and definitely is not a lazy class
@@ -458,44 +469,27 @@ class Fir2IrConverter(
                 require(parent is IrFile)
                 val irScript = declarationStorage.createIrScript(declaration)
                 addDeclarationToParentIfNeeded(irScript)
-                declarationStorage.withScope(irScript.symbol) {
-                    irScript.parent = parent
-                    for (scriptDeclaration in declaration.declarations.filterIsInstance<FirRegularClass>()) {
-                        registerClassAndNestedClasses(scriptDeclaration, irScript)
-                    }
-                    for (scriptDeclaration in declaration.declarations) {
-                        when (scriptDeclaration) {
-                            is FirRegularClass -> {
-                                processClassAndNestedClassHeaders(scriptDeclaration)
-                            }
-                            is FirTypeAlias -> classifierStorage.createAndCacheIrTypeAlias(scriptDeclaration, irScript)
-                            else -> {}
-                        }
-                    }
-                    for (scriptDeclaration in declaration.declarations) {
-                        val needProcessMember = when (scriptDeclaration) {
-                            is FirAnonymousInitializer -> false // processed later
-                            is FirProperty -> {
-                                // '_' DD element
-                                scriptDeclaration.name != SpecialNames.UNDERSCORE_FOR_UNUSED_VAR ||
-                                        scriptDeclaration.destructuringDeclarationContainerVariable == null
-                            }
-                            else -> true
-                        }
-                        if (needProcessMember) {
-                            processMemberDeclaration(scriptDeclaration, containingClass = null, irScript, delegateFieldToPropertyMap = null)
-                        }
-                    }
+                irScript.parent = parent
+                this.declarationStorage.withScope(irScript.symbol) {
+                    processScriptLikeDeclaration(irScript, declaration.declarations)
                 }
             }
-            is FirSimpleFunction -> {
+            is FirReplSnippet -> {
+                require(parent is IrFile)
+                val irSnippet = declarationStorage.createIrReplSnippet(declaration)
+                addDeclarationToParentIfNeeded(irSnippet)
+                irSnippet.parent = parent
+
+                processMemberDeclaration(declaration.snippetClass, containingClass, parent, delegateFieldToPropertyMap)
+            }
+            is FirNamedFunction -> {
                 declarationStorage.createAndCacheIrFunction(declaration, parent, isLocal = isInLocalClass)
             }
             is FirProperty -> {
                 if (
                     containingClass == null ||
                     !declaration.isEnumEntries(containingClass) ||
-                    session.languageVersionSettings.supportsFeature(LanguageFeature.EnumEntries)
+                    LanguageFeature.EnumEntries.isEnabled()
                 ) {
                     // Note: we have to do it, because backend without the feature
                     // cannot process Enum.entries properly
@@ -510,7 +504,7 @@ class Fir2IrConverter(
             }
             is FirField -> {
                 if (!declaration.isSynthetic) {
-                    error("Unexpected non-synthetic field: ${declaration::class}")
+                    error("Unexpected non-synthetic field: ${declaration.render()}")
                 }
                 requireNotNull(containingClass)
                 requireNotNull(delegateFieldToPropertyMap)
@@ -524,7 +518,7 @@ class Fir2IrConverter(
                     declarationStorage.findBackingFieldOfProperty(correspondingIrProperty as IrPropertySymbol)
                         ?: error("Backing field not found for property ${correspondingClassProperty.returnTypeRef}")
                 }
-                val delegationTargetType = declaration.returnTypeRef.toIrType(c)
+                val delegationTargetType = declaration.returnTypeRef.toIrType()
                 declarationStorage.recordSupertypeDelegationInformation(containingClass, parent, delegationTargetType, irFieldSymbol)
 
             }
@@ -550,7 +544,42 @@ class Fir2IrConverter(
                 addDeclarationToParentIfNeeded(codeFragmentClass)
             }
             else -> {
-                error("Unexpected member: ${declaration::class}")
+                error("Unexpected member: ${declaration.render()}")
+            }
+        }
+    }
+
+    private fun processScriptLikeDeclaration(
+        parent: IrDeclarationParent,
+        declarations: List<FirDeclaration>,
+    ) {
+        for (scriptDeclaration in declarations.filterIsInstance<FirRegularClass>()) {
+            registerClassAndNestedClasses(scriptDeclaration, parent)
+        }
+        for (scriptDeclaration in declarations) {
+            when (scriptDeclaration) {
+                is FirRegularClass -> {
+                    processClassAndNestedClassHeaders(scriptDeclaration)
+                }
+                is FirTypeAlias -> this.classifierStorage.createAndCacheIrTypeAlias(scriptDeclaration, parent)
+                else -> {}
+            }
+        }
+        for (scriptDeclaration in declarations) {
+            val needProcessMember = when (scriptDeclaration) {
+                is FirAnonymousInitializer -> false // processed later
+                is FirProperty -> {
+                    scriptDeclaration.symbol is FirRegularPropertySymbol &&
+                            // '_' DD element
+                            (scriptDeclaration.name != SpecialNames.UNDERSCORE_FOR_UNUSED_VAR ||
+                                    scriptDeclaration.destructuringDeclarationContainerVariable == null)
+                }
+                is FirClassLikeDeclaration -> !scriptDeclaration.isLocal
+                is FirNamedFunction -> scriptDeclaration.status.visibility != Visibilities.Local
+                else -> true
+            }
+            if (needProcessMember) {
+                processMemberDeclaration(scriptDeclaration, containingClass = null, parent, delegateFieldToPropertyMap = null)
             }
         }
     }
@@ -566,102 +595,22 @@ class Fir2IrConverter(
     }
 
     companion object {
-        // TODO: move to compiler/fir/entrypoint/src/org/jetbrains/kotlin/fir/pipeline/convertToIr.kt (KT-64201)
-        fun evaluateConstants(irModuleFragment: IrModuleFragment, components: Fir2IrComponents) {
-            val fir2IrConfiguration = components.configuration
-            val firModuleDescriptor = irModuleFragment.descriptor as? FirModuleDescriptor
-            val targetPlatform = firModuleDescriptor?.platform
-            val languageVersionSettings = firModuleDescriptor?.session?.languageVersionSettings ?: return
-            val intrinsicConstEvaluation = languageVersionSettings.supportsFeature(LanguageFeature.IntrinsicConstEvaluation)
-
-            val configuration = IrInterpreterConfiguration(
-                platform = targetPlatform,
-                printOnlyExceptionMessage = true,
-            )
-
-            val interpreter = IrInterpreter(IrInterpreterEnvironment(irModuleFragment.irBuiltins, configuration))
-            val mode = if (intrinsicConstEvaluation) EvaluationMode.OnlyIntrinsicConst() else EvaluationMode.OnlyBuiltins
-
-            components.session.javaElementFinder?.propertyEvaluator = { it.evaluate(components, interpreter, mode) }
-
-            val ktDiagnosticReporter = KtDiagnosticReporterWithImplicitIrBasedContext(
-                fir2IrConfiguration.diagnosticReporter, languageVersionSettings
-            )
-            irModuleFragment.files.forEach {
-                it.transformConst(
-                    it,
-                    interpreter,
-                    mode,
-                    fir2IrConfiguration.evaluatedConstTracker,
-                    fir2IrConfiguration.inlineConstTracker,
-                    onError = { irFile, element, error ->
-                        // We are using exactly this overload of `at` to eliminate differences between PSI and LightTree render
-                        ktDiagnosticReporter.at(element.sourceElement(), element, irFile)
-                            .report(CommonBackendErrors.EVALUATION_ERROR, error.description)
-                    }
-                )
-            }
-        }
-
-        private fun FirProperty.evaluate(components: Fir2IrComponents, interpreter: IrInterpreter, mode: EvaluationMode): String? {
-            @OptIn(UnsafeDuringIrConstructionAPI::class)
-            val irProperty = components.declarationStorage.getCachedIrPropertySymbol(
-                property = this, fakeOverrideOwnerLookupTag = null
-            )?.owner ?: return null
-
-            fun IrProperty.tryToGetConst(): IrConst? = (backingField?.initializer?.expression as? IrConst)
-            fun IrConst.asString(): String {
-                return when (val constVal = value) {
-                    is Char -> constVal.code.toString()
-                    is String -> "\"$constVal\""
-                    else -> constVal.toString()
-                }
-            }
-            irProperty.tryToGetConst()?.let { return it.asString() }
-
-            val irFile = irProperty.fileOrNull ?: return null
-            // Note: can't evaluate all expressions in given file, because we can accidentally get recursive processing and
-            // second call of `Fir2IrLazyField.initializer` will return null
-            val evaluated = irProperty.transformConst(
-                irFile, interpreter, mode,
-                evaluatedConstTracker = components.configuration.evaluatedConstTracker,
-                inlineConstTracker = components.configuration.inlineConstTracker,
-            )
-
-            return (evaluated as? IrProperty)?.tryToGetConst()?.asString()
-        }
-
-        // TODO: drop this function in favor of using [IrModuleDescriptor::shouldSeeInternalsOf] in FakeOverrideBuilder KT-61384
-        fun friendModulesMap(session: FirSession): Map<String, List<String>> {
-            fun FirModuleData.friendsMapName() = name.asStringStripSpecialMarkers()
-            fun FirModuleData.collectDependsOnRecursive(set: MutableSet<FirModuleData>) {
-                if (!set.add(this)) return
-                for (dep in dependsOnDependencies) {
-                    dep.collectDependsOnRecursive(set)
-                }
-            }
-
-            val moduleData = session.moduleData
-            val dependsOnTransitive = buildSet {
-                moduleData.collectDependsOnRecursive(this)
-            }
-            val friendNames = (moduleData.friendDependencies + dependsOnTransitive).map { it.friendsMapName() }
-            return dependsOnTransitive.associate { it.friendsMapName() to friendNames }
-        }
-
-        fun generateIrModuleFragment(components: Fir2IrComponentsStorage, firFiles: List<FirFile>): IrModuleFragmentImpl {
+        fun generateIrModuleFragment(components: Fir2IrComponentsStorage, firFiles: List<FirFile>): IrModuleFragment {
             val session = components.session
 
             session.lazyDeclarationResolver.disableLazyResolveContractChecks()
 
-            val irModuleFragment = IrModuleFragmentImpl(components.moduleDescriptor)
+            val irModuleFragment = components.module
 
             val allFirFiles = buildList {
                 addAll(session.createFilesWithBuiltinsSyntheticDeclarationsIfNeeded())
                 addAll(firFiles)
-                val generatedFiles = session.createFilesWithGeneratedDeclarations()
-                addAll(generatedFiles)
-                generatedFiles.forEach { components.firProvider.recordFile(it) }
+            }
+
+            for (firFile in firFiles) {
+                if (firFile.origin == FirDeclarationOrigin.Synthetic.PluginFile) {
+                    components.firProvider.recordFile(firFile)
+                }
             }
 
             components.converter.runSourcesConversion(allFirFiles, irModuleFragment, components.fir2IrVisitor)

@@ -1,4 +1,4 @@
-// JAVAC_EXPECTED_FILE
+// RUN_PIPELINE_TILL: FRONTEND
 // See also KT-10735
 fun test() {
     var a: Int?
@@ -8,7 +8,7 @@ fun test() {
     catch (e: Exception) {
         return
     }
-    <!DEBUG_INFO_SMARTCAST!>a<!>.hashCode() // a is never null here
+    a.hashCode() // a is never null here
 }
 class A: Exception()
 class B: Exception()
@@ -23,7 +23,7 @@ fun test2() {
     catch (e: B) {
         return
     }
-    <!DEBUG_INFO_SMARTCAST!>a<!>.hashCode() // a is never null here
+    a.hashCode() // a is never null here
 }
 fun test3() {
     var a: Int? = null
@@ -62,7 +62,7 @@ fun test5() {
     finally {
         a = 5
     }
-    <!DEBUG_INFO_SMARTCAST!>a<!>.hashCode() // a is never null here
+    a.hashCode() // a is never null here
 }
 fun test6() {
     var a: Int?// = null
@@ -77,3 +77,6 @@ fun test6() {
     }
     a<!UNSAFE_CALL!>.<!>hashCode() // a is null here
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, localProperty, nullableType,
+propertyDeclaration, smartcast, tryExpression */

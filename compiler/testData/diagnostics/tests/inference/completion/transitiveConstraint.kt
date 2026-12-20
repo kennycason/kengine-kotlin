@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE
 
 interface Bound
@@ -13,3 +13,6 @@ fun <K> id(arg: K): K = arg
 fun test(lower: Lower) {
     id<Inv<Upper>>(makeInv(lower))
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, nullableType, typeConstraint,
+typeParameter */

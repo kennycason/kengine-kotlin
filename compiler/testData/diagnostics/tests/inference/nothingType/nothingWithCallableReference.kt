@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun <K> select2(x: K, y: K): K = TODO()
@@ -29,3 +29,6 @@ fun test(f1: (Int) -> Unit, f2: kotlin.Function1<Int, Unit>) {
     dependantSelect3(null, f1, ::foo)
     dependantSelect3(null, ::foo, f1)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType, nullableType, typeConstraint,
+typeParameter */

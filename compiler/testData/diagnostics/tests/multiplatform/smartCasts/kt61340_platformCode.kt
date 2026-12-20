@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 // MODULE: m1-common
 // FILE: common.kt
@@ -24,3 +25,6 @@ fun platform() {
     val bar = Bar()
     if (bar.bus is String) <!SMARTCAST_IMPOSSIBLE!>bar.bus<!>.length
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, getter, ifExpression, integerLiteral,
+isExpression, localProperty, primaryConstructor, propertyDeclaration, smartcast, stringLiteral */

@@ -1,52 +1,52 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.standalone
 
+import com.intellij.core.CoreApplicationEnvironment
 import com.intellij.mock.MockApplication
 import com.intellij.mock.MockProject
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.Application
+import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFile
 import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.util.concurrency.AppExecutorUtil
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
+import org.jetbrains.kotlin.analysis.api.fir.utils.KaFirCacheCleaner
 import org.jetbrains.kotlin.analysis.api.platform.KotlinPlatformSettings
 import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinAnnotationsResolverFactory
 import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinDeclarationProviderFactory
 import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinDeclarationProviderMerger
 import org.jetbrains.kotlin.analysis.api.platform.lifetime.KotlinAlwaysAccessibleLifetimeTokenFactory
 import org.jetbrains.kotlin.analysis.api.platform.lifetime.KotlinLifetimeTokenFactory
-import org.jetbrains.kotlin.analysis.api.platform.modification.KotlinGlobalModificationService
 import org.jetbrains.kotlin.analysis.api.platform.modification.KotlinModificationTrackerFactory
 import org.jetbrains.kotlin.analysis.api.platform.packages.KotlinPackagePartProviderFactory
 import org.jetbrains.kotlin.analysis.api.platform.packages.KotlinPackageProviderFactory
 import org.jetbrains.kotlin.analysis.api.platform.packages.KotlinPackageProviderMerger
-import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KotlinByModulesResolutionScopeProvider
+import org.jetbrains.kotlin.analysis.api.platform.permissions.KotlinAnalysisPermissionOptions
 import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KotlinCompilerPluginsProvider
-import org.jetbrains.kotlin.analysis.api.platform.projectStructure.KotlinResolutionScopeProvider
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
 import org.jetbrains.kotlin.analysis.api.standalone.base.KotlinStandalonePlatformSettings
 import org.jetbrains.kotlin.analysis.api.standalone.base.declarations.KotlinStandaloneAnnotationsResolverFactory
 import org.jetbrains.kotlin.analysis.api.standalone.base.declarations.KotlinStandaloneDeclarationProviderFactory
 import org.jetbrains.kotlin.analysis.api.standalone.base.declarations.KotlinStandaloneDeclarationProviderMerger
 import org.jetbrains.kotlin.analysis.api.standalone.base.declarations.KotlinStandaloneFirCompilerPluginsProvider
-import org.jetbrains.kotlin.analysis.api.standalone.base.modification.KotlinStandaloneGlobalModificationService
 import org.jetbrains.kotlin.analysis.api.standalone.base.modification.KotlinStandaloneModificationTrackerFactory
 import org.jetbrains.kotlin.analysis.api.standalone.base.packages.KotlinStandalonePackageProviderFactory
 import org.jetbrains.kotlin.analysis.api.standalone.base.packages.KotlinStandalonePackageProviderMerger
-import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.AnalysisApiSimpleServiceRegistrar
-import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.ApplicationServiceRegistration
-import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.FirStandaloneServiceRegistrar
-import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.KotlinStaticProjectStructureProvider
-import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.StandaloneProjectFactory
+import org.jetbrains.kotlin.analysis.api.standalone.base.permissions.KotlinStandaloneAnalysisPermissionOptions
+import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.*
 import org.jetbrains.kotlin.analysis.api.standalone.base.services.LLStandaloneFirElementByPsiElementChooser
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.services.LLFirElementByPsiElementChooser
-import org.jetbrains.kotlin.analysis.project.structure.builder.KtModuleProviderBuilder
-import org.jetbrains.kotlin.analysis.project.structure.builder.buildProjectStructureProvider
-import org.jetbrains.kotlin.analysis.project.structure.impl.KaSourceModuleImpl
+import org.jetbrains.kotlin.analysis.project.structure.builder.KaModuleContainerBuilder
+import org.jetbrains.kotlin.analysis.project.structure.builder.buildModuleContainer
+import org.jetbrains.kotlin.analysis.project.structure.impl.KotlinStandaloneProjectStructureProvider
 import org.jetbrains.kotlin.analysis.project.structure.impl.buildKtModuleProviderByCompilerConfiguration
 import org.jetbrains.kotlin.analysis.project.structure.impl.getPsiFilesFromPaths
 import org.jetbrains.kotlin.analysis.project.structure.impl.getSourceFilePaths
@@ -54,7 +54,6 @@ import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreApplicationEnvironmentMod
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreProjectEnvironment
 import org.jetbrains.kotlin.cli.jvm.compiler.setupIdeaStandaloneExecution
 import org.jetbrains.kotlin.config.CompilerConfiguration
-import org.jetbrains.kotlin.extensions.ProjectExtensionDescriptor
 import org.jetbrains.kotlin.load.kotlin.PackagePartProvider
 import org.jetbrains.kotlin.psi.KtFile
 import kotlin.contracts.ExperimentalContracts
@@ -64,7 +63,6 @@ import kotlin.contracts.contract
 public class StandaloneAnalysisAPISessionBuilder(
     projectDisposable: Disposable,
     unitTestMode: Boolean,
-    classLoader: ClassLoader = MockProject::class.java.classLoader
 ) {
     init {
         // We depend on swing (indirectly through PSI or something), so we want to declare headless mode,
@@ -79,7 +77,6 @@ public class StandaloneAnalysisAPISessionBuilder(
         StandaloneProjectFactory.createProjectEnvironment(
             projectDisposable,
             KotlinCoreApplicationEnvironmentMode.fromUnitTestModeFlag(unitTestMode),
-            classLoader = classLoader
         )
 
     private val serviceRegistrars = listOf(FirStandaloneServiceRegistrar, StandaloneSessionServiceRegistrar)
@@ -87,12 +84,7 @@ public class StandaloneAnalysisAPISessionBuilder(
     init {
         val application = kotlinCoreProjectEnvironment.environment.application
         ApplicationServiceRegistration.registerWithCustomRegistration(application, serviceRegistrars) {
-            // TODO (KT-68186): Passing the class loader explicitly is a workaround for KT-68186.
-            if (this is FirStandaloneServiceRegistrar) {
-                registerApplicationServicesWithCustomClassLoader(application, classLoader)
-            } else {
-                registerApplicationServices(application, data = Unit)
-            }
+            registerApplicationServices(application, kotlinCoreProjectEnvironment.environment.parentDisposable, data = Unit)
         }
     }
 
@@ -102,19 +94,26 @@ public class StandaloneAnalysisAPISessionBuilder(
 
     private lateinit var projectStructureProvider: KotlinStaticProjectStructureProvider
 
-    public fun buildKtModuleProvider(init: KtModuleProviderBuilder.() -> Unit) {
-        projectStructureProvider = buildProjectStructureProvider(kotlinCoreProjectEnvironment, init)
+    @OptIn(ExperimentalContracts::class)
+    public fun buildKtModuleProvider(init: KaModuleContainerBuilder.() -> Unit) {
+        contract {
+            callsInPlace(init, InvocationKind.EXACTLY_ONCE)
+        }
+        val [moduleContainer, platform] = buildModuleContainer(kotlinCoreProjectEnvironment.environment, project, init)
+        projectStructureProvider = KotlinStandaloneProjectStructureProvider(platform, project, moduleContainer)
     }
 
     @Deprecated(
         "Compiler configuration is not a good fit for specifying multi-module project.",
-        ReplaceWith("buildKtModuleProvider { }")
+        ReplaceWith("buildKtModuleProvider { }"),
+        level = DeprecationLevel.HIDDEN,
     )
     public fun buildKtModuleProviderByCompilerConfiguration(
         compilerConfiguration: CompilerConfiguration,
     ) {
         projectStructureProvider = buildKtModuleProviderByCompilerConfiguration(
-            kotlinCoreProjectEnvironment,
+            kotlinCoreProjectEnvironment.environment,
+            project,
             compilerConfiguration,
             getPsiFilesFromPaths(kotlinCoreProjectEnvironment, getSourceFilePaths(compilerConfiguration)),
         )
@@ -132,27 +131,31 @@ public class StandaloneAnalysisAPISessionBuilder(
         }
     }
 
-    public fun <T : Any> registerProjectExtensionPoint(extensionDescriptor: ProjectExtensionDescriptor<T>) {
-        extensionDescriptor.registerExtensionPoint(project)
+    public fun <T : Any> registerProjectExtensionPoint(extensionPointName: ExtensionPointName<T>, extensionClass: Class<T>) {
+        CoreApplicationEnvironment.registerExtensionPoint(
+            project.extensionArea,
+            extensionPointName,
+            extensionClass,
+        )
     }
 
     private fun registerProjectServices(
         sourceKtFiles: List<KtFile>,
+        libraryRoots: List<VirtualFile>,
         packagePartProvider: (GlobalSearchScope) -> PackagePartProvider,
     ) {
         val project = kotlinCoreProjectEnvironment.project
         project.apply {
-            serviceRegistrars.forEach { it.registerProjectServices(project) }
-            serviceRegistrars.forEach { it.registerProjectExtensionPoints(project) }
-            serviceRegistrars.forEach { it.registerProjectModelServices(project, kotlinCoreProjectEnvironment.parentDisposable) }
+            serviceRegistrars.registerProjectExtensionPoints(project, data = Unit)
+            serviceRegistrars.registerProjectServices(project, data = Unit)
+            serviceRegistrars.registerProjectModelServices(project, kotlinCoreProjectEnvironment.parentDisposable, data = Unit)
 
             registerService(KotlinModificationTrackerFactory::class.java, KotlinStandaloneModificationTrackerFactory::class.java)
-            registerService(KotlinGlobalModificationService::class.java, KotlinStandaloneGlobalModificationService::class.java)
 
             registerService(KotlinAnnotationsResolverFactory::class.java, KotlinStandaloneAnnotationsResolverFactory(this, sourceKtFiles))
-            registerService(KotlinResolutionScopeProvider::class.java, KotlinByModulesResolutionScopeProvider::class.java)
             val declarationProviderFactory = KotlinStandaloneDeclarationProviderFactory(
                 this,
+                kotlinCoreProjectEnvironment.environment,
                 sourceKtFiles,
             )
             registerService(
@@ -162,7 +165,11 @@ public class StandaloneAnalysisAPISessionBuilder(
             registerService(KotlinDeclarationProviderMerger::class.java, KotlinStandaloneDeclarationProviderMerger(this))
             registerService(
                 KotlinPackageProviderFactory::class.java,
-                KotlinStandalonePackageProviderFactory(project, sourceKtFiles + declarationProviderFactory.getAdditionalCreatedKtFiles())
+                KotlinStandalonePackageProviderFactory(
+                    project,
+                    sourceKtFiles + declarationProviderFactory.getAdditionalCreatedKtFiles(),
+                    libraryRoots
+                )
             )
             registerService(KotlinPackageProviderMerger::class.java, KotlinStandalonePackageProviderMerger(this))
 
@@ -170,6 +177,10 @@ public class StandaloneAnalysisAPISessionBuilder(
                 KotlinPackagePartProviderFactory::class.java,
                 KotlinStaticPackagePartProviderFactory(packagePartProvider)
             )
+
+            if (!isCacheCleanerEnabled) {
+                project.picoContainer.unregisterComponent(KaFirCacheCleaner::class.java)
+            }
         }
     }
 
@@ -185,11 +196,25 @@ public class StandaloneAnalysisAPISessionBuilder(
         }
     }
 
+    private var isCacheCleanerEnabled = false
+
+    /**
+     * Enables a cache cleaner for the current session. It might attempt to drop internal caches to avoid memory issues.
+     *
+     * The cleaner is mostly designed for long-running workloads where analyze affects so many modules that cache size blows out of proportion.
+     *
+     * See [KT-70489](https://youtrack.jetbrains.com/issue/KT-70489) for more details.
+     */
+    public fun enableCacheCleaner() {
+        isCacheCleanerEnabled = true
+    }
+
     /**
      * Registers *optional* services for compiler plugin support.
      *
      * @param compilerConfiguration The [CompilerConfiguration] containing information about the registered compiler plugins.
      */
+    @Deprecated("Obsolete Standalone API", level = DeprecationLevel.HIDDEN)
     public fun registerCompilerPluginServices(compilerConfiguration: CompilerConfiguration) {
         registerProjectService(
             KotlinCompilerPluginsProvider::class.java,
@@ -197,6 +222,7 @@ public class StandaloneAnalysisAPISessionBuilder(
         )
     }
 
+    @OptIn(KaExperimentalApi::class)
     public fun build(): StandaloneAnalysisAPISession {
         StandaloneProjectFactory.registerServicesForProjectEnvironment(
             kotlinCoreProjectEnvironment,
@@ -206,17 +232,16 @@ public class StandaloneAnalysisAPISessionBuilder(
         val sourceKtFiles = projectStructureProvider.allSourceFiles.filterIsInstance<KtFile>()
         val libraryRoots = StandaloneProjectFactory.getAllBinaryRoots(
             projectStructureProvider.allModules,
-            kotlinCoreProjectEnvironment,
+            kotlinCoreProjectEnvironment.environment,
         )
 
         val createPackagePartProvider = StandaloneProjectFactory.createPackagePartsProvider(libraryRoots)
-        registerProjectServices(sourceKtFiles, createPackagePartProvider)
+        registerProjectServices(sourceKtFiles, libraryRoots.map { it.file }, createPackagePartProvider)
 
         return StandaloneAnalysisAPISession(kotlinCoreProjectEnvironment) {
             projectStructureProvider.allModules.mapNotNull { ktModule ->
                 if (ktModule !is KaSourceModule) return@mapNotNull null
-                check(ktModule is KaSourceModuleImpl)
-                ktModule to ktModule.sourceRoots.filterIsInstance<PsiFile>()
+                ktModule to ktModule.psiRoots.filterIsInstance<PsiFile>()
             }.toMap()
         }
     }
@@ -230,10 +255,9 @@ public class StandaloneAnalysisAPISessionBuilder(
  * When using this service registrar in tests, make sure that `AnalysisApiIdeModeTestServiceRegistrar` isn't configured at the same time.
  */
 internal object StandaloneSessionServiceRegistrar : AnalysisApiSimpleServiceRegistrar() {
-    override fun registerApplicationServices(application: MockApplication) {
+    override fun registerApplicationServices(application: MockApplication, disposable: Disposable) {
         application.apply {
-            // TODO (KT-68386): Re-enable once KT-68386 is fixed.
-            //registerService(KotlinAnalysisPermissionOptions::class.java, KotlinStandaloneAnalysisPermissionOptions::class.java)
+            registerService(KotlinAnalysisPermissionOptions::class.java, KotlinStandaloneAnalysisPermissionOptions::class.java)
         }
     }
 
@@ -251,7 +275,6 @@ internal object StandaloneSessionServiceRegistrar : AnalysisApiSimpleServiceRegi
 public inline fun buildStandaloneAnalysisAPISession(
     projectDisposable: Disposable = Disposer.newDisposable("StandaloneAnalysisAPISession.project"),
     unitTestMode: Boolean = false,
-    classLoader: ClassLoader = MockProject::class.java.classLoader,
     init: StandaloneAnalysisAPISessionBuilder.() -> Unit,
 ): StandaloneAnalysisAPISession {
     contract {
@@ -260,6 +283,24 @@ public inline fun buildStandaloneAnalysisAPISession(
     return StandaloneAnalysisAPISessionBuilder(
         projectDisposable,
         unitTestMode,
-        classLoader
     ).apply(init).build()
+}
+
+/**
+ * Disposes global resources which would persist after unloading Analysis API and IJ platform classes.
+ *
+ * **Important:** Once this function has been called, Analysis API *and* IntelliJ platform classes should not be used anymore. The classes
+ * should either be unloaded or the whole program should be shut down.
+ *
+ * You don't need to use this endpoint right before your program shuts down. The purpose of this function is rather to dispose global
+ * resources which would persist after unloading Analysis API and IJ platform classes. For example, an IJ platform class may be registered
+ * with a JDK class. If Analysis API & IJ platform classes are unloaded, this global registration may keep alive the old class loader.
+ *
+ * Note: Everything in Standalone is experimental, but this endpoint is likely to change in the *near future*. Please consult with the
+ * Analysis API team if you want to use this. (We'll want to know about your use case.)
+ */
+@Suppress("UnstableApiUsage")
+@KaExperimentalApi
+public fun disposeGlobalStandaloneApplicationServices() {
+    AppExecutorUtil.shutdownApplicationScheduledExecutorService()
 }

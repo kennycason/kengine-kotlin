@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: lib
 // FILE: JavaInterface.java
 
@@ -26,3 +26,5 @@ class BothTraitsSubclass : JavaInterface, KotlinInterface {
         super.foo(someOtherName)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, override, superExpression */

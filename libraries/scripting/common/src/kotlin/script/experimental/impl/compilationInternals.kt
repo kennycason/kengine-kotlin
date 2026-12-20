@@ -5,6 +5,7 @@
 
 package kotlin.script.experimental.impl
 
+import kotlin.script.experimental.api.ReplScriptCompilationConfigurationKeys
 import kotlin.script.experimental.api.ScriptCompilationConfigurationKeys
 import kotlin.script.experimental.util.PropertiesCollection
 
@@ -12,3 +13,11 @@ import kotlin.script.experimental.util.PropertiesCollection
  * Set by the compiler: the language version used for script compilation
  */
 val ScriptCompilationConfigurationKeys._languageVersion by PropertiesCollection.key<String>()
+
+@Deprecated("Don not use. Internal key for compatibility with legacy scripting templates")
+val ScriptCompilationConfigurationKeys.fromLegacyTemplate by PropertiesCollection.key(false)
+
+/**
+ * Set by the compiler: true if the snippet is synthetic (produced by prependSyntheticSnippets callback)
+ */
+val ReplScriptCompilationConfigurationKeys._isSyntheticSnippet by PropertiesCollection.key(false)

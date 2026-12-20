@@ -7,23 +7,22 @@ package org.jetbrains.kotlin.gradle.targets.native.internal
 
 import org.gradle.api.Project
 import org.gradle.api.file.FileCollection
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.Provider
 import org.jetbrains.kotlin.commonizer.*
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtensionOrNull
 import org.jetbrains.kotlin.gradle.internal.KOTLIN_MODULE_GROUP
 import org.jetbrains.kotlin.gradle.internal.KOTLIN_STDLIB_MODULE_NAME
 import org.jetbrains.kotlin.gradle.plugin.KotlinProjectSetupAction
-import org.jetbrains.kotlin.gradle.plugin.KotlinProjectSetupCoroutine
+import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
 import org.jetbrains.kotlin.gradle.plugin.launch
 import org.jetbrains.kotlin.gradle.plugin.mpp.AbstractKotlinNativeCompilation
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinSharedNativeCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.resolvableMetadataConfiguration
-import org.jetbrains.kotlin.gradle.plugin.sources.DefaultKotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.sources.internal
 import org.jetbrains.kotlin.gradle.targets.metadata.isNativeSourceSet
-import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
-import org.jetbrains.kotlin.gradle.tasks.KotlinNativeLink
-import org.jetbrains.kotlin.gradle.tasks.withType
-import org.jetbrains.kotlin.gradle.utils.filesProvider
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.KotlinNativeBundleBuildService
 import org.jetbrains.kotlin.gradle.utils.konanDistribution
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import java.io.File
@@ -34,26 +33,59 @@ internal val SetupKotlinNativePlatformDependenciesAndStdlib = KotlinProjectSetup
     val stdlib = project.files(project.konanDistribution.stdlib)
     kotlin.targets.all { target ->
         target.compilations.all { compilation ->
-            if (compilation is AbstractKotlinNativeCompilation) {
-                launch { compilation.configureStdlibAndPlatformDependencies(stdlib) }
+            if (compilation is KotlinSharedNativeCompilation) {
+                launch {
+                    compilation.configureStdlibAndPlatformDependencies(
+                        stdlib,
+                        AbstractKotlinNativeCompilation::retrievePlatformDependenciesWithNativeDistribution
+                    )
+                }
+            } else if (compilation is AbstractKotlinNativeCompilation) {
+                launch {
+                    compilation.configureStdlibAndPlatformDependencies(
+                        stdlib,
+                        AbstractKotlinNativeCompilation::retrievePlatformDependenciesWithNativeDownloadTask
+                    )
+                }
             }
         }
     }
 
-    excludeDefaultPlatformDependenciesFromKotlinNativeCompileTasks()
     launch { kotlin.excludeStdlibFromNativeSourceSetDependencies() }
 }
 
-private suspend fun AbstractKotlinNativeCompilation.configureStdlibAndPlatformDependencies(
-    stdlib: FileCollection
-) {
-    // Commonizer target must not be null for AbstractKotlinNativeCompilation, but we are graceful here and just return
-    val commonizerTarget = commonizerTarget.await() ?: return
-    val nativeDistributionDependencies = project.getNativeDistributionDependencies(commonizerTarget)
+internal suspend fun AbstractKotlinNativeCompilation.retrievePlatformDependenciesWithNativeDownloadTask(): FileCollection {
+    val commonizerTarget = commonizerTarget.await() ?: return project.files()
+    val nativeDependency = project.getNativeDistributionDependenciesWithNativeDownloadTask(
+        commonizerTarget,
+    )
+    return nativeDependency
+}
 
+internal suspend fun AbstractKotlinNativeCompilation.retrievePlatformDependenciesWithNativeDistribution(): FileCollection {
+    val commonizerTarget = commonizerTarget.await() ?: return project.files()
+    return commonizerTarget.retrievePlatformDependenciesWithNativeDistribution(project)
+}
+
+internal fun CommonizerTarget.retrievePlatformDependenciesWithNativeDistribution(
+    project: Project,
+): FileCollection {
+    val nativeBundleBuildService = KotlinNativeBundleBuildService.registerIfAbsent(project)
+    val nativeDependency = KotlinNativeBundleBuildService.getNativeDistributionDependencies(
+        project,
+        this,
+        nativeBundleBuildService
+    )
+    return nativeDependency
+}
+
+private suspend fun AbstractKotlinNativeCompilation.configureStdlibAndPlatformDependencies(
+    stdlib: FileCollection,
+    retrievePlatformDependencies: suspend AbstractKotlinNativeCompilation.() -> FileCollection,
+) {
     val updatedCompileDependencyFiles = project.files().from(
         stdlib,
-        nativeDistributionDependencies,
+        retrievePlatformDependencies.invoke(this),
         compileDependencyFiles
     )
 
@@ -74,75 +106,66 @@ private suspend fun KotlinMultiplatformExtension.excludeStdlibFromNativeSourceSe
     }
 }
 
-/**
- * Platform dependencies are added to compilation "compile files" in [configureStdlibAndPlatformDependencies]
- * So user code that integrates with Kotlin Native Compilations can safely rely on that classpath.
- * However, for performance optimization reasons, Kotlin Native automatically loads Platform Dependencies from its distribution.
- * And because of that KGP has to explicitly filter out these platform dependencies from tasks.
- *
- * NB: This is not applicable for Native Shared Metadata Compilation, they will receive commonized versions of platform libs.
- */
-private fun Project.excludeDefaultPlatformDependenciesFromKotlinNativeCompileTasks() {
-    tasks.withType<KotlinNativeLink>().configureEach { task ->
-        @Suppress("DEPRECATION")
-        val konanTarget = task.compilation.konanTarget
-        task.excludeOriginalPlatformLibraries = task.project.getOriginalPlatformLibrariesFor(konanTarget)
-    }
-    tasks.withType<KotlinNativeCompile>().configureEach { task ->
-        // metadata compilations should have commonized platform libraries in the classpath i.e. they are not "original"
-        if (task.isMetadataCompilation) return@configureEach
-        val konanTarget = task.konanTarget
-        task.excludeOriginalPlatformLibraries = task.project.getOriginalPlatformLibrariesFor(konanTarget)
-    }
-}
-
-internal val SetupKotlinNativeStdlibAndPlatformDependenciesImport = KotlinProjectSetupCoroutine {
-    val multiplatform = multiplatformExtensionOrNull ?: return@KotlinProjectSetupCoroutine
-    val sourceSets = multiplatform
-        .awaitSourceSets()
-        .filter { it.isNativeSourceSet.await() }
-        .filterIsInstance<DefaultKotlinSourceSet>()
-
-    val stdlib = project.files(project.konanDistribution.stdlib)
-    sourceSets.forEach { sourceSet ->
-        val commonizerTarget = sourceSet.commonizerTarget.await() ?: return@forEach
-        val nativeDistributionDependencies = getNativeDistributionDependencies(commonizerTarget)
-        sourceSet.addDependencyForLegacyImport(nativeDistributionDependencies)
-        sourceSet.addDependencyForLegacyImport(stdlib)
-    }
-}
-
-internal fun Project.getNativeDistributionDependencies(target: CommonizerTarget): FileCollection {
+internal fun Project.getNativeDistributionDependencies(target: CommonizerTarget, getOriginalPlatformLibrariesForTarget: Project.(LeafCommonizerTarget) -> FileCollection): FileCollection {
     return when (target) {
-        is LeafCommonizerTarget -> getOriginalPlatformLibrariesFor(target)
+        is LeafCommonizerTarget -> project.getOriginalPlatformLibrariesForTarget(target)
         is SharedCommonizerTarget -> {
-            val klibs = project.commonizedNativeDistributionKlibsOrNull(target) ?: return project.files()
-            project.files(klibs)
+            val klibs = project.commonizedNativeDistributionKlibsOrNull(target) ?: return objects.fileCollection()
+            objects.fileCollection().from(klibs)
         }
     }
 }
 
-private fun Project.getOriginalPlatformLibrariesFor(target: LeafCommonizerTarget): FileCollection =
-    getOriginalPlatformLibrariesFor(target.konanTarget)
-
-private fun Project.getOriginalPlatformLibrariesFor(konanTarget: KonanTarget): FileCollection = project.filesProvider {
-    konanDistribution.platformLibsDir.resolve(konanTarget.name).listLibraryFiles().toSet()
-}
-
-private fun File.listLibraryFiles(): List<File> = listFiles().orEmpty()
-    .filter { it.isDirectory || it.extension == "klib" }
-
-/**
- * Legacy resolves [implementationMetadataConfigurationName] and [intransitiveMetadataConfigurationName]
- * to get dependencies for given source set. Therefore, compileDependencyFiles and dependencies in those configurations
- * must be synced.
- */
-private fun DefaultKotlinSourceSet.addDependencyForLegacyImport(libraries: FileCollection) {
-    @Suppress("DEPRECATION")
-    val metadataConfigurationName = if (project.isIntransitiveMetadataConfigurationEnabled) {
-        intransitiveMetadataConfigurationName
-    } else {
-        implementationMetadataConfigurationName
+internal fun Project.getNativeDistributionDependenciesWithNativeDownloadTask(target: CommonizerTarget): FileCollection {
+    return getNativeDistributionDependencies(target) { leafCommonizerTarget ->
+        getOriginalPlatformLibrariesForTargetWithNativeDownloadTask(
+            leafCommonizerTarget.konanTarget
+        )
     }
-    project.dependencies.add(metadataConfigurationName, libraries)
 }
+
+internal fun Project.getNativeDistributionDependenciesWithNativeDistributionProvider(
+    konanDistribution: Provider<KonanDistribution>,
+    target: CommonizerTarget,
+): FileCollection {
+    return getNativeDistributionDependencies(target) { leafCommonizerTarget ->
+        objects.getOriginalPlatformLibrariesForTargetWithKonanDistribution(
+            konanDistribution,
+            leafCommonizerTarget
+        )
+    }
+}
+
+private fun ObjectFactory.getOriginalPlatformLibrariesForTargetWithKonanDistribution(
+    konanDistribution: Provider<KonanDistribution>,
+    target: LeafCommonizerTarget,
+): FileCollection =
+    getOriginalPlatformLibrariesForTargetWithKonanDistribution(konanDistribution, target.konanTarget)
+
+
+internal fun Project.getOriginalPlatformLibrariesForTargetWithNativeDownloadTask(
+    konanTarget: KonanTarget,
+): FileCollection {
+    if (project.kotlinPropertiesProvider.isFunctionalTestMode) return project.files().from("nativeDependencies")
+
+    val kotlinNativeDownloadTask = downloadKotlinNativeDistributionTask
+    return objects.fileCollection()
+        .from(
+            kotlinNativeDownloadTask.map { it.getPlatformDependencies(konanTarget.name) },
+        )
+}
+
+internal fun ObjectFactory.getOriginalPlatformLibrariesForTargetWithKonanDistribution(
+    konanDistribution: Provider<KonanDistribution>,
+    konanTarget: KonanTarget,
+): FileCollection =
+    fileCollection()
+        .from(
+            konanDistribution.map {
+                it.platformLibsDir.resolve(konanTarget.name).listLibraryFiles().toSet()
+            }
+        )
+
+
+fun File.listLibraryFiles(): List<File> = listFiles().orEmpty()
+    .filter { it.isDirectory || it.extension == "klib" }

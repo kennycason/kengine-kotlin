@@ -1,7 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // WITH_STDLIB
-// SKIP_TXT
 
 class A<T>
 class C
@@ -16,3 +15,6 @@ class E {
 fun foo() {
     E()[A<MutableList<Int>>()] += 1
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration,
+nullableType, operator, typeConstraint, typeParameter */

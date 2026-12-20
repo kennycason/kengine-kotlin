@@ -1,5 +1,7 @@
+// LANGUAGE: -ProhibitVarInJsModuleFile
+// ^^^ Keeps testing the pre-KT-88343 behavior of writing to a top-level `var` in a `@file:JsModule` file
 // MODULE: lib
-// MODULE_KIND: AMD
+// JS_MODULE_KIND: AMD
 // FILE: lib.kt
 @file:JsModule("native-lib")
 package foo
@@ -23,7 +25,7 @@ external val bar: Int = definedExternally
 external var mbar: Int = definedExternally
 
 // MODULE: main(lib)
-// MODULE_KIND: AMD
+// JS_MODULE_KIND: AMD
 // FILE: main.kt
 package foo
 

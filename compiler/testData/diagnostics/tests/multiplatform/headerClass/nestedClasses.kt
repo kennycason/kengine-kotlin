@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // MODULE: m1-common
 // FILE: common.kt
@@ -15,8 +17,8 @@ expect class OuterClass {
             class Another {
                 fun f(s: String)
                 val p: Int
-                val c: Int = <!EXPECTED_PROPERTY_INITIALIZER, EXPECTED_PROPERTY_INITIALIZER{JVM}!>1<!>
-                val a: Int <!EXPECTED_DELEGATED_PROPERTY, EXPECTED_DELEGATED_PROPERTY{JVM}!>by lazy { 1 }<!>
+                val c: Int = <!EXPECTED_PROPERTY_INITIALIZER!>1<!>
+                val a: Int by <!EXPECTED_DELEGATED_PROPERTY!>lazy { 1 }<!>
             }
         }
     }
@@ -69,3 +71,7 @@ actual class OuterClassWithNamedCompanion {
 actual object OuterObject {
     actual object NestedObject
 }
+
+/* GENERATED_FIR_TAGS: actual, checkNotNullCall, classDeclaration, companionObject, expect, functionDeclaration,
+functionalType, inner, integerLiteral, interfaceDeclaration, lambdaLiteral, nestedClass, nullableType, objectDeclaration,
+operator, out, propertyDeclaration, propertyDelegate, starProjection, stringLiteral, typeParameter */

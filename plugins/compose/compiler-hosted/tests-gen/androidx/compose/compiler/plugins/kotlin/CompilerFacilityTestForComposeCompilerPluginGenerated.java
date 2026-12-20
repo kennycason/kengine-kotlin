@@ -18,68 +18,234 @@ import java.util.regex.Pattern;
 @TestMetadata("plugins/compose/compiler-hosted/testData/codegen")
 @TestDataPath("$PROJECT_ROOT")
 public class CompilerFacilityTestForComposeCompilerPluginGenerated extends AbstractCompilerFacilityTestForComposeCompilerPlugin {
+  private void run(String fileName) {
+    runTest("plugins/compose/compiler-hosted/testData/codegen/" + fileName);
+  }
+
+  @Test
+  @TestMetadata("abstractDefaults.kt")
+  public void testAbstractDefaults() {
+    run("abstractDefaults.kt");
+  }
+
   @Test
   public void testAllFilesPresentInCodegen() {
     KtTestUtil.assertAllTestsPresentByMetadataWithExcluded(this.getClass(), new File("plugins/compose/compiler-hosted/testData/codegen"), Pattern.compile("^(.+)\\.kt$"), null, true);
   }
 
   @Test
+  @TestMetadata("annotatedParamInImmutable.kt")
+  public void testAnnotatedParamInImmutable() {
+    run("annotatedParamInImmutable.kt");
+  }
+
+  @Test
+  @TestMetadata("classContainingInlineFunction.kt")
+  public void testClassContainingInlineFunction() {
+    run("classContainingInlineFunction.kt");
+  }
+
+  @Test
+  @TestMetadata("composableInferredTargetConstraints.kt")
+  public void testComposableInferredTargetConstraints() {
+    run("composableInferredTargetConstraints.kt");
+  }
+
+  @Test
+  @TestMetadata("composableTypeRemappingOfExternalAccessors.kt")
+  public void testComposableTypeRemappingOfExternalAccessors() {
+    run("composableTypeRemappingOfExternalAccessors.kt");
+  }
+
+  @Test
   @TestMetadata("composeNavigationWithDataClass.kt")
   public void testComposeNavigationWithDataClass() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/composeNavigationWithDataClass.kt");
+    run("composeNavigationWithDataClass.kt");
   }
 
   @Test
   @TestMetadata("constExprInitializer.kt")
   public void testConstExprInitializer() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/constExprInitializer.kt");
+    run("constExprInitializer.kt");
   }
 
   @Test
   @TestMetadata("dataClass.kt")
   public void testDataClass() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/dataClass.kt");
+    run("dataClass.kt");
+  }
+
+  @Test
+  @TestMetadata("funInterface.kt")
+  public void testFunInterface() {
+    run("funInterface.kt");
+  }
+
+  @Test
+  @TestMetadata("functionReference.kt")
+  public void testFunctionReference() {
+    run("functionReference.kt");
+  }
+
+  @Test
+  @TestMetadata("inlineFuncInDependencyOfDependency.kt")
+  public void testInlineFuncInDependencyOfDependency() {
+    run("inlineFuncInDependencyOfDependency.kt");
+  }
+
+  @Test
+  @TestMetadata("inlineFuncWithExposedComposableSingleton.kt")
+  public void testInlineFuncWithExposedComposableSingleton() {
+    run("inlineFuncWithExposedComposableSingleton.kt");
+  }
+
+  @Test
+  @TestMetadata("inlineFunctionReference.kt")
+  public void testInlineFunctionReference() {
+    run("inlineFunctionReference.kt");
+  }
+
+  @Test
+  @TestMetadata("inlinedLambda.kt")
+  public void testInlinedLambda() {
+    run("inlinedLambda.kt");
   }
 
   @Test
   @TestMetadata("interface.kt")
   public void testInterface() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/interface.kt");
+    run("interface.kt");
+  }
+
+  @Test
+  @TestMetadata("interfaceDelegation.kt")
+  public void testInterfaceDelegation() {
+    run("interfaceDelegation.kt");
+  }
+
+  @Test
+  @TestMetadata("interfaceWithFakeOverride.kt")
+  public void testInterfaceWithFakeOverride() {
+    run("interfaceWithFakeOverride.kt");
+  }
+
+  @Test
+  @TestMetadata("invokeComposableLambdaLiteral.kt")
+  public void testInvokeComposableLambdaLiteral() {
+    run("invokeComposableLambdaLiteral.kt");
+  }
+
+  @Test
+  @TestMetadata("javaSam.kt")
+  public void testJavaSam() {
+    run("javaSam.kt");
   }
 
   @Test
   @TestMetadata("lazyPropertyBackingField.kt")
   public void testLazyPropertyBackingField() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/lazyPropertyBackingField.kt");
+    run("lazyPropertyBackingField.kt");
   }
 
   @Test
   @TestMetadata("multiModulesWithComposableFunction.kt")
   public void testMultiModulesWithComposableFunction() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/multiModulesWithComposableFunction.kt");
+    run("multiModulesWithComposableFunction.kt");
   }
 
   @Test
   @TestMetadata("nestedLambda.kt")
   public void testNestedLambda() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/nestedLambda.kt");
+    run("nestedLambda.kt");
   }
 
   @Test
   @TestMetadata("propertyGetterBody.kt")
   public void testPropertyGetterBody() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/propertyGetterBody.kt");
+    run("propertyGetterBody.kt");
   }
 
   @Test
   @TestMetadata("propertyWithDelegateBackingField.kt")
   public void testPropertyWithDelegateBackingField() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/propertyWithDelegateBackingField.kt");
+    run("propertyWithDelegateBackingField.kt");
+  }
+
+  @Test
+  @TestMetadata("repeatedComposableTarget.kt")
+  public void testRepeatedComposableTarget() {
+    run("repeatedComposableTarget.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineClass.kt")
+  public void testSourceLibModuleInlineClass() {
+    run("sourceLibModuleInlineClass.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFunc.kt")
+  public void testSourceLibModuleInlineFunc() {
+    run("sourceLibModuleInlineFunc.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFunc2.kt")
+  public void testSourceLibModuleInlineFunc2() {
+    run("sourceLibModuleInlineFunc2.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFuncJvmName.kt")
+  public void testSourceLibModuleInlineFuncJvmName() {
+    run("sourceLibModuleInlineFuncJvmName.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFuncOfCompanion.kt")
+  public void testSourceLibModuleInlineFuncOfCompanion() {
+    run("sourceLibModuleInlineFuncOfCompanion.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFuncOfInnerClass.kt")
+  public void testSourceLibModuleInlineFuncOfInnerClass() {
+    run("sourceLibModuleInlineFuncOfInnerClass.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFuncRef.kt")
+  public void testSourceLibModuleInlineFuncRef() {
+    run("sourceLibModuleInlineFuncRef.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlineFuncRef2.kt")
+  public void testSourceLibModuleInlineFuncRef2() {
+    run("sourceLibModuleInlineFuncRef2.kt");
+  }
+
+  @Test
+  @TestMetadata("sourceLibModuleInlinePropertyGetter.kt")
+  public void testSourceLibModuleInlinePropertyGetter() {
+    run("sourceLibModuleInlinePropertyGetter.kt");
+  }
+
+  @Test
+  @TestMetadata("testOverrideLambda.kt")
+  public void testTestOverrideLambda() {
+    run("testOverrideLambda.kt");
   }
 
   @Test
   @TestMetadata("valueArgumentForLibraryConstructor.kt")
   public void testValueArgumentForLibraryConstructor() {
-    runTest("plugins/compose/compiler-hosted/testData/codegen/valueArgumentForLibraryConstructor.kt");
+    run("valueArgumentForLibraryConstructor.kt");
+  }
+
+  @Test
+  @TestMetadata("versionOverloads.kt")
+  public void testVersionOverloads() {
+    run("versionOverloads.kt");
   }
 }

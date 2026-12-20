@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 @kotlin.coroutines.RestrictsSuspension
 class RestrictedController {
     suspend fun member() {
@@ -60,3 +59,6 @@ fun test() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral,
+suspend, thisExpression, typeWithExtension */

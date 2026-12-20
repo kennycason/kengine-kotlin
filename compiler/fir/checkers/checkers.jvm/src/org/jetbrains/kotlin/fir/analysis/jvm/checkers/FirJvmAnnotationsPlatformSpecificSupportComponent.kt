@@ -1,57 +1,62 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.analysis.jvm.checkers
 
-import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.fir.FirSession
-import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.AnnotationsPosition
+import org.jetbrains.kotlin.fir.declarations.FirAnnotationsPlatformSpecificSupportComponent
+import org.jetbrains.kotlin.fir.declarations.FirCompilerRequiredParameterDescription
+import org.jetbrains.kotlin.fir.declarations.FirCraParameterKind
+import org.jetbrains.kotlin.fir.declarations.FirProperty
+import org.jetbrains.kotlin.fir.declarations.toAnnotationClassIdSafe
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
-import org.jetbrains.kotlin.fir.languageVersionSettings
-import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.JvmStandardClassIds
-import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.types.ConstantValueKind
 
 object FirJvmAnnotationsPlatformSpecificSupportComponent : FirAnnotationsPlatformSpecificSupportComponent() {
-    override val requiredAnnotationsWithArguments: Set<ClassId> = setOf(
-        StandardClassIds.Annotations.Deprecated,
-        StandardClassIds.Annotations.Target,
-        JvmStandardClassIds.Annotations.Java.Target,
-        JvmStandardClassIds.Annotations.JvmName,
-        StandardClassIds.Annotations.DeprecatedSinceKotlin,
-        StandardClassIds.Annotations.SinceKotlin,
-    )
+    override val requiredAnnotationsWithArguments: CompilerRequiredParametersMap = buildMap {
+        this[JvmStandardClassIds.Annotations.Java.Target] = [
+            FirCompilerRequiredParameterDescription(
+                name = StandardNames.DEFAULT_VALUE_PARAMETER,
+                kind = FirCraParameterKind.EnumParameter(JvmStandardClassIds.Annotations.Java.ElementType, isVararg = true),
+                position = null,
+            )
+        ]
 
-    override val requiredAnnotations: Set<ClassId> = requiredAnnotationsWithArguments + setOf(
+        this[JvmStandardClassIds.Annotations.JvmName] = [
+            FirCompilerRequiredParameterDescription(
+                name = StandardNames.NAME,
+                kind = FirCraParameterKind.LiteralParameter(ConstantValueKind.String),
+                position = 0,
+            )
+        ]
+    }
+
+    override val requiredAnnotations: Set<ClassId> = requiredAnnotationsWithArguments.keys + setOf(
         JvmStandardClassIds.Annotations.Java.Deprecated,
-        StandardClassIds.Annotations.WasExperimental,
         JvmStandardClassIds.Annotations.JvmRecord,
+        JvmStandardClassIds.Annotations.JvmInline,
     )
 
     override val volatileAnnotations: Set<ClassId> = setOf(
-        StandardClassIds.Annotations.Volatile,
         JvmStandardClassIds.Annotations.JvmVolatile,
     )
 
-    override val deprecationAnnotationsWithOverridesPropagation: Map<ClassId, Boolean> = mapOf(
-        StandardClassIds.Annotations.Deprecated to true,
-        JvmStandardClassIds.Annotations.Java.Deprecated to false,
-        StandardClassIds.Annotations.SinceKotlin to true,
+    override val repeatableAnnotations: Set<ClassId> = setOf(
+        JvmStandardClassIds.Annotations.Java.Repeatable,
+        JvmStandardClassIds.Annotations.JvmRepeatable,
     )
 
-    override fun symbolContainsRepeatableAnnotation(symbol: FirClassLikeSymbol<*>, session: FirSession): Boolean {
-        if (symbol.getAnnotationByClassId(StandardClassIds.Annotations.Repeatable, session) != null) return true
-        if (symbol.getAnnotationByClassId(JvmStandardClassIds.Annotations.Java.Repeatable, session) != null ||
-            symbol.getAnnotationByClassId(JvmStandardClassIds.Annotations.JvmRepeatable, session) != null
-        ) {
-            return session.languageVersionSettings.supportsFeature(LanguageFeature.RepeatableAnnotations) ||
-                    symbol.getAnnotationRetention(session) == AnnotationRetention.SOURCE && symbol.origin is FirDeclarationOrigin.Java
-        }
-        return false
-    }
+    override val jvmInlineAnnotationClassId: ClassId = JvmStandardClassIds.Annotations.JvmInline
+
+    override val deprecationAnnotationsWithOverridesPropagation: Map<ClassId, Boolean> = mapOf(
+        JvmStandardClassIds.Annotations.Java.Deprecated to false,
+    )
 
     override fun extractBackingFieldAnnotationsFromProperty(
         property: FirProperty,
@@ -61,7 +66,7 @@ object FirJvmAnnotationsPlatformSpecificSupportComponent : FirAnnotationsPlatfor
     ): AnnotationsPosition? {
         if (propertyAnnotations.isEmpty() || property.backingField == null) return null
 
-        val (newBackingFieldAnnotations, newPropertyAnnotations) = propertyAnnotations.partition {
+        val [newBackingFieldAnnotations, newPropertyAnnotations] = propertyAnnotations.partition {
             it.toAnnotationClassIdSafe(session) == JvmStandardClassIds.Annotations.Java.Deprecated
         }
 

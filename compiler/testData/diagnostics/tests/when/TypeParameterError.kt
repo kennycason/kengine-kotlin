@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +ForbidInferringTypeVariablesIntoEmptyIntersection
 // FILE: ObjectNode.java
 
@@ -15,20 +16,25 @@ interface JsonObject
 class SomeJsonObject() : JsonObject
 
 fun String.put(value: JsonObject?, node: ObjectNode) {
-    <!INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_ERROR!>select<!>(
-        node.set(this, null),
+    select(
+        node.<!INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_ERROR!>set<!>(this, null),
         Unit,
     )
 
-    <!INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_ERROR!>if (value == null) node.set(this, null)
-    else if (value is SomeJsonObject) Unit<!>
+    if (value == null) node.<!INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_ERROR!>set<!>(this, null)
+    else if (value is SomeJsonObject) Unit
 
-    <!INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_ERROR!>when (value) {
-        null -> node.set(this, null)
+    when (value) {
+        null -> node.<!INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_ERROR!>set<!>(this, null)
         is SomeJsonObject -> Unit
         else -> TODO()
-    }<!>
+    }
 }
 
 fun TODO(): Nothing = null!!
 fun <K> select(vararg values: K): K = values[0]
+
+/* GENERATED_FIR_TAGS: capturedType, checkNotNullCall, classDeclaration, equalityExpression, flexibleType,
+funWithExtensionReceiver, functionDeclaration, ifExpression, integerLiteral, interfaceDeclaration, isExpression,
+javaFunction, javaType, nullableType, outProjection, primaryConstructor, smartcast, thisExpression, typeParameter,
+vararg, whenExpression, whenWithSubject */

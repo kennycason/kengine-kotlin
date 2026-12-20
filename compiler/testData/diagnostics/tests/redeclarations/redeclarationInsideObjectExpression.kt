@@ -1,5 +1,7 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 val x = object {
     val <!REDECLARATION!>y<!> = 1
     val <!REDECLARATION!>y<!> = 2
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, integerLiteral, propertyDeclaration */

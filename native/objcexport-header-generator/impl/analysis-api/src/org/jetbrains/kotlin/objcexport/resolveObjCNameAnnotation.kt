@@ -34,30 +34,48 @@ import org.jetbrains.kotlin.backend.konan.KonanFqNames
  * //       ^
  * // objCName = "FooObjC"
  * // swiftName = "FooSwift"
- * // isExaclt = true
+ * // isExact = true
  * ```
  */
-internal class KtResolvedObjCNameAnnotation(
+class ObjCExportObjCNameAnnotation(
     val objCName: String?,
     val swiftName: String?,
     val isExact: Boolean,
 )
 
-internal fun KaAnnotatedSymbol.resolveObjCNameAnnotation(): KtResolvedObjCNameAnnotation? {
+/**
+ * Represents the values resolved from the [kotlin.native.ObjCEnum.EntryName] annotation.
+ */
+class ObjCExportObjCEnumEntryNameAnnotation(
+    val objCName: String?,
+    val swiftName: String?,
+)
+
+internal fun KaAnnotatedSymbol.resolveObjCNameAnnotation(): ObjCExportObjCNameAnnotation? {
     val annotation = annotations.find { it.classId?.asSingleFqName() == KonanFqNames.objCName } ?: return null
 
-    return KtResolvedObjCNameAnnotation(
+    return ObjCExportObjCNameAnnotation(
         objCName = annotation.findArgument("name")?.resolveStringConstantValue(),
         swiftName = annotation.findArgument("swiftName")?.resolveStringConstantValue(),
         isExact = annotation.findArgument("exact")?.resolveBooleanConstantValue() ?: false
     )
 }
 
-private fun KaAnnotation.findArgument(name: String): KaNamedAnnotationValue? {
+internal fun KaAnnotatedSymbol.resolveObjCEnumEntryNameAnnotation(): ObjCExportObjCEnumEntryNameAnnotation? {
+    val annotation = annotations.find { it.classId?.asSingleFqName() == KonanFqNames.objCEnumEntryName } ?: return null
+
+    return ObjCExportObjCEnumEntryNameAnnotation(
+        objCName = annotation.findArgument("name")?.resolveStringConstantValue(),
+        swiftName = annotation.findArgument("swiftName")?.resolveStringConstantValue(),
+    )
+}
+
+
+internal fun KaAnnotation.findArgument(name: String): KaNamedAnnotationValue? {
     return arguments.find { it.name.identifier == name }
 }
 
-private fun KaNamedAnnotationValue.resolveStringConstantValue(): String? {
+internal fun KaNamedAnnotationValue.resolveStringConstantValue(): String? {
     return expression.let { it as? KaAnnotationValue.ConstantValue }?.value
         ?.let { it as? StringValue }
         ?.value

@@ -20,6 +20,7 @@ abstract class ObjCExportHeaderGenerator @InternalKotlinNativeApi constructor(
     internal val mapper: ObjCExportMapper,
     val namer: ObjCExportNamer,
     val objcGenerics: Boolean,
+    val objcExportBlockExplicitParameterNames: Boolean,
     problemCollector: ObjCExportProblemCollector,
 ) {
     private val stubs = mutableListOf<ObjCExportStub>()
@@ -28,7 +29,8 @@ abstract class ObjCExportHeaderGenerator @InternalKotlinNativeApi constructor(
     private val protocolForwardDeclarations = linkedSetOf<String>()
     private val extraClassesToTranslate = mutableSetOf<ClassDescriptor>()
 
-    private val translator = ObjCExportTranslatorImpl(this, mapper, namer, problemCollector, objcGenerics)
+    private val translator =
+        ObjCExportTranslatorImpl(this, mapper, namer, problemCollector, objcGenerics, objcExportBlockExplicitParameterNames)
 
     private val generatedClasses = mutableSetOf<ClassDescriptor>()
     private val extensions = mutableMapOf<ClassDescriptor, MutableList<CallableMemberDescriptor>>()
@@ -142,11 +144,11 @@ abstract class ObjCExportHeaderGenerator @InternalKotlinNativeApi constructor(
 
         classesToTranslate.makeClassesOrderStable().forEach { translateClass(it) }
 
-        extensions.makeCategoriesOrderStable().forEach { (classDescriptor, declarations) ->
+        extensions.makeCategoriesOrderStable().forEach { [classDescriptor, declarations] ->
             generateExtensions(classDescriptor, declarations)
         }
 
-        topLevel.makeFilesOrderStable().forEach { (sourceFile, declarations) ->
+        topLevel.makeFilesOrderStable().forEach { [sourceFile, declarations] ->
             generateFile(sourceFile, declarations)
         }
     }
@@ -196,7 +198,9 @@ abstract class ObjCExportHeaderGenerator @InternalKotlinNativeApi constructor(
 
     private fun generateClass(descriptor: ClassDescriptor) {
         if (!generatedClasses.add(descriptor)) return
-        stubs.add(translator.translateClass(descriptor))
+        val translatedClass = translator.translateClass(descriptor)
+        stubs.addAll(translatedClass.auxiliaryDeclarations)
+        stubs.add(translatedClass.objCInterface)
     }
 
     private fun generateInterface(descriptor: ClassDescriptor) {
@@ -242,10 +246,18 @@ abstract class ObjCExportHeaderGenerator @InternalKotlinNativeApi constructor(
             namer: ObjCExportNamer,
             problemCollector: ObjCExportProblemCollector,
             objcGenerics: Boolean,
+            objcExportBlockExplicitParameterNames: Boolean,
             shouldExportKDoc: Boolean,
             additionalImports: List<String>,
         ): ObjCExportHeaderGenerator = ObjCExportHeaderGeneratorImpl(
-            moduleDescriptors, mapper, namer, problemCollector, objcGenerics, shouldExportKDoc, additionalImports
+            moduleDescriptors,
+            mapper,
+            namer,
+            problemCollector,
+            objcGenerics,
+            objcExportBlockExplicitParameterNames,
+            shouldExportKDoc,
+            additionalImports
         )
     }
 }

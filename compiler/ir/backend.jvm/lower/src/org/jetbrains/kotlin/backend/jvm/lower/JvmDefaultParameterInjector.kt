@@ -6,7 +6,7 @@
 package org.jetbrains.kotlin.backend.jvm.lower
 
 import org.jetbrains.kotlin.backend.common.lower.DefaultParameterInjector
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
 import org.jetbrains.kotlin.backend.jvm.ir.defaultValue
@@ -21,13 +21,13 @@ import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.impl.IrCompositeImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.util.explicitParametersCount
 import org.jetbrains.kotlin.ir.util.render
 
-@PhaseDescription(
-    name = "DefaultParameterInjector",
-    description = "Transform calls with default arguments into calls to stubs",
-    prerequisite = [FunctionReferenceLowering::class, JvmInlineCallableReferenceToLambdaPhase::class]
+@PhasePrerequisites(
+    FunctionReferenceLowering::class,
+    PrepareCallableReferencesForInlining::class,
+    // @JvmExposeBoxed forces generation no-arg constructor
+    JvmInlineClassLowering::class,
 )
 internal class JvmDefaultParameterInjector(context: JvmBackendContext) : DefaultParameterInjector<JvmBackendContext>(
     context = context,
@@ -47,13 +47,10 @@ internal class JvmDefaultParameterInjector(context: JvmBackendContext) : Default
 
     override fun useConstructorMarker(function: IrFunction): Boolean =
         function is IrConstructor ||
-                function.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_CONSTRUCTOR ||
-                function.origin == JvmLoweredDeclarationOrigin.STATIC_MULTI_FIELD_VALUE_CLASS_CONSTRUCTOR
+                function.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_CONSTRUCTOR
 
     override fun isStatic(function: IrFunction): Boolean =
-        function.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_REPLACEMENT ||
-                function.origin == JvmLoweredDeclarationOrigin.STATIC_MULTI_FIELD_VALUE_CLASS_REPLACEMENT
-
+        function.origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_REPLACEMENT
 
     override fun IrBlockBuilder.argumentsForCall(
         expression: IrFunctionAccessExpression, stubFunction: IrFunction
@@ -62,42 +59,39 @@ internal class JvmDefaultParameterInjector(context: JvmBackendContext) : Default
         val endOffset = expression.endOffset
         val declaration = expression.symbol.owner
 
-        val realArgumentsNumber = declaration.valueParameters.filterNot { it.isMovedReceiver() }.size
-        val maskValues = IntArray((realArgumentsNumber + 31) / 32)
+        val defaultableParametersSize = declaration.parameters.count { it.canHaveDefaultValue() }
+        val maskValues = IntArray((defaultableParametersSize + 31) / 32)
 
-        val oldArguments: Map<IrValueParameter, IrExpression?> = buildMap {
-            declaration.dispatchReceiverParameter?.let { put(it, expression.dispatchReceiver) }
-            declaration.extensionReceiverParameter?.let { put(it, expression.extensionReceiver) }
-            putAll(declaration.valueParameters.mapIndexed { index, parameter -> parameter to expression.getValueArgument(index) })
+        var defaultableParameterIndex = -1
+        val mainArguments = (stubFunction.parameters zip declaration.parameters).associate { [targetParameter, sourceParameter] ->
+            if (sourceParameter.canHaveDefaultValue()) {
+                ++defaultableParameterIndex
+            }
+            val originalArgument = expression.arguments[sourceParameter.indexInParameters]
+            if (originalArgument == null) {
+                maskValues[defaultableParameterIndex / 32] =
+                    maskValues[defaultableParameterIndex / 32] or (1 shl (defaultableParameterIndex % 32))
+            }
+            val argument = originalArgument ?: IrCompositeImpl(
+                expression.startOffset,
+                expression.endOffset,
+                targetParameter.type,
+                IrStatementOrigin.DEFAULT_VALUE,
+                listOf(nullConst(startOffset, endOffset, targetParameter.type))
+            )
+            targetParameter to argument
         }
 
-        val indexes = declaration.valueParameters.filterNot { it.isMovedReceiver() }.withIndex().associate { it.value to it.index }
-        val mainArguments = this@JvmDefaultParameterInjector.context.multiFieldValueClassReplacements
-            .mapFunctionMfvcStructures(this, stubFunction, declaration) { sourceParameter: IrValueParameter, targetParameterType: IrType ->
-                val valueArgument = oldArguments[sourceParameter]
-                if (valueArgument == null) {
-                    val index = indexes[sourceParameter]!!
-                    maskValues[index / 32] = maskValues[index / 32] or (1 shl (index % 32))
-                }
-                valueArgument ?: IrCompositeImpl(
-                    expression.startOffset,
-                    expression.endOffset,
-                    targetParameterType,
-                    IrStatementOrigin.DEFAULT_VALUE,
-                    listOf(nullConst(startOffset, endOffset, targetParameterType))
-                )
-            }
 
-
-        assert(stubFunction.explicitParametersCount - mainArguments.size - maskValues.size in listOf(0, 1)) {
-            "argument count mismatch: expected $realArgumentsNumber arguments + ${maskValues.size} masks + optional handler/marker, " +
-                    "got ${stubFunction.explicitParametersCount} total in ${stubFunction.render()}"
+        assert(stubFunction.parameters.size - (mainArguments.size + maskValues.size) in 0..1) {
+            "argument count mismatch: expected $defaultableParametersSize arguments + ${maskValues.size} masks + optional handler/marker, " +
+                    "got ${stubFunction.parameters.size} total in ${stubFunction.render()}"
         }
 
         return buildMap {
             putAll(mainArguments)
-            val restParameters = stubFunction.valueParameters.filterNot { it in mainArguments }
-            for ((maskParameter, maskValue) in restParameters zip maskValues.asList()) {
+            val restParameters = stubFunction.parameters.filterNot { it in mainArguments }
+            for ([maskParameter, maskValue] in restParameters zip maskValues.asList()) {
                 put(maskParameter, IrConstImpl.int(startOffset, endOffset, maskParameter.type, maskValue))
             }
             if (restParameters.size > maskValues.size) {

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: from
 
@@ -149,3 +149,6 @@ fun testBB() {
     nestedJavaKlassStaticFunction()
     companionObjektFunction()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, javaFunction, javaType, localProperty,
+nestedClass, nullableType, objectDeclaration, propertyDeclaration */

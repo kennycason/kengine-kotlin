@@ -5,13 +5,20 @@
 
 package org.jetbrains.kotlin.gradle.plugin
 
+import com.gradle.develocity.agent.gradle.adapters.BuildScanAdapter
 import org.gradle.api.Project
-import org.gradle.api.flow.*
+import org.gradle.api.flow.FlowAction
+import org.gradle.api.flow.FlowParameters
+import org.gradle.api.flow.FlowProviders
+import org.gradle.api.flow.FlowScope
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.api.services.ServiceReference
 import org.gradle.api.tasks.Input
-import org.jetbrains.kotlin.gradle.internal.report.BuildScanApi
-import org.jetbrains.kotlin.gradle.plugin.statistics.BuildFusService
+import org.jetbrains.kotlin.gradle.plugin.statistics.BuildFinishBuildService
+import org.jetbrains.kotlin.gradle.plugin.statistics.FlowActionBuildFusService
+import org.jetbrains.kotlin.gradle.plugin.statistics.MetricContainer
 import org.jetbrains.kotlin.gradle.report.BuildMetricsService
 import javax.inject.Inject
 
@@ -24,15 +31,21 @@ internal abstract class StatisticsBuildFlowManager @Inject constructor(
             project.objects.newInstance(StatisticsBuildFlowManager::class.java)
     }
 
-    fun subscribeForBuildResult() {
+    fun subscribeForBuildResultAndConfigurationTimeMetrics(
+        buildFusServiceProvider: Provider<FlowActionBuildFusService>,
+        buildFinishBuildService: Provider<BuildFinishBuildService>?,
+    ) {
         flowScope.always(
-            BuildFinishFlowAction::class.java
+            BuildFinishAndConfigurationTimeMetricsFlowAction::class.java
         ) { spec ->
             spec.parameters.buildFailed.set(flowProviders.buildWorkResult.map { it.failure.isPresent })
+            spec.parameters.configurationTimeMetrics.addAll(buildFusServiceProvider.get().getConfigurationTimeMetrics())
+            //Gradle 9+: ensure BuildFinishBuildService is initialized at the same time as BuildFusService to ensure the same buildId is used
+            buildFinishBuildService?.get()
         }
     }
 
-    fun subscribeForBuildScan(buildScan: BuildScanApi) {
+    fun subscribeForBuildScan(buildScan: BuildScanAdapter) {
         flowScope.always(
             BuildScanFlowAction::class.java
         ) { spec ->
@@ -47,7 +60,7 @@ internal class BuildScanFlowAction : FlowAction<BuildScanFlowAction.Parameters> 
         val buildMetricService: Property<BuildMetricsService>
 
         @get:Input
-        val buildScan: Property<BuildScanApi>
+        val buildScan: Property<BuildScanAdapter>
     }
 
     override fun execute(parameters: Parameters) {
@@ -55,17 +68,22 @@ internal class BuildScanFlowAction : FlowAction<BuildScanFlowAction.Parameters> 
     }
 }
 
-internal class BuildFinishFlowAction : FlowAction<BuildFinishFlowAction.Parameters> {
+internal class BuildFinishAndConfigurationTimeMetricsFlowAction : FlowAction<BuildFinishAndConfigurationTimeMetricsFlowAction.Parameters> {
     interface Parameters : FlowParameters {
         @get:ServiceReference
-        val buildFusServiceProperty: Property<BuildFusService>
+        val buildFusServiceProperty: Property<FlowActionBuildFusService>
 
         @get:Input
         val buildFailed: Property<Boolean>
 
+        @get:Input
+        val configurationTimeMetrics: ListProperty<MetricContainer>
     }
 
     override fun execute(parameters: Parameters) {
-        parameters.buildFusServiceProperty.orNull?.recordBuildFinished(parameters.buildFailed.get())
+        parameters.buildFusServiceProperty.orNull?.recordBuildFinished(
+            parameters.buildFailed.get(),
+            parameters.configurationTimeMetrics.get()
+        )
     }
 }

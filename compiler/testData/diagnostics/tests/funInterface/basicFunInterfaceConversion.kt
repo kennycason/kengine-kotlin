@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +FunctionalInterfaceConversion +SamConversionPerArgument +SamConversionForKotlinFunctions
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun interface Foo {
@@ -11,3 +10,5 @@ fun foo(f: Foo) {}
 fun test() {
     foo {}
 }
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, interfaceDeclaration, lambdaLiteral, samConversion */

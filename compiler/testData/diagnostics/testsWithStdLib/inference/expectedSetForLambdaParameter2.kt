@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68940
 
 private val myMap = MyMap { ids ->
@@ -14,3 +14,6 @@ fun func(ids: Set<A>): List<B> = emptyList()
 
 class A
 class B
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+primaryConstructor, propertyDeclaration, typeParameter */

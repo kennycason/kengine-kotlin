@@ -16,24 +16,29 @@
 
 package androidx.compose.compiler.plugins.kotlin.k2
 
+import androidx.compose.compiler.plugins.kotlin.COMPOSE_PLUGIN_ID
 import androidx.compose.compiler.plugins.kotlin.ComposeClassIds
+import androidx.compose.compiler.plugins.kotlin.ComposeMetadata
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.fir.FirAnnotationContainer
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
+import org.jetbrains.kotlin.fir.analysis.checkers.directOverriddenFunctionsSafe
+import org.jetbrains.kotlin.fir.analysis.checkers.directOverriddenPropertiesSafe
 import org.jetbrains.kotlin.fir.analysis.checkers.getAnnotationStringParameter
-import org.jetbrains.kotlin.fir.analysis.checkers.unsubstitutedScope
-import org.jetbrains.kotlin.fir.containingClassLookupTag
+import org.jetbrains.kotlin.fir.declarations.FirDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirFunction
-import org.jetbrains.kotlin.fir.declarations.FirPropertyAccessor
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
 import org.jetbrains.kotlin.fir.declarations.hasAnnotation
-import org.jetbrains.kotlin.fir.declarations.utils.isOverride
+import org.jetbrains.kotlin.fir.declarations.utils.compilerPluginMetadata
+import org.jetbrains.kotlin.fir.declarations.utils.modality
 import org.jetbrains.kotlin.fir.expressions.FirFunctionCall
 import org.jetbrains.kotlin.fir.expressions.FirReturnExpression
+import org.jetbrains.kotlin.fir.originalOrSelf
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
-import org.jetbrains.kotlin.fir.resolve.toSymbol
-import org.jetbrains.kotlin.fir.scopes.getDirectOverriddenFunctions
-import org.jetbrains.kotlin.fir.scopes.getDirectOverriddenProperties
+import org.jetbrains.kotlin.fir.resolve.toClassSymbol
+import org.jetbrains.kotlin.fir.scopes.collectAllFunctions
+import org.jetbrains.kotlin.fir.scopes.unsubstitutedScope
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.*
@@ -56,6 +61,9 @@ fun FirBasedSymbol<*>.hasReadOnlyComposableAnnotation(session: FirSession): Bool
 fun FirAnnotationContainer.hasDisallowComposableCallsAnnotation(session: FirSession): Boolean =
     hasAnnotation(ComposeClassIds.DisallowComposableCalls, session)
 
+fun FirAnnotationContainer.hasComposableTargetMarkerAnnotation(session: FirSession): Boolean =
+    hasAnnotation(ComposeClassIds.ComposableTargetMarker, session)
+
 fun FirCallableSymbol<*>.isComposable(session: FirSession): Boolean =
     when (this) {
         is FirFunctionSymbol<*> ->
@@ -67,6 +75,26 @@ fun FirCallableSymbol<*>.isComposable(session: FirSession): Boolean =
         else -> false
     }
 
+fun FirValueParameterSymbol.isComposable(context: CheckerContext): Boolean =
+    resolvedReturnType.customAnnotations.hasAnnotation(ComposeClassIds.Composable, context.session) ||
+            findSamFunction(context)?.isComposable(context.session) == true
+
+private fun FirValueParameterSymbol.findSamFunction(context: CheckerContext): FirNamedFunctionSymbol? {
+    val type = resolvedReturnType
+    val session = context.session
+    val classSymbol = type.toClassSymbol(session) ?: return null
+    val samFunction = classSymbol
+        .unsubstitutedScope(
+            session,
+            context.scopeSession,
+            withForcedTypeCalculator = true,
+            memberRequiredPhase = FirResolvePhase.DECLARATIONS
+        )
+        .collectAllFunctions()
+        .singleOrNull { it.modality == Modality.ABSTRACT }
+    return samFunction
+}
+
 fun FirCallableSymbol<*>.isReadOnlyComposable(session: FirSession): Boolean =
     when (this) {
         is FirFunctionSymbol<*> ->
@@ -75,6 +103,12 @@ fun FirCallableSymbol<*>.isReadOnlyComposable(session: FirSession): Boolean =
             getterSymbol?.hasReadOnlyComposableAnnotation(session) ?: false
         else -> false
     }
+
+fun ConeKotlinType.isComposableFunction(session: FirSession): Boolean {
+    val kind = functionTypeKind(session)
+    return kind == ComposableFunction || kind == KComposableFunction
+}
+
 
 @OptIn(SymbolInternals::class)
 private fun FirPropertyAccessorSymbol.isComposableDelegate(session: FirSession): Boolean {
@@ -94,26 +128,17 @@ private fun FirPropertyAccessorSymbol.isComposableDelegate(session: FirSession):
 fun FirFunction.getDirectOverriddenFunctions(
     context: CheckerContext,
 ): List<FirFunctionSymbol<*>> {
-    if (!isOverride && (this as? FirPropertyAccessor)?.propertySymbol?.isOverride != true)
-        return listOf()
-
-    val scope = (containingClassLookupTag()
-        ?.toSymbol(context.session) as? FirClassSymbol<*>)
-        ?.unsubstitutedScope(context)
-        ?: return listOf()
-
     return when (val symbol = symbol) {
         is FirNamedFunctionSymbol -> {
-            scope.processFunctionsByName(symbol.name) {}
-            scope.getDirectOverriddenFunctions(symbol, true)
+            symbol.directOverriddenFunctionsSafe(context)
         }
         is FirPropertyAccessorSymbol -> {
-            scope.getDirectOverriddenProperties(symbol.propertySymbol, true).mapNotNull {
+            symbol.propertySymbol.directOverriddenPropertiesSafe(context).mapNotNull {
                 if (symbol.isGetter) it.getterSymbol else it.setterSymbol
             }
         }
         else -> listOf()
-    }
+    }.map { it.originalOrSelf() }
 }
 
 // TODO: Replace this with the FIR MainFunctionDetector once it lands upstream!
@@ -161,6 +186,9 @@ private fun FirNamedFunctionSymbol.jvmNameAsString(session: FirSession): String 
         ?: name.asString()
 
 private val FirFunctionSymbol<*>.explicitParameterTypes: List<ConeKotlinType>
-    get() = resolvedContextReceivers.map { it.typeRef.coneType } +
-            listOfNotNull(receiverParameter?.typeRef?.coneType) +
+    get() = contextParameterSymbols.map { it.resolvedReturnType } +
+            listOfNotNull(resolvedReceiverType) +
             valueParameterSymbols.map { it.resolvedReturnType }
+
+internal val FirDeclaration.composeMetadata: ComposeMetadata?
+    get() = compilerPluginMetadata?.get(COMPOSE_PLUGIN_ID)?.let { ComposeMetadata(it) }

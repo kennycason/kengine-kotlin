@@ -5,13 +5,14 @@
 
 package org.jetbrains.kotlin.fir
 
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.resolve.typeParameterSymbol
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.fir.types.*
 
 /**
  * Collects the upper bounds as [ConeClassLikeType].
  */
-fun ConeKotlinType?.collectUpperBounds(): Set<ConeClassLikeType> {
+fun ConeKotlinType?.collectUpperBounds(typeContext: ConeTypeContext): Set<ConeClassLikeType> {
     if (this == null) return emptySet()
 
     val upperBounds = mutableSetOf<ConeClassLikeType>()
@@ -25,9 +26,12 @@ fun ConeKotlinType?.collectUpperBounds(): Set<ConeClassLikeType> {
                 is ConeClassLikeType -> upperBounds.add(type)
                 is ConeTypeParameterType -> {
                     val symbol = type.lookupTag.typeParameterSymbol
-                    symbol.resolvedBounds.forEach { collect(it.coneType) }
+                    symbol.resolvedBounds.forEach {
+                        with(typeContext) {
+                            collect(it.coneType.withNullability(it.coneType.isNullableType() || type.isMarkedNullable, typeContext))
+                        }
+                    }
                 }
-                else -> error("missing branch for ${javaClass.name}")
             }
             is ConeTypeVariableType -> {
                 val symbol = (type.typeConstructor.originalTypeParameter as? ConeTypeParameterLookupTag)?.typeParameterSymbol ?: return
@@ -35,6 +39,10 @@ fun ConeKotlinType?.collectUpperBounds(): Set<ConeClassLikeType> {
             }
             is ConeDefinitelyNotNullType -> collect(type.original)
             is ConeIntersectionType -> type.intersectedTypes.forEach(::collect)
+            is ConeUnionType -> {
+                collect(type.primaryType)
+                type.richErrorTypes.forEach { collect(it) }
+            }
             is ConeFlexibleType -> collect(type.upperBound)
             is ConeCapturedType -> type.constructor.supertypes?.forEach(::collect)
             is ConeIntegerConstantOperatorType -> upperBounds.add(type.getApproximatedType())

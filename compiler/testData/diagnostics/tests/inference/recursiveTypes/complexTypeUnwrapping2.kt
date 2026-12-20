@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63487
 // FIR_DUMP
 
@@ -15,3 +15,7 @@ fun elvis(x: ElementOrRef<*, *>?, y: ElementOrRef<*, *>?) {
     val yElement = y?.element
     val e = xElement ?: yElement
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, elvisExpression, functionDeclaration, interfaceDeclaration,
+localProperty, nullableType, out, outProjection, propertyDeclaration, safeCall, starProjection, typeConstraint,
+typeParameter */

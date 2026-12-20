@@ -6,24 +6,27 @@
 package org.jetbrains.kotlin.klib
 
 import org.jetbrains.kotlin.ObsoleteTestInfrastructure
-import org.jetbrains.kotlin.backend.common.CommonKLibResolver
-import org.jetbrains.kotlin.backend.common.serialization.codedInputStream
+import org.jetbrains.kotlin.backend.common.serialization.*
 import org.jetbrains.kotlin.backend.common.serialization.proto.IrFile
 import org.jetbrains.kotlin.cli.js.K2JSCompiler
 import org.jetbrains.kotlin.incremental.md5
+import org.jetbrains.kotlin.library.components.irOrFail
+import org.jetbrains.kotlin.library.loader.KlibLoader
+import org.jetbrains.kotlin.library.loader.KlibPlatformChecker
 import org.jetbrains.kotlin.protobuf.ExtensionRegistryLite
 import org.jetbrains.kotlin.test.CompilerTestUtil
 import org.jetbrains.kotlin.test.Directives
-import org.jetbrains.kotlin.test.KotlinBaseTest.TestFile
+import org.jetbrains.kotlin.test.LegacyTestFile
 import org.jetbrains.kotlin.test.TestFiles
-import org.jetbrains.kotlin.test.testFramework.KtUsefulTestCase
 import org.jetbrains.kotlin.test.util.KtTestUtil
-import org.jetbrains.kotlin.util.DummyLogger
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Path
 
 @OptIn(ObsoleteTestInfrastructure::class)
-class FilePathsInKlibTest : KtUsefulTestCase() {
+class FilePathsInKlibTest {
     companion object {
         private const val MODULE_NAME = "M"
         private const val TEST_DATA_FILE = "compiler/testData/ir/klibLayout/multiFiles.kt"
@@ -34,17 +37,24 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
     private fun File.md5(): Long = readBytes().md5()
 
     private fun File.loadKlibFilePaths(): List<String> {
-        val libs = CommonKLibResolver.resolve(listOf(runtimeKlibPath, canonicalPath), DummyLogger).getFullList()
+        val libs = KlibLoader {
+            libraryPaths(listOf(runtimeKlibPath, canonicalPath))
+            platformChecker(KlibPlatformChecker.JS)
+        }.load().apply { assertFalse(hasProblems) }.librariesStdlibFirst
+
         val lib = libs.last()
-        val fileSize = lib.fileCount()
-        val extReg = ExtensionRegistryLite.newInstance()
+        val ir = lib.irOrFail
+        val fileSize = ir.irFileCount
+        val extReg = ExtensionRegistryLite.getEmptyRegistry()
 
         val result = ArrayList<String>(fileSize)
 
         for (i in 0 until fileSize) {
-            val fileStream = lib.file(i).codedInputStream
+            val fileStream = ir.irFile(i).codedInputStream
             val fileProto = IrFile.parseFrom(fileStream, extReg)
-            val fileName = fileProto.fileEntry.name
+            val fileReader = IrLibraryFileFromBytes(IrKlibBytesSource(ir, i))
+            val fileEntry = fileReader.fileEntry(fileProto)
+            val fileName = fileReader.deserializeFileEntryName(fileEntry)
 
             result.add(fileName)
         }
@@ -52,22 +62,22 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
         return result
     }
 
-    private fun createTestFiles(): List<TestFile> {
+    private fun createTestFiles(): List<LegacyTestFile> {
         val file = File(TEST_DATA_FILE)
 
         return TestFiles.createTestFiles(
             file.getName(),
             KtTestUtil.doLoadFile(file),
-            object : TestFiles.TestFileFactoryNoModules<TestFile>() {
-                override fun create(fileName: String, text: String, directives: Directives): TestFile =
-                    TestFile(fileName, text, directives)
+            object : TestFiles.TestFileFactoryNoModules<LegacyTestFile>() {
+                override fun create(fileName: String, text: String, directives: Directives): LegacyTestFile =
+                    LegacyTestFile(fileName, text, directives)
             },
             false,
             false,
         )
     }
 
-    private fun compileKlib(testFiles: List<TestFile>, extraArgs: List<String>, workingDir: File): File {
+    private fun compileJsKlib(testFiles: List<LegacyTestFile>, extraArgs: List<String>, workingDir: File): File {
         for (testFile in testFiles) {
             val file = File(workingDir, testFile.name).also { it.parentFile.let { p -> if (!p.exists()) p.mkdirs() } }
             file.writeText(testFile.content)
@@ -88,26 +98,28 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
         return artifact
     }
 
+    @Test
     fun testStableCompilation() {
         withTempDir { dirA ->
             withTempDir { dirB ->
                 val testFiles = createTestFiles()
                 val extraArgs = listOf("-Xklib-relative-path-base=${dirA.canonicalPath},${dirB.canonicalPath}")
 
-                val moduleA = compileKlib(testFiles, extraArgs, dirA)
-                val moduleB = compileKlib(testFiles, extraArgs, dirB)
+                val moduleA = compileJsKlib(testFiles, extraArgs, dirA)
+                val moduleB = compileJsKlib(testFiles, extraArgs, dirB)
 
                 assertEquals(moduleA.md5(), moduleB.md5())
             }
         }
     }
 
+    @Test
     fun testRelativePaths() {
         withTempDir { testTempDir ->
             val testFiles = createTestFiles()
             val extraArgs = listOf("-Xklib-relative-path-base=${testTempDir.canonicalPath}")
 
-            val artifact = compileKlib(testFiles, extraArgs, testTempDir)
+            val artifact = compileJsKlib(testFiles, extraArgs, testTempDir)
             val modulePaths = artifact.loadKlibFilePaths().map { it.replace("/", File.separator) }
             val dirPaths = walkKtFiles(testTempDir) { it.relativeTo(testTempDir).path }
 
@@ -115,12 +127,12 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
         }
     }
 
+    @Test
     fun testAbsoluteNormalizedPath() {
         withTempDir { testTempDir ->
             val testFiles = createTestFiles()
-            val extraArgs = listOf("-Xklib-normalize-absolute-path")
 
-            val artifact = compileKlib(testFiles, extraArgs, testTempDir)
+            val artifact = compileJsKlib(testFiles, emptyList(), testTempDir)
             val modulePaths = artifact.loadKlibFilePaths().map { it.replace("/", File.separator) }
             val dirCanonicalPaths = walkKtFiles(testTempDir)
 
@@ -130,6 +142,7 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
 
     private fun String.normalizePath(): String = replace(File.separator, "/")
 
+    @Test
     fun testUnrelatedBase() {
         withTempDir { testTempDir ->
             val testFiles = createTestFiles()
@@ -139,7 +152,7 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
             try {
                 val extraArgs = listOf("-Xklib-relative-path-base=${dummyFile.canonicalPath}")
 
-                val artifact = compileKlib(testFiles, extraArgs, testTempDir)
+                val artifact = compileJsKlib(testFiles, extraArgs, testTempDir)
                 val modulePaths = artifact.loadKlibFilePaths()
                 val dirCanonicalPaths = walkKtFiles(testTempDir)
 
@@ -161,5 +174,9 @@ class FilePathsInKlibTest : KtUsefulTestCase() {
         } finally {
             workingDirFile.deleteRecursively()
         }
+    }
+
+    private fun <T> assertSameElements(actual: Collection<T>, expected: Collection<T>) {
+        assertEquals(expected.toSet(), actual.toSet())
     }
 }

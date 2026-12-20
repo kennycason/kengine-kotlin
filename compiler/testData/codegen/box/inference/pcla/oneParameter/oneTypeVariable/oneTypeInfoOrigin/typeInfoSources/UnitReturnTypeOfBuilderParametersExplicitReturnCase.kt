@@ -1,3 +1,4 @@
+// ISSUE: KT-84107
 fun box(): String {
     testExplicitReturn()
     return "OK"

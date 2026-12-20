@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 //KT-1248 Control visibility of overrides needed
 package kt1248
 
@@ -11,3 +11,5 @@ class Success<T>(<!CANNOT_WEAKEN_ACCESS_PRIVILEGE!>internal<!> override val valu
     <!CANNOT_WEAKEN_ACCESS_PRIVILEGE!>internal<!> override val success : Boolean = true
 }
 
+/* GENERATED_FIR_TAGS: classDeclaration, interfaceDeclaration, nullableType, out, override, primaryConstructor,
+propertyDeclaration, typeParameter */

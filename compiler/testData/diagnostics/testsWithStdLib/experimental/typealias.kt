@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.RequiresOptIn
 // FILE: api.kt
 
@@ -13,3 +13,5 @@ annotation class ExperimentalAPI
 class Foo
 
 typealias Bar = <!OPT_IN_USAGE_ERROR!>Foo<!>
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, typeAliasDeclaration */

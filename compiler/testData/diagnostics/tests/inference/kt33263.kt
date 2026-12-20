@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ISSUE: KT-33263
 
@@ -14,9 +15,12 @@ fun take(x: Bar<A>) {}
 
 fun test_1(foo: Foo<A>) {
 //    convert(foo.create())
-    <!DEBUG_INFO_EXPRESSION_TYPE("Bar<A>")!>convert(foo.create())<!>
+    convert(foo.create())
 }
 
 fun test_2(foo: Foo<A>) {
     test(convert(foo.create()))
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, funWithExtensionReceiver, functionDeclaration, inProjection,
+nullableType, typeParameter */

@@ -1,7 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendFunctionAsSupertype
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 class C: suspend () -> Unit {
     override suspend fun invoke() {
@@ -18,3 +15,6 @@ object O: suspend () -> Unit {
     override suspend fun invoke() {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funInterface, functionDeclaration, functionalType, interfaceDeclaration,
+objectDeclaration, operator, override, suspend */

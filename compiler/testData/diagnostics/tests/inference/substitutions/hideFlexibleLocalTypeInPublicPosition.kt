@@ -1,6 +1,7 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-30054
-// LANGUAGE: +KeepNullabilityWhenApproximatingLocalType
+// LANGUAGE_FEATURE_TOGGLED: KeepNullabilityWhenApproximatingLocalType
+// LANGUAGE_FEATURE_TOGGLED_IDENTICAL
 // FILE: J.java
 public class J {
     public static <T> T flexibleId(T x) { return x; }
@@ -22,3 +23,6 @@ fun main() {
     bar(false).foo()
     bar(false)?.foo()
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, flexibleType, functionDeclaration, interfaceDeclaration, javaFunction,
+nullableType, override, safeCall, stringLiteral */

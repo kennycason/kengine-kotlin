@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-60921
 
 abstract class A<T> {
@@ -18,3 +18,6 @@ abstract class A<T> {
         if (x is B<!WRONG_NUMBER_OF_TYPE_ARGUMENTS!><*><!>) { }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, inner, isExpression, nullableType,
+typeParameter */

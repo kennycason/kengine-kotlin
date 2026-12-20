@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 enum class B {}
 
 class A {
@@ -14,3 +14,6 @@ class A {
 <!WRONG_MODIFIER_TARGET!>enum<!> val x = 0
 
 <!WRONG_MODIFIER_TARGET!>enum<!> var y = 0
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, enumDeclaration, functionDeclaration, integerLiteral,
+interfaceDeclaration, objectDeclaration, propertyDeclaration */

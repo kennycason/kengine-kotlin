@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VALUE
 
 fun foo(k: Int): Int {
@@ -5,6 +6,9 @@ fun foo(k: Int): Int {
     for (j in 1..k) {
         <!VAL_REASSIGNMENT!>i<!> = j
     }
-    i = 6
+    <!VAL_REASSIGNMENT!>i<!> = 6
     return i
 }
+
+/* GENERATED_FIR_TAGS: assignment, forLoop, functionDeclaration, integerLiteral, localProperty, propertyDeclaration,
+rangeExpression */

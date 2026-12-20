@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 import kotlin.reflect.KFunction1
@@ -29,3 +29,6 @@ fun test() {
 
     ::<!OVERLOAD_RESOLUTION_AMBIGUITY!>fas<!>
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, integerLiteral, lambdaLiteral, nullableType, override, typeParameter, typeWithExtension */

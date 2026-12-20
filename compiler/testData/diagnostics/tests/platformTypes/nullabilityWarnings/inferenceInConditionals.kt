@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: J.java
 
 import org.jetbrains.annotations.*;
@@ -23,6 +23,8 @@ fun ifelse(c: J): Any? {
 }
 
 fun elvis(c: J): Any? {
-    return null ?: c.nn()
+    return <!USELESS_ELVIS_LEFT_IS_NULL!>null ?:<!> c.nn()
 }
 
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, ifExpression, javaFunction, javaType, nullableType,
+safeCall */

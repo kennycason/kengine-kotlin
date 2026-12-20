@@ -1,5 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.js.ExperimentalJsExport
+// LANGUAGE: +ContextParameters
 
 @JsExport
 fun foo1() {
@@ -30,3 +31,8 @@ fun fooUnsigned1(): UInt = 42u
 
 @JsExport
 fun fooUnsigned2(): UByte = 42u
+
+<!EXPORT_DECLARATION_WITH_CONTEXT_PARAMETERS!>context(x: Int)
+@JsExport
+fun fooWithContext() {
+}<!>

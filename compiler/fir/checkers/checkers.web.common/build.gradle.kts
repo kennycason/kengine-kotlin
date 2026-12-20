@@ -1,11 +1,14 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
-    id("generators.checkers.generated-sources")
+    id("generated-sources")
+    id("require-explicit-types")
 }
 
 dependencies {
     api(project(":compiler:fir:checkers"))
+    implementation(project(":compiler:fir:diagnostic-renderers"))
     implementation(project(":core:compiler.common.web"))
 
     /*
@@ -13,7 +16,7 @@ dependencies {
      *   diagnostics framework from FE 1.0
      */
     implementation(project(":compiler:frontend"))
-    implementation(project(":compiler:psi"))
+    implementation(project(":compiler:psi:psi-api"))
 
     compileOnly(intellijCore())
 }
@@ -24,3 +27,5 @@ sourceSets {
     }
     "test" { none() }
 }
+
+generatedDiagnosticContainersAndCheckerComponents()

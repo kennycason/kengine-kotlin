@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 open class A<T1, T2> {
     open inner class A1(val a1: T1)
@@ -28,3 +28,6 @@ class C : B<String>() {
     override fun f1(arg: String) = arg
     override fun f2(arg: Int) = arg
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, elvisExpression, functionDeclaration, inner, integerLiteral, nullableType,
+override, primaryConstructor, propertyDeclaration, typeParameter */

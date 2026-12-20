@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VALUE -ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE
 
@@ -10,7 +11,7 @@ class Outer<T> {
         z.checkType { _<Inner>() }
         z.checkType { _<Outer<T>.Inner>() }
 
-        inner = <!TYPE_MISMATCH!>x<!>
+        inner = <!ASSIGNMENT_TYPE_MISMATCH!>x<!>
     }
 
     class Nested
@@ -21,3 +22,7 @@ class Outer<T> {
         x.checkType { _<Nested>() }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, inner, lambdaLiteral, localProperty, nestedClass, nullableType, propertyDeclaration, typeParameter,
+typeWithExtension */

@@ -5,7 +5,6 @@
 
 package org.jetbrains.kotlin.fir.analysis.checkers
 
-import org.jetbrains.kotlin.fir.declarations.utils.isOperator
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.name.CallableId
@@ -41,16 +40,13 @@ internal object FirRedeclarationPresenter {
     }
 
     private fun StringBuilder.appendRepresentationBeforeCallableId(it: FirCallableSymbol<*>) {
-        repeat(it.resolvedContextReceivers.size) {
-            append(',')
-        }
         append('<')
         repeat(it.typeParameterSymbols.size) {
             append(',')
         }
         append('>')
         append('[')
-        it.receiverParameter?.typeRef?.let {
+        it.receiverParameterSymbol?.let {
             append(',')
         }
         append(']')
@@ -73,26 +69,26 @@ internal object FirRedeclarationPresenter {
         else -> null
     }
 
-    fun represent(it: FirNamedFunctionSymbol) = buildString {
+    fun represent(it: FirNamedFunctionSymbol): String = buildString {
         appendRepresentationBeforeCallableId(it)
         appendRepresentation(it.callableId)
         appendValueParameters(it)
     }
 
 
-    fun represent(it: FirVariableSymbol<*>) = buildString {
+    fun represent(it: FirVariableSymbol<*>): String = buildString {
         appendRepresentationBeforeCallableId(it)
-        appendRepresentation(it.callableId)
+        appendRepresentation(it.callableId!!)
 
         if (it is FirFieldSymbol) {
             append("#f")
         }
     }
 
-    fun represent(it: FirTypeAliasSymbol) = representClassLike(it)
-    fun represent(it: FirRegularClassSymbol) = representClassLike(it)
+    fun represent(it: FirTypeAliasSymbol): String = representClassLike(it)
+    fun represent(it: FirRegularClassSymbol): String = representClassLike(it)
 
-    private fun representClassLike(it: FirClassLikeSymbol<*>) = buildString {
+    private fun representClassLike(it: FirClassLikeSymbol<*>): String = buildString {
         append('<')
         append('>')
         append('[')
@@ -100,10 +96,7 @@ internal object FirRedeclarationPresenter {
         appendRepresentation(it.classId)
     }
 
-    fun represent(it: FirConstructorSymbol, owner: FirClassLikeSymbol<*>) = buildString {
-        repeat(it.resolvedContextReceivers.size) {
-            append(',')
-        }
+    fun represent(it: FirConstructorSymbol, owner: FirClassLikeSymbol<*>): String = buildString {
         append('<')
         repeat(it.typeParameterSymbols.size) {
             append(',')

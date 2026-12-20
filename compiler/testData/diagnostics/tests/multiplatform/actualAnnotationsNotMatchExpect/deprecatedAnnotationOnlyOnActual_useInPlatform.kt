@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-60523
 
 // MODULE: m1-common
@@ -19,3 +20,5 @@ fun main(){
     <!DEPRECATION!>warn<!>()
     <!DEPRECATION_ERROR!>error<!>()
 }
+
+/* GENERATED_FIR_TAGS: actual, expect, functionDeclaration, stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 import kotlin.jvm.Synchronized
 
 interface My {
@@ -30,3 +30,6 @@ abstract class Your {
 }
 
 @Synchronized fun gav() = 1
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, integerLiteral, interfaceDeclaration,
+propertyDeclaration, setter, stringLiteral */

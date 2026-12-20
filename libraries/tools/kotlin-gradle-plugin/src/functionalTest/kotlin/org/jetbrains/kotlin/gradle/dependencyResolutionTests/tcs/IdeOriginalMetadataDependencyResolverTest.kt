@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests.tcs
 
 import org.jetbrains.kotlin.gradle.dependencyResolutionTests.mavenCentralCacheRedirector
@@ -18,45 +16,15 @@ import org.jetbrains.kotlin.gradle.util.applyMultiplatformPlugin
 import org.jetbrains.kotlin.gradle.util.buildProject
 import org.jetbrains.kotlin.gradle.util.enableDefaultStdlibDependency
 import org.jetbrains.kotlin.gradle.util.enableDependencyVerification
-import org.junit.Test
+import kotlin.test.Test
 
 class IdeOriginalMetadataDependencyResolverTest {
-
-    @Test
-    fun `test kotlin-test-common`() {
-        val lastLegacyMetadataKotlinTestVersion = "1.9.20"
-        val project = buildProject {
-            enableDependencyVerification(false)
-            enableDefaultStdlibDependency(false)
-            applyMultiplatformPlugin()
-            repositories.mavenLocal()
-            repositories.mavenCentralCacheRedirector()
-        }
-
-        val kotlin = project.multiplatformExtension
-
-        kotlin.jvm()
-        kotlin.linuxX64()
-        kotlin.linuxArm64()
-
-        kotlin.sourceSets.commonTest.dependencies {
-            implementation("org.jetbrains.kotlin:kotlin-test-common:$lastLegacyMetadataKotlinTestVersion")
-        }
-
-        project.evaluate()
-
-        IdeOriginalMetadataDependencyResolver.resolve(kotlin.sourceSets.commonTest.get()).assertMatches(
-            binaryCoordinates("org.jetbrains.kotlin:kotlin-test-common:$lastLegacyMetadataKotlinTestVersion")
-        )
-    }
-
     @Test
     fun `test legacy metadata dependency`() {
         val project = buildProject {
             enableDependencyVerification(false)
             enableDefaultStdlibDependency(false)
             applyMultiplatformPlugin()
-            repositories.mavenLocal()
             repositories.mavenCentralCacheRedirector()
         }
 

@@ -1,10 +1,11 @@
-// FIR_IDENTICAL
-// LANGUAGE: +InlineClasses, +GenericInlineClassParameter
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +InlineClasses
 // DIAGNOSTICS: -INLINE_CLASS_DEPRECATED
-// SKIP_TXT
 
 inline class ICAny<T>(val value: T)
 
 inline class ICArray<T>(val value: Array<T>)
 
 inline class ICList<T>(val value: List<T>)
+
+/* GENERATED_FIR_TAGS: classDeclaration, nullableType, primaryConstructor, propertyDeclaration, typeParameter */

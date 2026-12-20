@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-48323
 
 // FILE: Jerry.java
@@ -19,3 +19,6 @@ fun test() {
     }
     <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.Int")!>result<!>
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, funInterface, functionDeclaration, integerLiteral, interfaceDeclaration,
+javaType, lambdaLiteral, localProperty, propertyDeclaration, samConversion, stringLiteral */

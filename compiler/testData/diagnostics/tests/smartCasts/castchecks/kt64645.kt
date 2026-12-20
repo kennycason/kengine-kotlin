@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST, -FINAL_UPPER_BOUND
 // ISSUE: KT-64645
 
@@ -16,3 +16,6 @@ fun foo2(x: NullableBox) {
         x.value
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, dnnType, equalityExpression, functionDeclaration, ifExpression, nullableType,
+primaryConstructor, propertyDeclaration, smartcast, typeAliasDeclaration, typeConstraint, typeParameter */

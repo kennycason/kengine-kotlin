@@ -8,9 +8,7 @@ package org.jetbrains.kotlin.ir.declarations
 
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.ir.IrImplementationDetail
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.impl.*
-import org.jetbrains.kotlin.ir.descriptors.toIrBasedDescriptor
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
@@ -26,7 +24,7 @@ import org.jetbrains.kotlin.types.Variance
 open class IrFactory(
     val stageController: StageController,
 ) {
-    protected open fun <T : IrDeclaration> T.declarationCreated(): T {
+    open fun <T : IrDeclaration> T.declarationCreated(): T {
         return this
     }
 
@@ -87,6 +85,35 @@ open class IrFactory(
             this.hasEnumEntries = hasEnumEntries
         }
 
+    fun createConstructorWithLateBinding(
+        startOffset: Int,
+        endOffset: Int,
+        origin: IrDeclarationOrigin,
+        name: Name,
+        visibility: DescriptorVisibility,
+        isInline: Boolean,
+        isExpect: Boolean,
+        returnType: IrType?,
+        isPrimary: Boolean,
+        isExternal: Boolean = false,
+    ): IrConstructor =
+        IrConstructorWithLateBindingImpl(
+            startOffset = startOffset,
+            endOffset = endOffset,
+            origin = origin,
+            name = name,
+            visibility = visibility,
+            isInline = isInline,
+            isExternal = isExternal,
+            isPrimary = isPrimary,
+            isExpect = isExpect,
+            factory = this
+        ).declarationCreated().apply {
+            if (returnType != null) {
+                this.returnType = returnType
+            }
+        }
+
     fun createConstructor(
         startOffset: Int,
         endOffset: Int,
@@ -136,21 +163,6 @@ open class IrFactory(
             factory = this
         ).declarationCreated()
 
-    @OptIn(ObsoleteDescriptorBasedAPI::class)
-    fun createErrorDeclaration(
-        startOffset: Int,
-        endOffset: Int,
-        descriptor: DeclarationDescriptor? = null,
-    ): IrErrorDeclaration =
-        IrErrorDeclarationImpl(
-            startOffset = startOffset,
-            endOffset = endOffset,
-            factory = this,
-            origin = IrDeclarationOrigin.DEFINED,
-        ).declarationCreated().apply {
-            this.descriptor = descriptor ?: this.toIrBasedDescriptor()
-        }
-
     fun createField(
         startOffset: Int,
         endOffset: Int,
@@ -195,6 +207,7 @@ open class IrFactory(
         isExternal: Boolean = false,
         containerSource: DeserializedContainerSource? = null,
         isFakeOverride: Boolean = origin == IrDeclarationOrigin.FAKE_OVERRIDE,
+        companionExtensionClass: IrClassSymbol? = null,
     ): IrSimpleFunction =
         IrFunctionImpl(
             startOffset = startOffset,
@@ -213,7 +226,8 @@ open class IrFactory(
             isExpect = isExpect,
             isFakeOverride = isFakeOverride,
             containerSource = containerSource,
-            factory = this
+            factory = this,
+            companionExtensionClass = companionExtensionClass,
         ).declarationCreated().apply {
             if (returnType != null) {
                 this.returnType = returnType
@@ -236,6 +250,7 @@ open class IrFactory(
         isInfix: Boolean,
         isExternal: Boolean = false,
         isFakeOverride: Boolean = origin == IrDeclarationOrigin.FAKE_OVERRIDE,
+        companionExtensionClass: IrClassSymbol? = null,
     ): IrFunctionWithLateBinding =
         IrFunctionWithLateBindingImpl(
             startOffset = startOffset,
@@ -252,7 +267,8 @@ open class IrFactory(
             isInfix = isInfix,
             isExpect = isExpect,
             isFakeOverride = isFakeOverride,
-            factory = this
+            factory = this,
+            companionExtensionClass = companionExtensionClass,
         ).declarationCreated().apply {
             if (returnType != null) {
                 this.returnType = returnType
@@ -395,6 +411,7 @@ open class IrFactory(
         startOffset: Int,
         endOffset: Int,
         origin: IrDeclarationOrigin,
+        kind: IrParameterKind,
         name: Name,
         type: IrType,
         isAssignable: Boolean,
@@ -409,6 +426,7 @@ open class IrFactory(
             endOffset = endOffset,
             origin = origin,
             symbol = symbol,
+            kind = kind,
             name = name,
             type = type,
             varargElementType = varargElementType,
@@ -418,34 +436,6 @@ open class IrFactory(
             isAssignable = isAssignable,
             factory = this
         ).declarationCreated()
-
-    @Suppress("unused") // Deprecated, parameter [index] is ignored. Kept for backward compatibility only.
-    fun createValueParameter(
-        startOffset: Int,
-        endOffset: Int,
-        origin: IrDeclarationOrigin,
-        name: Name,
-        type: IrType,
-        isAssignable: Boolean,
-        symbol: IrValueParameterSymbol,
-        index: Int,
-        varargElementType: IrType?,
-        isCrossinline: Boolean,
-        isNoinline: Boolean,
-        isHidden: Boolean,
-    ): IrValueParameter = createValueParameter(
-        startOffset = startOffset,
-        endOffset = endOffset,
-        origin = origin,
-        name = name,
-        type = type,
-        isAssignable = isAssignable,
-        symbol = symbol,
-        varargElementType = varargElementType,
-        isCrossinline = isCrossinline,
-        isNoinline = isNoinline,
-        isHidden = isHidden,
-    )
 
     fun createExpressionBody(
         startOffset: Int,

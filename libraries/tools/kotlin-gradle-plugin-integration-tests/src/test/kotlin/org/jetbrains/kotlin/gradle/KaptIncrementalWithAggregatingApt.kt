@@ -21,8 +21,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @DisplayName("Kapt incremental tests with aggregating apt")
-open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
-
+class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
     override val defaultBuildOptions = super.defaultBuildOptions.copy(
         incremental = true,
         kaptOptions = super.defaultBuildOptions.kaptOptions!!.copy(
@@ -61,12 +60,12 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOf(
-                        "$KAPT3_STUBS_PATH/bar/UseBKt.java",
-                        "$KAPT3_STUBS_PATH/bar/B.java",
-                        "$KAPT3_STUBS_PATH/baz/UtilKt.java",
-                        "$KAPT3_STUBS_PATH/foo/A.java",
-                        "$KAPT3_STUBS_PATH/jvmName/Math.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java"
+                        "$KAPT_STUBS_PATH/bar/UseBKt.java",
+                        "$KAPT_STUBS_PATH/bar/B.java",
+                        "$KAPT_STUBS_PATH/baz/UtilKt.java",
+                        "$KAPT_STUBS_PATH/foo/A.java",
+                        "$KAPT_STUBS_PATH/jvmName/Math.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java"
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
                 )
@@ -80,12 +79,12 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
                 assertEquals(
                     setOf(
                         "src/main/java/foo/JavaClass.java",
-                        "$KAPT3_STUBS_PATH/bar/UseBKt.java",
-                        "$KAPT3_STUBS_PATH/bar/B.java",
-                        "$KAPT3_STUBS_PATH/baz/UtilKt.java",
-                        "$KAPT3_STUBS_PATH/foo/A.java",
-                        "$KAPT3_STUBS_PATH/jvmName/Math.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java"
+                        "$KAPT_STUBS_PATH/bar/UseBKt.java",
+                        "$KAPT_STUBS_PATH/bar/B.java",
+                        "$KAPT_STUBS_PATH/baz/UtilKt.java",
+                        "$KAPT_STUBS_PATH/foo/A.java",
+                        "$KAPT_STUBS_PATH/jvmName/Math.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java"
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
                 )
@@ -94,22 +93,26 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
     }
 
     @DisplayName("Incremental changes in JDK9+")
-    @JdkVersions(versions = [JavaVersion.VERSION_11])
+    @JdkVersions(versions = [JavaVersion.VERSION_17])
     @GradleWithJdkTest
     fun testIncrementalChangesWithJdk9(gradleVersion: GradleVersion, jdk: JdkVersions.ProvidedJdk) {
-        kaptProject(gradleVersion, buildJdk = jdk.location) {
+        kaptProject(
+            gradleVersion,
+            buildJdk = jdk.location,
+            buildOptions = defaultBuildOptions.suppressDeprecatedJdkWarningWithGradle814(gradleVersion, jdk)
+        ) {
             build("clean", "assemble")
 
             javaSourcesDir().resolve("bar/useB.kt").modify { current -> "$current\nfun otherFunction() {}" }
             build("assemble") {
                 assertEquals(
                     setOf(
-                        "$KAPT3_STUBS_PATH/bar/UseBKt.java",
-                        "$KAPT3_STUBS_PATH/bar/B.java",
-                        "$KAPT3_STUBS_PATH/baz/UtilKt.java",
-                        "$KAPT3_STUBS_PATH/foo/A.java",
-                        "$KAPT3_STUBS_PATH/jvmName/Math.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java"
+                        "$KAPT_STUBS_PATH/bar/UseBKt.java",
+                        "$KAPT_STUBS_PATH/bar/B.java",
+                        "$KAPT_STUBS_PATH/baz/UtilKt.java",
+                        "$KAPT_STUBS_PATH/foo/A.java",
+                        "$KAPT_STUBS_PATH/jvmName/Math.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java"
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
                 )
@@ -157,14 +160,14 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOf(
-                        "app/$KAPT3_STUBS_PATH/foo/AA.java",
-                        "app/$KAPT3_STUBS_PATH/foo/AAA.java",
-                        "app/$KAPT3_STUBS_PATH/foo/BB.java",
-                        "app/$KAPT3_STUBS_PATH/foo/FooUseAKt.java",
-                        "app/$KAPT3_STUBS_PATH/foo/FooUseBKt.java",
-                        "app/$KAPT3_STUBS_PATH/foo/FooUseAAKt.java",
-                        "app/$KAPT3_STUBS_PATH/foo/FooUseBBKt.java",
-                        "app/$KAPT3_STUBS_PATH/error/NonExistentClass.java"
+                        "app/$KAPT_STUBS_PATH/foo/AA.java",
+                        "app/$KAPT_STUBS_PATH/foo/AAA.java",
+                        "app/$KAPT_STUBS_PATH/foo/BB.java",
+                        "app/$KAPT_STUBS_PATH/foo/FooUseAKt.java",
+                        "app/$KAPT_STUBS_PATH/foo/FooUseBKt.java",
+                        "app/$KAPT_STUBS_PATH/foo/FooUseAAKt.java",
+                        "app/$KAPT_STUBS_PATH/foo/FooUseBBKt.java",
+                        "app/$KAPT_STUBS_PATH/error/NonExistentClass.java"
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
                 )
@@ -215,14 +218,14 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
     }
 
     @DisplayName("Incremental aggregating changes")
-    @JdkVersions(versions = [JavaVersion.VERSION_1_8, JavaVersion.VERSION_11])
+    @JdkVersions(versions = [JavaVersion.VERSION_17])
     @GradleWithJdkTest
     fun testIncrementalAggregatingChanges(gradleVersion: GradleVersion, jdk: JdkVersions.ProvidedJdk) {
         doIncrementalAggregatingChanges(gradleVersion, jdk)
     }
 
     @DisplayName("Incremental binary aggregating changes")
-    @JdkVersions(versions = [JavaVersion.VERSION_1_8, JavaVersion.VERSION_11, JavaVersion.VERSION_17, JavaVersion.VERSION_21])
+    @JdkVersions(versions = [JavaVersion.VERSION_17, JavaVersion.VERSION_21])
     @GradleWithJdkTest
     fun testIncrementalBinaryAggregatingChanges(gradleVersion: GradleVersion, jdk: JdkVersions.ProvidedJdk) {
         doIncrementalAggregatingChanges(
@@ -248,6 +251,7 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             "kaptIncrementalAggregatingProcessorProject",
             gradleVersion,
             buildJdk = jdk.location,
+            buildOptions = defaultBuildOptions.suppressDeprecatedJdkWarningWithGradle814(gradleVersion, jdk)
         ) {
             setupIncrementalAptProject(
                 "ISOLATING" to if (isBinary) IncrementalBinaryIsolatingProcessor::class.java else IncrementalIsolatingProcessor::class.java,
@@ -257,9 +261,9 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOf(
-                        "$KAPT3_STUBS_PATH/bar/WithAnnotation.java",
-                        "$KAPT3_STUBS_PATH/bar/noAnnotations.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java"
+                        "$KAPT_STUBS_PATH/bar/WithAnnotation.java",
+                        "$KAPT_STUBS_PATH/bar/noAnnotations.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java"
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
                 )
@@ -277,8 +281,8 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOfNotNull(
-                        "$KAPT3_STUBS_PATH/bar/NoAnnotationsKt.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java",
+                        "$KAPT_STUBS_PATH/bar/NoAnnotationsKt.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java",
                         "build/generated/source/kapt/main/bar/WithAnnotationGenerated.java".takeUnless { isBinary },
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
@@ -306,8 +310,8 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOfNotNull(
-                        "$KAPT3_STUBS_PATH/baz/BazClass.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java",
+                        "$KAPT_STUBS_PATH/baz/BazClass.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java",
                         "build/generated/source/kapt/main/bar/WithAnnotationGenerated.java".takeUnless { isBinary },
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
@@ -335,8 +339,8 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOfNotNull(
-                        "$KAPT3_STUBS_PATH/baz/BazClass.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java",
+                        "$KAPT_STUBS_PATH/baz/BazClass.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java",
                         "build/generated/source/kapt/main/bar/WithAnnotationGenerated.java".takeUnless { isBinary },
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
@@ -355,8 +359,8 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOfNotNull(
-                        "$KAPT3_STUBS_PATH/bar/NoAnnotationsKt.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java",
+                        "$KAPT_STUBS_PATH/bar/NoAnnotationsKt.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java",
                         "build/generated/source/kapt/main/bar/WithAnnotationGenerated.java".takeUnless { isBinary },
                         "build/generated/source/kapt/main/BazClass/BazNestedGenerated.java".takeUnless { isBinary },
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
@@ -376,8 +380,8 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             build("assemble") {
                 assertEquals(
                     listOfNotNull(
-                        "$KAPT3_STUBS_PATH/bar/WithAnnotation.java",
-                        "$KAPT3_STUBS_PATH/error/NonExistentClass.java",
+                        "$KAPT_STUBS_PATH/bar/WithAnnotation.java",
+                        "$KAPT_STUBS_PATH/error/NonExistentClass.java",
                         "build/generated/source/kapt/main/BazClass/BazNestedGenerated.java".takeUnless { isBinary },
                     ).map { projectPath.resolve(it).toRealPath().toString() }.toSet(),
                     getProcessedSources(output)
@@ -391,10 +395,4 @@ open class KaptIncrementalWithAggregatingApt : KaptIncrementalIT() {
             }
         }
     }
-}
-
-
-@DisplayName("Kapt incremental tests with aggregating apt with disabled precise compilation outputs backup")
-class KaptIncrementalWithAggregatingAptAndWithoutPreciseBackup : KaptIncrementalWithAggregatingApt() {
-    override val defaultBuildOptions = super.defaultBuildOptions.copy(usePreciseOutputsBackup = false, keepIncrementalCompilationCachesInMemory = false)
 }

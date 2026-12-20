@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -ERROR_SUPPRESSION
 // WITH_STDLIB
 // ISSUE: KT-66258
@@ -17,3 +17,6 @@ class B {
     @Suppress("OPT_IN_MARKER_ON_WRONG_TARGET")
     val s: String = ""
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetPropertyGetter, classDeclaration,
+primaryConstructor, propertyDeclaration, stringLiteral */

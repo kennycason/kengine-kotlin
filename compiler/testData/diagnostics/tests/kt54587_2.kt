@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 package one
 
 fun test(f: NextMissing) {
@@ -15,3 +15,6 @@ interface NextMissing {
 interface NextMissing2 {
     operator fun hasNext(): Boolean
 }
+
+/* GENERATED_FIR_TAGS: forLoop, funWithExtensionReceiver, functionDeclaration, interfaceDeclaration, localProperty,
+operator, propertyDeclaration */

@@ -1,18 +1,22 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.fir.symbols
 
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaInitializerValue
 import org.jetbrains.kotlin.analysis.api.KaNonConstantInitializerValue
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationList
 import org.jetbrains.kotlin.analysis.api.base.KaContextReceiver
 import org.jetbrains.kotlin.analysis.api.fir.*
 import org.jetbrains.kotlin.analysis.api.fir.symbols.pointers.*
+import org.jetbrains.kotlin.analysis.api.impl.base.symbols.asKaSymbolVisibility
 import org.jetbrains.kotlin.analysis.api.impl.base.symbols.pointers.KaUnsupportedSymbolLocation
+import org.jetbrains.kotlin.analysis.api.impl.base.util.callableId
+import org.jetbrains.kotlin.analysis.api.impl.base.util.callableIdForName
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
@@ -26,20 +30,19 @@ import org.jetbrains.kotlin.fir.containingClassLookupTag
 import org.jetbrains.kotlin.fir.correspondingProperty
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
 import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertyAccessor
+import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertyBackingField
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticProperty
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirSyntheticPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.isExtension
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirSymbolEntry
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.*
-import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
-import org.jetbrains.kotlin.psi.psiUtil.isExpectDeclaration
-import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
+import org.jetbrains.kotlin.psi.psiUtil.*
 import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 
@@ -48,9 +51,6 @@ internal sealed class KaFirKotlinPropertySymbol<P : KtCallableDeclaration>(
     final override val analysisSession: KaFirSession,
     final override val lazyFirSymbol: Lazy<FirPropertySymbol>,
 ) : KaKotlinPropertySymbol(), KaFirKtBasedSymbol<P, FirPropertySymbol> {
-    override val psi: PsiElement?
-        get() = withValidityAssertion { backingPsi ?: firSymbol.findPsi() }
-
     override val name: Name
         get() = withValidityAssertion { backingPsi?.nameAsSafeName ?: firSymbol.name }
 
@@ -59,6 +59,9 @@ internal sealed class KaFirKotlinPropertySymbol<P : KtCallableDeclaration>(
 
     override val contextReceivers: List<KaContextReceiver>
         get() = withValidityAssertion { createContextReceivers() }
+
+    override val contextParameters: List<KaContextParameterSymbol>
+        get() = withValidityAssertion { emptyList() }
 
     override val isExtension: Boolean
         get() = withValidityAssertion { backingPsi?.isExtensionDeclaration() ?: firSymbol.isExtension }
@@ -74,10 +77,13 @@ internal sealed class KaFirKotlinPropertySymbol<P : KtCallableDeclaration>(
             createKaTypeParameters() ?: firSymbol.createKtTypeParameters(builder)
         }
 
-    abstract val compilerVisibilityByPsi: Visibility?
+    open val compilerVisibilityByPsi: Visibility?
+        get() = withValidityAssertion {
+            backingPsi?.psiBasedVisibility(::isOverride)
+        }
 
-    override val compilerVisibility: Visibility
-        get() = withValidityAssertion { compilerVisibilityByPsi ?: firSymbol.visibility }
+    override val visibility: KaSymbolVisibility
+        get() = withValidityAssertion { (compilerVisibilityByPsi ?: firSymbol.visibility).asKaSymbolVisibility }
 
     abstract val modalityByPsi: KaSymbolModality?
 
@@ -85,67 +91,80 @@ internal sealed class KaFirKotlinPropertySymbol<P : KtCallableDeclaration>(
         get() = withValidityAssertion { modalityByPsi ?: firSymbol.kaSymbolModality }
 
     override val backingFieldSymbol: KaBackingFieldSymbol?
-        get() = withValidityAssertion { KaFirBackingFieldSymbol.create(this) }
+        get() = withValidityAssertion {
+            val backingPsi = backingPsi
+            if (backingPsi != null) {
+                val backingFieldPsi = (backingPsi as? KtProperty)?.fieldDeclaration
+                return if (backingFieldPsi != null) {
+                    KaFirBackingFieldSymbol(backingFieldPsi, analysisSession, this)
+                } else {
+                    /**
+                     * For consistency with the FIR compiler implementation. Even for computed properties without a real backing field,
+                     * the [org.jetbrains.kotlin.fir.declarations.FirBackingField] is still generated.
+                     */
+                    KaFirDefaultBackingFieldSymbol(analysisSession, this)
+                }
+            }
+
+            val backingFieldSymbol = firSymbol.backingFieldSymbol
+            if (backingFieldSymbol != null) {
+                return if (backingFieldSymbol.fir !is FirDefaultPropertyBackingField) {
+                    KaFirBackingFieldSymbol(backingFieldSymbol, analysisSession, this)
+                } else {
+                    KaFirDefaultBackingFieldSymbol(analysisSession, this)
+                }
+            }
+
+            return null
+        }
 
     override val isLateInit: Boolean
         get() = withValidityAssertion {
-            if (backingPsi != null)
-                backingPsi.hasModifier(KtTokens.LATEINIT_KEYWORD)
-            else
-                firSymbol.isLateInit
+            backingPsi?.hasModifier(KtTokens.LATEINIT_KEYWORD) ?: firSymbol.isLateInit
         }
 
     override val isOverride: Boolean
         get() = withValidityAssertion {
-            ifSource { backingPsi }?.hasModifier(KtTokens.OVERRIDE_KEYWORD) ?: firSymbol.isOverride
+            isOverrideWithWorkaround
         }
 
     override val isConst: Boolean
         get() = withValidityAssertion {
-            if (backingPsi != null)
-                backingPsi.hasModifier(KtTokens.CONST_KEYWORD)
-            else
-                firSymbol.isConst
-        }
-
-    override val isStatic: Boolean
-        get() = withValidityAssertion {
-            if (backingPsi != null)
-                false
-            else
-                firSymbol.isStatic
+            backingPsi?.hasModifier(KtTokens.CONST_KEYWORD) ?: firSymbol.isConst
         }
 
     override val isActual: Boolean
-        get() = withValidityAssertion { backingPsi?.hasModifier(KtTokens.ACTUAL_KEYWORD) ?: firSymbol.isActual }
+        get() = withValidityAssertion { backingPsi?.isActualDeclaration() ?: firSymbol.isActual }
 
     override val isExpect: Boolean
         get() = withValidityAssertion { backingPsi?.isExpectDeclaration() ?: firSymbol.isExpect }
 
     override fun createPointer(): KaSymbolPointer<KaKotlinPropertySymbol> = withValidityAssertion {
         psiBasedSymbolPointerOfTypeIfSource<KaVariableSymbol>()?.let {
-            return KaFirPsiBasedPropertySymbolPointer(it)
+            return KaFirPsiBasedPropertySymbolPointer(it, this)
         }
 
         when (val kind = location) {
             KaSymbolLocation.TOP_LEVEL -> {
                 if (firSymbol.fir.origin is FirDeclarationOrigin.ScriptCustomization.ResultProperty) {
-                    KaFirResultPropertySymbolPointer(analysisSession.createOwnerPointer(this))
+                    KaFirResultPropertySymbolPointer(createOwnerPointer(), this)
                 } else {
                     KaFirTopLevelPropertySymbolPointer(
-                        firSymbol.callableId,
+                        firSymbol.callableId!!,
                         FirCallableSignature.createSignature(firSymbol),
+                        this
                     )
                 }
             }
 
             KaSymbolLocation.CLASS -> when (origin) {
-                KaSymbolOrigin.JS_DYNAMIC -> KaFirDynamicPropertySymbolPointer(name)
+                KaSymbolOrigin.JS_DYNAMIC -> KaFirDynamicPropertySymbolPointer(name, this)
                 else -> KaFirMemberPropertySymbolPointer(
-                    ownerPointer = analysisSession.createOwnerPointer(this),
+                    ownerPointer = createOwnerPointer(),
                     name = name,
                     signature = FirCallableSignature.createSignature(firSymbol),
                     isStatic = firSymbol.isStatic,
+                    originalSymbol = this
                 )
             }
 
@@ -173,7 +192,7 @@ internal sealed class KaFirKotlinPropertySymbol<P : KtCallableDeclaration>(
         ): KaKotlinPropertySymbol = KaFirKotlinPropertyKtDestructuringDeclarationEntryBasedSymbol(declaration, session)
 
         fun create(symbol: FirPropertySymbol, session: KaFirSession): KaKotlinPropertySymbol {
-            assert(!symbol.isLocal)
+            assert(symbol is FirRegularPropertySymbol)
             check(symbol !is FirSyntheticPropertySymbol)
             check(symbol.fir !is FirSyntheticProperty)
 
@@ -186,7 +205,6 @@ internal sealed class KaFirKotlinPropertySymbol<P : KtCallableDeclaration>(
         }
 
         // These constants are used to reduce the chance of clash with the original symbol
-        const val HASH_CODE_ADDITION_FOR_RECEIVER: Int = 1
         const val HASH_CODE_ADDITION_FOR_BACKING_FIELD: Int = 2
         const val HASH_CODE_ADDITION_FOR_GETTER: Int = 3
         const val HASH_CODE_ADDITION_FOR_SETTER: Int = 4
@@ -221,17 +239,19 @@ private class KaFirKotlinPropertyKtPropertyBasedSymbol : KaFirKotlinPropertySymb
             }
         }
 
-    override val isDelegatedProperty: Boolean
+    override val isDelegated: Boolean
         get() = withValidityAssertion {
-            if (backingPsi != null)
-                backingPsi.hasDelegate()
-            else
-                firSymbol.delegateFieldSymbol != null
+            backingPsi?.hasDelegate() ?: firSymbol.isDelegatedProperty
         }
 
     override val receiverParameter: KaReceiverParameterSymbol?
         get() = withValidityAssertion {
             KaFirReceiverParameterSymbol.create(backingPsi, analysisSession, this)
+        }
+
+    override val contextParameters: List<KaContextParameterSymbol>
+        get() = withValidityAssertion {
+            createKaContextParameters() ?: firSymbol.createKaContextParameters(builder)
         }
 
     override val isVal: Boolean
@@ -240,6 +260,21 @@ private class KaFirKotlinPropertyKtPropertyBasedSymbol : KaFirKotlinPropertySymb
                 !backingPsi.isVar
             else
                 firSymbol.isVal
+        }
+
+    override val isStatic: Boolean
+        get() = withValidityAssertion {
+            // Kotlin doesn't have static properties
+            if (backingPsi != null || origin == KaSymbolOrigin.SOURCE)
+                false
+            else
+                firSymbol.isStatic
+        }
+
+    @OptIn(KtExperimentalApi::class)
+    override val isCompanion: Boolean
+        get() = withValidityAssertion {
+            backingPsi?.isCompanion ?: firSymbol.isStatic
         }
 
     override val hasGetter: Boolean
@@ -277,7 +312,7 @@ private class KaFirKotlinPropertyKtPropertyBasedSymbol : KaFirKotlinPropertySymb
             when {
                 backingPsi != null -> when {
                     backingPsi.hasRegularSetter -> KaFirPropertySetterSymbol(this)
-                    backingPsi.isVar -> KaFirDefaultPropertySetterSymbol(this)
+                    backingPsi.isVar || backingPsi.setter != null -> KaFirDefaultPropertySetterSymbol(this)
                     else -> null
                 }
 
@@ -292,10 +327,23 @@ private class KaFirKotlinPropertyKtPropertyBasedSymbol : KaFirKotlinPropertySymb
         }
 
     override val modalityByPsi: KaSymbolModality?
-        get() = withValidityAssertion { backingPsi?.kaSymbolModality }
+        get() = withValidityAssertion {
+            backingPsi?.run {
+                val modalityByModifiers = kaSymbolModalityByModifiers
+                when {
+                    modalityByModifiers != null -> when {
+                        // KT-80178: interface members with no body have implicit ABSTRACT modality
+                        modalityByModifiers.isOpenFromInterface && !hasBody() -> KaSymbolModality.ABSTRACT
+                        else -> modalityByModifiers
+                    }
 
-    override val compilerVisibilityByPsi: Visibility?
-        get() = withValidityAssertion { backingPsi?.visibility }
+                    // Green code cannot have those modifiers with other modalities
+                    hasModifier(KtTokens.CONST_KEYWORD) -> KaSymbolModality.FINAL
+
+                    else -> psiBasedDefaultKaModality(::isOverride)
+                }
+            }
+        }
 
     override val callableId: CallableId?
         get() = withValidityAssertion {
@@ -314,6 +362,10 @@ private class KaFirKotlinPropertyKtPropertyBasedSymbol : KaFirKotlinPropertySymb
             firSymbol.getKtConstantInitializer(builder)
         }
 
+    @Deprecated(
+        "Use `KaKotlinProperty.primaryConstructorParameter` instead.",
+        ReplaceWith("primaryConstructorParameter != null")
+    )
     override val isFromPrimaryConstructor: Boolean
         get() = withValidityAssertion {
             if (backingPsi != null)
@@ -322,9 +374,42 @@ private class KaFirKotlinPropertyKtPropertyBasedSymbol : KaFirKotlinPropertySymb
                 firSymbol.fir.fromPrimaryConstructor == true
         }
 
+    override val primaryConstructorParameter: KaValueParameterSymbol?
+        get() = withValidityAssertion {
+            if (backingPsi != null) {
+                return null
+            }
+            val firValueParameter = firSymbol.correspondingValueParameterFromPrimaryConstructor ?: return@withValidityAssertion null
+            return KaFirValueParameterSymbol(firValueParameter, analysisSession)
+        }
+
+    override val isExternal: Boolean
+        get() = withValidityAssertion {
+            backingPsi?.isExternalDeclaration ?: firSymbol.isEffectivelyExternal(analysisSession.firSession)
+        }
+
     // NB: `field` in accessors indicates the property should have a backing field. To see that, though, we need BODY_RESOLVE.
     override val hasBackingField: Boolean
-        get() = withValidityAssertion { firSymbol.hasBackingField }
+        get() = withValidityAssertion {
+            if (backingPsi != null) {
+                val fastAnswer = when {
+                    backingPsi.isExpectDeclaration() -> false
+                    backingPsi.hasModifier(KtTokens.ABSTRACT_KEYWORD) -> false
+
+                    // Compiled properties might have both `hasBackingField = true` and `isDelegatedProperty = true` at the same time
+                    backingPsi.hasDelegate() -> if (backingPsi.cameFromKotlinLibrary) null else false
+                    backingPsi.fieldDeclaration != null -> true
+                    !backingPsi.hasModifier(KtTokens.FINAL_KEYWORD) && (backingPsi.containingClassOrObject as? KtClass)?.isInterface() == true -> false
+                    !backingPsi.hasRegularGetter -> true
+                    backingPsi.isVar && !backingPsi.hasRegularSetter -> true
+                    else -> null
+                }
+
+                fastAnswer?.let { return it }
+            }
+
+            firSymbol.hasBackingField
+        }
 }
 
 /**
@@ -334,7 +419,7 @@ private class KaFirKotlinPropertyKtParameterBasedSymbol : KaFirKotlinPropertySym
     constructor(declaration: KtParameter, session: KaFirSession) : super(
         backingPsi = declaration,
         lazyFirSymbol = lazyPub<FirPropertySymbol> {
-            val parameterSymbol = declaration.resolveToFirSymbolOfType<FirValueParameterSymbol>(session.firResolveSession)
+            val parameterSymbol = declaration.resolveToFirSymbolOfType<FirValueParameterSymbol>(session.resolutionFacade)
             val propertySymbol = parameterSymbol.fir.correspondingProperty?.symbol
             requireWithAttachment(
                 propertySymbol != null,
@@ -359,10 +444,16 @@ private class KaFirKotlinPropertyKtParameterBasedSymbol : KaFirKotlinPropertySym
         require(declaration.hasValOrVar())
     }
 
+    /**
+     * [KtParameter] in hands isn't enough to decide whether the parameter or generated property should be obtained
+     */
+    override val realPsi: PsiElement?
+        get() = withValidityAssertion { null }
+
     override val location: KaSymbolLocation
         get() = withValidityAssertion { KaSymbolLocation.CLASS }
 
-    override val isDelegatedProperty: Boolean
+    override val isDelegated: Boolean
         get() = withValidityAssertion { false }
 
     override val receiverParameter: KaReceiverParameterSymbol?
@@ -379,6 +470,13 @@ private class KaFirKotlinPropertyKtParameterBasedSymbol : KaFirKotlinPropertySym
     override val hasGetter: Boolean
         get() = withValidityAssertion { true }
 
+    override val isStatic: Boolean
+        get() = withValidityAssertion { false }
+
+    @KaExperimentalApi
+    override val isCompanion: Boolean
+        get() = withValidityAssertion { false }
+
     override val getter: KaPropertyGetterSymbol?
         get() = withValidityAssertion { KaFirDefaultPropertyGetterSymbol(this) }
 
@@ -394,10 +492,11 @@ private class KaFirKotlinPropertyKtParameterBasedSymbol : KaFirKotlinPropertySym
         }
 
     override val modalityByPsi: KaSymbolModality?
-        get() = withValidityAssertion { backingPsi?.kaSymbolModalityByModifiers }
-
-    override val compilerVisibilityByPsi: Visibility?
-        get() = withValidityAssertion { backingPsi?.visibilityByModifiers }
+        get() = withValidityAssertion {
+            backingPsi?.run {
+                kaSymbolModalityByModifiers ?: psiBasedDefaultKaModality(::isOverride)
+            }
+        }
 
     override val callableId: CallableId?
         get() = withValidityAssertion {
@@ -427,11 +526,39 @@ private class KaFirKotlinPropertyKtParameterBasedSymbol : KaFirKotlinPropertySym
                 ?.let(::KaNonConstantInitializerValue) ?: firSymbol.getKtConstantInitializer(builder)
         }
 
+    @Deprecated(
+        "Use `correspondingPrimaryConstructorParameter` instead.",
+        replaceWith = ReplaceWith("correspondingPrimaryConstructorParameter != null")
+    )
     override val isFromPrimaryConstructor: Boolean
         get() = withValidityAssertion { true }
 
+    override val primaryConstructorParameter: KaValueParameterSymbol?
+        get() = withValidityAssertion {
+            if (backingPsi != null) {
+                return KaFirValueParameterSymbol(backingPsi, analysisSession)
+            }
+            val firValueParameter = firSymbol.correspondingValueParameterFromPrimaryConstructor ?: return@withValidityAssertion null
+            return KaFirValueParameterSymbol(firValueParameter, analysisSession)
+        }
+
+    override val isExternal: Boolean
+        get() = withValidityAssertion {
+            // a generated primary constructor property is external if its containing class is external (it can't be external by itself)
+            backingPsi?.containingClassOrObject?.isExternalDeclaration ?: firSymbol.isEffectivelyExternal(analysisSession.firSession)
+        }
+
     override val hasBackingField: Boolean
-        get() = withValidityAssertion { true }
+        get() = withValidityAssertion {
+            // A compiled annotation class declares its properties as constructor parameters, and at least on Kotlin/JVM
+            // the backing field of such a property is not materialized
+            val parameter = backingPsi
+            if (parameter != null && parameter.cameFromKotlinLibrary && parameter.containingClassOrObject?.isAnnotation() == true) {
+                firSymbol.hasBackingField
+            } else {
+                true
+            }
+        }
 }
 
 /**
@@ -453,7 +580,7 @@ private class KaFirKotlinPropertyKtDestructuringDeclarationEntryBasedSymbol : Ka
     override val name: Name
         get() = withValidityAssertion { backingPsi?.entryName ?: firSymbol.name }
 
-    override val isDelegatedProperty: Boolean
+    override val isDelegated: Boolean
         get() = withValidityAssertion { false }
 
     override val receiverParameter: KaReceiverParameterSymbol?
@@ -466,6 +593,16 @@ private class KaFirKotlinPropertyKtDestructuringDeclarationEntryBasedSymbol : Ka
             else
                 firSymbol.isVal
         }
+
+    override val isStatic: Boolean
+        get() = withValidityAssertion { false }
+
+    @KaExperimentalApi
+    override val isCompanion: Boolean
+        get() = withValidityAssertion { false }
+
+    override val isOverride: Boolean
+        get() = withValidityAssertion { false }
 
     override val hasGetter: Boolean
         get() = withValidityAssertion { true }
@@ -484,10 +621,10 @@ private class KaFirKotlinPropertyKtDestructuringDeclarationEntryBasedSymbol : Ka
                 null
         }
 
-    override val modalityByPsi: KaSymbolModality?
+    override val modalityByPsi: KaSymbolModality
         get() = withValidityAssertion { KaSymbolModality.FINAL }
 
-    override val compilerVisibilityByPsi: Visibility?
+    override val compilerVisibilityByPsi: Visibility
         get() = withValidityAssertion { Visibilities.Public }
 
     override val callableId: CallableId?
@@ -518,7 +655,17 @@ private class KaFirKotlinPropertyKtDestructuringDeclarationEntryBasedSymbol : Ka
             backingPsi?.let(::KaNonConstantInitializerValue) ?: firSymbol.getKtConstantInitializer(builder)
         }
 
+    @Deprecated(
+        "Use `correspondingPrimaryConstructorParameter` instead.",
+        replaceWith = ReplaceWith("correspondingPrimaryConstructorParameter != null")
+    )
     override val isFromPrimaryConstructor: Boolean
+        get() = withValidityAssertion { false }
+
+    override val primaryConstructorParameter: KaValueParameterSymbol?
+        get() = withValidityAssertion { null }
+
+    override val isExternal: Boolean
         get() = withValidityAssertion { false }
 
     /** KT-70766 */

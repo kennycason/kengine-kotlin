@@ -5,11 +5,13 @@
 
 package org.jetbrains.kotlin.analysis.low.level.api.fir.state
 
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirResolvableModuleSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSession
-import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSessionCache
+import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.cache.LLFirSessionCache
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 
+@KaImplementationDetail
 class LLSessionProvider(
     val useSiteModule: KaModule,
     private val useSiteSessionFactory: (KaModule) -> LLFirSession
@@ -47,5 +49,16 @@ class LLSessionProvider(
 
         val cache = LLFirSessionCache.getInstance(module.project)
         return cache.getSession(module, preferBinary)
+    }
+
+    /**
+     * Returns the [LLFirSession] for [module], to be used as a *dependency*, or `null` if it doesn't make sense to create such a session as
+     * a dependency. This is an optimization for [KaModule]s of certain kinds, like empty modules.
+     */
+    fun getDependencySession(module: KaModule): LLFirSession? {
+        if (module == useSiteModule) return useSiteSession
+
+        val cache = LLFirSessionCache.getInstance(module.project)
+        return cache.getDependencySession(module)
     }
 }

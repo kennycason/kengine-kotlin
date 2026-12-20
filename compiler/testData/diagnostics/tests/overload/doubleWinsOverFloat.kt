@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -USELESS_IS_CHECK, -DEBUG_INFO_SMARTCAST
 // ISSUE: KT-57194
 
@@ -12,9 +11,12 @@ fun test(arg: Any) {
     ::foo
 
     if (arg is Double) {
-        if (arg is Float) {
+        if (<!IMPOSSIBLE_IS_CHECK_WARNING!>arg is Float<!>) {
             foo(arg)
             arg.bar()
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, ifExpression, intersectionType,
+isExpression, smartcast */

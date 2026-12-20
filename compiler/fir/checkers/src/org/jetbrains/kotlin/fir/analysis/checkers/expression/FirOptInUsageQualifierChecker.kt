@@ -6,6 +6,7 @@
 package org.jetbrains.kotlin.fir.analysis.checkers.expression
 
 import org.jetbrains.kotlin.KtSourceElement
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
@@ -15,40 +16,55 @@ import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
 import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
 import org.jetbrains.kotlin.fir.getContainingClassLookupTag
+import org.jetbrains.kotlin.fir.isDisabled
+import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeResolvedToCompanionObjectWasRecentlyFixed
 import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 
 object FirOptInUsageQualifierChecker : FirResolvedQualifierChecker(MppCheckerKind.Common) {
-    override fun check(expression: FirResolvedQualifier, context: CheckerContext, reporter: DiagnosticReporter) {
-        checkNotAcceptedExperimentalities(expression, context, reporter)
-        checkMarkerUsedAsQualifier(expression, context, reporter)
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirResolvedQualifier) {
+        checkNotAcceptedExperimentalities(expression)
+        checkMarkerUsedAsQualifier(expression)
     }
 
-    private fun checkNotAcceptedExperimentalities(expression: FirResolvedQualifier, context: CheckerContext, reporter: DiagnosticReporter) {
-        val symbol = expression.symbol ?: return
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkNotAcceptedExperimentalities(
+        expression: FirResolvedQualifier,
+    ) {
+        val symbol = expression.qualifierSymbol ?: return
+        val companionObjectSymbol = expression.accessedObjectSymbol.takeIf { expression.resolvedToCompanionObject }
         with(FirOptInUsageBaseChecker) {
-            val experimentalities = symbol.loadExperimentalities(context, fromSetter = false, dispatchReceiverType = null)
-            reportNotAcceptedExperimentalities(experimentalities, expression, context, reporter)
+            val [regular, potentiallyUnderDeprecation] = symbol.loadExperimentalitiesForQualifier(companionObjectSymbol)
+            reportNotAcceptedExperimentalities(regular, expression)
+            reportNotAcceptedExperimentalities(
+                potentiallyUnderDeprecation,
+                expression,
+                reportErrorsAsDeprecationWarnings = LanguageFeature.ReportOptInUsageOnCompanionObjectAccesses.isDisabled() ||
+                        LanguageFeature.ReportDeprecatedCompanionInDelegation.isDisabled() && ConeResolvedToCompanionObjectWasRecentlyFixed in expression.nonFatalDiagnostics,
+            )
         }
     }
 
-    private fun checkMarkerUsedAsQualifier(expression: FirResolvedQualifier, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkMarkerUsedAsQualifier(
+        expression: FirResolvedQualifier,
+    ) {
         val containingElements = context.containingElements
         val parentExpression = containingElements.lastOrNull { it is FirQualifiedAccessExpression && it.dispatchReceiver == expression }
         val source = parentExpression?.source ?: return
-        expression.symbol?.checkContainingClasses(source, context, reporter)
+        expression.qualifierSymbol?.checkContainingClasses(source)
     }
 
+    context(context: CheckerContext, reporter: DiagnosticReporter)
     private tailrec fun FirClassLikeSymbol<*>.checkContainingClasses(
         source: KtSourceElement,
-        context: CheckerContext,
-        reporter: DiagnosticReporter,
     ) {
-        if (isExperimentalMarker(context.session) && context.containingDeclarations.none { it.symbol == this }) {
-            reporter.reportOn(source, FirErrors.OPT_IN_MARKER_CAN_ONLY_BE_USED_AS_ANNOTATION_OR_ARGUMENT_IN_OPT_IN, context)
+        if (isExperimentalMarker(context.session) && context.containingDeclarations.none { it == this }) {
+            reporter.reportOn(source, FirErrors.OPT_IN_MARKER_CAN_ONLY_BE_USED_AS_ANNOTATION_OR_ARGUMENT_IN_OPT_IN)
         }
 
-        val containingClassSymbol = this.getContainingClassLookupTag()?.toSymbol(context.session) ?: return
-        containingClassSymbol.checkContainingClasses(source, context, reporter)
+        val containingClassSymbol = this.getContainingClassLookupTag()?.toSymbol() ?: return
+        containingClassSymbol.checkContainingClasses(source)
     }
 }

@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 open class Base
 class Derived : Base()
@@ -14,8 +14,8 @@ open class A(protected open val foo: Base) {
         when (other) {
             is B -> {
                 // OK in K2, INVISIBLE_MEMBER (B::foo) in K1
-                <!DEBUG_INFO_SMARTCAST!>other<!>.<!INVISIBLE_MEMBER!>foo<!>
-                <!DEBUG_INFO_SMARTCAST!>other<!>.<!INVISIBLE_MEMBER!>bar<!>()
+                other.foo
+                other.bar()
             }
         }
     }
@@ -24,3 +24,6 @@ open class A(protected open val foo: Base) {
 class B(override val foo: Derived): A(foo) {
     override fun bar(): Derived = Derived()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, isExpression, override, primaryConstructor,
+propertyDeclaration, whenExpression, whenWithSubject */

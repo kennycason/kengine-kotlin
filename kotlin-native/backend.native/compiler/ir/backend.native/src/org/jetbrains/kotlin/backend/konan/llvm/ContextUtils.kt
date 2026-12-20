@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
+ * Copyright 2010-2026 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
  * that can be found in the LICENSE file.
  */
 
@@ -9,12 +9,12 @@ import kotlinx.cinterop.toCValues
 import kotlinx.cinterop.toKString
 import llvm.*
 import org.jetbrains.kotlin.backend.konan.*
-import org.jetbrains.kotlin.backend.konan.Context
+import org.jetbrains.kotlin.backend.konan.NativeBackendContext
 import org.jetbrains.kotlin.backend.konan.lower.originalConstructor
-import org.jetbrains.kotlin.descriptors.konan.*
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.declarations.path
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.konan.target.HostManager
+import org.jetbrains.kotlin.ir.util.file
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import org.jetbrains.kotlin.library.KotlinLibrary
 
@@ -50,6 +50,10 @@ internal sealed class Lifetime(val slotType: SlotType) {
         override fun toString(): String {
             return "STACK"
         }
+    }
+
+    class STACK_ARRAY(val size: Int) : Lifetime(SlotType.STACK) {
+        override fun toString() = "STACK_ARRAY[$size]"
     }
 
     // If reference is frame-local (only obtained from some call and never leaves).
@@ -131,7 +135,7 @@ internal sealed class Lifetime(val slotType: SlotType) {
 internal interface ContextUtils : RuntimeAware {
     val generationState: NativeGenerationState
 
-    val context: Context
+    val context: NativeBackendContext
         get() = generationState.context
 
     override val runtime: Runtime
@@ -163,11 +167,11 @@ internal interface ContextUtils : RuntimeAware {
     }
 
     fun linkageOf(irFunction: IrSimpleFunction): LLVMLinkage {
-        if (isExternal(irFunction) || irFunction.isExported())
+        if (isExternal(irFunction) || irFunction.isExported)
             return LLVMLinkage.LLVMExternalLinkage
         if (context.config.producePerFileCache) {
             val originalFunction = irFunction.originalConstructor ?: irFunction
-            if (originalFunction in generationState.calledFromExportedInlineFunctions)
+            if (originalFunction.isCalledFromExportedInlineFunction)
                 return LLVMLinkage.LLVMExternalLinkage
         }
 
@@ -178,24 +182,17 @@ internal interface ContextUtils : RuntimeAware {
      * LLVM function generated from the Kotlin function.
      * It may be declared as external function prototype.
      */
-    val IrSimpleFunction.llvmFunction: LlvmCallable
-        get() = llvmFunctionOrNull
-                ?: error("$name in ${file.name}/${parent.fqNameForIrSerialization}")
+    val IrSimpleFunction.llvmFunction: LlvmFunction
+        get() = llvmFunctionOrNull ?: error("$name in ${file.name}/${parent.fqNameForIrSerialization}")
 
-    val IrSimpleFunction.llvmFunctionOrNull: LlvmCallable?
+    val IrSimpleFunction.llvmFunctionOrNull: LlvmFunction?
         get() {
             assert(this.isReal) {
                 this.computeFullName()
             }
             return if (isExternal(this)) {
                 runtime.addedLLVMExternalFunctions.getOrPut(this) {
-                    val symbolName = if (KonanBinaryInterface.isExported(this)) {
-                        this.computeSymbolName()
-                    } else {
-                        val containerName = parentClassOrNull?.fqNameForIrSerialization?.asString()
-                                ?: context.irLinker.getExternalDeclarationFileName(this)
-                        this.computePrivateSymbolName(containerName)
-                    }
+                    val symbolName = this.computeSymbolName(context, forImplementation = true)
                     val proto = LlvmFunctionProto(this, symbolName, this@ContextUtils, LLVMLinkage.LLVMExternalLinkage)
                     llvm.externalFunction(proto)
                 }
@@ -208,9 +205,7 @@ internal interface ContextUtils : RuntimeAware {
      * Address of entry point of [llvmFunction].
      */
     val IrSimpleFunction.entryPointAddress: ConstPointer
-        get() {
-            return llvmFunction.toConstPointer().bitcast(llvm.int8PtrType)
-        }
+        get() = llvmFunction.toConstPointer()
 
     val IrClass.typeInfoPtr: ConstPointer
         get() {
@@ -218,10 +213,11 @@ internal interface ContextUtils : RuntimeAware {
                 val typeInfoSymbolName = if (KonanBinaryInterface.isExported(this)) {
                     this.computeTypeInfoSymbolName()
                 } else {
-                    this.computePrivateTypeInfoSymbolName(context.irLinker.getExternalDeclarationFileName(this))
+                    this.computePrivateTypeInfoSymbolName(file.path)
                 }
 
-                constPointer(importGlobal(typeInfoSymbolName, runtime.typeInfoType, this))
+                generationState.dependenciesTracker.add(this)
+                constPointer(importGlobal(typeInfoSymbolName, runtime.typeInfoType))
             } else {
                 generationState.llvmDeclarations.forClass(this).typeInfo
             }
@@ -242,16 +238,14 @@ internal interface ContextUtils : RuntimeAware {
 internal fun stringAsBytes(str: String) = str.toByteArray(Charsets.UTF_8)
 
 internal class ScopeInitializersGenerationState {
-    val topLevelFields = mutableListOf<IrField>()
-    var globalInitFunction: IrSimpleFunction? = null
     var globalInitState: LLVMValueRef? = null
-    var threadLocalInitFunction: IrSimpleFunction? = null
     var threadLocalInitState: AddressAccess? = null
-    val globalSharedObjects = mutableSetOf<LLVMValueRef>()
-    fun isEmpty() = topLevelFields.isEmpty() &&
+    var globalEagerInitFunction: LlvmCallable? = null
+    var threadLocalEagerInitFunction: LlvmCallable? = null
+    fun isEmpty() = globalEagerInitFunction == null &&
+            threadLocalEagerInitFunction == null &&
             globalInitState == null &&
-            threadLocalInitState == null &&
-            globalSharedObjects.isEmpty()
+            threadLocalInitState == null
 }
 
 internal class InitializersGenerationState {
@@ -272,6 +266,10 @@ internal class ConstInt1(llvm: CodegenLlvmHelpers, val value: Boolean) : ConstVa
 }
 
 internal class ConstInt8(llvm: CodegenLlvmHelpers, val value: Byte) : ConstValue {
+    override val llvm = LLVMConstInt(llvm.int8Type, value.toLong(), 1)!!
+}
+
+internal class ConstUInt8(llvm: CodegenLlvmHelpers, val value: UByte) : ConstValue {
     override val llvm = LLVMConstInt(llvm.int8Type, value.toLong(), 1)!!
 }
 
@@ -331,7 +329,7 @@ internal open class BasicLlvmHelpers(bitcodeContext: BitcodePostProcessingContex
 internal class CodegenLlvmHelpers(private val generationState: NativeGenerationState, module: LLVMModuleRef) : BasicLlvmHelpers(generationState, module), RuntimeAware {
     private val context = generationState.context
 
-    private fun importFunction(name: String, otherModule: LLVMModuleRef, returnsObjectType: Boolean): LlvmCallable {
+    private fun importFunction(name: String, otherModule: LLVMModuleRef, returnsObjectType: Boolean): LlvmFunction {
         if (LLVMGetNamedFunction(module, name) != null) {
             throw IllegalArgumentException("function $name already exists")
         }
@@ -345,38 +343,38 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
 
         attributesCopier.addFunctionAttributes(function)
 
-        return LlvmCallable(functionType, returnsObjectType, function, attributesCopier)
+        return LlvmFunction.Declaration(functionType, returnsObjectType, function, attributesCopier)
     }
 
     private fun importMemset(): LlvmCallable {
-        val functionType = functionType(voidType, false, int8PtrType, int8Type, int32Type, int1Type)
+        val functionType = functionType(voidType, false, pointerType, int8Type, int32Type, int1Type)
         return llvmIntrinsic(
                 if (context.config.useLlvmOpaquePointers) "llvm.memset.p0.i32"
                 else "llvm.memset.p0i8.i32",
                 functionType)
     }
 
-    private fun llvmIntrinsic(name: String, type: LLVMTypeRef, vararg attributes: String): LlvmCallable {
+    private fun llvmIntrinsic(name: String, type: LLVMTypeRef, vararg attributes: String): LlvmFunction.Declaration {
         val result = LLVMAddFunction(module, name, type)!!
         attributes.forEach {
             val kindId = getLlvmAttributeKindId(it)
             addLlvmFunctionEnumAttribute(result, kindId)
         }
-        return LlvmCallable(type, false, result, LlvmFunctionAttributeProvider.copyFromExternal(result))
+        return LlvmFunction.Declaration(type, false, result, LlvmFunctionAttributeProvider.copyFromExternal(result))
     }
 
-    internal fun externalFunction(llvmFunctionProto: LlvmFunctionProto): LlvmCallable {
+    internal fun externalFunction(llvmFunctionProto: LlvmFunctionProto): LlvmFunction {
         if (llvmFunctionProto.origin != null) {
             this.dependenciesTracker.add(llvmFunctionProto.origin, onlyBitcode = llvmFunctionProto.independent)
         }
         val found = LLVMGetNamedFunction(module, llvmFunctionProto.name)
         if (found != null) {
             require(getGlobalFunctionType(found) == llvmFunctionProto.signature.llvmFunctionType) {
-                "Expected: ${LLVMPrintTypeToString(llvmFunctionProto.signature.llvmFunctionType)!!.toKString()} " +
-                        "found: ${LLVMPrintTypeToString(getGlobalFunctionType(found))!!.toKString()}"
+                "Inconsistent function type of ${llvmFunctionProto.name}. Expected: ${llvmFunctionProto.signature.llvmFunctionType.toTypeString()}, " +
+                        "found: ${getGlobalFunctionType(found).toTypeString()}"
             }
             require(LLVMGetLinkage(found) == llvmFunctionProto.linkage)
-            return LlvmCallable(found, llvmFunctionProto.signature)
+            return LlvmFunction.Declaration(found, llvmFunctionProto.signature)
         } else {
             return llvmFunctionProto.createLlvmFunction(context, module)
         }
@@ -419,7 +417,7 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
 
     val allocInstanceFunction = importRtFunction("AllocInstance", true)
     val allocArrayFunction = importRtFunction("AllocArrayInstance", true)
-    val initAndRegisterGlobalFunction = importRtFunction("InitAndRegisterGlobal", false)
+    val registerGlobalFunction = importRtFunction("RegisterGlobal", false)
     val updateHeapRefFunction = importRtFunction("UpdateHeapRef", false)
     val updateStackRefFunction = importRtFunction("UpdateStackRef", false)
     val updateReturnRefFunction = importRtFunction("UpdateReturnRef", false)
@@ -432,6 +430,7 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     val lookupInterfaceTableRecord = importRtFunction("LookupInterfaceTableRecord", false)
     val isSubtypeFunction = importRtFunction("IsSubtype", false)
     val isSubclassFastFunction = importRtFunction("IsSubclassFast", false)
+    val getTypeInfo = importRtFunction("Kotlin_Any_getTypeInfo", false)
     val throwExceptionFunction = importRtFunction("ThrowException", false)
     val appendToInitalizersTail = importRtFunction("AppendToInitializersTail", false)
     val callInitGlobalPossiblyLock = importRtFunction("CallInitGlobalPossiblyLock", false)
@@ -441,10 +440,11 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     val initRuntimeIfNeeded = importRtFunction("Kotlin_initRuntimeIfNeeded", false)
     val Kotlin_getExceptionObject = importRtFunction("Kotlin_getExceptionObject", true)
 
-    val kRefSharedHolderInitLocal = importRtFunction("KRefSharedHolder_initLocal", false)
-    val kRefSharedHolderInit = importRtFunction("KRefSharedHolder_init", false)
-    val kRefSharedHolderDispose = importRtFunction("KRefSharedHolder_dispose", false)
-    val kRefSharedHolderRef = importRtFunction("KRefSharedHolder_ref", false)
+    // These cannot be `Kotlin_native_internal_ref_`, because when compiling module with stdlib, these functions
+    // are already present.
+    val Kotlin_mm_createRetainedExternalRCRef by lazy { importRtFunction("Kotlin_mm_createRetainedExternalRCRef", false) }
+    val Kotlin_mm_releaseExternalRCRef by lazy { importRtFunction("Kotlin_mm_releaseExternalRCRef", false) }
+    val Kotlin_mm_disposeExternalRCRef by lazy { importRtFunction("Kotlin_mm_disposeExternalRCRef", false) }
 
     val createKotlinObjCClass by lazy { importRtFunction("CreateKotlinObjCClass", false) }
     val getObjCKotlinTypeInfo by lazy { importRtFunction("GetObjCKotlinTypeInfo", false) }
@@ -464,6 +464,7 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     }
 
     val Kotlin_Interop_DoesObjectConformToProtocol by lazy { importRtFunction("Kotlin_Interop_DoesObjectConformToProtocol", false) }
+    val Kotlin_Interop_DoesObjectConformToProtocolByName by lazy { importRtFunction("Kotlin_Interop_DoesObjectConformToProtocolByName", false) }
     val Kotlin_Interop_IsObjectKindOfClass by lazy { importRtFunction("Kotlin_Interop_IsObjectKindOfClass", false) }
 
     val Kotlin_ObjCExport_refToLocalObjC by lazy { importRtFunction("Kotlin_ObjCExport_refToLocalObjC", false) }
@@ -520,18 +521,28 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     val doubleType = LLVMDoubleTypeInContext(llvmContext)!!
     val vector128Type = LLVMVectorType(floatType, 4)!!
     val voidType = LLVMVoidTypeInContext(llvmContext)!!
-    val int8PtrType = pointerType(int8Type)
-    val int8PtrPtrType = pointerType(int8PtrType)
+    val pointerType = runtime.pointerType
 
     fun structType(vararg types: LLVMTypeRef): LLVMTypeRef = structType(types.toList())
 
-    fun struct(vararg elements: ConstValue) = Struct(structType(elements.map { it.llvmType }), *elements)
+    fun struct(vararg elements: ConstValue, packed: Boolean = false) =
+            Struct(structType(elements.map { it.llvmType }, packed), *elements)
 
-    private fun structType(types: List<LLVMTypeRef>): LLVMTypeRef =
-            LLVMStructTypeInContext(llvmContext, types.toCValues(), types.size, 0)!!
+    private fun structType(types: List<LLVMTypeRef>, packed: Boolean = false): LLVMTypeRef =
+            LLVMStructTypeInContext(llvmContext, types.toCValues(), types.size, if (packed) 1 else 0)!!
+
+    fun structTypeWithFlexibleArray(original: LLVMTypeRef, newSize: Int): LLVMTypeRef {
+        assert(LLVMGetTypeKind(original) == LLVMTypeKind.LLVMStructTypeKind) { "not a struct" }
+        val types = (0 until LLVMCountStructElementTypes(original)).mapTo(mutableListOf()) { LLVMStructGetTypeAtIndex(original, it) }
+        val array = types.last()
+        assert(LLVMGetTypeKind(array) == LLVMTypeKind.LLVMArrayTypeKind && LLVMGetArrayLength(array) == 0) { "not a flexible array" }
+        types[types.lastIndex] = LLVMArrayType(LLVMGetElementType(array), newSize)
+        return LLVMStructTypeInContext(llvmContext, types.toCValues(), types.size, LLVMIsPackedStruct(original))!!
+    }
 
     fun constInt1(value: Boolean) = ConstInt1(this, value)
     fun constInt8(value: Byte) = ConstInt8(this, value)
+    fun constUInt8(value: UByte) = ConstUInt8(this, value)
     fun constInt16(value: Short) = ConstInt16(this, value)
     fun constChar16(value: Char) = ConstChar16(this, value)
     fun constInt32(value: Int) = ConstInt32(this, value)
@@ -549,11 +560,15 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     fun float32(value: Float): LLVMValueRef = constFloat32(value).llvm
     fun float64(value: Double): LLVMValueRef = constFloat64(value).llvm
 
-    val kNullInt8Ptr by lazy { LLVMConstNull(int8PtrType)!! }
-    val kNullInt32Ptr by lazy { LLVMConstNull(pointerType(int32Type))!! }
-    val kNullIntptrPtr by lazy { LLVMConstNull(pointerType(intptrType))!! }
+    val kNull = LLVMConstNull(pointerType)!!
     val kImmInt32Zero by lazy { int32(0) }
     val kImmInt32One by lazy { int32(1) }
+    val kTrue by lazy { int1(true) }
+    val kFalse by lazy { int1(false) }
+
+    val nullPointer = object : ConstPointer {
+        override val llvm = kNull
+    }
 
     val memsetFunction = importMemset()
 
@@ -564,22 +579,19 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     )
 
     val llvmEhTypeidFor = llvmIntrinsic(
-            if (context.config.useLlvmOpaquePointers) "llvm.eh.typeid.for.p0" else "llvm.eh.typeid.for",
-            functionType(int32Type, false, int8PtrType),
+            "llvm.eh.typeid.for.p0",
+            functionType(int32Type, false, pointerType),
             *listOfNotNull(
                     "nounwind",
-                    "readnone".takeIf {
-                        HostManager.hostIsMac && !context.config.useLlvmOpaquePointers
-                    } // See https://youtrack.jetbrains.com/issue/KT-69002
             ).toTypedArray()
     )
 
     var tlsCount = 0
 
     val tlsKey by lazy {
-        val global = LLVMAddGlobal(module, int8PtrType, "__KonanTlsKey")!!
+        val global = LLVMAddGlobal(module, pointerType, "__KonanTlsKey")!!
         LLVMSetLinkage(global, LLVMLinkage.LLVMInternalLinkage)
-        LLVMSetInitializer(global, LLVMConstNull(int8PtrType))
+        LLVMSetInitializer(global, kNull)
         global
     }
 
@@ -603,9 +615,9 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
 
     val cxaBeginCatchFunction = externalNativeRuntimeFunction(
             "__cxa_begin_catch",
-            returnType = LlvmRetType(int8PtrType, isObjectType = false),
+            returnType = LlvmRetType(pointerType, isObjectType = false),
             functionAttributes = listOf(LlvmFunctionAttribute.NoUnwind),
-            parameterTypes = listOf(LlvmParamType(int8PtrType))
+            parameterTypes = listOf(LlvmParamType(pointerType))
     )
 
     val cxaEndCatchFunction = externalNativeRuntimeFunction(
@@ -633,4 +645,26 @@ internal class CodegenLlvmHelpers(private val generationState: NativeGenerationS
     }
 }
 
-class IrStaticInitializer(val konanLibrary: KotlinLibrary?, val initializer: LlvmCallable)
+class IrStaticInitializer(val konanLibrary: KotlinLibrary?, val runtimeInitializer: RuntimeInitializer)
+
+/**
+ * Function of the [CodeGeneratorVisitor.kInitFuncType] type (aka `Initializer` in `Runtime.h`).
+ */
+@JvmInline
+value class RuntimeInitializer(val llvmCallable: LlvmCallable)
+
+context(llvm: CodegenLlvmHelpers)
+internal fun Boolean.toLlvmConstInt32(): ConstInt32 =
+        llvm.constInt32(if (this) 1 else 0)
+
+context(llvm: CodegenLlvmHelpers)
+internal fun Int.toLlvmConstInt32(): ConstInt32 =
+        llvm.constInt32(this)
+
+context(llvm: CodegenLlvmHelpers)
+internal fun UByte.toLlvmConstUInt8(): ConstUInt8 =
+        llvm.constUInt8(this)
+
+context(llvm: CodegenLlvmHelpers)
+internal fun String?.toCStringLiteral(): ConstPointer =
+        if (this != null) llvm.staticData.cStringLiteral(this) else llvm.nullPointer

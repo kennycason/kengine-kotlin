@@ -6,11 +6,9 @@
 package org.jetbrains.kotlin.fir.backend.generators
 
 import org.jetbrains.kotlin.builtins.StandardNames.DATA_CLASS_COPY
-import org.jetbrains.kotlin.builtins.StandardNames.HASHCODE_NAME
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.fir.backend.Fir2IrCommonMemberStorage
 import org.jetbrains.kotlin.fir.backend.Fir2IrCommonMemberStorage.DataValueClassGeneratedMembersInfo
 import org.jetbrains.kotlin.fir.backend.Fir2IrComponents
 import org.jetbrains.kotlin.fir.backend.FirMetadataSource
@@ -35,8 +33,8 @@ import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.IrGeneratorContextBase
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin.Companion.GENERATED_DATA_CLASS_MEMBER
-import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin.Companion.GENERATED_MULTI_FIELD_VALUE_CLASS_MEMBER
-import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin.Companion.GENERATED_SINGLE_FIELD_VALUE_CLASS_MEMBER
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin.Companion.GENERATED_INLINE_CLASS_MEMBER
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin.Companion.GENERATED_FULL_VALUE_CLASS_MEMBER
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
 import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
@@ -48,6 +46,7 @@ import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.DataClassResolver
 import org.jetbrains.kotlin.util.OperatorNameConventions.EQUALS
+import org.jetbrains.kotlin.util.OperatorNameConventions.HASH_CODE
 import org.jetbrains.kotlin.util.OperatorNameConventions.TO_STRING
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
@@ -61,14 +60,14 @@ import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
  */
 class Fir2IrDataClassMembersGenerator(
     private val c: Fir2IrComponents,
-    private val commonMemberStorage: Fir2IrCommonMemberStorage,
+    private val generatedDataValueClassSyntheticFunctionsStorage: MutableMap<IrClass, DataValueClassGeneratedMembersInfo>,
 ) : Fir2IrComponents by c {
-    fun generateSingleFieldValueClassMembers(klass: FirRegularClass, irClass: IrClass): List<FirDeclaration> {
-        return MyDataClassMethodsGenerator(irClass, klass, GENERATED_SINGLE_FIELD_VALUE_CLASS_MEMBER).generateHeaders()
+    fun generateInlineClassMembers(klass: FirRegularClass, irClass: IrClass): List<FirDeclaration> {
+        return MyDataClassMethodsGenerator(irClass, klass, GENERATED_INLINE_CLASS_MEMBER).generateHeaders()
     }
 
-    fun generateMultiFieldValueClassMembers(klass: FirRegularClass, irClass: IrClass): List<FirDeclaration> {
-        return MyDataClassMethodsGenerator(irClass, klass, GENERATED_MULTI_FIELD_VALUE_CLASS_MEMBER).generateHeaders()
+    fun generateFullValueClassMembers(klass: FirRegularClass, irClass: IrClass): List<FirDeclaration> {
+        return MyDataClassMethodsGenerator(irClass, klass, GENERATED_FULL_VALUE_CLASS_MEMBER).generateHeaders()
     }
 
     fun generateDataClassMembers(klass: FirRegularClass, irClass: IrClass): List<FirDeclaration> {
@@ -76,17 +75,17 @@ class Fir2IrDataClassMembersGenerator(
     }
 
     fun registerCopyOrComponentFunction(irFunction: IrSimpleFunction) {
-        commonMemberStorage.generatedDataValueClassSyntheticFunctions.getValue(irFunction.parentAsClass).generatedFunctions += irFunction
+        generatedDataValueClassSyntheticFunctionsStorage.getValue(irFunction.parentAsClass).generatedFunctions += irFunction
     }
 
     private inner class MyDataClassMethodsGenerator(val irClass: IrClass, val klass: FirRegularClass, val origin: IrDeclarationOrigin) {
         fun generateDispatchReceiverParameter(irFunction: IrFunction): IrValueParameter =
             irFunction.declareThisReceiverParameter(
-                c,
-                irClass.defaultType,
-                IrDeclarationOrigin.DEFINED,
-                UNDEFINED_OFFSET,
-                UNDEFINED_OFFSET
+                thisType = irClass.defaultType,
+                thisOrigin = IrDeclarationOrigin.DEFINED,
+                startOffset = UNDEFINED_OFFSET,
+                endOffset = UNDEFINED_OFFSET,
+                kind = IrParameterKind.DispatchReceiver,
             )
 
         fun generateHeaders(): List<FirDeclaration> {
@@ -107,11 +106,11 @@ class Fir2IrDataClassMembersGenerator(
                 generatedIrFunctions += toStringFunction
             }
 
-            val hashcodeNameContributedFunction = contributedSyntheticFunctions[HASHCODE_NAME]
+            val hashcodeNameContributedFunction = contributedSyntheticFunctions[HASH_CODE]
             if (hashcodeNameContributedFunction != null) {
                 result.add(hashcodeNameContributedFunction)
                 val hashCodeFunction = createSyntheticIrFunctionFromAny(
-                    HASHCODE_NAME,
+                    HASH_CODE,
                     hashcodeNameContributedFunction,
                     c.builtins.intType,
                 )
@@ -133,18 +132,18 @@ class Fir2IrDataClassMembersGenerator(
                 generatedIrFunctions += equalsFunction
             }
 
-            commonMemberStorage.generatedDataValueClassSyntheticFunctions[irClass] = DataValueClassGeneratedMembersInfo(
+            generatedDataValueClassSyntheticFunctionsStorage[irClass] = DataValueClassGeneratedMembersInfo(
                 c, klass, origin, generatedIrFunctions
             )
 
             return result
         }
 
-        private fun calculateSyntheticFirFunctions(): Map<Name, FirSimpleFunction> {
-            val scope = klass.unsubstitutedScope(c)
+        private fun calculateSyntheticFirFunctions(): Map<Name, FirNamedFunction> {
+            val scope = klass.unsubstitutedScope()
             val contributedSyntheticFunctions =
-                buildMap<Name, FirSimpleFunction> {
-                    for (name in listOf(EQUALS, HASHCODE_NAME, TO_STRING)) {
+                buildMap<Name, FirNamedFunction> {
+                    for (name in [EQUALS, HASH_CODE, TO_STRING]) {
                         scope.processFunctionsByName(name) {
                             // We won't synthesize a function if there is a user-contributed (non-synthetic) one.
                             if (it.origin !is FirDeclarationOrigin.Synthetic) return@processFunctionsByName
@@ -162,7 +161,7 @@ class Fir2IrDataClassMembersGenerator(
 
         private fun createSyntheticIrFunctionFromAny(
             name: Name,
-            syntheticCounterpart: FirSimpleFunction,
+            syntheticCounterpart: FirNamedFunction,
             returnType: IrType,
             otherParameterNeeded: Boolean = false,
             isOperator: Boolean = false,
@@ -186,16 +185,18 @@ class Fir2IrDataClassMembersGenerator(
                 isExternal = false,
                 isFakeOverride = false,
             ).apply {
-                if (otherParameterNeeded) {
-                    val irValueParameter = createSyntheticIrParameter(
-                        this, syntheticCounterpart.valueParameters.first().name, c.builtins.anyNType
-                    )
-                    this.valueParameters = listOf(irValueParameter)
-                }
                 metadata = FirMetadataSource.Function(syntheticCounterpart)
                 setParent(irClass)
                 addDeclarationToParent(this, irClass)
-                dispatchReceiverParameter = generateDispatchReceiverParameter(this)
+                parameters = buildList {
+                    this += generateDispatchReceiverParameter(this@apply)
+
+                    if (otherParameterNeeded) {
+                        this += createSyntheticIrParameter(
+                            this@apply, syntheticCounterpart.valueParameters.first().name, c.builtins.anyNType
+                        )
+                    }
+                }
             }
         }
 
@@ -211,7 +212,8 @@ class Fir2IrDataClassMembersGenerator(
                 varargElementType = null,
                 isCrossinline = false,
                 isNoinline = false,
-                isHidden = false
+                isHidden = false,
+                kind = IrParameterKind.Regular,
             ).apply {
                 parent = irFunction
             }
@@ -223,8 +225,8 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
         members: Map<IrClass, DataValueClassGeneratedMembersInfo>,
         symbolTable: SymbolTable,
     ) {
-        for ((irClass, info) in members) {
-            val (c, firClass, origin, functions) = info
+        for ([irClass, info] in members) {
+            (val c = components, val firClass, val origin, val functions = generatedFunctions) = info
             MyDataClassMethodsGenerator(c, irClass, firClass, origin, symbolTable).generateBodies(functions)
         }
     }
@@ -239,13 +241,14 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
         // `irClass` is a source class and definitely is not a lazy class
         @OptIn(UnsafeDuringIrConstructionAPI::class)
         fun generateBodies(functions: List<IrSimpleFunction>) {
-            val propertyParametersCount = irClass.primaryConstructor?.explicitParameters?.size ?: 0
+            val propertyParametersCount = irClass.primaryConstructor?.parameters?.size ?: 0
             val properties = irClass.properties.filter { it.backingField != null }.take(propertyParametersCount).toList()
+            val constructorParameters = irClass.primaryConstructor!!.parameters.filter { it.kind == IrParameterKind.Regular }
 
             for (irFunction in functions) {
                 when (val name = irFunction.name) {
                     TO_STRING -> irDataClassMembersGenerator.generateToStringMethod(irFunction, properties)
-                    HASHCODE_NAME -> irDataClassMembersGenerator.generateHashCodeMethod(irFunction, properties)
+                    HASH_CODE -> irDataClassMembersGenerator.generateHashCodeMethod(irFunction, properties)
                     EQUALS -> irDataClassMembersGenerator.generateEqualsMethod(irFunction, properties)
                     DATA_CLASS_COPY -> {
                         irFunction.origin = GENERATED_DATA_CLASS_MEMBER
@@ -255,7 +258,7 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
                         require(DataClassResolver.isComponentLike(name)) { "Unknown data class member: $name" }
                         irFunction.origin = GENERATED_DATA_CLASS_MEMBER
                         val index = DataClassResolver.getComponentIndex(irFunction.name.asString())
-                        val valueParameter = irClass.primaryConstructor!!.valueParameters[index - 1]
+                        val valueParameter = constructorParameters[index - 1]
                         val irProperty = irDataClassMembersGenerator.getProperty(valueParameter)
                         irDataClassMembersGenerator.generateComponentFunction(irFunction, irProperty)
                     }
@@ -291,7 +294,7 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
                 requireNotNull(irValueParameter)
                 // `irClass` is a source class and definitely is not a lazy class
                 @OptIn(UnsafeDuringIrConstructionAPI::class)
-                return irClass.properties.single { irProperty ->
+                return irClass.properties.first { irProperty ->
                     irProperty.name == irValueParameter.name && irProperty.backingField?.type == irValueParameter.type
                 }
             }
@@ -308,12 +311,12 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
             private fun getHashCodeFunction(klass: FirRegularClass): FirNamedFunctionSymbol {
                 if (klass.classId == StandardClassIds.Nothing) {
                     // scope of kotlin.Nothing is empty, so we need to search for `hashCode` in the scope of kotlin.Any
-                    return getHashCodeFunction(session.builtinTypes.anyType.coneType.toRegularClassSymbol(session)!!.fir)
+                    return getHashCodeFunction(session.builtinTypes.anyType.coneType.toRegularClassSymbol()!!.fir)
                 }
-                val scope = klass.symbol.unsubstitutedScope(c)
-                return scope.getFunctions(HASHCODE_NAME).first { symbol ->
+                val scope = klass.symbol.unsubstitutedScope()
+                return scope.getFunctions(HASH_CODE).first { symbol ->
                     val function = symbol.fir
-                    function.valueParameters.isEmpty() && function.receiverParameter == null && function.contextReceivers.isEmpty()
+                    function.valueParameters.isEmpty() && function.receiverParameter == null && function.contextParameters.isEmpty()
                 }
             }
 
@@ -322,7 +325,7 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
                 get() {
                     // Pick the (necessarily unique) non-interface upper bound if it exists
                     for (type in bounds) {
-                        val klass = type.coneType.coerceToAny().toRegularClassSymbol(session)?.fir ?: continue
+                        val klass = type.coneType.coerceToAny().toRegularClassSymbol()?.fir ?: continue
                         val kind = klass.classKind
                         if (kind != ClassKind.INTERFACE && kind != ClassKind.ANNOTATION_CLASS) return klass
                     }
@@ -330,11 +333,11 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
                     // Otherwise, choose either the first IrClass supertype or recurse.
                     // In the first case, all supertypes are interface types and the choice was arbitrary.
                     // In the second case, there is only a single supertype.
-                    val firstBoundType = bounds.first().coneType.fullyExpandedType(session).coerceToAny()
-                    return when (val firstSuper = firstBoundType.toSymbol(session)?.fir) {
+                    val firstBoundType = bounds.first().coneType.fullyExpandedType().unwrapLowerBound().coerceToAny()
+                    return when (val firstSuper = firstBoundType.toSymbol()?.fir) {
                         is FirRegularClass -> firstSuper
                         is FirTypeParameter -> firstSuper.erasedUpperBound
-                        else -> error("unknown supertype kind $firstSuper")
+                        else -> error("unknown supertype kind ${firstSuper?.render()}")
                     }
                 }
 
@@ -343,19 +346,19 @@ class Fir2IrDataClassGeneratedMemberBodyGenerator(private val irBuiltins: IrBuil
             }
 
             override fun getHashCodeFunctionInfo(property: IrProperty): HashCodeFunctionInfo {
-                val firProperty = klass.symbol.declaredScope(c)
+                val firProperty = klass.symbol.declaredScope()
                     .getProperties(property.name)
                     .first { (it as FirPropertySymbol).fromPrimaryConstructor } as FirPropertySymbol
 
-                val type = firProperty.resolvedReturnType.fullyExpandedType(session)
-                val (symbol, hasDispatchReceiver) = when {
+                val type = firProperty.resolvedReturnType.fullyExpandedType()
+                val [symbol, hasDispatchReceiver] = when {
                     type.isArrayOrPrimitiveArray(checkUnsignedArrays = false) -> context.irBuiltIns.dataClassArrayMemberHashCodeSymbol to false
                     else -> {
                         val preparedType = type.unwrapToSimpleTypeUsingLowerBound().coerceToAny()
-                        val classForType = when (val classifier = preparedType.toSymbol(session)?.fir) {
+                        val classForType = when (val classifier = preparedType.toSymbol()?.fir) {
                             is FirRegularClass -> classifier
                             is FirTypeParameter -> classifier.erasedUpperBound
-                            else -> error("Unknown classifier kind $classifier")
+                            else -> error("Unknown classifier kind ${classifier?.render()}")
                         }
                         val firHashCode = getHashCodeFunction(classForType)
                         val lookupTag = classForType.symbol.toLookupTag()

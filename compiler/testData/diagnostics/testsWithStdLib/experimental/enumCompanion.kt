@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-69182
 
 @RequiresOptIn
@@ -28,3 +28,6 @@ val FooEntries = Foo.entries
 val BazEntries = <!OPT_IN_USAGE_ERROR!>Baz<!>.<!OPT_IN_USAGE_ERROR!>entries<!>
 
 val FooDeprecated = Foo.<!OPT_IN_USAGE_ERROR!>Deprecated<!>
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, companionObject, enumDeclaration, enumEntry, objectDeclaration,
+propertyDeclaration */

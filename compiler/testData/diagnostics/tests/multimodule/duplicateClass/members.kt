@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // MODULE: m1
 // FILE: a.kt
@@ -35,5 +36,7 @@ fun test(a: A) {
 
     M1().a.m1()
 
-    M2().a.m2()
+    M2().a.<!UNRESOLVED_REFERENCE!>m2<!>()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, propertyDeclaration */

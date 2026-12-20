@@ -5,12 +5,11 @@
 
 package org.jetbrains.kotlin.backend.konan.optimizations
 
-import org.jetbrains.kotlin.backend.common.forEachBit
 import org.jetbrains.kotlin.backend.common.pop
 import org.jetbrains.kotlin.backend.common.push
 import org.jetbrains.kotlin.backend.konan.DirectedGraph
 import org.jetbrains.kotlin.backend.konan.DirectedGraphNode
-import org.jetbrains.kotlin.backend.konan.Context
+import org.jetbrains.kotlin.backend.konan.NativeBackendContext
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 
 internal class CallGraphNode(val graph: CallGraph, val symbol: DataFlowIR.FunctionSymbol.Declared)
@@ -37,7 +36,8 @@ internal class CallGraphNode(val graph: CallGraph, val symbol: DataFlowIR.Functi
 
 internal class CallGraph(val directEdges: Map<DataFlowIR.FunctionSymbol.Declared, CallGraphNode>,
                          val reversedEdges: Map<DataFlowIR.FunctionSymbol.Declared, MutableList<DataFlowIR.FunctionSymbol.Declared>>,
-                         val rootExternalFunctions: List<DataFlowIR.FunctionSymbol>)
+                         val rootExternalFunctions: List<DataFlowIR.FunctionSymbol>,
+                         val rootSet: Set<DataFlowIR.FunctionSymbol.Declared>)
     : DirectedGraph<DataFlowIR.FunctionSymbol.Declared, CallGraphNode> {
 
     override val nodes get() = directEdges.values
@@ -54,40 +54,64 @@ internal class CallGraph(val directEdges: Map<DataFlowIR.FunctionSymbol.Declared
 }
 
 internal class CallGraphBuilder(
-        val context: Context,
+        val context: NativeBackendContext,
         val irModule: IrModuleFragment,
         val moduleDFG: ModuleDFG,
-        val devirtualizationAnalysisResult: DevirtualizationAnalysis.AnalysisResult,
         val devirtualizedCallSitesUnfoldFactor: Int,
         val nonDevirtualizedCallSitesUnfoldFactor: Int
 ) {
-
-    private val devirtualizedCallSites = devirtualizationAnalysisResult.devirtualizedCallSites
-
     private val directEdges = mutableMapOf<DataFlowIR.FunctionSymbol.Declared, CallGraphNode>()
     private val reversedEdges = mutableMapOf<DataFlowIR.FunctionSymbol.Declared, MutableList<DataFlowIR.FunctionSymbol.Declared>>()
     private val externalRootFunctions = mutableListOf<DataFlowIR.FunctionSymbol>()
-    private val callGraph = CallGraph(directEdges, reversedEdges, externalRootFunctions)
+    private val wholeRootSet = mutableSetOf<DataFlowIR.FunctionSymbol.Declared>()
+    private val callGraph = CallGraph(directEdges, reversedEdges, externalRootFunctions, wholeRootSet)
 
     private data class HandleFunctionParams(val caller: DataFlowIR.FunctionSymbol.Declared?,
                                             val calleeFunction: DataFlowIR.Function)
-    private val functionStack = mutableListOf<HandleFunctionParams>()
+
+    private val functionStack = FunctionStack()
+
+    private inner class FunctionStack {
+        private val stack = mutableListOf<HandleFunctionParams>()
+
+        fun push(caller: DataFlowIR.FunctionSymbol.Declared?, callee: DataFlowIR.Function) {
+            // If the caller is null, callee is a root fn. If we've seen it previously, there's no need to push it onto the stack
+            // again as:
+            //   1. It is already included in the Call Graph we're building, and,
+            //   2. There's no caller to add a reverse edge.
+            //
+            // That said, if the caller is non-null, we need to add a reverse edge irrespective of whether we've seen the callee
+            // previously, and that would require pushing the caller-callee pair onto the fn stack.
+            //
+            // By performing this eager check, we avoid large number of HandleFunctionParams allocations.
+            if (caller != null || !directEdges.containsKey(callee.symbol)) {
+                stack.push(HandleFunctionParams(caller, callee))
+            }
+        }
+
+        fun process() {
+            while (stack.isNotEmpty()) {
+                val (caller, calleeFunction) = stack.pop()
+                val callee = calleeFunction.symbol as DataFlowIR.FunctionSymbol.Declared
+
+                // If the same callee was put on the stack multiple times in one go, and at least one was popped and included
+                // in the Call Graph, any op on it (current and future) is a no-op. Skip such callees.
+                val newFunction = !directEdges.containsKey(callee)
+                if (newFunction)
+                    addNode(callee)
+                if (caller != null)
+                    callGraph.addReversedEdge(caller, callee)
+                if (newFunction)
+                    handleFunction(callee, calleeFunction)
+            }
+        }
+    }
 
     fun build(): CallGraph {
         val rootSet = DevirtualizationAnalysis.computeRootSet(context, irModule, moduleDFG)
         rootSet.forEach { handleRoot(it) }
 
-        while (functionStack.isNotEmpty()) {
-            val (caller, calleeFunction) = functionStack.pop()
-            val callee = calleeFunction.symbol as DataFlowIR.FunctionSymbol.Declared
-            val gotoCallee = !directEdges.containsKey(callee)
-            if (gotoCallee)
-                addNode(callee)
-            if (caller != null)
-                callGraph.addReversedEdge(caller, callee)
-            if (gotoCallee)
-                handleFunction(callee, calleeFunction)
-        }
+        functionStack.process()
         return callGraph
     }
 
@@ -137,21 +161,23 @@ internal class CallGraphBuilder(
         val function = moduleDFG.functions[callee]
         callGraph.addEdge(caller, callSite)
         if (function != null)
-            functionStack.push(HandleFunctionParams(caller, function))
+            functionStack.push(caller, function)
     }
 
     private fun handleRoot(symbol: DataFlowIR.FunctionSymbol) {
         val function = moduleDFG.functions[symbol]
         if (function == null)
             externalRootFunctions.add(symbol)
-        else
-            functionStack.push(HandleFunctionParams(null, function))
+        else {
+            wholeRootSet.add(symbol as DataFlowIR.FunctionSymbol.Declared)
+            functionStack.push(null, function)
+        }
     }
 
     private fun handleFunction(symbol: DataFlowIR.FunctionSymbol.Declared, function: DataFlowIR.Function) {
         val body = function.body
         body.forEachCallSite { call, node ->
-            val devirtualizedCallSite = (call as? DataFlowIR.Node.VirtualCall)?.let { devirtualizedCallSites[it] }
+            val devirtualizedCallSite = (call as? DataFlowIR.Node.VirtualCall)?.irCallSite?.devirtualizedCallSite
             when {
                 call !is DataFlowIR.Node.VirtualCall -> staticCall(symbol, call, node, call.callee)
 
@@ -176,7 +202,7 @@ internal class CallGraphBuilder(
                 else -> {
                     // Callsite has not been devirtualized - conservatively assume the worst:
                     // any inheritor of the receiver type is possible here.
-                    val typeHierarchy = devirtualizationAnalysisResult.typeHierarchy
+                    val typeHierarchy = moduleDFG.symbolTable.typeHierarchy
                     val allPossibleCallees = mutableListOf<DataFlowIR.FunctionSymbol>()
                     typeHierarchy.inheritorsOf(call.receiverType).forEachBit {
                         val receiverType = typeHierarchy.allTypes[it]
@@ -189,8 +215,6 @@ internal class CallGraphBuilder(
 
                             is DataFlowIR.Node.ItableCall ->
                                 receiverType.itable[call.interfaceId]!![call.calleeItableIndex]
-
-                            else -> error("Unreachable")
                         }
                         allPossibleCallees.add(actualCallee)
                     }

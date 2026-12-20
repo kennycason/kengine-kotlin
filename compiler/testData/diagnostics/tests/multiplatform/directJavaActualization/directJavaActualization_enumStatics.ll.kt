@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // MODULE: m1-common
@@ -34,3 +35,5 @@ expect enum class ExcessiveAnnotation {
     ENTRY;
     @kotlin.annotations.jvm.KotlinActual public void values(){} // Not to be confused with static values
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, expect, functionDeclaration */

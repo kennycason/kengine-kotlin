@@ -8,20 +8,16 @@ package org.jetbrains.kotlin.compose.compiler.gradle
 import org.gradle.api.Project
 import org.gradle.api.logging.LogLevel
 import org.gradle.api.provider.Provider
-import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry
-import org.jetbrains.kotlin.compose.compiler.gradle.model.builder.ComposeCompilerModelBuilder
+import org.jetbrains.kotlin.compose.compiler.gradle.internal.ComposeWithAgpConfig
+import org.jetbrains.kotlin.compose.compiler.gradle.internal.configureComposeMappingFile
 import org.jetbrains.kotlin.gradle.plugin.*
-import javax.inject.Inject
 
 // Internal visibility could not be set until will properly support custom friendPaths:
 // https://youtrack.jetbrains.com/issue/KT-65266/friendPathsSet-input-property-breaks-build-cache-reuse
 /**
  * @suppress
  */
-class ComposeCompilerGradleSubplugin
-@Inject internal constructor(
-    private val registry: ToolingModelBuilderRegistry,
-) : KotlinCompilerPluginSupportPlugin {
+class ComposeCompilerGradleSubplugin : KotlinCompilerPluginSupportPlugin {
 
     /**
      * @suppress
@@ -36,7 +32,7 @@ class ComposeCompilerGradleSubplugin
 
     override fun apply(target: Project) {
         composeExtension = target.extensions.create("composeCompiler", ComposeCompilerGradlePluginExtension::class.java)
-        registry.register(ComposeCompilerModelBuilder())
+        target.configureComposeMappingFile(enabled = composeExtension.includeComposeMappingFile)
     }
 
     override fun isApplicable(kotlinCompilation: KotlinCompilation<*>): Boolean {
@@ -47,11 +43,12 @@ class ComposeCompilerGradleSubplugin
         kotlinCompilation: KotlinCompilation<*>,
     ): Provider<List<SubpluginOption>> {
         val project = kotlinCompilation.target.project
+        val composeWithAgpConfig = ComposeWithAgpConfig(project)
 
         // It is ok to check AGP existence without using `plugins.withId` wrapper as `applyToCompilation` will be called in `afterEvaluate`
-        if (project.isAgpComposeEnabled) {
+        if (composeWithAgpConfig.isAgpComposeEnabled) {
             project.logger.log(LogLevel.INFO, "Detected Android Gradle Plugin compose compiler configuration")
-            project.agpComposeConfiguration?.resolutionStrategy?.dependencySubstitution {
+            composeWithAgpConfig.agpComposeConfiguration?.resolutionStrategy?.dependencySubstitution {
                 // entry.key is in the form of "group:module" (without a version), and
                 // Gradle accepts that form.
                 it.substitute(it.module("androidx.compose.compiler:compiler"))
@@ -66,24 +63,22 @@ class ComposeCompilerGradleSubplugin
         val allPluginProperties = project.objects
             .listProperty(SubpluginOption::class.java)
             .apply {
-                add(composeExtension.generateFunctionKeyMetaClasses.map {
-                    SubpluginOption("generateFunctionKeyMetaClasses", it.toString())
-                })
-                if (!project.isAgpComposeEnabled) {
+                if (!composeWithAgpConfig.isDisableIncludeSourceInformationForAgp) {
                     add(composeExtension.includeSourceInformation.map {
                         SubpluginOption("sourceInformation", it.toString())
                     })
                 }
                 add(composeExtension.metricsDestination.map<SubpluginOption> {
-                    FilesSubpluginOption("metricsDestination", listOf(it.asFile))
+                    val metricsSubDirectory = it.asFile
+                        .resolve(kotlinCompilation.target.disambiguationClassifier ?: "")
+                        .resolve(kotlinCompilation.compilationName)
+                    FilesSubpluginOption(
+                        "metricsDestination",
+                        listOf(metricsSubDirectory)
+                    )
                 }.orElse(EMPTY_OPTION))
                 add(composeExtension.reportsDestination.map<SubpluginOption> {
                     FilesSubpluginOption("reportsDestination", listOf(it.asFile))
-                }.orElse(EMPTY_OPTION))
-
-                @Suppress("DEPRECATION")
-                add(composeExtension.stabilityConfigurationFile.map<SubpluginOption> {
-                    FilesSubpluginOption("stabilityConfigurationPath", listOf(it.asFile))
                 }.orElse(EMPTY_OPTION))
 
                 addAll(composeExtension.stabilityConfigurationFiles.map { paths ->
@@ -94,30 +89,8 @@ class ComposeCompilerGradleSubplugin
                     SubpluginOption("traceMarkersEnabled", it.toString())
                 })
 
-                @Suppress("DEPRECATION")
                 addAll(
                     composeExtension.featureFlags
-                        .zip(composeExtension.enableIntrinsicRemember) { featureFlags, intrinsicRemember ->
-                            if (!intrinsicRemember && !featureFlags.contains(ComposeFeatureFlag.IntrinsicRemember.disabled())) {
-                                featureFlags + ComposeFeatureFlag.IntrinsicRemember.disabled()
-                            } else {
-                                featureFlags
-                            }
-                        }
-                        .zip(composeExtension.enableStrongSkippingMode) { featureFlags, strongSkippingMode ->
-                            if (!strongSkippingMode && !featureFlags.contains(ComposeFeatureFlag.StrongSkipping.disabled())) {
-                                featureFlags + ComposeFeatureFlag.StrongSkipping.disabled()
-                            } else {
-                                featureFlags
-                            }
-                        }
-                        .zip(composeExtension.enableNonSkippingGroupOptimization) { featureFlags, nonSkippingGroupOptimization ->
-                            if (nonSkippingGroupOptimization && !featureFlags.contains(ComposeFeatureFlag.OptimizeNonSkippingGroups)) {
-                                featureFlags + ComposeFeatureFlag.OptimizeNonSkippingGroups
-                            } else {
-                                featureFlags
-                            }
-                        }
                         .map { flags ->
                             flags.map { SubpluginOption("featureFlag", it.toString()) }
                         }
@@ -131,9 +104,6 @@ class ComposeCompilerGradleSubplugin
                 pluginOptions.filter { it != EMPTY_OPTION }
             })
     }
-
-    private val Project.agpComposeConfiguration get() = configurations.findByName("kotlin-extension")
-    private val Project.isAgpComposeEnabled get() = agpComposeConfiguration != null
 
     /** Get ID of the Kotlin Compiler plugin */
     override fun getCompilerPluginId() = "androidx.compose.compiler.plugins.kotlin"

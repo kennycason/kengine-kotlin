@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T>
 
 fun <S> generate1(g: suspend (Controller<S>) -> Unit): S = TODO()
@@ -19,3 +19,6 @@ fun foo() {
 
     <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.String")!>t2<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, suspend, thisExpression, typeParameter, typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // FILE: A.java
 public enum A {
@@ -10,3 +10,6 @@ public enum A {
 fun main() {
      checkSubtype<Array<A>>(A.values())
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, infix,
+javaFunction, javaType, nullableType, typeParameter, typeWithExtension */

@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
-// SKIP_TXT
 
 package test
 
@@ -11,3 +10,6 @@ class KFrame() : JFrame() {
         val x = this.rootPaneCheckingEnabled // make sure field is visible
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, init, javaProperty, localProperty, primaryConstructor, propertyDeclaration,
+thisExpression */

@@ -1,6 +1,8 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-68688
+// LANGUAGE: -StrictEquals
+//  ^^^ KT-88389
 
 // MODULE: m1-common
 // FILE: common.kt
@@ -14,3 +16,5 @@ expect value class Value private constructor(private val x: Int)
 
 @JvmInline
 actual value class Value public constructor(val x: Int)
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, primaryConstructor, propertyDeclaration, value */

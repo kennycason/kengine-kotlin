@@ -12,7 +12,7 @@ import kotlin.metadata.internal.toKmClass
 import kotlin.metadata.internal.toKmLambda
 import kotlin.metadata.internal.toKmPackage
 import kotlin.metadata.jvm.*
-import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmMetadataVersion as CompilerMetadataVersion
+import org.jetbrains.kotlin.metadata.deserialization.MetadataVersion as CompilerMetadataVersion
 import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmProtoBufUtil
 import org.jetbrains.kotlin.metadata.jvm.deserialization.ModuleMapping
 
@@ -24,12 +24,12 @@ internal object JvmReadUtils {
     }
 
     internal fun readKmClass(annotationData: Metadata): KmClass {
-        val (strings, proto) = JvmProtoBufUtil.readClassDataFrom(annotationData.requireNotEmpty(), annotationData.data2)
+        val [strings, proto] = JvmProtoBufUtil.readClassDataFrom(annotationData.requireNotEmpty(), annotationData.data2)
         return proto.toKmClass(strings, isLessThan14(annotationData))
     }
 
     internal fun readKmPackage(annotationData: Metadata): KmPackage {
-        val (strings, proto) = JvmProtoBufUtil.readPackageDataFrom(annotationData.requireNotEmpty(), annotationData.data2)
+        val [strings, proto] = JvmProtoBufUtil.readPackageDataFrom(annotationData.requireNotEmpty(), annotationData.data2)
         return proto.toKmPackage(strings, isLessThan14(annotationData))
     }
 
@@ -38,7 +38,7 @@ internal object JvmReadUtils {
             annotationData.data1.takeIf(Array<*>::isNotEmpty)?.let { data1 ->
                 JvmProtoBufUtil.readFunctionDataFrom(data1, annotationData.data2)
             } ?: return null
-        val (strings, proto) = functionData
+        val [strings, proto] = functionData
         return proto.toKmLambda(strings, isLessThan14(annotationData))
     }
 
@@ -60,8 +60,8 @@ internal object JvmReadUtils {
     @UnstableMetadataApi
     internal fun readModuleMetadataImpl(data: ModuleMapping): KmModule {
         val v = KmModule()
-        for ((fqName, parts) in data.packageFqName2Parts) {
-            val (fileFacades, multiFileClassParts) = parts.parts.partition { parts.getMultifileFacadeName(it) == null }
+        for ([fqName, parts] in data.packageFqName2Parts) {
+            val [fileFacades, multiFileClassParts] = parts.parts.partition { parts.getMultifileFacadeName(it) == null }
             v.packageParts[fqName] = KmPackageParts(
                 fileFacades.toMutableList(),
                 multiFileClassParts.associateWith { parts.getMultifileFacadeName(it)!! }.toMutableMap()
@@ -88,7 +88,7 @@ internal object JvmReadUtils {
         val isAtLeast110 = jvmMetadataVersion.isAtLeast(1, 1, 0)
         val isCompatible = if (lenient) isAtLeast110 else jvmMetadataVersion.isCompatibleWithCurrentCompilerVersion()
         if (!isCompatible) {
-            // Kotlin 1.0 produces classfiles with metadataVersion = 1.1.0, while 1.0.0 represents unsupported pre-1.0 Kotlin (see JvmMetadataVersion.kt:39)
+            // Kotlin 1.0 produces classfiles with metadataVersion = 1.1.0, while 1.0.0 represents unsupported pre-1.0 Kotlin (see MetadataVersion.kt:39)
             val postfix =
                 if (!isAtLeast110) "while minimum supported version is 1.1.0 (Kotlin 1.0)."
                 else "while maximum supported version is ${if (jvmMetadataVersion.isStrictSemantics) CompilerMetadataVersion.INSTANCE else CompilerMetadataVersion.INSTANCE_NEXT}. To support newer versions, update the kotlin-metadata-jvm library."

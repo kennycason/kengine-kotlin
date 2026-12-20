@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-56744
-// SKIP_TXT
 
 fun <T> T.myApply(block: T.() -> Unit): T = this
 
@@ -18,5 +18,9 @@ fun Any.foo() = myApply {
         else -> throw RuntimeException()
     }
 
-    <!UNRESOLVED_REFERENCE!>baz<!>() // Smart cast should work
+    baz() // Smart cast should work
 }
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, functionalType, integerLiteral,
+interfaceDeclaration, isExpression, lambdaLiteral, nullableType, smartcast, thisExpression, typeParameter,
+typeWithExtension, whenExpression, whenWithSubject */

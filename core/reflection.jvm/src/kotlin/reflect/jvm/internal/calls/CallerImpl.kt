@@ -5,9 +5,10 @@
 
 package kotlin.reflect.jvm.internal.calls
 
+import org.jetbrains.kotlin.utils.genericParameterTypesWithEnclosingThis
 import java.lang.reflect.Member
-import java.lang.reflect.Modifier
 import java.lang.reflect.Type
+import kotlin.jvm.internal.CallableReference
 import java.lang.reflect.Constructor as ReflectConstructor
 import java.lang.reflect.Field as ReflectField
 import java.lang.reflect.Method as ReflectMethod
@@ -15,11 +16,9 @@ import java.lang.reflect.Method as ReflectMethod
 internal sealed class CallerImpl<out M : Member>(
     final override val member: M,
     final override val returnType: Type,
-    val instanceClass: Class<*>?,
-    valueParameterTypes: Array<Type>
+    valueParameterTypes: Array<Type>,
 ) : Caller<M> {
-    override val parameterTypes: List<Type> =
-        instanceClass?.let { listOf(it, *valueParameterTypes) } ?: valueParameterTypes.toList()
+    override val parameterTypes: List<Type> = valueParameterTypes.toList()
 
     protected fun checkObjectInstance(obj: Any?) {
         if (obj == null || !member.declaringClass.isInstance(obj)) {
@@ -30,11 +29,7 @@ internal sealed class CallerImpl<out M : Member>(
     class Constructor(constructor: ReflectConstructor<*>) : CallerImpl<ReflectConstructor<*>>(
         constructor,
         constructor.declaringClass,
-        constructor.declaringClass.let { klass ->
-            val outerClass = klass.declaringClass
-            if (outerClass != null && !Modifier.isStatic(klass.modifiers)) outerClass else null
-        },
-        constructor.genericParameterTypes
+        constructor.genericParameterTypesWithEnclosingThis
     ) {
         override fun call(args: Array<*>): Any? {
             checkArguments(args)
@@ -44,13 +39,13 @@ internal sealed class CallerImpl<out M : Member>(
 
     // TODO fix 'callBy' for bound (and non-bound) inner class constructor references
     // See https://youtrack.jetbrains.com/issue/KT-14990
-    class BoundConstructor(constructor: ReflectConstructor<*>, private val boundReceiver: Any?) : BoundCaller,
+    class BoundConstructor(constructor: ReflectConstructor<*>, private val boundReceiver: Any?) :
         CallerImpl<ReflectConstructor<*>>(
-            constructor, constructor.declaringClass, null,
-            constructor.genericParameterTypes
+            constructor, constructor.declaringClass,
+            constructor.genericParameterTypesWithEnclosingThis
         ) {
         override fun call(args: Array<*>): Any? {
-            checkArguments(args)
+            checkArguments(args.size + 1)
             return member.newInstance(boundReceiver, *args)
         }
     }
@@ -58,7 +53,7 @@ internal sealed class CallerImpl<out M : Member>(
     class AccessorForHiddenConstructor(
         constructor: ReflectConstructor<*>
     ) : CallerImpl<ReflectConstructor<*>>(
-        constructor, constructor.declaringClass, null,
+        constructor, constructor.declaringClass,
         constructor.genericParameterTypes.dropLast()
     ) {
         override fun call(args: Array<*>): Any? {
@@ -72,9 +67,8 @@ internal sealed class CallerImpl<out M : Member>(
         private val boundReceiver: Any?
     ) : CallerImpl<ReflectConstructor<*>>(
         constructor, constructor.declaringClass,
-        null,
         constructor.genericParameterTypes.dropFirstAndLast()
-    ), BoundCaller {
+    ) {
         override fun call(args: Array<*>): Any? {
             checkArguments(args)
             return member.newInstance(boundReceiver, *args, null)
@@ -83,13 +77,12 @@ internal sealed class CallerImpl<out M : Member>(
 
     sealed class Method(
         method: ReflectMethod,
-        requiresInstance: Boolean = !Modifier.isStatic(method.modifiers),
-        parameterTypes: Array<Type> = method.genericParameterTypes
+        requiresInstance: Boolean,
+        parameterTypes: Array<Type> = method.genericParameterTypes,
     ) : CallerImpl<ReflectMethod>(
         method,
         method.genericReturnType,
-        if (requiresInstance) method.declaringClass else null,
-        parameterTypes
+        if (requiresInstance) arrayOf(method.declaringClass, *parameterTypes) else parameterTypes
     ) {
         private val isVoidMethod = returnType == Void.TYPE
 
@@ -100,26 +93,12 @@ internal sealed class CallerImpl<out M : Member>(
             return if (isVoidMethod) Unit else result
         }
 
-        class Static(method: ReflectMethod) : Method(method) {
-            override fun call(args: Array<*>): Any? {
-                checkArguments(args)
-                return callMethod(null, args)
-            }
-        }
-
-        class Instance(method: ReflectMethod) : Method(method) {
-            override fun call(args: Array<*>): Any? {
-                checkArguments(args)
-                return callMethod(args[0], args.dropFirst())
-            }
-        }
-
-        class JvmStaticInObject(method: ReflectMethod) : Method(method, requiresInstance = true) {
-            override fun call(args: Array<*>): Any? {
-                checkArguments(args)
-                checkObjectInstance(args.firstOrNull())
-                return callMethod(null, args.dropFirst())
-            }
+        protected fun prependBoundArguments(boundArgs: Array<Any?>, args: Array<*>): Array<*> {
+            if (boundArgs.isEmpty()) return args
+            val result = arrayOfNulls<Any?>(boundArgs.size + args.size)
+            System.arraycopy(boundArgs, 0, result, 0, boundArgs.size)
+            System.arraycopy(args, 0, result, boundArgs.size, args.size)
+            return result
         }
 
         /**
@@ -135,61 +114,92 @@ internal sealed class CallerImpl<out M : Member>(
          * ```
          * If `Foo` is value class or `ReturnType` is inline class, [ValueClassAwareCaller] regards it as a normal static function
          * rather than a top level extension function/property (see KT-71378).
+         *
+         * @param hasInstanceParameter true if the first parameter of the method is an instance, the callable is invoked on.
+         * Some of the member functions are compiled to static methods taking the instance (e.g., value class members, $default methods).
+         * They expect the instance as a very first argument, unlike extension receivers that go after context parameters.
          */
-        class BoundStatic(
-            method: ReflectMethod, internal val isCallByToValueClassMangledMethod: Boolean, internal val boundReceiver: Any?,
-        ) : BoundCaller, Method(
-            method, requiresInstance = false, parameterTypes = method.genericParameterTypes.dropFirst()
-        ) {
-            override fun call(args: Array<*>): Any? {
-                checkArguments(args)
-                return callMethod(null, arrayOf(boundReceiver, *args))
-            }
-        }
-
-        class BoundStaticMultiFieldValueClass(
-            method: ReflectMethod, internal val boundReceiverComponents: Array<Any?>
-        ) : BoundCaller, Method(
-            method = method,
+        class Static(
+            method: ReflectMethod,
+            internal val isCallByToValueClassMangledMethod: Boolean,
+            private val boundReceiver: Any?,
+            private val boundContextArguments: Array<Any?>,
+            private val hasInstanceParameter: Boolean,
+        ) : Method(
+            method,
             requiresInstance = false,
-            parameterTypes = method.genericParameterTypes.drop(boundReceiverComponents.size).toTypedArray()
+            parameterTypes = method.genericParameterTypes.let { types ->
+                val boundCount = boundContextArguments.size + (if (boundReceiver !== CallableReference.NO_RECEIVER) 1 else 0)
+                if (hasInstanceParameter && boundReceiver === CallableReference.NO_RECEIVER)
+                    arrayOf(types[0], *types.drop(1 + boundCount).toTypedArray())
+                else
+                    types.drop(boundCount).toTypedArray()
+            }
         ) {
             override fun call(args: Array<*>): Any? {
                 checkArguments(args)
-                return callMethod(null, arrayOf(*boundReceiverComponents, *args))
-            }
-
-            val receiverComponentsCount: Int get() = boundReceiverComponents.size
-        }
-
-        class BoundInstance(method: ReflectMethod, private val boundReceiver: Any?) : BoundCaller,
-            Method(method, requiresInstance = false) {
-            override fun call(args: Array<*>): Any? {
-                checkArguments(args)
-                return callMethod(boundReceiver, args)
+                val isReceiverBound: Boolean = boundReceiver !== CallableReference.NO_RECEIVER
+                val allArgs = when {
+                    !isReceiverBound && boundContextArguments.isEmpty() -> args
+                    !isReceiverBound && !hasInstanceParameter -> prependBoundArguments(boundContextArguments, args)
+                    !isReceiverBound -> arrayOf(args[0], *prependBoundArguments(boundContextArguments, args.dropFirst()))
+                    hasInstanceParameter -> arrayOf(boundReceiver, *prependBoundArguments(boundContextArguments, args))
+                    else -> prependBoundArguments(boundContextArguments, arrayOf(boundReceiver, *args))
+                }
+                return callMethod(null, allArgs)
             }
         }
 
-        class BoundJvmStaticInObject(method: ReflectMethod) : BoundCaller, Method(method, requiresInstance = false) {
+        class Instance(
+            method: ReflectMethod,
+            private val boundReceiver: Any?,
+            private val boundContextArguments: Array<Any?>,
+        ) : Method(
+            method,
+            requiresInstance = boundReceiver === CallableReference.NO_RECEIVER,
+            parameterTypes = method.genericParameterTypes.drop(boundContextArguments.size).toTypedArray()
+        ) {
             override fun call(args: Array<*>): Any? {
                 checkArguments(args)
-                return callMethod(null, args)
+                return if (boundReceiver !== CallableReference.NO_RECEIVER)
+                    callMethod(boundReceiver, prependBoundArguments(boundContextArguments, args))
+                else
+                    callMethod(args[0], prependBoundArguments(boundContextArguments, args.dropFirst()))
+            }
+        }
+
+        class JvmStaticInObject(
+            method: ReflectMethod,
+            private val boundReceiver: Any?,
+            private val boundContextArguments: Array<Any?>,
+        ) : Method(
+            method,
+            requiresInstance = boundReceiver === CallableReference.NO_RECEIVER,
+            parameterTypes = method.genericParameterTypes.drop(boundContextArguments.size).toTypedArray()
+        ) {
+            override fun call(args: Array<*>): Any? {
+                checkArguments(args)
+                return if (boundReceiver !== CallableReference.NO_RECEIVER) {
+                    callMethod(null, prependBoundArguments(boundContextArguments, args))
+                } else {
+                    checkObjectInstance(args.firstOrNull())
+                    callMethod(null, prependBoundArguments(boundContextArguments, args.dropFirst()))
+                }
             }
         }
     }
 
     sealed class FieldGetter(
         field: ReflectField,
-        requiresInstance: Boolean
+        private val requiresInstance: Boolean,
     ) : CallerImpl<ReflectField>(
         field,
         field.genericType,
-        if (requiresInstance) field.declaringClass else null,
-        emptyArray()
+        if (requiresInstance) arrayOf(field.declaringClass) else emptyArray()
     ) {
         override fun call(args: Array<*>): Any? {
             checkArguments(args)
-            return member.get(if (instanceClass != null) args.first() else null)
+            return member.get(if (requiresInstance) args.first() else null)
         }
 
         class Static(field: ReflectField) : FieldGetter(field, requiresInstance = false)
@@ -203,7 +213,7 @@ internal sealed class CallerImpl<out M : Member>(
             }
         }
 
-        class BoundInstance(field: ReflectField, private val boundReceiver: Any?) : BoundCaller,
+        class BoundInstance(field: ReflectField, private val boundReceiver: Any?) :
             FieldGetter(field, requiresInstance = false) {
             override fun call(args: Array<*>): Any? {
                 checkArguments(args)
@@ -211,18 +221,17 @@ internal sealed class CallerImpl<out M : Member>(
             }
         }
 
-        class BoundJvmStaticInObject(field: ReflectField) : BoundCaller, FieldGetter(field, requiresInstance = false)
+        class BoundJvmStaticInObject(field: ReflectField) : FieldGetter(field, requiresInstance = false)
     }
 
     sealed class FieldSetter(
         field: ReflectField,
         private val notNull: Boolean,
-        requiresInstance: Boolean
+        private val requiresInstance: Boolean,
     ) : CallerImpl<ReflectField>(
         field,
         Void.TYPE,
-        if (requiresInstance) field.declaringClass else null,
-        arrayOf(field.genericType)
+        if (requiresInstance) arrayOf(field.declaringClass, field.genericType) else arrayOf(field.genericType)
     ) {
         override fun checkArguments(args: Array<*>) {
             super.checkArguments(args)
@@ -233,7 +242,7 @@ internal sealed class CallerImpl<out M : Member>(
 
         override fun call(args: Array<*>): Any? {
             checkArguments(args)
-            return member.set(if (instanceClass != null) args.first() else null, args.last())
+            return member.set(if (requiresInstance) args.first() else null, args.last())
         }
 
         class Static(field: ReflectField, notNull: Boolean) : FieldSetter(field, notNull, requiresInstance = false)
@@ -247,7 +256,7 @@ internal sealed class CallerImpl<out M : Member>(
             }
         }
 
-        class BoundInstance(field: ReflectField, notNull: Boolean, private val boundReceiver: Any?) : BoundCaller,
+        class BoundInstance(field: ReflectField, notNull: Boolean, private val boundReceiver: Any?) :
             FieldSetter(field, notNull, requiresInstance = false) {
             override fun call(args: Array<*>): Any {
                 checkArguments(args)
@@ -255,7 +264,7 @@ internal sealed class CallerImpl<out M : Member>(
             }
         }
 
-        class BoundJvmStaticInObject(field: ReflectField, notNull: Boolean) : BoundCaller,
+        class BoundJvmStaticInObject(field: ReflectField, notNull: Boolean) :
             FieldSetter(field, notNull, requiresInstance = false) {
             override fun call(args: Array<*>): Any {
                 checkArguments(args)

@@ -46,6 +46,7 @@ interface DeclaredSymbolRemapper {
     /**
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
      * - [IrConstructor.symbol]
+     * - [IrConstructorWithLateBinding.symbol]
      */
     fun getDeclaredConstructor(symbol: IrConstructorSymbol): IrConstructorSymbol
 
@@ -86,6 +87,12 @@ interface DeclaredSymbolRemapper {
      * - [IrScript.symbol]
      */
     fun getDeclaredScript(symbol: IrScriptSymbol): IrScriptSymbol
+
+    /**
+     * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):
+     * - [IrReplSnippet.symbol]
+     */
+    fun getDeclaredReplSnippet(symbol: IrReplSnippetSymbol): IrReplSnippetSymbol
 
     /**
      * Remaps symbols stored, e.g., in the following properties (not necessarily limited to those properties):

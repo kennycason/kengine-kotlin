@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69473
 
 fun test(b: Boolean) {
@@ -9,3 +9,6 @@ fun test(b: Boolean) {
             null
         }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, ifExpression, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, suspend */

@@ -6,7 +6,8 @@
 package org.jetbrains.kotlin.fir.resolve
 
 import org.jetbrains.kotlin.fir.FirSession
-import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.SessionAndScopeSessionHolder
+import org.jetbrains.kotlin.fir.declarations.FirClassLikeDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
 import org.jetbrains.kotlin.fir.expressions.FirSmartCastExpression
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeRawScopeSubstitutor
@@ -17,22 +18,20 @@ import org.jetbrains.kotlin.fir.scopes.impl.FirScopeWithCallableCopyReturnTypeUp
 import org.jetbrains.kotlin.fir.scopes.impl.FirTypeIntersectionScope
 import org.jetbrains.kotlin.fir.scopes.impl.dynamicMembersStorage
 import org.jetbrains.kotlin.fir.scopes.impl.getOrBuildScopeForIntegerConstantOperatorType
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
+import org.jetbrains.kotlin.fir.symbols.lazyResolveBoundsToPhaseWithCallableMembersInSupertypes
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.name.ClassId
 
+context(c: SessionAndScopeSessionHolder)
 fun FirSmartCastExpression.smartcastScope(
-    useSiteSession: FirSession,
-    scopeSession: ScopeSession,
     requiredMembersPhase: FirResolvePhase? = null,
 ): FirTypeScope? {
     val smartcastType = smartcastTypeWithoutNullableNothing?.coneType ?: smartcastType.coneType
     val smartcastScope = smartcastType.scope(
-        useSiteSession = useSiteSession,
-        scopeSession = scopeSession,
         callableCopyTypeCalculator = CallableCopyTypeCalculator.DoNothing,
         requiredMembersPhase = requiredMembersPhase,
     )
@@ -42,8 +41,6 @@ fun FirSmartCastExpression.smartcastScope(
     }
 
     val originalScope = originalExpression.resolvedType.scope(
-        useSiteSession = useSiteSession,
-        scopeSession = scopeSession,
         callableCopyTypeCalculator = CallableCopyTypeCalculator.DoNothing,
         requiredMembersPhase = requiredMembersPhase,
     ) ?: return smartcastScope
@@ -54,26 +51,25 @@ fun FirSmartCastExpression.smartcastScope(
     return FirUnstableSmartcastTypeScope(smartcastScope, originalScope)
 }
 
+context(c: SessionAndScopeSessionHolder)
 fun ConeClassLikeType.delegatingConstructorScope(
-    useSiteSession: FirSession,
-    scopeSession: ScopeSession,
-    derivedClassLookupTag: ConeClassLikeLookupTag,
+    derivedClass: FirClassSymbol<*>,
     outerType: ConeClassLikeType?
-): FirTypeScope? {
-    val fir = fullyExpandedType(useSiteSession).lookupTag.toClassSymbol(useSiteSession)?.fir ?: return null
+): FirScope? {
+    val symbolForScope = toClassLikeSymbol() ?: return null
 
     val substitutor = when {
         outerType != null -> {
-            val outerFir = outerType.lookupTag.toClassSymbol(useSiteSession)?.fir ?: return null
+            val outerFir = outerType.lookupTag.toClassSymbol()?.fir ?: return null
             substitutorByMap(
-                createSubstitutionForScope(outerFir.typeParameters, outerType, useSiteSession),
-                useSiteSession,
+                createSubstitutionForScope(outerFir.typeParameters, outerType, c.session),
+                c.session,
             )
         }
         else -> ConeSubstitutor.Empty
     }
 
-    return fir.scopeForClass(substitutor, useSiteSession, scopeSession, derivedClassLookupTag, FirResolvePhase.DECLARATIONS)
+    return symbolForScope.fir.scopeForConstructors(substitutor, derivedClass)
 }
 
 fun ConeKotlinType.scope(
@@ -87,15 +83,40 @@ fun ConeKotlinType.scope(
     return FirScopeWithCallableCopyReturnTypeUpdater(scope, callableCopyTypeCalculator)
 }
 
+context(c: SessionAndScopeSessionHolder)
+fun ConeKotlinType.scope(
+    callableCopyTypeCalculator: CallableCopyTypeCalculator,
+    requiredMembersPhase: FirResolvePhase?,
+): FirTypeScope? {
+    return scope(c.session, c.scopeSession, callableCopyTypeCalculator, requiredMembersPhase)
+}
+
 private fun ConeKotlinType.scope(
     useSiteSession: FirSession,
     scopeSession: ScopeSession,
     requiredMembersPhase: FirResolvePhase?,
 ): FirTypeScope? = when (this) {
     is ConeErrorType -> null
-    is ConeClassLikeType -> classScope(useSiteSession, scopeSession, requiredMembersPhase, lookupTag)
+    is ConeClassLikeType -> {
+        classScope(
+            useSiteSession,
+            scopeSession,
+            requiredMembersPhase,
+            memberOwnerLookupTag = lookupTag,
+            memberOwnerClass = null
+        )
+    }
     is ConeTypeParameterType -> {
         val symbol = lookupTag.symbol
+        scopeSession.ensureRequiredMembersPhase(
+            symbol,
+            TYPE_PARAMETER_REQUIRED_MEMBERS_PHASE_KEY,
+            requiredMembersPhase,
+            // The build requests the scopes of the bounds with the same phase
+            resolveOwner = {},
+            resolveHierarchy = { symbol.lazyResolveBoundsToPhaseWithCallableMembersInSupertypes(useSiteSession, it) },
+        )
+
         scopeSession.getOrBuild(symbol, TYPE_PARAMETER_SCOPE_KEY) {
             val intersectionType = ConeTypeIntersector.intersectTypes(
                 useSiteSession.typeContext,
@@ -127,6 +148,7 @@ private fun ConeKotlinType.scope(
                 ?: listOf(useSiteSession.builtinTypes.anyType.coneType)
         useSiteSession.typeContext.intersectTypes(supertypes).scope(useSiteSession, scopeSession, requiredMembersPhase)
     }
+    is ConeUnionType -> primaryType.scope(useSiteSession, scopeSession, requiredMembersPhase)
     else -> null
 }
 
@@ -134,7 +156,8 @@ private fun ConeClassLikeType.classScope(
     useSiteSession: FirSession,
     scopeSession: ScopeSession,
     requiredMembersPhase: FirResolvePhase?,
-    memberOwnerLookupTag: ConeClassLikeLookupTag
+    memberOwnerLookupTag: ConeClassLikeLookupTag,
+    memberOwnerClass: FirClassSymbol<*>?,
 ): FirTypeScope? {
     val fullyExpandedType = fullyExpandedType(useSiteSession)
     val fir = fullyExpandedType.lookupTag.toClassSymbol(useSiteSession)?.fir ?: return null
@@ -146,16 +169,16 @@ private fun ConeClassLikeType.classScope(
         )
     }
 
-    return fir.scopeForClass(substitutor, useSiteSession, scopeSession, memberOwnerLookupTag, requiredMembersPhase)
+    return fir.scopeForClass(substitutor, useSiteSession, scopeSession, memberOwnerClass, memberOwnerLookupTag, requiredMembersPhase)
 }
 
-fun FirClassSymbol<*>.defaultType(): ConeClassLikeType = fir.defaultType()
+fun FirClassLikeSymbol<*>.defaultType(): ConeClassLikeType = fir.defaultType()
 
-fun FirClass.defaultType(): ConeClassLikeType =
+fun FirClassLikeDeclaration.defaultType(): ConeClassLikeType =
     ConeClassLikeTypeImpl(
         symbol.toLookupTag(),
         typeParameters.map {
-            ConeTypeParameterTypeImpl(
+            ConeTypeParameterType(
                 it.symbol.toLookupTag(),
                 isMarkedNullable = false
             )
@@ -167,7 +190,7 @@ fun ClassId.defaultType(parameters: List<FirTypeParameterSymbol>): ConeClassLike
     ConeClassLikeTypeImpl(
         this.toLookupTag(),
         parameters.map {
-            ConeTypeParameterTypeImpl(
+            ConeTypeParameterType(
                 it.toLookupTag(),
                 isMarkedNullable = false
             )
@@ -176,3 +199,6 @@ fun ClassId.defaultType(parameters: List<FirTypeParameterSymbol>): ConeClassLike
     )
 
 val TYPE_PARAMETER_SCOPE_KEY: ScopeSessionKey<FirTypeParameterSymbol, FirTypeScope> = scopeSessionKey()
+
+private val TYPE_PARAMETER_REQUIRED_MEMBERS_PHASE_KEY: ScopeSessionKey<FirTypeParameterSymbol, FirRequiredMembersPhaseStamp> =
+    requiredMembersPhaseStampKey()

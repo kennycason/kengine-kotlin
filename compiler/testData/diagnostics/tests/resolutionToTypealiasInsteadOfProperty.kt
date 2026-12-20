@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58523
 
 // FILE: pkg.kt
@@ -17,3 +17,5 @@ val ItemKey = 42
 fun main() {
     ItemKey // K1: ok, K2: NO_COMPANION_OBJECT
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, propertyDeclaration, typeAliasDeclaration */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +InnerClassInEnumEntryClass
+// RUN_PIPELINE_TILL: CODEGEN
 
 enum class A {
     X {
@@ -12,3 +11,5 @@ enum class A {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry */

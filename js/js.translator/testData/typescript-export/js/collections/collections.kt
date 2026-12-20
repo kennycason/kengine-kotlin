@@ -3,12 +3,15 @@
 // WITH_STDLIB
 // SKIP_NODE_JS
 // INFER_MAIN_MODULE
+// TSC_LIB: esnext
 
 // TODO fix statics export in DCE-driven mode
 // SKIP_DCE_DRIVEN
 
 // MODULE: JS_TESTS
 // FILE: f1.kt
+
+import kotlin.js.Promise
 
 @JsExport
 fun provideList(): List<Int> = listOf(1, 2, 3)
@@ -54,3 +57,6 @@ fun consumeMutableMap(map: MutableMap<String, Int>): Boolean {
     map["g"] = 7
     return map.toString() == "{d=4, e=5, f=6, g=7}"
 }
+
+@JsExport
+fun provideListAsync(): Promise<List<Int>> = Promise.resolve(listOf(1, 2, 3))

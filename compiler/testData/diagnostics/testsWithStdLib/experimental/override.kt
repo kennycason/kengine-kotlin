@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // FILE: api.kt
 
@@ -44,3 +44,5 @@ import api.*
 class Derived : Base() {
     override fun <!OPT_IN_OVERRIDE!>foo<!>() {}
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, override */

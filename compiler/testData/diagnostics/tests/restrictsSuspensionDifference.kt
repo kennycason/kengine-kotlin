@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-65272
 // WITH_STDLIB
 
@@ -13,3 +13,6 @@ suspend fun test() {
     testLambda(TestScope, 10)
     testLambda.invoke(TestScope, 10)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, getter, integerLiteral, objectDeclaration,
+propertyDeclaration, suspend, typeWithExtension */

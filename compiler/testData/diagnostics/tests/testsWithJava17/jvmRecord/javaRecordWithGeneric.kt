@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: MyInterface.java
 public interface MyInterface<T> {
@@ -28,3 +28,5 @@ fun test_3(mr: MyRecord<*>) {
     takeAny(mr.x)
     takeAny(mr.x())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaProperty, javaType, starProjection */

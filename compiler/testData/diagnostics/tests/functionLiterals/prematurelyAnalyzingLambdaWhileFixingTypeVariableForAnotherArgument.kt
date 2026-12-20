@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// SKIP_TXT
 // Issue: KT-35168
 
 class Inv<T>
@@ -12,3 +11,6 @@ class Foo<T>(x: (T) -> T, y: Inv<Any>)
 fun bar() {
     Foo<Any>({}, Inv())
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType,
+primaryConstructor, typeParameter */

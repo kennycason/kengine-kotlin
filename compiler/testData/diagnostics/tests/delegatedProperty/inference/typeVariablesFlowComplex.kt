@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 // CHECK_TYPE
 // ISSUE: KT-59529
@@ -35,3 +35,7 @@ class IgnoringParser : Parser<Unit>()
 
 operator fun <T> IgnoringParser.plus(other: Parser<T>): TransformParser<Pair<Unit, T>, T> =
     TODO()
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, lambdaLiteral, nullableType, operator, out, propertyDeclaration, propertyDelegate, starProjection,
+typeParameter, typeWithExtension */

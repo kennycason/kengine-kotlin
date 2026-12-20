@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: common
-// TARGET_PLATFORM: Common
 expect annotation class Test()
 
 @Test
@@ -20,3 +19,5 @@ actual fun unexpandedOnActual() {}
 @JunitTestInLib
 actual fun expandedOnActual() {}
 
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, expect, functionDeclaration, primaryConstructor,
+typeAliasDeclaration */

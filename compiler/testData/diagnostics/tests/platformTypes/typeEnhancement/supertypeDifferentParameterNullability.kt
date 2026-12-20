@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: A.java
 import org.jetbrains.annotations.*;
 
@@ -42,3 +42,5 @@ interface I2 : B, A
 <!ABSTRACT_MEMBER_NOT_IMPLEMENTED!>class C4x<!> : I2 {
     override fun foo(x: String?) {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, javaType, nullableType, override */

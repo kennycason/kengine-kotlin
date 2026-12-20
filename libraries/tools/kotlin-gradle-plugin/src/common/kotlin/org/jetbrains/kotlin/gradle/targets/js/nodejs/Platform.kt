@@ -2,7 +2,7 @@
 package org.jetbrains.kotlin.gradle.targets.js.nodejs
 
 import org.gradle.api.provider.Provider
-import java.io.File
+import java.nio.file.Path
 
 internal data class Platform(
     val name: String,
@@ -13,23 +13,30 @@ internal data class Platform(
     }
 }
 
-internal fun parsePlatform(name: String, arch: String, uname: Provider<String>): Platform {
+internal enum class OsType(val osName: String) {
+    WINDOWS("win"),
+    MAC("darwin"),
+    LINUX("linux"),
+    FREEBSD("linux"), // https://github.com/node-gradle/gradle-node-plugin/issues/178
+}
+
+internal fun parsePlatform(osType: OsType, arch: String, uname: Provider<String>): Platform {
+    val osArch = if (osType == OsType.WINDOWS) parseWindowsArch(arch.lowercase(), uname)
+    else parseOsArch(arch.lowercase(), uname)
+
     return Platform(
-        parseOsName(name.toLowerCase()),
-        parseOsArch(
-            arch.toLowerCase(),
-            uname
-        )
+        osType.osName,
+        osArch
     )
 }
 
-internal fun parseOsName(name: String): String {
+internal fun parseOsType(type: String): OsType {
+    val name = type.lowercase()
     return when {
-        name.contains("windows") -> "win"
-        name.contains("mac") -> "darwin"
-        name.contains("linux") -> "linux"
-        name.contains("freebsd") -> "linux"
-        name.contains("sunos") -> "sunos"
+        name.contains("windows") -> OsType.WINDOWS
+        name.contains("mac") -> OsType.MAC
+        name.contains("linux") -> OsType.LINUX
+        name.contains("freebsd") -> OsType.FREEBSD
         else -> error("Unsupported OS: $name")
     }
 }
@@ -58,19 +65,45 @@ internal fun parseOsArch(arch: String, uname: Provider<String>): String {
     }
 }
 
+internal fun parseWindowsArch(arch: String, uname: Provider<String>): String {
+    return when {
+        arch.startsWith("aarch") || arch.startsWith("arm")
+            -> {
+            val wmiArch = uname.get()
+            return when (wmiArch) {
+                /*
+                 * Parse Win32_Processor.Architectures to real processor type
+                 *
+                 * Table from https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-system_info#members
+                 */
+                "12" -> "arm64"
+                "9" -> "x64"
+                // "6" -> "IA64"
+                // "5" -> "arm" // 32-bit
+                "0" -> "x86"
+                // "0xffff" -> "Unknown"
+                else -> error("Unexpected Win32_Processor.Architecture: $arch")
+            }
+        }
+        arch.contains("64") -> "x64"
+        else -> "x86"
+    }
+}
+
 internal fun computeNpmScriptFile(
-    nodeDirProvider: File,
+    nodeDir: Path,
     command: String,
-    isWindows: Boolean
-): String {
-    return nodeDirProvider.let { nodeDir ->
-        if (isWindows) nodeDir.resolve("node_modules/npm/bin/$command-cli.js").path
-        else nodeDir.resolve("lib/node_modules/npm/bin/$command-cli.js").path
+    isWindows: Boolean,
+): Path {
+    return if (isWindows) {
+        nodeDir.resolve("node_modules/npm/bin/$command-cli.js")
+    } else {
+        nodeDir.resolve("lib/node_modules/npm/bin/$command-cli.js")
     }
 }
 
 internal fun computeNodeBinDir(
-    nodeDirProvider: File,
-    isWindows: Boolean
-) =
-    if (isWindows) nodeDirProvider else nodeDirProvider.resolve("bin")
+    nodeDir: Path,
+    isWindows: Boolean,
+): Path =
+    if (isWindows) nodeDir else nodeDir.resolve("bin")

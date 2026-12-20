@@ -10,27 +10,22 @@ import org.jetbrains.kotlin.backend.common.DeclarationContainerLoweringPass
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.irBlockBody
 import org.jetbrains.kotlin.backend.common.lower.irIfThen
-import org.jetbrains.kotlin.backend.konan.Context
 import org.jetbrains.kotlin.backend.konan.descriptors.*
 import org.jetbrains.kotlin.backend.konan.ir.*
-import org.jetbrains.kotlin.backend.konan.ir.BridgeDirection
-import org.jetbrains.kotlin.backend.konan.ir.BridgeDirectionKind
-import org.jetbrains.kotlin.backend.konan.ir.BridgeDirections
-import org.jetbrains.kotlin.backend.konan.ir.OverriddenFunctionInfo
 import org.jetbrains.kotlin.backend.konan.llvm.computeFunctionName
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.IrStatement
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
-import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
+import org.jetbrains.kotlin.ir.expressions.IrRawFunctionReference
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrRawFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
@@ -42,16 +37,62 @@ import org.jetbrains.kotlin.ir.types.isNullableAny
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
-import org.jetbrains.kotlin.load.java.BuiltinMethodsWithSpecialGenericSignature
 import org.jetbrains.kotlin.load.java.SpecialGenericSignatures
+import org.jetbrains.kotlin.load.java.SpecialGenericSignatures.Companion.ERASED_VALUE_PARAMETERS_SHORT_NAMES
+import org.jetbrains.kotlin.load.java.SpecialGenericSignatures.TypeSafeBarrierDescription
+import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.utils.DFS
 import org.jetbrains.kotlin.utils.addToStdlib.getOrSetIfNull
 
-private var IrFunction.bridges: MutableMap<BridgeDirections, IrSimpleFunction>? by irAttribute(followAttributeOwner = false)
+private var IrFunction.bridges: MutableMap<BridgeDirections, IrSimpleFunction>? by irAttribute(copyByDefault = false)
 
-@OptIn(ObsoleteDescriptorBasedAPI::class)
-internal fun IrFunction.getDefaultValueForOverriddenBuiltinFunction() = BuiltinMethodsWithSpecialGenericSignature.getDefaultValueForOverriddenBuiltinFunction(descriptor)
+internal fun IrFunction.getDefaultValueForOverriddenBuiltinFunction(): TypeSafeBarrierDescription? {
+    if (this.name !in ERASED_VALUE_PARAMETERS_SHORT_NAMES) return null
+    if (this !is IrSimpleFunction) return null
 
-internal class BridgesSupport(val irBuiltIns: IrBuiltIns, val irFactory: IrFactory) {
+    var result: TypeSafeBarrierDescription? = null
+    return DFS.dfs(listOf(this.symbol),
+            { current -> current?.owner?.overriddenSymbols ?: emptyList() },
+            object : DFS.NodeHandler<IrSimpleFunctionSymbol, TypeSafeBarrierDescription?> {
+                override fun beforeChildren(current: IrSimpleFunctionSymbol): Boolean = result == null
+
+                override fun afterChildren(current: IrSimpleFunctionSymbol) {
+                    if (result != null) return
+                    SIGNATURE_TO_DEFAULT_VALUES_MAP[current.owner.computeJvmLikeSignature()]?.let { result = it }
+                }
+
+                override fun result(): TypeSafeBarrierDescription? = result
+            }
+    )
+}
+
+private val SIGNATURE_TO_DEFAULT_VALUES_MAP = mapOf(
+        "${StandardClassIds.Collection}.contains(${StandardClassIds.Any}): ${StandardClassIds.Boolean}" to TypeSafeBarrierDescription.FALSE,
+        "${StandardClassIds.MutableCollection}.remove(${StandardClassIds.Any}): ${StandardClassIds.Boolean}" to TypeSafeBarrierDescription.FALSE,
+
+        "${StandardClassIds.Map}.containsKey(${StandardClassIds.Any}): ${StandardClassIds.Boolean}" to TypeSafeBarrierDescription.FALSE,
+        "${StandardClassIds.Map}.containsValue(${StandardClassIds.Any}): ${StandardClassIds.Boolean}" to TypeSafeBarrierDescription.FALSE,
+        "${StandardClassIds.Map}.get(${StandardClassIds.Any}): ${StandardClassIds.Any}" to TypeSafeBarrierDescription.NULL,
+        "${StandardClassIds.MutableMap}.remove(${StandardClassIds.Any}): ${StandardClassIds.Any}" to TypeSafeBarrierDescription.NULL,
+
+        "${StandardClassIds.List}.indexOf(${StandardClassIds.Any}): ${StandardClassIds.Int}" to TypeSafeBarrierDescription.INDEX,
+        "${StandardClassIds.List}.lastIndexOf(${StandardClassIds.Any}): ${StandardClassIds.Int}" to TypeSafeBarrierDescription.INDEX,
+)
+
+private fun IrSimpleFunction.computeJvmLikeSignature(): String {
+    return buildString {
+        append(this@computeJvmLikeSignature.parentClassOrNull?.classId)
+        append(".")
+        append(this@computeJvmLikeSignature.name)
+        val params = this@computeJvmLikeSignature.nonDispatchParameters
+                .joinToString(separator = ", ", prefix = "(", postfix = ")") { it.type.erasedUpperBound.classId.toString() }
+        append(params)
+        append(": ")
+        append(this@computeJvmLikeSignature.returnType.erasedUpperBound.classId)
+    }
+}
+
+internal class BridgesSupport(val irBuiltIns: IrBuiltIns, val symbols: BackendNativeSymbols, val irFactory: IrFactory) {
     fun getBridge(overriddenFunction: OverriddenFunctionInfo): IrSimpleFunction {
         val irFunction = overriddenFunction.function
         val directions = overriddenFunction.bridgeDirections
@@ -83,29 +124,30 @@ internal class BridgesSupport(val irBuiltIns: IrBuiltIns, val irFactory: IrFacto
             returnType = bridgeDirections.returnDirection.type() ?: target.returnType
             isSuspend = function.isSuspend
         }.apply {
-            attributeOwnerId = function.attributeOwnerId
             parent = function.parent
             val bridge = this
 
-            dispatchReceiverParameter = target.dispatchReceiverParameter?.let {
-                it.copyTo(bridge, type = bridgeDirections.dispatchReceiverDirection.type() ?: it.type)
-            }
-            extensionReceiverParameter = target.extensionReceiverParameter?.let {
-                it.copyTo(bridge, type = bridgeDirections.extensionReceiverDirection.type() ?: it.type)
-            }
-            valueParameters = target.valueParameters.map {
-                it.copyTo(bridge, type = bridgeDirections.parameterDirectionAt(it.index).type() ?: it.type)
+            parameters = target.parameters.map {
+                it.copyTo(
+                        bridge,
+                        type = bridgeDirections.parameterDirectionAt(it.indexInParameters).type() ?: it.type,
+                        varargElementType = it.varargElementType
+                )
             }
 
             typeParameters = function.typeParameters.map { parameter ->
                 parameter.copyToWithoutSuperTypes(bridge).also { it.superTypes += parameter.superTypes }
             }
+
+            // Enable transparent stepping for bridges.
+            annotations += buildSimpleAnnotation(irBuiltIns, startOffset, endOffset, symbols.transparentForDebugger.owner)
         }
     }
 }
-internal class WorkersBridgesBuilding(val context: Context) : DeclarationContainerLoweringPass, IrElementTransformerVoid() {
+
+internal class WorkersBridgesBuilding(val context: NativeLoweringContext) : DeclarationContainerLoweringPass, IrElementTransformerVoid() {
     private val bridgesPolicy = context.config.bridgesPolicy
-    val symbols = context.ir.symbols
+    val symbols = context.symbols
     lateinit var runtimeJobFunction: IrSimpleFunction
 
     override fun lower(irDeclarationContainer: IrDeclarationContainer) {
@@ -132,11 +174,11 @@ internal class WorkersBridgesBuilding(val context: Context) : DeclarationContain
                 if (expression.symbol != symbols.executeImpl)
                     return expression
 
-                val job = expression.getValueArgument(3) as IrFunctionReference
+                val job = expression.arguments[3] as IrRawFunctionReference
                 val jobFunction = (job.symbol as IrSimpleFunctionSymbol).owner
 
                 if (!::runtimeJobFunction.isInitialized) {
-                    val arg = jobFunction.valueParameters[0]
+                    val arg = jobFunction.parameters[0]
                     val startOffset = jobFunction.startOffset
                     val endOffset = jobFunction.endOffset
                     runtimeJobFunction =
@@ -157,11 +199,12 @@ internal class WorkersBridgesBuilding(val context: Context) : DeclarationContain
                                 isInfix = false,
                         )
 
-                    runtimeJobFunction.valueParameters +=
+                    runtimeJobFunction.parameters +=
                         context.irFactory.createValueParameter(
                                 startOffset = startOffset,
                                 endOffset = endOffset,
                                 origin = IrDeclarationOrigin.DEFINED,
+                                kind = IrParameterKind.Regular,
                                 name = arg.name,
                                 type = context.irBuiltIns.anyNType,
                                 isAssignable = arg.isAssignable,
@@ -181,13 +224,11 @@ internal class WorkersBridgesBuilding(val context: Context) : DeclarationContain
                         overriddenFunction = overriddenJobDescriptor,
                         targetSymbol = jobFunction.symbol)
                 bridges += bridge
-                expression.putValueArgument(3, IrFunctionReferenceImpl.fromSymbolOwner(
+                expression.arguments[3] = IrRawFunctionReferenceImpl(
                         startOffset   = job.startOffset,
                         endOffset     = job.endOffset,
                         type          = job.type,
-                        symbol        = bridge.symbol,
-                        typeArgumentsCount = 0,
-                        reflectionTarget = null)
+                        symbol        = bridge.symbol
                 )
                 return expression
             }
@@ -196,7 +237,7 @@ internal class WorkersBridgesBuilding(val context: Context) : DeclarationContain
     }
 }
 
-internal class BridgesBuilding(val context: Context) : ClassLoweringPass {
+internal class BridgesBuilding(val context: NativeLoweringContext) : ClassLoweringPass {
     private val bridgesPolicy = context.config.bridgesPolicy
 
     override fun lower(irClass: IrClass) {
@@ -207,8 +248,10 @@ internal class BridgesBuilding(val context: Context) : ClassLoweringPass {
             for (overriddenFunction in function.allOverriddenFunctions) {
                 val overriddenFunctionInfo = OverriddenFunctionInfo(function, overriddenFunction, bridgesPolicy)
                 val bridgeDirections = overriddenFunctionInfo.bridgeDirections
-                if (!bridgeDirections.allNotNeeded() && overriddenFunctionInfo.canBeCalledVirtually
-                        && !overriddenFunctionInfo.inheritsBridge && set.add(bridgeDirections)) {
+                val canBeCalled = overriddenFunctionInfo.canBeCalledVirtually || context(context.config) {
+                    overriddenFunctionInfo.needsBridgeForCacheEntryPoint()
+                }
+                if (!bridgeDirections.allNotNeeded() && canBeCalled && !overriddenFunctionInfo.inheritsBridge && set.add(bridgeDirections)) {
                     buildBridge(overriddenFunctionInfo, irClass)
                     builtBridges += function
                 }
@@ -277,13 +320,13 @@ private fun IrBuilderWithScope.irConst(value: Any?) = when (value) {
 private fun IrBlockBodyBuilder.buildTypeSafeBarrier(function: IrFunction,
                                                     originalFunction: IrFunction,
                                                     typeSafeBarrierDescription: SpecialGenericSignatures.TypeSafeBarrierDescription) {
-    val valueParameters = function.valueParameters
-    val originalValueParameters = originalFunction.valueParameters
-    for (i in valueParameters.indices) {
+    val parameters = function.nonDispatchParameters
+    val originalParameters = originalFunction.nonDispatchParameters
+    for (i in parameters.indices) {
         if (!typeSafeBarrierDescription.checkParameter(i))
             continue
 
-        val type = originalValueParameters[i].type.erasure()
+        val type = originalParameters[i].type.eraseTypeParameters()
         // Note: erasing to single type is not entirely correct if type parameter has multiple upper bounds.
         // In this case the compiler could generate multiple type checks, one for each upper bound.
         // But let's keep it simple here for now; JVM backend doesn't do this anyway.
@@ -291,18 +334,18 @@ private fun IrBlockBodyBuilder.buildTypeSafeBarrier(function: IrFunction,
         if (!type.isNullableAny()) {
             // Here, we can't trust value parameter type until we check it, because of @UnsafeVariance
             // So we add implicit cast to avoid type check optimization
-            +returnIfBadType(irImplicitCast(irGet(valueParameters[i]), context.irBuiltIns.anyNType), type,
+            +returnIfBadType(irImplicitCast(irGet(parameters[i]), context.irBuiltIns.anyNType), type,
                     if (typeSafeBarrierDescription == SpecialGenericSignatures.TypeSafeBarrierDescription.MAP_GET_OR_DEFAULT)
-                        irGet(valueParameters[2])
+                        irGet(parameters[1])
                     else irConst(typeSafeBarrierDescription.defaultValue)
             )
         }
     }
 }
 
-private fun Context.buildBridge(startOffset: Int, endOffset: Int,
-                                overriddenFunction: OverriddenFunctionInfo, targetSymbol: IrSimpleFunctionSymbol,
-                                superQualifierSymbol: IrClassSymbol? = null): IrFunction {
+private fun NativeLoweringContext.buildBridge(startOffset: Int, endOffset: Int,
+                                             overriddenFunction: OverriddenFunctionInfo, targetSymbol: IrSimpleFunctionSymbol,
+                                             superQualifierSymbol: IrClassSymbol? = null): IrFunction {
     val target = targetSymbol.owner.target
     val bridge = bridgesSupport.getBridge(overriddenFunction)
 
@@ -322,9 +365,7 @@ private fun Context.buildBridge(startOffset: Int, endOffset: Int,
                 target.symbol,
                 superQualifierSymbol = superQualifierSymbol /* Call non-virtually */
         ).apply {
-            bridge.dispatchReceiverParameter?.let { dispatchReceiver = irGet(it) }
-            bridge.extensionReceiverParameter?.let { extensionReceiver = irGet(it) }
-            bridge.valueParameters.forEachIndexed { index, parameter -> putValueArgument(index, irGet(parameter)) }
+            bridge.parameters.forEachIndexed { index, parameter -> arguments[index] = irGet(parameter) }
         }
 
         +irReturn(delegatingCall)

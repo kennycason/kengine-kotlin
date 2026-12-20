@@ -6,7 +6,7 @@
 package kotlin.metadata.test
 
 import kotlin.metadata.*
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import kotlin.metadata.internal.FlagImpl
 import kotlin.metadata.internal._flagAccess
 import kotlin.reflect.KMutableProperty0
@@ -104,7 +104,7 @@ class FlagDelegatesTest {
         inline var noinlineModifierVar: () -> String
             get() = { "" }
             set(noinline param) {
-                param()
+                val _ = param()
             }
 
     }

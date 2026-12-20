@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +InlineClasses
 // DIAGNOSTICS: -INLINE_CLASS_DEPRECATED
 
@@ -14,3 +14,6 @@ interface PasswordVerifier {
 }
 
 interface NameAndPasswordVerifier : NameVerifier, PasswordVerifier
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, primaryConstructor,
+propertyDeclaration */

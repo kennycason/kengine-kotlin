@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -CAST_NEVER_SUCCEEDS
 // Issue: KT-40045
 
@@ -13,3 +13,6 @@ fun <T: AAA> jsObject(builder: T.() -> Unit): T = null as T
 fun foo(x: DIV) {
     assign(x, jsObject { tabIndex }) // tabIndex is resolved in OI and unresolved in NI because T is inferred to Any instead of DIV
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, functionDeclaration, functionalType, interfaceDeclaration,
+lambdaLiteral, primaryConstructor, propertyDeclaration, typeConstraint, typeParameter, typeWithExtension, vararg */

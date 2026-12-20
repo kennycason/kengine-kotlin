@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: -ReferencesToSyntheticJavaProperties
-// FIR_IDENTICAL
 
 // FILE: AnnInterface.java
 public @interface AnnInterface {
@@ -8,3 +8,5 @@ public @interface AnnInterface {
 
 // FILE: Main.kt
 val prop = AnnInterface::javaMethod
+
+/* GENERATED_FIR_TAGS: javaCallableReference, javaType, propertyDeclaration */

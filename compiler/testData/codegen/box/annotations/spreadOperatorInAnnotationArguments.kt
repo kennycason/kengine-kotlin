@@ -1,5 +1,4 @@
 // ISSUE: KT-66611
-// JVM_ABI_K1_K2_DIFF
 
 annotation class A(vararg val xs: String)
 annotation class B(vararg val xa: A)

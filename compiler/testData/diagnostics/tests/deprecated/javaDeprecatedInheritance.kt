@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 
 public class A {
@@ -52,3 +53,5 @@ fun use(a: A, b: B, c: C) {
     B.bar()
     C.<!DEPRECATION!>bar<!>()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaProperty, javaType */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 package d
@@ -13,6 +14,10 @@ fun <T: Any> joinT(x: Comparable<*>, y: T): T? {
 }
 
 fun test() {
-    val x2 = joinT(<!TYPE_MISMATCH!>Unit<!>, "2")
+    val x2 = joinT(<!ARGUMENT_TYPE_MISMATCH!>Unit<!>, "2")
     checkSubtype<String?>(x2)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, infix,
+localProperty, nullableType, propertyDeclaration, starProjection, stringLiteral, typeConstraint, typeParameter,
+typeWithExtension, vararg */

@@ -1,8 +1,8 @@
-// FIR_IDENTICAL
 // JSR305_GLOBAL_REPORT: strict
 // JSPECIFY_STATE: strict
 // WITH_STDLIB
 // FULL_JDK
+// SCOPE_DUMP: MyList:contains
 
 // FILE: MyCollection.java
 import java.util.AbstractCollection;

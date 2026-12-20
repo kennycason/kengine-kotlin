@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2018 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
+ * Copyright 2010-2026 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
  * that can be found in the LICENSE file.
  */
 
@@ -7,9 +7,8 @@ package org.jetbrains.kotlin.backend.konan.llvm
 
 import kotlinx.cinterop.*
 import llvm.*
-import org.jetbrains.kotlin.backend.common.LoggingContext
-import org.jetbrains.kotlin.backend.konan.driver.PhaseContext
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
+import org.jetbrains.kotlin.config.LoggingContext
+import org.jetbrains.kotlin.ir.IrDiagnosticReporter
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 
 internal val LLVMValueRef.type: LLVMTypeRef
@@ -43,13 +42,11 @@ private class ConstGetElementPtr(llvm: CodegenLlvmHelpers, pointeeType: LLVMType
     // TODO: squash multiple GEPs
 }
 
-internal fun ConstPointer.bitcast(toType: LLVMTypeRef) = constPointer(LLVMConstBitCast(this.llvm, toType)!!)
-
 internal class ConstArray(elementType: LLVMTypeRef?, val elements: List<ConstValue>) : ConstValue {
     init {
         elements.forEach {
             assert(it.llvmType == elementType) {
-                "Expected element type: ${llvmtype2string(elementType)}, actual: ${llvmtype2string(it.llvmType)}"
+                "Expected element type: ${elementType.toTypeString()}, actual: ${it.llvmType.toTypeString()}"
             }
         }
     }
@@ -67,24 +64,23 @@ internal open class Struct(val type: LLVMTypeRef?, val elements: List<ConstValue
         } else {
             element.llvm.also {
                 assert(it.type == expectedType) {
-                    "Unexpected type at $index: expected ${LLVMPrintTypeToString(expectedType)!!.toKString()} " +
-                            "got ${LLVMPrintTypeToString(it.type)!!.toKString()}"
+                    "Unexpected type at $index: expected ${expectedType.toTypeString()}, " +
+                            "got ${it.type.toTypeString()} in ${type.toTypeString()}"
                 }
             }
         }
     }.toCValues(), elements.size)!!
 
     init {
-        assert(elements.size == LLVMCountStructElementTypes(type))
+        assert(elements.size == LLVMCountStructElementTypes(type)) {
+            "Should have ${LLVMCountStructElementTypes(type)} elements, have ${elements.size} " +
+                    "for type ${type.toTypeString()}"
+        }
     }
 }
 
 internal class Zero(val type: LLVMTypeRef) : ConstValue {
     override val llvm = LLVMConstNull(type)!!
-}
-
-internal class NullPointer(pointeeType: LLVMTypeRef): ConstPointer {
-    override val llvm = LLVMConstNull(pointerType(pointeeType))!!
 }
 
 internal fun constValue(value: LLVMValueRef) = object : ConstValue {
@@ -99,28 +95,14 @@ internal val RuntimeAware.kTypeInfo: LLVMTypeRef
     get() = runtime.typeInfoType
 internal val RuntimeAware.kObjHeader: LLVMTypeRef
     get() = runtime.objHeaderType
-internal val RuntimeAware.kObjHeaderPtr: LLVMTypeRef
-    get() = pointerType(kObjHeader)
 internal val RuntimeAware.kObjHeaderPtrReturnType: LlvmRetType
-    get() = LlvmRetType(kObjHeaderPtr, isObjectType = true)
-internal val RuntimeAware.kObjHeaderPtrPtr: LLVMTypeRef
-    get() = pointerType(kObjHeaderPtr)
+    get() = LlvmRetType(runtime.pointerType, isObjectType = true)
 internal val RuntimeAware.kArrayHeader: LLVMTypeRef
     get() = runtime.arrayHeaderType
-internal val RuntimeAware.kArrayHeaderPtr: LLVMTypeRef
-    get() = pointerType(kArrayHeader)
-internal val RuntimeAware.kTypeInfoPtr: LLVMTypeRef
-    get() = pointerType(kTypeInfo)
-internal val RuntimeAware.kNullObjHeaderPtr: LLVMValueRef
-    get() = LLVMConstNull(kObjHeaderPtr)!!
-internal val RuntimeAware.kNullObjHeaderPtrPtr: LLVMValueRef
-    get() = LLVMConstNull(kObjHeaderPtrPtr)!!
 
 // Nothing type has no values, but we do generate unreachable code and thus need some fake value:
 internal val RuntimeAware.kNothingFakeValue: LLVMValueRef
-    get() = LLVMGetUndef(kObjHeaderPtr)!!
-
-internal fun pointerType(pointeeType: LLVMTypeRef) = LLVMPointerType(pointeeType, 0)!!
+    get() = LLVMGetUndef(runtime.pointerType)!!
 
 fun extractConstUnsignedInt(value: LLVMValueRef): Long {
     assert(LLVMIsConstant(value) != 0)
@@ -157,7 +139,7 @@ internal fun ContextUtils.addGlobal(name: String, type: LLVMTypeRef, isExported:
     return LLVMAddGlobal(llvm.module, type, name)!!
 }
 
-private fun ContextUtils.importGlobal(name: String, type: LLVMTypeRef): LLVMValueRef {
+internal fun ContextUtils.importGlobal(name: String, type: LLVMTypeRef): LLVMValueRef {
     val found = LLVMGetNamedGlobal(llvm.module, name)
     return if (found == null)
         addGlobal(name, type, isExported = false)
@@ -167,11 +149,6 @@ private fun ContextUtils.importGlobal(name: String, type: LLVMTypeRef): LLVMValu
         found
     }
 }
-
-internal fun ContextUtils.importGlobal(name: String, type: LLVMTypeRef, declaration: IrDeclaration) =
-        importGlobal(name, type).also { generationState.dependenciesTracker.add(declaration) }
-
-internal fun ContextUtils.importObjCGlobal(name: String, type: LLVMTypeRef) = importGlobal(name, type)
 
 internal fun ContextUtils.importNativeRuntimeGlobal(name: String, type: LLVMTypeRef) =
         importGlobal(name, type).also { generationState.dependenciesTracker.addNativeRuntime() }
@@ -266,15 +243,27 @@ internal fun functionType(returnType: LLVMTypeRef, isVarArg: Boolean = false, pa
         functionType(returnType, isVarArg, *paramTypes.toTypedArray())
 
 
-fun llvm2string(value: LLVMValueRef?): String {
-  if (value == null) return "<null>"
-  return LLVMPrintValueToString(value)!!.toKString()
+fun LLVMValueRef?.toValueString(): String {
+    if (this == null) return "<null>"
+    return LLVMPrintValueToString(this)!!.toKString()
 }
 
-fun llvmtype2string(type: LLVMTypeRef?): String {
-    if (type == null) return "<null type>"
-    return LLVMPrintTypeToString(type)!!.toKString()
+fun LLVMTypeRef?.toTypeString(): String {
+    if (this == null) return "<null type>"
+    return LLVMPrintTypeToString(this)!!.toKString()
 }
+
+val LLVMValueRef.valueName: String?
+    get() = LLVMGetValueName(this)?.toKString()
+
+val LLVMValueRef.isConst: Boolean
+    get() = (LLVMIsConstant(this) == 1)
+
+val LLVMValueRef.isLLVMBuiltin: Boolean
+    get() {
+        val name = valueName ?: return false
+        return name.startsWith("llvm.")
+    }
 
 fun getStructElements(type: LLVMTypeRef): List<LLVMTypeRef> {
     val count = LLVMCountStructElementTypes(type)
@@ -285,7 +274,7 @@ fun getStructElements(type: LLVMTypeRef): List<LLVMTypeRef> {
 
 internal fun parseBitcodeFile(
         loggingContext: LoggingContext,
-        messageCollector: MessageCollector,
+        diagnosticReporter: IrDiagnosticReporter,
         llvmContext: LLVMContextRef,
         path: String,
 ): LLVMModuleRef = memScoped {
@@ -301,7 +290,7 @@ internal fun parseBitcodeFile(
     try {
 
         val moduleRef = alloc<LLVMModuleRefVar>()
-        val diagnosticHandler = DefaultLlvmDiagnosticHandler(loggingContext, messageCollector)
+        val diagnosticHandler = DefaultLlvmDiagnosticHandler(loggingContext, diagnosticReporter)
         val parseRes = withLlvmDiagnosticHandler(llvmContext, diagnosticHandler) {
             LLVMParseBitcodeInContext2(llvmContext, memoryBuffer, moduleRef.ptr)
         }

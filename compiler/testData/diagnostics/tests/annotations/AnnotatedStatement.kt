@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-67014, KT-67254, KT-60234
 // WITH_STDLIB
 // FILE: JavaAnn.java
@@ -16,37 +17,41 @@ public @interface JavaAnnWithTarget {}
 annotation class KotlinAnn
 
 fun foo(list: MutableList<Int>, arr: Array<String>) {
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     when { else -> {} }
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     while (true) { break }
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     for (i in list) {}
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     if (true) {}
 
-    var x = <!VARIABLE_WITH_REDUNDANT_INITIALIZER!>1<!>
+    var x = 1
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     x = 2
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     x += 2
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     list += 2
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     arr[0] = ""
 
-    @JavaAnnWithTarget @JavaAnn @KotlinAnn
+    @JavaAnnWithTarget @JavaAnn <!WRONG_ANNOTATION_TARGET!>@KotlinAnn<!>
     arr[1] += "*"
 
-    <!WRONG_ANNOTATION_TARGET!>@JavaAnnWithTarget<!> @JavaAnn @KotlinAnn
+    <!RUNTIME_ANNOTATION_ON_LAMBDA_IS_NOT_RETAINED!>@JavaAnnWithTarget<!> <!RUNTIME_ANNOTATION_ON_LAMBDA_IS_NOT_RETAINED!>@JavaAnn<!> <!RUNTIME_ANNOTATION_ON_LAMBDA_IS_NOT_RETAINED!>@KotlinAnn<!>
     { bar() }
 }
 
 fun bar() {}
+
+/* GENERATED_FIR_TAGS: additiveExpression, annotationDeclaration, assignment, break, forLoop, functionDeclaration,
+ifExpression, integerLiteral, javaType, lambdaLiteral, localProperty, propertyDeclaration, stringLiteral, whenExpression,
+whileLoop */

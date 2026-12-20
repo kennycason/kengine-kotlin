@@ -1,4 +1,5 @@
-// LANGUAGE: +LateinitTopLevelProperties
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FIR2IR
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -38,3 +39,9 @@ fun test(): String {
     localVariable = "no"
     return localVariable
 }
+
+// MODULE: m1-jvm()()(m1-common)
+
+/* GENERATED_FIR_TAGS: assignment, const, expect, functionDeclaration, getter, lateinit, localProperty, nullableType,
+objectDeclaration, operator, propertyDeclaration, propertyDelegate, propertyWithExtensionReceiver, setter, stringLiteral,
+typeParameter */

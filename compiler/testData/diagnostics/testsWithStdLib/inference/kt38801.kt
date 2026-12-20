@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 open class A {
@@ -15,3 +15,6 @@ object B {
 
 open class C
 class D : C()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, inline, lambdaLiteral, nullableType,
+objectDeclaration, propertyDeclaration, reified, stringLiteral, typeConstraint, typeParameter, vararg */

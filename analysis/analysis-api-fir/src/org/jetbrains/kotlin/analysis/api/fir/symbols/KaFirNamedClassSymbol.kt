@@ -1,27 +1,21 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.fir.symbols
 
-import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.analysis.api.annotations.KaAnnotationList
 import org.jetbrains.kotlin.analysis.api.base.KaContextReceiver
 import org.jetbrains.kotlin.analysis.api.fir.*
 import org.jetbrains.kotlin.analysis.api.impl.base.symbols.asKaSymbolModality
+import org.jetbrains.kotlin.analysis.api.impl.base.symbols.asKaSymbolVisibility
 import org.jetbrains.kotlin.analysis.api.impl.base.symbols.toKtClassKind
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.descriptors.ClassKind
-import org.jetbrains.kotlin.descriptors.Visibilities
-import org.jetbrains.kotlin.descriptors.Visibility
-import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
+import org.jetbrains.kotlin.fir.declarations.isInlineClass
 import org.jetbrains.kotlin.fir.declarations.utils.*
-import org.jetbrains.kotlin.fir.extensions.extensionService
-import org.jetbrains.kotlin.fir.extensions.statusTransformerExtensions
-import org.jetbrains.kotlin.fir.realPsi
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.ClassId
@@ -30,6 +24,7 @@ import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
+import org.jetbrains.kotlin.psi.psiUtil.isActualDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.isExpectDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.isObjectLiteral
 import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
@@ -56,12 +51,10 @@ internal class KaFirNamedClassSymbol private constructor(
     )
 
     constructor(symbol: FirRegularClassSymbol, session: KaFirSession) : this(
-        backingPsi = symbol.fir.realPsi as? KtClassOrObject,
+        backingPsi = symbol.backingPsiIfApplicable as? KtClassOrObject,
         lazyFirSymbol = lazyOf(symbol),
         analysisSession = session,
     )
-
-    override val psi: PsiElement? get() = withValidityAssertion { backingPsi ?: firSymbol.findPsi() }
 
     override val name: Name
         get() = withValidityAssertion { backingPsi?.nameAsSafeName ?: firSymbol.name }
@@ -80,24 +73,11 @@ internal class KaFirNamedClassSymbol private constructor(
 
     override val modality: KaSymbolModality
         get() = withValidityAssertion {
-            backingPsi?.kaSymbolModality
-                ?: firSymbol.optionallyResolvedStatus.modality?.asKaSymbolModality
-                ?: when (classKind) { // default modality
-                    KaClassKind.INTERFACE -> KaSymbolModality.ABSTRACT
-                    else -> KaSymbolModality.FINAL
-                }
+            backingPsi?.kaSymbolModality ?: firSymbol.modality.asKaSymbolModality
         }
 
     override val visibility: KaSymbolVisibility
-        get() = withValidityAssertion {
-            backingPsi?.visibility?.asKaSymbolVisibility ?: when (val possiblyRawVisibility = firSymbol.fir.visibility) {
-                Visibilities.Unknown -> if (firSymbol.fir.isLocal) KaSymbolVisibility.LOCAL else KaSymbolVisibility.PUBLIC
-                else -> possiblyRawVisibility.asKaSymbolVisibility
-            }
-        }
-
-    override val compilerVisibility: Visibility
-        get() = withValidityAssertion { backingPsi?.visibility ?: firSymbol.visibility }
+        get() = withValidityAssertion { (backingPsi?.visibility ?: firSymbol.visibility).asKaSymbolVisibility }
 
     override val annotations: KaAnnotationList
         get() = withValidityAssertion {
@@ -112,28 +92,36 @@ internal class KaFirNamedClassSymbol private constructor(
 
     override val isInline: Boolean
         get() = withValidityAssertion {
-            if (backingPsi != null) {
-                backingPsi.hasModifier(KtTokens.VALUE_KEYWORD) || backingPsi.hasModifier(KtTokens.INLINE_KEYWORD)
-            } else {
-                firSymbol.isInline
+            when {
+                backingPsi == null || backingPsi.hasModifier(KtTokens.VALUE_KEYWORD) -> firSymbol.isInlineClass
+                backingPsi.hasModifier(KtTokens.INLINE_KEYWORD) -> true
+                else -> false
             }
         }
 
-    override val isFun: Boolean
-        get() = withValidityAssertion { backingPsi?.hasModifier(KtTokens.FUN_KEYWORD) ?: firSymbol.isFun }
+    override val isValue: Boolean
+        get() = withValidityAssertion {
+            if (backingPsi != null) {
+                backingPsi.hasModifier(KtTokens.VALUE_KEYWORD) || backingPsi.hasModifier(KtTokens.INLINE_KEYWORD)
+            } else {
+                firSymbol.isInlineOrValue
+            }
+        }
 
     override val isExternal: Boolean
-        get() = withValidityAssertion { backingPsi?.hasModifier(KtTokens.EXTERNAL_KEYWORD) ?: firSymbol.isExternal }
+        get() = withValidityAssertion {
+            backingPsi?.isExternalDeclaration ?: firSymbol.isEffectivelyExternal(analysisSession.firSession)
+        }
 
     override val isActual: Boolean
-        get() = withValidityAssertion { backingPsi?.hasModifier(KtTokens.ACTUAL_KEYWORD) ?: firSymbol.isActual }
+        get() = withValidityAssertion { backingPsi?.isActualDeclaration() ?: firSymbol.isActual }
 
     override val isExpect: Boolean
         get() = withValidityAssertion { backingPsi?.isExpectDeclaration() ?: firSymbol.isExpect }
 
     override val contextReceivers: List<KaContextReceiver>
         get() = withValidityAssertion {
-            if (backingPsi?.contextReceivers?.isEmpty() == true)
+            if (backingPsi != null && backingPsi.modifierList?.contextParameterList == null)
                 emptyList()
             else
                 firSymbol.createContextReceivers(builder)
@@ -141,8 +129,19 @@ internal class KaFirNamedClassSymbol private constructor(
 
     override val companionObject: KaNamedClassSymbol?
         get() = withValidityAssertion {
-            firSymbol.companionObjectSymbol?.let {
-                builder.classifierBuilder.buildNamedClassOrObjectSymbol(it)
+            if (backingPsi != null) {
+                backingPsi.companionObjects.firstOrNull()?.let {
+                    return KaFirNamedClassSymbol(it, analysisSession)
+                }
+
+                // No compiler plugin – no new companion object possibility
+                if (!analysisSession.hasDeclarationGeneratorCompilerPlugin(backingPsi)) {
+                    return null
+                }
+            }
+
+            firSymbol.resolvedCompanionObjectSymbol?.let {
+                builder.classifierBuilder.buildNamedClassSymbol(it)
             }
         }
 
@@ -153,36 +152,20 @@ internal class KaFirNamedClassSymbol private constructor(
 
     override val classKind: KaClassKind
         get() = withValidityAssertion {
-            val classKind = when (backingPsi) {
-                null -> firSymbol.classKind
-                is KtObjectDeclaration -> ClassKind.OBJECT
+            when (backingPsi) {
+                null -> firSymbol.classKind.toKtClassKind(isCompanionObject = firSymbol.isCompanion)
+                is KtObjectDeclaration -> if (backingPsi.isCompanion()) KaClassKind.COMPANION_OBJECT else KaClassKind.OBJECT
                 is KtClass -> when {
-                    backingPsi.isInterface() -> ClassKind.INTERFACE
-                    backingPsi.isEnum() -> ClassKind.ENUM_CLASS
-                    backingPsi.isAnnotation() -> ClassKind.ANNOTATION_CLASS
-                    else -> ClassKind.CLASS
+                    backingPsi.isInterface() -> KaClassKind.INTERFACE
+                    backingPsi.isEnum() -> KaClassKind.ENUM_CLASS
+                    backingPsi.isAnnotation() -> KaClassKind.ANNOTATION_CLASS
+                    else -> KaClassKind.CLASS
                 }
+
                 else -> throw AssertionError("Unexpected class or object: ${backingPsi::class.simpleName}")
             }
-
-            val isCompanionObject = (backingPsi as? KtObjectDeclaration)?.isCompanion() ?: firSymbol.isCompanion
-            classKind.toKtClassKind(isCompanionObject = isCompanionObject)
         }
 
     override val location: KaSymbolLocation
         get() = withValidityAssertion { backingPsi?.location ?: getSymbolKind() }
-
-    /**
-     * We can use [FirRegularClassSymbol.rawStatus] to avoid unnecessary resolve unless there are status transformers present.
-     * If they are present, we have to resort to [FirRegularClassSymbol.resolvedStatus] instead - otherwise we can observe incorrect status
-     * properties.
-     *
-     * TODO This optimization should become obsolete after KT-56551 is fixed.
-     */
-    private val FirRegularClassSymbol.optionallyResolvedStatus: FirDeclarationStatus
-        get() = if (moduleData.session.extensionService.statusTransformerExtensions.isNotEmpty()) {
-            resolvedStatus
-        } else {
-            rawStatus
-        }
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -NOTHING_TO_INLINE
 import kotlin.coroutines.*
 
@@ -26,3 +26,6 @@ class Controller {
 
     suspend fun String.memberExtension() = 1
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, inline, integerLiteral,
+stringLiteral, suspend, vararg */

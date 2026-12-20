@@ -7,22 +7,23 @@ package org.jetbrains.kotlin.gradle.unitTests
 
 import org.gradle.api.internal.project.ProjectInternal
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KaptStubGenerationScheme
 import org.jetbrains.kotlin.gradle.internal.Kapt3GradleSubplugin
 import org.jetbrains.kotlin.gradle.internal.KaptWithoutKotlincTask
 import org.jetbrains.kotlin.gradle.plugin.KotlinApiPlugin
 import org.jetbrains.kotlin.gradle.plugin.KotlinJvmFactory
 import org.jetbrains.kotlin.gradle.tasks.Kapt
 import org.jetbrains.kotlin.gradle.util.buildProject
-import org.junit.Before
-import org.junit.Rule
-import org.junit.Test
-import org.junit.rules.TemporaryFolder
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.io.TempDir
+import kotlin.test.Test
 import kotlin.test.assertEquals
+import java.io.File
 
 class KaptApiTest {
 
-    @get:Rule
-    val tmpDir = TemporaryFolder()
+    @field:TempDir
+    lateinit var tmpDir: File
 
     private lateinit var project: ProjectInternal
     private lateinit var plugin: KotlinJvmFactory
@@ -32,7 +33,7 @@ class KaptApiTest {
         private const val GENERATE_STUBS = "kaptGenerateStubs"
     }
 
-    @Before
+    @BeforeEach
     fun setUpProject() {
         project = buildProject {}
         plugin = project.plugins.apply(KotlinApiPlugin::class.java)
@@ -47,7 +48,7 @@ class KaptApiTest {
 
     @Test
     fun testSources() {
-        val sourcePath = tmpDir.newFolder().resolve("foo.kt").also {
+        val sourcePath = tmpDir.resolve("source").also { it.mkdirs() }.resolve("foo.kt").also {
             it.createNewFile()
         }
         val task = configureKapt {
@@ -55,7 +56,7 @@ class KaptApiTest {
         }
         assertEquals(setOf(sourcePath), task.source.files)
 
-        val sourcesDir = tmpDir.newFolder().also {
+        val sourcesDir = tmpDir.resolve("sourcesDir").also { it.mkdirs() }.also {
             it.resolve("a.kt").createNewFile()
             it.resolve("b.kt").createNewFile()
         }
@@ -65,8 +66,8 @@ class KaptApiTest {
 
     @Test
     fun testKaptClasspath() {
-        val kaptClasspath = tmpDir.newFolder()
-        val externalClasspath = tmpDir.newFolder()
+        val kaptClasspath = tmpDir.resolve("kaptClasspath").also { it.mkdirs() }
+        val externalClasspath = tmpDir.resolve("externalClasspath").also { it.mkdirs() }
         val configurationNames = listOf("a", "b", "c")
         val task = configureKapt {
             this.kaptClasspath.from(kaptClasspath)
@@ -81,10 +82,10 @@ class KaptApiTest {
 
     @Test
     fun testKaptOutputs() {
-        val incAptCache = tmpDir.newFolder()
-        val classesDir = tmpDir.newFolder()
-        val destinationDir = tmpDir.newFolder()
-        val generatedKotlinSources = tmpDir.newFolder()
+        val incAptCache = tmpDir.resolve("incAptCache").also { it.mkdirs() }
+        val classesDir = tmpDir.resolve("classesDir").also { it.mkdirs() }
+        val destinationDir = tmpDir.resolve("destinationDir").also { it.mkdirs() }
+        val generatedKotlinSources = tmpDir.resolve("generatedKotlinSources").also { it.mkdirs() }
 
         val task = configureKapt {
             this.incAptCache.fileValue(incAptCache)
@@ -101,8 +102,8 @@ class KaptApiTest {
 
     @Test
     fun testClasspath() {
-        val compiledSources = tmpDir.newFolder()
-        val classpath = tmpDir.newFolder()
+        val compiledSources = tmpDir.resolve("compiledSources").also { it.mkdirs() }
+        val classpath = tmpDir.resolve("classpath").also { it.mkdirs() }
         val includeCompileClasspath = false
 
         val task = configureKapt {
@@ -133,11 +134,21 @@ class KaptApiTest {
     @Test
     fun testKaptExtension() {
         plugin.kaptExtension.useBuildCache = false
-        plugin.kaptExtension.includeCompileClasspath = true
+        plugin.kaptExtension.includeCompileClasspath = false
+        plugin.kaptExtension.stubGenerationScheme.set(KaptStubGenerationScheme.DIRECT)
 
         val task = configureKapt {}
         assertEquals(false, task.useBuildCache)
+        assertEquals(false, task.includeCompileClasspath.get())
+        assertEquals(KaptStubGenerationScheme.DIRECT, task.stubGenerationScheme.get())
+    }
+
+    @Test
+    fun testKaptExtensionDefaults() {
+        val task = configureKapt {}
+        assertEquals(true, task.useBuildCache)
         assertEquals(true, task.includeCompileClasspath.get())
+        assertEquals(KaptStubGenerationScheme.JTREE, task.stubGenerationScheme.get())
     }
 
     @Test
@@ -152,8 +163,10 @@ class KaptApiTest {
 
     @Test
     fun testGenerateStubsOptions() {
-        val stubsDir = tmpDir.newFolder()
-        val kaptClasspath = setOf(tmpDir.newFolder())
+        val stubsDir = tmpDir.resolve("stubsDir").also { it.mkdirs() }
+        val kaptClasspath = setOf(tmpDir.resolve("kaptClasspath2").also { it.mkdirs() })
+        plugin.kaptExtension.stubGenerationScheme.set(KaptStubGenerationScheme.DIRECT)
+
         val task = plugin.registerKaptGenerateStubsTask(
             GENERATE_STUBS,
             plugin.registerKotlinJvmCompileTask("customCompileKotlin", plugin.createCompilerJvmOptions()),
@@ -167,6 +180,13 @@ class KaptApiTest {
         }
         assertEquals(stubsDir, task.stubsDir.get().asFile)
         assertEquals(kaptClasspath, task.kaptClasspath.files)
+        assertEquals(
+            "direct",
+            task.pluginOptions.get()
+                .flatMap { it.allOptions()[Kapt3GradleSubplugin.KAPT_SUBPLUGIN_ID].orEmpty() }
+                .single { it.key == "stubGenerationScheme" }
+                .value
+        )
     }
 
 
@@ -193,6 +213,33 @@ class KaptApiTest {
         assertEquals(JvmTarget.JVM_21, kaptGenerateStubsTask.get().compilerOptions.jvmTarget.get())
         assertEquals(listOf("-Xdump-declarations-to=foo"), kaptGenerateStubsTask.get().compilerOptions.freeCompilerArgs.get())
         assertEquals("foo", kaptGenerateStubsTask.get().compilerOptions.moduleName.get())
+    }
+
+    @Test
+    fun testGenerateStubsCompilerArgsNotDuplicated() {
+        // KT-55452: freeCompilerArgs set on KaptGenerateStubs (e.g. via tasks.withType(KotlinCompile))
+        // must not be duplicated through the compile-task → stubs-task compilerOptions wiring.
+        val customCompileTask = plugin.registerKotlinJvmCompileTask(
+            "customCompileKotlin",
+            plugin.createCompilerJvmOptions(),
+        )
+        customCompileTask.configure {
+            it.compilerOptions.freeCompilerArgs.addAll(
+                "-P", "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=/tmp/compose_reports",
+                "-P", "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=/tmp/compose_metrics",
+            )
+        }
+
+        val kaptGenerateStubsTask = plugin.registerKaptGenerateStubsTask(
+            GENERATE_STUBS,
+            customCompileTask,
+            plugin.kaptExtension,
+        ).get()
+
+        val freeArgs = kaptGenerateStubsTask.compilerOptions.freeCompilerArgs.get()
+        assertEquals(2, freeArgs.count { it == "-P" })
+        assertEquals(1, freeArgs.count { it == "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=/tmp/compose_reports" })
+        assertEquals(1, freeArgs.count { it == "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=/tmp/compose_metrics" })
     }
 
     private fun configureKapt(configAction: Kapt.() -> Unit): KaptWithoutKotlincTask {

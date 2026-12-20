@@ -6,15 +6,24 @@
 package org.jetbrains.kotlin.fir.symbols
 
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.types.model.TypeParameterMarker
 
-data class ConeTypeParameterLookupTag(
+data class ConeTypeParameterLookupTagImpl(
     val typeParameterSymbol: FirTypeParameterSymbol
-) : ConeClassifierLookupTagWithFixedSymbol(), TypeParameterMarker {
+) : ConeTypeParameterLookupTag(), TypeParameterMarker {
     override val name: Name get() = typeParameterSymbol.name
-    override val symbol: FirTypeParameterSymbol
-        get() = typeParameterSymbol
-
 }
 
+/**
+ * Make a transformation from marker interface to cone-based type
+ *
+ * In K2 frontend context such a transformation is normally safe,
+ * as K1-based types and IR-based types cannot occur here.
+ */
+@Suppress("NOTHING_TO_INLINE")
+inline fun TypeParameterMarker.asCone(): ConeTypeParameterLookupTag = this as ConeTypeParameterLookupTag
+
+@Deprecated(message = "This call is redundant, please just drop it", level = DeprecationLevel.ERROR)
+fun ConeTypeParameterLookupTag.asCone(): ConeTypeParameterLookupTag = this

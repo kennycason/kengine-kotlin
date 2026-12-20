@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: lib.kt
 package lib
@@ -18,3 +17,6 @@ fun bar() {
 }
 
 fun baz(x: (Double) -> Double) {}
+
+/* GENERATED_FIR_TAGS: assignment, callableReference, functionDeclaration, functionalType, lambdaLiteral,
+propertyDeclaration */

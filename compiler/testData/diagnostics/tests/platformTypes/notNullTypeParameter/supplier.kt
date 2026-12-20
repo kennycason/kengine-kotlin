@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 
 // FILE: JavaClass.java
@@ -22,3 +23,6 @@ fun test2() {
 fun test3() {
     42.apply(JavaClass::consume)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, integerLiteral, javaCallableReference, javaFunction,
+lambdaLiteral, samConversion */

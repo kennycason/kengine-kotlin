@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package conflictingSubstitutions
 //+JDK
 
@@ -18,3 +18,6 @@ fun <T> list(value: T) : ArrayList<T> {
     list.add(value)
     return list
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, funWithExtensionReceiver, functionDeclaration, integerLiteral, intersectionType,
+javaFunction, localProperty, nullableType, propertyDeclaration, stringLiteral, typeParameter */

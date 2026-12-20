@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 open class A<E> {
 }
 
@@ -15,3 +15,6 @@ fun KI.bar() {
         <!SMARTCAST_IMPOSSIBLE!>a<!>.foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, ifExpression,
+interfaceDeclaration, isExpression, nullableType, propertyDeclaration, smartcast, starProjection, typeParameter */

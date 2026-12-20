@@ -5,81 +5,119 @@
 
 package org.jetbrains.kotlin.fir.session
 
-import org.jetbrains.kotlin.config.AnalysisFlags
-import org.jetbrains.kotlin.config.JvmTarget
-import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.config.*
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.checkers.registerJvmCheckers
 import org.jetbrains.kotlin.fir.deserialization.ModuleDataProvider
+import org.jetbrains.kotlin.fir.deserialization.SingleModuleDataProvider
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 import org.jetbrains.kotlin.fir.java.FirJvmTargetProvider
-import org.jetbrains.kotlin.fir.java.FirProjectSessionProvider
 import org.jetbrains.kotlin.fir.java.JavaSymbolProvider
+import org.jetbrains.kotlin.fir.java.deserialization.FirJvmBuiltinsSymbolProvider
+import org.jetbrains.kotlin.fir.java.deserialization.FirJvmClasspathBuiltinSymbolProvider
 import org.jetbrains.kotlin.fir.java.deserialization.JvmClassFileBasedSymbolProvider
 import org.jetbrains.kotlin.fir.java.deserialization.OptionalAnnotationClassesProvider
-import org.jetbrains.kotlin.fir.resolve.FirJvmActualizingBuiltinSymbolProvider
 import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProvider
-import org.jetbrains.kotlin.fir.resolve.providers.impl.*
+import org.jetbrains.kotlin.fir.resolve.providers.impl.FirCloneableSymbolProvider
+import org.jetbrains.kotlin.fir.resolve.providers.impl.FirFallbackBuiltinSymbolProvider
+import org.jetbrains.kotlin.fir.resolve.providers.impl.FirNonErrorSymbolProvider
 import org.jetbrains.kotlin.fir.resolve.scopes.wrapScopeWithJvmMapped
 import org.jetbrains.kotlin.fir.scopes.FirKotlinScopeProvider
-import org.jetbrains.kotlin.fir.session.environment.AbstractProjectEnvironment
-import org.jetbrains.kotlin.fir.session.environment.AbstractProjectFileSearchScope
-import org.jetbrains.kotlin.incremental.components.EnumWhenTracker
-import org.jetbrains.kotlin.incremental.components.ImportTracker
-import org.jetbrains.kotlin.incremental.components.LookupTracker
+import org.jetbrains.kotlin.jvm.environment.JvmCompilationEnvironment
+import org.jetbrains.kotlin.incremental.components.InlineConstTracker
 import org.jetbrains.kotlin.load.kotlin.KotlinClassFinder
 import org.jetbrains.kotlin.load.kotlin.PackagePartProvider
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.jvm.environment.JvmClasspath
+import org.jetbrains.kotlin.jvm.environment.JvmClasspathRootId
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.kotlin.utils.addToStdlib.runUnless
 
 @OptIn(SessionConfiguration::class)
-object FirJvmSessionFactory : FirAbstractSessionFactory<FirJvmSessionFactory.LibraryContext, FirJvmSessionFactory.SourceContext>() {
+object FirJvmSessionFactory : FirAbstractSessionFactory<FirJvmSessionFactory.Context>() {
+
+    // ==================================== Shared library session ====================================
+
+    /**
+     * See documentation to [FirAbstractSessionFactory.createSharedLibrarySession]
+     */
+    fun createSharedLibrarySession(
+        mainModuleName: Name,
+        extensionRegistrars: List<FirExtensionRegistrar>,
+        languageVersionSettings: LanguageVersionSettings,
+        context: Context,
+    ): FirSession {
+        return createSharedLibrarySession(
+            mainModuleName,
+            context,
+            languageVersionSettings,
+            extensionRegistrars
+        )
+    }
+
+    override fun createPlatformSpecificSharedProviders(
+        session: FirSession,
+        moduleData: FirModuleData,
+        scopeProvider: FirKotlinScopeProvider,
+        context: Context,
+    ): List<FirSymbolProvider> {
+        return listOfNotNull(
+            FirCloneableSymbolProvider(session, moduleData, scopeProvider),
+            FirNonErrorSymbolProvider.createIfRichErrorsEnabled(session, moduleData, scopeProvider),
+            OptionalAnnotationClassesProvider(
+                session,
+                SingleModuleDataProvider(moduleData),
+                scopeProvider,
+                context.packagePartProviderForLibraries,
+            )
+        )
+    }
 
     // ==================================== Library session ====================================
 
+    /**
+     * See documentation to [FirAbstractSessionFactory.createLibrarySession]
+     */
     fun createLibrarySession(
-        mainModuleName: Name,
-        sessionProvider: FirProjectSessionProvider,
+        sharedLibrarySession: FirSession,
         moduleDataProvider: ModuleDataProvider,
-        projectEnvironment: AbstractProjectEnvironment,
         extensionRegistrars: List<FirExtensionRegistrar>,
-        scope: AbstractProjectFileSearchScope,
-        packagePartProvider: PackagePartProvider,
         languageVersionSettings: LanguageVersionSettings,
-        predefinedJavaComponents: FirSharableJavaComponents?,
+        context: Context,
     ): FirSession {
-        val kotlinClassFinder = projectEnvironment.getKotlinClassFinder(scope)
-        val context = LibraryContext(predefinedJavaComponents, projectEnvironment)
         return createLibrarySession(
-            mainModuleName,
             context,
-            sessionProvider,
+            sharedLibrarySession,
             moduleDataProvider,
             languageVersionSettings,
             extensionRegistrars,
-            createProviders = { session, builtinsModuleData, kotlinScopeProvider, syntheticFunctionInterfaceProvider ->
+            createSeparateSharedProvidersInHmppCompilation = true,
+            createProviders = { session, kotlinScopeProvider ->
+                val projectEnvironment = context.projectEnvironment
+                val moduleData = moduleDataProvider.allModuleData.last()
+                val classpath = moduleDataProvider.getModuleDataPaths(moduleData)
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { paths -> JvmClasspath.Roots(paths.map(JvmClasspathRootId::of)) }
+                    ?: context.librariesClasspath
+                val kotlinClassFinder = projectEnvironment.getKotlinClassFinder(classpath)
+                val javaFacade = context.javaInterop.createBinaryJavaFacade(session, moduleData, context.librariesClasspath)
                 listOfNotNull(
                     JvmClassFileBasedSymbolProvider(
                         session,
                         moduleDataProvider,
                         kotlinScopeProvider,
-                        packagePartProvider,
+                        context.packagePartProviderForLibraries,
                         kotlinClassFinder,
-                        projectEnvironment.getFirJavaFacade(session, moduleDataProvider.allModuleData.last(), scope)
+                        javaFacade
                     ),
                     runUnless(languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation)) {
-                        initializeBuiltinsProvider(session, builtinsModuleData, kotlinScopeProvider, kotlinClassFinder)
-                    },
-                    FirBuiltinSyntheticFunctionInterfaceProvider.initialize(session, builtinsModuleData, kotlinScopeProvider),
-                    syntheticFunctionInterfaceProvider,
-                    FirCloneableSymbolProvider(session, builtinsModuleData, kotlinScopeProvider),
-                    OptionalAnnotationClassesProvider(
-                        session,
-                        moduleDataProvider,
-                        kotlinScopeProvider,
-                        packagePartProvider
-                    )
+                        initializeBuiltinsProvider(
+                            session,
+                            moduleData,
+                            kotlinScopeProvider,
+                            kotlinClassFinder
+                        )
+                    }
                 )
             }
         )
@@ -89,62 +127,59 @@ object FirJvmSessionFactory : FirAbstractSessionFactory<FirJvmSessionFactory.Lib
         return FirKotlinScopeProvider(::wrapScopeWithJvmMapped)
     }
 
-    override fun FirSession.registerLibrarySessionComponents(c: LibraryContext) {
-        registerDefaultComponents()
-        registerJavaComponents(c.projectEnvironment.getJavaModuleResolver(), c.predefinedJavaComponents)
+    override fun FirSession.registerLibrarySessionComponents(c: Context) {
+        registerJavaComponents(
+            javaModuleResolver = c.projectEnvironment.getJavaModuleResolver(),
+            predefinedComponents = c.predefinedJavaComponents,
+            registerJvmDeserializationExtension = c.registerJvmDeserializationExtension,
+            inlineConstTracker = c.inlineConstTracker
+        )
     }
 
     // ==================================== Platform session ====================================
 
-    fun createModuleBasedSession(
+    /**
+     * See documentation to [FirAbstractSessionFactory.createSourceSession]
+     */
+    fun createSourceSession(
         moduleData: FirModuleData,
-        sessionProvider: FirProjectSessionProvider,
-        javaSourcesScope: AbstractProjectFileSearchScope,
-        projectEnvironment: AbstractProjectEnvironment,
         createIncrementalCompilationSymbolProviders: (FirSession) -> FirJvmIncrementalCompilationSymbolProviders?,
         extensionRegistrars: List<FirExtensionRegistrar>,
-        languageVersionSettings: LanguageVersionSettings,
-        jvmTarget: JvmTarget,
-        lookupTracker: LookupTracker?,
-        enumWhenTracker: EnumWhenTracker?,
-        importTracker: ImportTracker?,
-        predefinedJavaComponents: FirSharableJavaComponents?,
-        needRegisterJavaElementFinder: Boolean,
+        configuration: CompilerConfiguration,
+        context: Context,
+        kmpModuleKind: KmpModuleKind,
         init: FirSessionConfigurator.() -> Unit,
     ): FirSession {
-        val context = SourceContext(jvmTarget, predefinedJavaComponents, projectEnvironment)
-        return createModuleBasedSession(
+        val projectEnvironment = context.projectEnvironment
+        return createSourceSession(
             moduleData,
             context = context,
-            sessionProvider,
             extensionRegistrars,
-            languageVersionSettings,
-            lookupTracker,
-            enumWhenTracker,
-            importTracker,
+            configuration,
+            kmpModuleKind,
             init,
-            createProviders = { session, kotlinScopeProvider, symbolProvider, generatedSymbolsProvider, dependencies ->
+            createProviders = { session, kotlinScopeProvider, symbolProvider, generatedSymbolsProvider ->
+                val javaFacade = context.javaInterop.createJavaSourcesFacade(session, moduleData)
                 val javaSymbolProvider =
-                    JavaSymbolProvider(session, projectEnvironment.getFirJavaFacade(session, moduleData, javaSourcesScope))
+                    JavaSymbolProvider(session, javaFacade)
                 session.register(JavaSymbolProvider::class, javaSymbolProvider)
 
                 val incrementalCompilationSymbolProviders = createIncrementalCompilationSymbolProviders(session)
 
-                listOfNotNull(
+                val providers = listOfNotNull(
                     symbolProvider,
                     generatedSymbolsProvider,
-                    *(incrementalCompilationSymbolProviders?.previousFirSessionsSymbolProviders?.toTypedArray() ?: emptyArray()),
-                    incrementalCompilationSymbolProviders?.symbolProviderForBinariesFromIncrementalCompilation,
                     javaSymbolProvider,
-                    initializeForStdlibIfNeeded(projectEnvironment, session, kotlinScopeProvider, dependencies),
-                    *dependencies.toTypedArray(),
-                    incrementalCompilationSymbolProviders?.optionalAnnotationClassesProviderForBinariesFromIncrementalCompilation,
+                    initializeForStdlibIfNeeded(projectEnvironment, session, kotlinScopeProvider),
+                )
+                SourceProviders(
+                    providers,
+                    incrementalProvider = incrementalCompilationSymbolProviders?.symbolProviderForBinariesFromIncrementalCompilation,
+                    incrementalCompilationSymbolProviders?.optionalAnnotationClassesProviderForBinariesFromIncrementalCompilation
                 )
             }
         ).also {
-            if (needRegisterJavaElementFinder) {
-                projectEnvironment.registerAsJavaElementFinder(it)
-            }
+            context.javaInterop.registerKotlinDeclarationsForJava(it)
         }
     }
 
@@ -152,68 +187,96 @@ object FirJvmSessionFactory : FirAbstractSessionFactory<FirJvmSessionFactory.Lib
         moduleData: FirModuleData,
         languageVersionSettings: LanguageVersionSettings,
     ): FirKotlinScopeProvider {
-        return if (languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation) && moduleData.isCommon) {
-            FirKotlinScopeProvider()
-        } else {
-            FirKotlinScopeProvider(::wrapScopeWithJvmMapped)
+        if (languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation) && moduleData.isCommon) return FirKotlinScopeProvider()
+        return FirKotlinScopeProvider { klass, declaredScope, useSiteSession, scopeSession, memberRequiredPhase ->
+            wrapScopeWithJvmMapped(
+                klass,
+                declaredScope,
+                useSiteSession,
+                scopeSession,
+                memberRequiredPhase,
+                filterOutJvmPlatformDeclarations = !languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation)
+            )
         }
     }
 
-    override fun FirSessionConfigurator.registerPlatformCheckers(c: SourceContext) {
+    override fun FirSessionConfigurator.registerPlatformCheckers() {
         registerJvmCheckers()
     }
 
-    override fun FirSession.registerSourceSessionComponents(c: SourceContext) {
-        registerDefaultComponents()
-        registerJavaComponents(c.projectEnvironment.getJavaModuleResolver(), c.predefinedJavaComponents)
+
+    override fun FirSessionConfigurator.registerExtraPlatformCheckers() {
+    }
+
+    override fun FirSession.registerSourceSessionComponents(c: Context) {
+        registerLibrarySessionComponents(c)
         register(FirJvmTargetProvider::class, FirJvmTargetProvider(c.jvmTarget))
     }
+
+    override val requiresSpecialSetupOfSourceProvidersInHmppCompilation: Boolean
+        get() = true
+
+    override val isFactoryForMetadataCompilation: Boolean
+        get() = false
 
     // ==================================== Common parts ====================================
 
     // ==================================== Utilities ====================================
 
-    class LibraryContext(
-        val predefinedJavaComponents: FirSharableJavaComponents?,
-        val projectEnvironment: AbstractProjectEnvironment,
-    )
-
-    class SourceContext(
+    class Context(
         val jvmTarget: JvmTarget,
-        val predefinedJavaComponents: FirSharableJavaComponents?,
-        val projectEnvironment: AbstractProjectEnvironment,
-    )
+        val projectEnvironment: JvmCompilationEnvironment,
+        val librariesClasspath: JvmClasspath,
+        val registerJvmDeserializationExtension: Boolean,
+        val inlineConstTracker: InlineConstTracker?,
+        val javaInterop: FirJavaInterop,
+    ) {
+        constructor(
+            configuration: CompilerConfiguration,
+            projectEnvironment: JvmCompilationEnvironment,
+            librariesClasspath: JvmClasspath,
+            javaInterop: FirJavaInterop,
+            registerJvmDeserializationExtension: Boolean = true,
+        ) : this(
+            jvmTarget = configuration.jvmTarget ?: JvmTarget.DEFAULT,
+            projectEnvironment,
+            librariesClasspath,
+            registerJvmDeserializationExtension = registerJvmDeserializationExtension,
+            inlineConstTracker = configuration.inlineConstTracker,
+            javaInterop = javaInterop,
+        )
+
+        val packagePartProviderForLibraries: PackagePartProvider = projectEnvironment.getPackagePartProvider(librariesClasspath)
+
+        val predefinedJavaComponents: FirSharableJavaComponents = FirSharableJavaComponents(firCachesFactoryForCliMode)
+    }
 
     private fun initializeForStdlibIfNeeded(
-        projectEnvironment: AbstractProjectEnvironment,
+        projectEnvironment: JvmCompilationEnvironment,
         session: FirSession,
         kotlinScopeProvider: FirKotlinScopeProvider,
-        dependencies: List<FirSymbolProvider>,
     ): FirSymbolProvider? {
-        return runIf(session.languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation) && !session.moduleData.isCommon) {
-            val kotlinClassFinder = projectEnvironment.getKotlinClassFinder(projectEnvironment.getSearchScopeForProjectLibraries())
-            val builtinsSymbolProvider = initializeBuiltinsProvider(session, session.moduleData, kotlinScopeProvider, kotlinClassFinder)
-            if (session.moduleData.dependsOnDependencies.isNotEmpty()) {
-                val refinedSourceSymbolProviders = dependencies.filter { it.session.kind == FirSession.Kind.Source }
-                FirJvmActualizingBuiltinSymbolProvider(builtinsSymbolProvider, refinedSourceSymbolProviders)
-            } else {
-                // `FirBuiltinsSymbolProvider` is needed anyway for jvm-only modules that don't have common dependencies (jdk7, jdk8)
-                builtinsSymbolProvider
-            }
+        return runIf(
+            session.languageVersionSettings.getFlag(AnalysisFlags.stdlibCompilation) &&
+                    !session.moduleData.isCommon
+                    && session.moduleData.dependsOnDependencies.isEmpty()
+        ) {
+            val kotlinClassFinder = projectEnvironment.getKotlinClassFinder(JvmClasspath.ProjectLibraries())
+            FirJvmClasspathBuiltinSymbolProvider(
+                session,
+                session.moduleData,
+                kotlinScopeProvider
+            ) { kotlinClassFinder.findBuiltInsData(it) }
         }
     }
 
-    private fun initializeBuiltinsProvider(
+    fun initializeBuiltinsProvider(
         session: FirSession,
         builtinsModuleData: FirModuleData,
         kotlinScopeProvider: FirKotlinScopeProvider,
         kotlinClassFinder: KotlinClassFinder,
-    ): FirBuiltinsSymbolProvider = FirBuiltinsSymbolProvider(
-        session, FirClasspathBuiltinSymbolProvider(
-            session,
-            builtinsModuleData,
-            kotlinScopeProvider
-        ) { kotlinClassFinder.findBuiltInsData(it) },
+    ): FirJvmBuiltinsSymbolProvider = FirJvmBuiltinsSymbolProvider(
+        session,
         FirFallbackBuiltinSymbolProvider(session, builtinsModuleData, kotlinScopeProvider)
-    )
+    ) { kotlinClassFinder.findBuiltInsData(it) }
 }

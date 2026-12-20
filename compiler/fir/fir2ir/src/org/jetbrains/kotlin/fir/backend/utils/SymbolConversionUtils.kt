@@ -16,15 +16,18 @@ import org.jetbrains.kotlin.fir.declarations.utils.isStatic
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.references.FirReference
 import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
+import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.resolve.calls.FirSimpleSyntheticPropertySymbol
 import org.jetbrains.kotlin.fir.resolve.findClassRepresentation
 import org.jetbrains.kotlin.fir.resolve.toSymbol
-import org.jetbrains.kotlin.fir.scopes.impl.originalConstructorIfTypeAlias
+import org.jetbrains.kotlin.fir.scopes.impl.typeAliasConstructorInfo
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.ConeClassLikeLookupTag
 import org.jetbrains.kotlin.fir.types.ConeClassLikeType
 import org.jetbrains.kotlin.fir.types.ConeDynamicType
+import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.coneType
+import org.jetbrains.kotlin.fir.types.isNothing
 import org.jetbrains.kotlin.fir.types.resolvedType
 import org.jetbrains.kotlin.fir.unwrapFakeOverrides
 import org.jetbrains.kotlin.fir.unwrapUseSiteSubstitutionOverrides
@@ -38,8 +41,8 @@ enum class ConversionTypeOrigin(val forSetter: Boolean) {
     SETTER(forSetter = true);
 }
 
+context(c: Fir2IrComponents)
 fun FirClassifierSymbol<*>.toIrSymbol(
-    c: Fir2IrComponents,
     typeOrigin: ConversionTypeOrigin = ConversionTypeOrigin.DEFAULT,
     handleAnnotations: ((List<FirAnnotation>) -> Unit)? = null
 ): IrClassifierSymbol = with(c) {
@@ -51,8 +54,8 @@ fun FirClassifierSymbol<*>.toIrSymbol(
         is FirTypeAliasSymbol -> {
             handleAnnotations?.invoke(symbol.fir.expandedTypeRef.annotations)
             val coneClassLikeType = symbol.fir.expandedTypeRef.coneType as ConeClassLikeType
-            coneClassLikeType.lookupTag.toSymbol(session)
-                ?.toIrSymbol(c, typeOrigin, handleAnnotations)
+            coneClassLikeType.lookupTag.toSymbol()
+                ?.toIrSymbol(typeOrigin, handleAnnotations)
                 ?: classifierStorage.getIrClassForNotFoundClass(coneClassLikeType.lookupTag).symbol
         }
 
@@ -62,7 +65,8 @@ fun FirClassifierSymbol<*>.toIrSymbol(
     }
 }
 
-fun FirReference.extractDeclarationSiteSymbol(c: Fir2IrComponents): FirCallableSymbol<*>? {
+context(c: Fir2IrComponents)
+fun FirReference.extractDeclarationSiteSymbol(): FirCallableSymbol<*>? {
     if (this !is FirResolvedNamedReference) {
         return null
     }
@@ -73,7 +77,7 @@ fun FirReference.extractDeclarationSiteSymbol(c: Fir2IrComponents): FirCallableS
     if (symbol.origin == FirDeclarationOrigin.SubstitutionOverride.CallSite) {
         symbol = symbol.fir.unwrapUseSiteSubstitutionOverrides<FirCallableDeclaration>().symbol
     }
-    symbol = symbol.unwrapCallRepresentative(c)
+    symbol = symbol.unwrapCallRepresentative()
     return symbol
 }
 
@@ -83,8 +87,8 @@ private enum class UseSiteKind {
     Reference;
 }
 
+context(c: Fir2IrComponents)
 fun FirCallableSymbol<*>.toIrSymbolForCall(
-    c: Fir2IrComponents,
     dispatchReceiver: FirExpression?,
     explicitReceiver: FirExpression?,
 ): IrSymbol? = c.toIrSymbol(
@@ -95,8 +99,8 @@ fun FirCallableSymbol<*>.toIrSymbolForCall(
     isDelegate = false,
 )
 
+context(c: Fir2IrComponents)
 fun FirCallableSymbol<*>.toIrSymbolForSetCall(
-    c: Fir2IrComponents,
     dispatchReceiver: FirExpression?,
     explicitReceiver: FirExpression?,
 ): IrSymbol? = c.toIrSymbol(
@@ -107,8 +111,8 @@ fun FirCallableSymbol<*>.toIrSymbolForSetCall(
     isDelegate = false,
 )
 
+context(c: Fir2IrComponents)
 fun FirCallableSymbol<*>.toIrSymbolForCallableReference(
-    c: Fir2IrComponents,
     dispatchReceiver: FirExpression?,
     lhs: FirExpression?,
     isDelegate: Boolean,
@@ -135,10 +139,13 @@ private fun Fir2IrComponents.toIrSymbol(
         }
         // Member fake override or bound callable reference
         dispatchReceiver != null -> {
-            val callSiteDispatchReceiverType = when (dispatchReceiver) {
-                is FirSmartCastExpression -> dispatchReceiver.smartcastTypeWithoutNullableNothing?.coneType ?: dispatchReceiver.resolvedType
-                else -> dispatchReceiver.resolvedType
+            fun findReceiverType(receiver: FirExpression): ConeKotlinType = when (receiver) {
+                is FirSmartCastExpression -> receiver.smartcastTypeWithoutNullableNothing?.coneType ?: receiver.resolvedType
+                is FirCheckNotNullCall if receiver.resolvedType.isNothing -> findReceiverType(receiver.argument)
+                else -> receiver.resolvedType
             }
+
+            val callSiteDispatchReceiverType = findReceiverType(dispatchReceiver)
             val declarationSiteDispatchReceiverType = symbol.dispatchReceiverType
             val type = if (callSiteDispatchReceiverType is ConeDynamicType && declarationSiteDispatchReceiverType != null) {
                 declarationSiteDispatchReceiverType
@@ -163,9 +170,9 @@ private fun Fir2IrComponents.toIrSymbol(
                     val delegateSymbol = if (useSite == GetCall) {
                         syntheticProperty.getter.delegate.symbol
                     } else {
-                        syntheticProperty.setter?.delegate?.symbol ?: error("Written synthetic property must have a setter")
+                        syntheticProperty.setter?.delegate?.symbol ?: error("Written synthetic property must have a setter: ${syntheticProperty.render()}")
                     }
-                    val unwrappedSymbol = delegateSymbol.unwrapCallRepresentative(this)
+                    val unwrappedSymbol = delegateSymbol.unwrapCallRepresentative()
                     toIrSymbol(
                         unwrappedSymbol,
                         dispatchReceiver,
@@ -176,7 +183,7 @@ private fun Fir2IrComponents.toIrSymbol(
                 }
             }
         }
-        is FirConstructorSymbol -> declarationStorage.getIrConstructorSymbol(symbol.fir.originalConstructorIfTypeAlias?.symbol ?: symbol)
+        is FirConstructorSymbol -> declarationStorage.getIrConstructorSymbol(symbol.fir.typeAliasConstructorInfo?.originalConstructor?.symbol ?: symbol)
         is FirFunctionSymbol<*> -> declarationStorage.getIrFunctionSymbol(symbol, fakeOverrideOwnerLookupTag)
         is FirPropertySymbol -> declarationStorage.getIrPropertySymbol(symbol, fakeOverrideOwnerLookupTag)
         is FirFieldSymbol -> {
@@ -204,7 +211,7 @@ private fun Fir2IrComponents.toIrSymbol(
 }
 
 private fun FirResolvedQualifier.toLookupTag(session: FirSession): ConeClassLikeLookupTag? {
-    return when (val symbol = symbol) {
+    return when (val symbol = qualifierSymbol) {
         is FirClassSymbol -> symbol.toLookupTag()
         is FirTypeAliasSymbol -> symbol.fullyExpandedClass(session)?.toLookupTag()
         else -> null

@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +EnumEntries -PrioritizedEnumEntries
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: -PrioritizedEnumEntries -ForbidEnumEntryNamedEntries
 // WITH_STDLIB
 // FIR_DUMP
 
@@ -35,3 +35,6 @@ fun test(): String {
 
     return "$first$second$third"
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaCallableReference, javaProperty, javaType, localProperty,
+propertyDeclaration */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ProhibitInvisibleAbstractMethodsInSuperclasses
+// RUN_PIPELINE_TILL: FRONTEND
 // MODULE: base
 // FILE: Base.kt
 package base
@@ -46,3 +45,5 @@ fun foo() {
     ImplDirectFromBaseWithOverride().foo()
     ImplViaIntermediate().foo()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, objectDeclaration, override, stringLiteral */

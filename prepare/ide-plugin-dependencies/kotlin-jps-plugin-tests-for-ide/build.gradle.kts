@@ -1,10 +1,10 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
 }
 
 publishTestJarsForIde(
-    listOf(
-        ":jps:jps-plugin",
-        ":kotlin-build-common",
-    )
+    projectWithFixturesNames = listOf(":kotlin-build-common"),
+    projectWithRenamedTestJarNames = listOf(":kotlin-build-common", ":jps:jps-plugin"),
 )

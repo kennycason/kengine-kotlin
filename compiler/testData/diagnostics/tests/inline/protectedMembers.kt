@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -NOTHING_TO_INLINE
 
 // FILE: 1.kt
@@ -36,3 +36,6 @@ fun box() : String {
     val p = P()
     return p.protectedProp() + p.protectedFun()
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, functionDeclaration, getter, inline, localProperty,
+override, propertyDeclaration, stringLiteral */

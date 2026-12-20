@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LATEST_LV_DIFFERENCE
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // WITH_STDLIB
 // ISSUE: KT-67624
@@ -35,7 +34,7 @@ fun test_1_continue() {
 fun test_2_continue() {
     while (true) {
         inlineRun {
-            val result = it ?: <!UNSUPPORTED_FEATURE!>continue<!>
+            val result = it ?: continue
         }
     }
 }
@@ -61,7 +60,7 @@ fun test_1_break() {
 fun test_2_break() {
     while (true) {
         inlineRun {
-            val result = it ?: <!UNSUPPORTED_FEATURE!>break<!>
+            val result = it ?: break
         }
     }
 }
@@ -74,4 +73,5 @@ fun test_3_break() {
     }
 }
 
-
+/* GENERATED_FIR_TAGS: break, classReference, continue, contractCallsEffect, contracts, elvisExpression,
+functionDeclaration, functionalType, inline, lambdaLiteral, localProperty, nullableType, propertyDeclaration, whileLoop */

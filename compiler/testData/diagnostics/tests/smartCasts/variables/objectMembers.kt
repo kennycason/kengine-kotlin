@@ -1,28 +1,28 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 
 fun objectInit() {
     var x: String?
     var y: String?
     x = ""
     y = ""
-    <!DEBUG_INFO_SMARTCAST!>x<!>.length // ok
-    <!DEBUG_INFO_SMARTCAST!>y<!>.length // ok
+    x.length // ok
+    y.length // ok
     val o = object {
         init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } // ?
         init { x = null }
         init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } // bad
-        init { <!SMARTCAST_IMPOSSIBLE!>y<!>.length } // ok
+        init { y.length } // ok
         fun foo() = <!SMARTCAST_IMPOSSIBLE!>x<!>.length // bad
     }
     y = null
-    <!SMARTCAST_IMPOSSIBLE!>x<!>.length // bad
-    if (x != null) <!SMARTCAST_IMPOSSIBLE!>x<!>.length // ok
+    x<!UNSAFE_CALL!>.<!>length // bad
+    if (<!SENSELESS_COMPARISON!>x != null<!>) x.length // ok
 }
 
 fun objectMethod() {
     var x: String?
     x = ""
-    <!DEBUG_INFO_SMARTCAST!>x<!>.length // ok
+    x.length // ok
     val o = object {
         init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } // sort of bad
         fun foo() = <!SMARTCAST_IMPOSSIBLE!>x<!>.length // bad
@@ -41,8 +41,8 @@ fun classInit() {
     var y: String?
     x = ""
     y = ""
-    <!DEBUG_INFO_SMARTCAST!>x<!>.length // ok
-    <!DEBUG_INFO_SMARTCAST!>y<!>.length // ok
+    x.length // ok
+    y.length // ok
     val ctor = run {
         class C {
             init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } // ?
@@ -71,8 +71,8 @@ fun classMethod() {
     var y: String?
     x = ""
     y = ""
-    <!DEBUG_INFO_SMARTCAST!>x<!>.length // ok
-    <!DEBUG_INFO_SMARTCAST!>y<!>.length // ok
+    x.length // ok
+    y.length // ok
     val ctor = run {
         class C {
             init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } // sort of bad
@@ -105,9 +105,13 @@ fun objectInParallelLambda() {
     var x: String?
     x = ""
     runInInverseOrder(
-        object { init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } }, // ok
+        object { init { x.length } }, // ok
         { object { init { <!SMARTCAST_IMPOSSIBLE!>x<!>.length } } }, // bad
         { x = null },
     )
     <!SMARTCAST_IMPOSSIBLE!>x<!>.length // bad
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, assignment, callableReference, classDeclaration, equalityExpression,
+functionDeclaration, functionalType, ifExpression, init, lambdaLiteral, localClass, localProperty, nullableType,
+propertyDeclaration, smartcast, stringLiteral */

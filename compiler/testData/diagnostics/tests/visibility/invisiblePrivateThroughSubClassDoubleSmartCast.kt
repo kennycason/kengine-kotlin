@@ -1,19 +1,19 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-52543
 
 abstract class A {
     fun foo(a: Any) {
         if (a is A) {
-            <!DEBUG_INFO_SMARTCAST!>a<!>.prv()
+            a.prv()
             if (a is B) {
-                <!DEBUG_INFO_SMARTCAST!>a<!>.prv()
+                a.<!INVISIBLE_REFERENCE!>prv<!>()
             }
         }
 
         if (a is B) {
-            <!DEBUG_INFO_SMARTCAST!>a<!>.<!INVISIBLE_MEMBER!>prv<!>()
+            a.<!INVISIBLE_REFERENCE!>prv<!>()
             if (<!USELESS_IS_CHECK!>a is A<!>) {
-                <!DEBUG_INFO_SMARTCAST!>a<!>.<!INVISIBLE_MEMBER!>prv<!>()
+                a.<!INVISIBLE_REFERENCE!>prv<!>()
             }
         }
     }
@@ -23,3 +23,5 @@ abstract class A {
 
 
 open class B : A()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, isExpression, smartcast */

@@ -26,6 +26,8 @@ class MppDslAssociateCompilationsIT : KGPBaseTest() {
         project(
             projectName = "new-mpp-associate-compilations",
             gradleVersion = gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
         ) {
             val tasks = arrayOf(
                 ":compileIntegrationTestKotlinJvm",
@@ -39,8 +41,8 @@ class MppDslAssociateCompilationsIT : KGPBaseTest() {
                 // JVM:
                 checkBytecodeContains(
                     projectPath.resolve("build/classes/kotlin/jvm/integrationTest/com/example/HelloIntegrationTest.class").toFile(),
-                    "Hello.internalFun\$new_mpp_associate_compilations",
-                    "HelloTest.internalTestFun\$new_mpp_associate_compilations"
+                    $$"Hello.internalFun$new_mpp_associate_compilations",
+                    $$"HelloTest.internalTestFun$new_mpp_associate_compilations"
                 )
                 assertFileInProjectExists("build/classes/kotlin/jvm/integrationTest/META-INF/new-mpp-associate-compilations_integrationTest.kotlin_module")
 
@@ -110,36 +112,34 @@ class MppDslAssociateCompilationsIT : KGPBaseTest() {
         project(
             projectName = "new-mpp-associate-compilations",
             gradleVersion = gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
         ) {
             build(
                 buildArguments = testTasks.toTypedArray(),
                 enableBuildCacheDebug = false,
                 buildOptions = buildOptions.copy(
                     logLevel = LogLevel.LIFECYCLE,
-                    buildCacheEnabled = true,
-                    configurationCache = enableConfigurationCacheSinceGradle("8.5", gradleVersion)
+                    buildCacheEnabled = false,
                 )
             ) {
                 assertTasksExecuted(testTasks)
 
-                expectedExecutedTasks?.forEach { expecetedTask ->
-                    val executedTask = task(expecetedTask)
+                expectedExecutedTasks?.forEach { expectedTask ->
+                    val executedTask = task(expectedTask)
                     assertTrue(
                         executedTask?.outcome in listOf(SUCCESS, UP_TO_DATE, FROM_CACHE),
                         "Expected task outcome $executedTask was successful, but was ${executedTask?.outcome}"
                     )
                 }
 
-                val testReportFile = "build/reports/tests/${targetName}Test/classes/com.example.HelloTest.html"
+                val testReportFile = testClassHtmlReport("${targetName}Test", "com.example.HelloTest", gradleVersion, targetName = targetName)
+                assertFileDoesNotContain(testReportFile, "secondTest")
 
-                assertFileInProjectDoesNotContain(testReportFile, "secondTest")
-
-                val integrationTestReportFile =
-                    "build/reports/tests/${targetName}IntegrationTest/classes/com.example.HelloIntegrationTest.html"
-
-                assertFileInProjectContains(integrationTestReportFile, "test[$targetName]")
-                assertFileInProjectDoesNotContain(integrationTestReportFile, "secondTest")
-                assertFileInProjectDoesNotContain(integrationTestReportFile, "thirdTest")
+                val integrationTestReportFile = testClassHtmlReport("${targetName}IntegrationTest", "com.example.HelloIntegrationTest", gradleVersion, targetName = targetName)
+                assertFileContains(integrationTestReportFile, "test[$targetName]")
+                assertFileDoesNotContain(integrationTestReportFile, "secondTest")
+                assertFileDoesNotContain(integrationTestReportFile, "thirdTest")
             }
         }
     }

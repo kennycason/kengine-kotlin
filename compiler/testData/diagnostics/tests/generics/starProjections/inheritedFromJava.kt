@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: p/Base.java
 
 package p;
@@ -13,3 +13,5 @@ package p
 class R<T: R<T>>
 
 class Derived: p.Base<String>()
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType, typeConstraint, typeParameter */

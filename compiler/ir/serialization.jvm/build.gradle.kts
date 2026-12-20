@@ -1,15 +1,15 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
     api(project(":compiler:ir.tree"))
     api(project(":compiler:ir.serialization.common"))
-    api(project(":core:descriptors.jvm"))
-    api(project(":core:metadata.jvm"))
-    implementation(project(":core:deserialization.common.jvm"))
-    api(project(":compiler:frontend.java"))
+    implementation(project(":compiler:config.jvm"))
+    implementation(project(":core:compiler.common.jvm"))
+    implementation(project(":kotlin-util-klib-metadata"))
 }
 
 optInToUnsafeDuringIrConstructionAPI()

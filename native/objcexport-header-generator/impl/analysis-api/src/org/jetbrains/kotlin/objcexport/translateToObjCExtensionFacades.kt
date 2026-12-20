@@ -33,7 +33,7 @@ internal fun ObjCExportContext.translateToObjCExtensionFacades(files: List<KtObj
     return files
         .flatMap { file -> translateToObjCExtensionFacades(with(file) { analysisSession.resolve() }).entries }
         .groupBy({ it.key }, { it.value })
-        .mapValues { (_, facades) ->
+        .mapValues { [_, facades] ->
             mergeExtensionFacades(facades.first().name, facades) //all facades has the same name, so just pick first one
         }
 }
@@ -81,14 +81,14 @@ internal fun ObjCExportContext.translateToObjCExtensionFacades(files: List<KtObj
 private fun ObjCExportContext.translateToObjCExtensionFacades(file: KtResolvedObjCExportFile): Map<KaClassSymbol, ObjCClass> {
     val extensions = file.callableSymbols
         .filter { analysisSession.getClassIfCategory(it) != null && it.isExtension }
-        .sortedWith(StableCallableOrder)
+        .sortedWith(analysisSession.getStableCallableOrder())
         .groupBy {
             val type = it.receiverParameter?.returnType
             if (analysisSession.isMappedObjCType(type)) return@groupBy null
             else {
                 /**
                  * Mapped types extensions should be handled as top level facades
-                 * @see [translateToObjCTopLevelFacade] and [isExtensionOfMappedObjCType]
+                 * @see [translateToObjCTopLevelFacade]
                  * @see [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportMapper.getClassIfCategory] which K1 uses
                  * to differentiate extensions and top level callables
                  */
@@ -96,9 +96,9 @@ private fun ObjCExportContext.translateToObjCExtensionFacades(file: KtResolvedOb
                 if (expandedSymbol == null) return@groupBy null
                 else getObjCClassOrProtocolName(expandedSymbol).objCName
             }
-        }.mapNotNull { (name, symbols) -> if (name == null) null else name to symbols }
+        }.mapNotNull { [name, symbols] -> if (name == null) null else name to symbols }
 
-    return extensions.mapNotNull { (objCName, extensionSymbols) ->
+    return extensions.mapNotNull { [objCName, extensionSymbols] ->
         val extensionType = extensionSymbols.map { it.receiverParameter?.returnType }.firstNotNullOf { it?.symbol as? KaClassSymbol }
         val translatedMembers = extensionSymbols.flatMap { ext -> translateToObjCExportStub(ext) }
         if (translatedMembers.isEmpty()) return@mapNotNull null

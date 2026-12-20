@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// SKIP_TXT
 // Issues: KT-25105
 
 class Message1
@@ -96,3 +95,7 @@ object MessageManager15 : Manager<Int> {
         get() = 10
         set(value) {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, enumDeclaration, functionDeclaration, getter, integerLiteral,
+interfaceDeclaration, nullableType, objectDeclaration, override, primaryConstructor, propertyDeclaration,
+propertyWithExtensionReceiver, sealed, setter, typeConstraint, typeParameter */

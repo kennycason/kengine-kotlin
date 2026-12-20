@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNREACHABLE_CODE
 interface Tr<T> {
     var v: T
@@ -12,3 +12,6 @@ fun test(t: Tr<out C>) {
     // No error because no real assignment happens
     t.v += null!!
 }
+
+/* GENERATED_FIR_TAGS: capturedType, checkNotNullCall, classDeclaration, functionDeclaration, interfaceDeclaration,
+nullableType, operator, outProjection, propertyDeclaration, typeParameter */

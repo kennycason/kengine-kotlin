@@ -1,32 +1,35 @@
 KtArrayAccessExpression(146,152): 'm["a"]'
-  KaSuccessCallInfo:
+  KaSimpleCallResolutionSuccess:
     call = KaSimpleFunctionCall:
-      argumentMapping = {
+      contextArgumentMapping = {}
+      contextArguments = []
+      dispatchReceiver = KaExplicitReceiverValue:
+        expression = m
+        isSafeNavigation = false
+        type = MyMap<kotlin.String, A>
+      extensionReceiver = null
+      signature = KaFunctionSignature:
+        receiverType = null
+        returnType = A
+        symbol = /MyMap.get(<dispatch receiver>: MyMap<K, V>, k: K): V
+        valueParameters = [
+          KaVariableSignature:
+            name = k
+            receiverType = null
+            returnType = kotlin.String
+            symbol = k: K
+            contextParameters = []
+            callableId = null
+        ]
+        contextParameters = []
+        callableId = /MyMap.get
+      typeArgumentsMapping = {}
+      valueArgumentMapping = {
         "a" -> (KaVariableSignature:
           name = k
           receiverType = null
           returnType = kotlin.String
           symbol = k: K
+          contextParameters = []
           callableId = null)
       }
-      isImplicitInvoke = false
-      partiallyAppliedSymbol = KaPartiallyAppliedSymbol:
-        dispatchReceiver = KaExplicitReceiverValue:
-          expression = m
-          isSafeNavigation = false
-          type = MyMap<kotlin.String, A>
-        extensionReceiver = null
-        signature = KaFunctionSignature:
-          receiverType = null
-          returnType = A
-          symbol = /MyMap.get(<dispatch receiver>: MyMap<K, V>, k: K): V
-          valueParameters = [
-            KaVariableSignature:
-              name = k
-              receiverType = null
-              returnType = kotlin.String
-              symbol = k: K
-              callableId = null
-          ]
-          callableId = /MyMap.get
-      typeArgumentsMapping = {}

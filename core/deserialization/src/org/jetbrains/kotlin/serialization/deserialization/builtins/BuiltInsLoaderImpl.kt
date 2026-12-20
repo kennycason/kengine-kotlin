@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.serialization.deserialization.builtins
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.BuiltInsLoader
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.ModuleDescriptor
@@ -21,6 +22,7 @@ import org.jetbrains.kotlin.serialization.deserialization.*
 import org.jetbrains.kotlin.storage.StorageManager
 import java.io.InputStream
 
+@K1Deprecation
 class BuiltInsLoaderImpl : BuiltInsLoader {
     private val resourceLoader = BuiltInsResourceLoader()
 
@@ -54,10 +56,10 @@ class BuiltInsLoaderImpl : BuiltInsLoader {
         isFallback: Boolean,
         loadResource: (String) -> InputStream?
     ): PackageFragmentProvider {
-        val packageFragments = packageFqNames.map { fqName ->
+        val packageFragments = packageFqNames.mapNotNull { fqName ->
             val resourcePath = BuiltInSerializerProtocol.getBuiltInsFilePath(fqName)
-            val inputStream = loadResource(resourcePath) ?: throw IllegalStateException("Resource not found in classpath: $resourcePath")
-            BuiltInsPackageFragmentImpl.create(fqName, storageManager, module, inputStream, isFallback)
+            val inputStream = loadResource(resourcePath)
+            inputStream?.let { BuiltInsPackageFragmentImpl.create(fqName, storageManager, module, inputStream, isFallback) }
         }
         val provider = PackageFragmentProviderImpl(packageFragments)
 

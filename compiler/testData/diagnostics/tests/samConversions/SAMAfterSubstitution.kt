@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: J.java
 public interface J<T> {
     public void foo(T r1, T r2);
@@ -16,3 +16,5 @@ fun test(j: J<Runnable>, r: Runnable) {
     j.foo({}, r)
     j.foo({}, {})
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaType, lambdaLiteral, samConversion */

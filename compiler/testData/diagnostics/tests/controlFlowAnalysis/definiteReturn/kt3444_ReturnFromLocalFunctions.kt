@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 package f
 
 
@@ -16,3 +16,4 @@ fun main() {
     box()
 }
 
+/* GENERATED_FIR_TAGS: functionDeclaration, localFunction */

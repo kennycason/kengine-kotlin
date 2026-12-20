@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class A
 val flag = true
 
@@ -13,3 +13,5 @@ val b /*: () -> A?*/ = l@ {
 
     return@l A()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, ifExpression, lambdaLiteral, nullableType, propertyDeclaration */

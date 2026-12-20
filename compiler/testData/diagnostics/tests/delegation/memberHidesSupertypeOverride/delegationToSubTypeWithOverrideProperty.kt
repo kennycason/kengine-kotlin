@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 public interface Base {
     var test: String
         get() = "OK"
@@ -25,3 +25,6 @@ fun box(): String {
 
     return "OK"
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, getter, inheritanceDelegation,
+interfaceDeclaration, override, propertyDeclaration, setter, stringLiteral */

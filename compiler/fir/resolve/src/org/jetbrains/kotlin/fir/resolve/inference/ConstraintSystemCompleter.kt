@@ -5,31 +5,36 @@
 
 package org.jetbrains.kotlin.fir.resolve.inference
 
+import org.jetbrains.kotlin.config.AnalysisFlags
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.diagnostics.ConeCannotInferTypeParameterType
-import org.jetbrains.kotlin.fir.diagnostics.ConeSimpleDiagnostic
-import org.jetbrains.kotlin.fir.diagnostics.DiagnosticKind
-import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.diagnostics.ConeCannotInferValueParameterType
+import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirStatement
 import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.resolve.BodyResolveComponents
+import org.jetbrains.kotlin.fir.resolve.CollectionLiteralReceiverStrategy
+import org.jetbrains.kotlin.fir.resolve.ContextSensitiveResolutionReceiverStrategy
 import org.jetbrains.kotlin.fir.resolve.calls.*
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.Candidate
-import org.jetbrains.kotlin.fir.resolve.inference.model.ConeFixVariableConstraintPosition
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.processCandidatesAndPostponedAtoms
+import org.jetbrains.kotlin.fir.resolve.inference.model.ConeFixVariableConstraintPosition
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.ConeErrorType
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.ConeTypeVariable
+import org.jetbrains.kotlin.fir.types.asCone
 import org.jetbrains.kotlin.resolve.calls.inference.components.*
 import org.jetbrains.kotlin.resolve.calls.inference.model.NewConstraintSystemImpl
 import org.jetbrains.kotlin.resolve.calls.inference.model.NotEnoughInformationForTypeParameter
 import org.jetbrains.kotlin.resolve.calls.inference.model.VariableWithConstraints
 import org.jetbrains.kotlin.resolve.calls.model.PostponedAtomWithRevisableExpectedType
+import org.jetbrains.kotlin.resolve.calls.model.PostponedAtomWithRevisableExpectedTypeAndRegisteredTypeVariables
 import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.types.model.TypeConstructorMarker
 import org.jetbrains.kotlin.types.model.TypeVariableMarker
 import org.jetbrains.kotlin.utils.addIfNotNull
-import org.jetbrains.kotlin.utils.addToStdlib.filterIsInstanceWithChecker
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
 class ConstraintSystemCompleter(components: BodyResolveComponents) {
@@ -37,9 +42,24 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
     private val variableFixationFinder = inferenceComponents.variableFixationFinder
     private val postponedArgumentsInputTypesResolver = inferenceComponents.postponedArgumentInputTypesResolver
     private val languageVersionSettings = components.session.languageVersionSettings
+    private val isEagerLambdaAnalysisEnabled = languageVersionSettings.supportsFeature(LanguageFeature.EagerLambdaAnalysis)
 
-    fun interface PostponedAtomAnalyzer {
-        fun analyze(postponedResolvedAtom: ConePostponedResolvedAtom, withPCLASession: Boolean)
+    // 1. Fix variables for input types first
+    // 2. Avoid fixing type variables related to the call return type for PARTIAL-like modes (like UNTIL_FIRST_LAMBDA)
+    private val completionRefinementsFor25Enabled = languageVersionSettings.supportsFeature(LanguageFeature.CallCompletionRefinementsFor25)
+
+    /**
+     * see basic impl at [org.jetbrains.kotlin.fir.resolve.inference.PostponedArgumentsAnalyzer]
+     */
+    interface PostponedAtomAnalyzer {
+        /**
+         * A lambda or a callable reference
+         */
+        fun analyze(atom: ConeFunctionLikeAtom, withPCLASession: Boolean)
+
+        fun analyze(atom: ConeContextSensitiveAlternativeForQualifierAtom)
+
+        fun analyze(state: StateForAtomWithExpectedTypeAsStaticReceiver<*>)
     }
 
     fun complete(
@@ -49,8 +69,32 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         candidateReturnType: ConeKotlinType,
         context: ResolutionContext,
         analyzer: PostponedAtomAnalyzer,
+        isUntilFirstLambda: Boolean,
     ) {
-        c.runCompletion(completionMode, topLevelAtoms, candidateReturnType, context, analyzer)
+        c.runCompletion(completionMode, topLevelAtoms, candidateReturnType, context, analyzer, isUntilFirstLambda)
+    }
+
+    private class AnalyzerWithLambdaTracker(
+        val analyzer: PostponedAtomAnalyzer,
+        private val stopAtFirstLambda: Boolean,
+    ) {
+        var hadLambdaToStopAfter: Boolean = false
+
+        fun analyze(atom: ConeFunctionLikeAtom, withPCLASession: Boolean) {
+            if (stopAtFirstLambda && atom is ConeLambdaAtom) {
+                hadLambdaToStopAfter = true
+                return
+            }
+            analyzer.analyze(atom, withPCLASession)
+        }
+
+        fun analyze(atom: ConeContextSensitiveAlternativeForQualifierAtom) {
+            analyzer.analyze(atom)
+        }
+
+        fun analyze(state: StateForAtomWithExpectedTypeAsStaticReceiver<*>) {
+            analyzer.analyze(state)
+        }
     }
 
     private fun ConstraintSystemCompletionContext.runCompletion(
@@ -58,55 +102,85 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         topLevelAtoms: List<ConeResolutionAtom>,
         topLevelType: ConeKotlinType,
         context: ResolutionContext,
-        analyzer: PostponedAtomAnalyzer,
+        givenAnalyzer: PostponedAtomAnalyzer,
+        // Only true for ELA
+        isUntilFirstLambda: Boolean,
     ) {
         val topLevelTypeVariables = topLevelType.extractTypeVariables()
+        context.session.inferenceLogger?.logStage("Call Completion", this)
+
+        val analyzer = AnalyzerWithLambdaTracker(
+            givenAnalyzer,
+            stopAtFirstLambda = isUntilFirstLambda,
+        )
 
         completion@ while (true) {
+            if (analyzer.hadLambdaToStopAfter) {
+                return
+            }
+
             if (completionMode.shouldForkPointConstraintsBeResolved) {
                 resolveForkPointsConstraints()
             }
 
             // TODO: This is very slow, KT-59680
             val postponedArguments = getOrderedNotAnalyzedPostponedArguments(topLevelAtoms)
+            val postponedAtomsDependingOnFunctionType = postponedArguments.filterIsInstance<ConeFunctionLikeAtom>()
 
-            if (completionMode == ConstraintSystemCompletionMode.UNTIL_FIRST_LAMBDA && hasLambdaToAnalyze(
-                    languageVersionSettings,
-                    postponedArguments
-                )
-            ) return
+            // Obsolete step for @OverloadResolutionByLambdaReturnType
+            if (!isEagerLambdaAnalysisEnabled && completionMode.isUntilFirstLambda() &&
+                hasLambdaToAnalyze(postponedAtomsDependingOnFunctionType)
+            ) {
+                return
+            }
 
-            // Stage 1: analyze postponed arguments with fixed parameter types
-            if (analyzeArgumentWithFixedParameterTypes(languageVersionSettings, postponedArguments) {
+            if (analyzeContextSensitiveResolutionAlternatives(postponedArguments, analyzer)) continue
+
+            // Stage 1: analyze lambdas and callable references with fixed parameter types
+            if (analyzeArgumentWithFixedParameterTypes(postponedAtomsDependingOnFunctionType) {
                     analyzer.analyze(it, withPCLASession = false)
                 }
             ) continue
 
-            val isThereAnyReadyForFixationVariable = findFirstVariableForFixation(
+            val variableForFixation = findFirstVariableForFixation(
                 topLevelAtoms,
                 postponedArguments,
                 completionMode,
                 topLevelType
-            ) != null
+            )
+            val isThereAnyReadyForFixationVariable = variableForFixation != null
 
             // If there aren't any postponed arguments and ready for fixation variables, then completion isn't needed: nothing to do
             if (postponedArguments.isEmpty() && !isThereAnyReadyForFixationVariable)
                 break
 
-            val postponedArgumentsWithRevisableType = postponedArguments
-                .filterIsInstanceWithChecker<PostponedAtomWithRevisableExpectedType> {
-                    // NB: FE 1.0 does not perform this check
-                    it.revisedExpectedType == null
-                }
+            /**
+             * Two inheritors of sealed [ConePostponedResolvedAtom] are "postponed atoms with revisable expected type"
+             * They are initially created in a situation when we have a type variable expected type for
+             * a lambda [ConeLambdaWithTypeVariableAsExpectedTypeAtom] or a callable reference [ConeResolvedCallableReferenceAtom]
+             * The idea of introducing them: later we could revise this expected type to a more specific (stage 2)
+             * and replace an atom with revisable expected type with an atom without it (stage 4).
+             * In fact, [ConeLambdaWithTypeVariableAsExpectedTypeAtom] is replaced with [ConeResolvedLambdaAtom],
+             * but [ConeResolvedCallableReferenceAtom] isn't replaced and the logic of its type revision looks currently unclear.
+             * Later (see KT-74021) we could make callable references behave as lambdas from this point of view
+             */
+            val postponedArgumentsWithRevisableType = postponedArguments.filterIsInstance<ConePostponedAtomWithRevisableExpectedType>()
             val dependencyProvider =
                 TypeVariableDependencyInformationProvider(
                     notFixedTypeVariables, postponedArguments, topLevelType, this,
                     languageVersionSettings,
                 )
 
+            val firstStateForStaticReceiverAtom =
+                findFirstAtomWithExpectedTypeAsStaticReceiverForFixation(postponedArguments, context, dependencyProvider)
+
+            if (firstStateForStaticReceiverAtom is StateForAtomWithExpectedTypeAsStaticReceiver.NonTvExpected) {
+                analyzer.analyze(firstStateForStaticReceiverAtom)
+                continue
+            }
+
             // Stage 2: collect parameter types for postponed arguments
             val wasBuiltNewExpectedTypeForSomeArgument = postponedArgumentsInputTypesResolver.collectParameterTypesAndBuildNewExpectedTypes(
-                this,
                 postponedArgumentsWithRevisableType,
                 completionMode,
                 dependencyProvider,
@@ -116,22 +190,19 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
             if (wasBuiltNewExpectedTypeForSomeArgument)
                 continue
 
-            if (completionMode.allLambdasShouldBeAnalyzed) {
+            // Eventually, those steps will become unconditional
+            if (completionMode.allPostponedAtomsShouldBeAnalyzed || completionRefinementsFor25Enabled) {
                 // Stage 3: fix variables for parameter types of all postponed arguments
-                for (argument in postponedArguments) {
-                    val variableWasFixed = postponedArgumentsInputTypesResolver.fixNextReadyVariableForParameterTypeIfNeeded(
-                        this,
+                for (argument in postponedAtomsDependingOnFunctionType) {
+                    val nextVariable = postponedArgumentsInputTypesResolver.findNextReadyVariableForParameterType(
                         argument,
                         postponedArguments,
                         topLevelType,
+                        if (completionRefinementsFor25Enabled) completionMode else ConstraintSystemCompletionMode.FULL,
                         dependencyProvider,
-                    ) {
-                        // NB: FE 1.0 calls findResolvedAtomBy here
-                        // atom provided here is used only inside constraint positions, omitting right now
-                        null
-                    }
+                    )
 
-                    if (variableWasFixed)
+                    if (nextVariable != null && fixVariableIfReady(nextVariable))
                         continue@completion
                 }
 
@@ -146,14 +217,19 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
                 }
             }
 
-            // Stage 5: analyze the next ready postponed argument
-            if (analyzeNextReadyPostponedArgument(languageVersionSettings, postponedArguments, completionMode) {
-                    analyzer.analyze(it, withPCLASession = false)
-                }
-            ) continue
+            // Likely unnecessary or even a harmful step: it doesn't actually ensure that the postponed atom is ready, but just picking
+            // the first one.
+            // TODO: Consider removing this step (KT-86043)
+            if (completionMode.allPostponedAtomsShouldBeAnalyzed) {
+                // Stage 5: analyze the next ready postponed argument with revisable expected type
+                if (analyzeNextReadyPostponedArgumentWithRevisableExpectedType(postponedArgumentsWithRevisableType) {
+                        analyzer.analyze(it, withPCLASession = false)
+                    }
+                ) continue
+            }
 
-            // Stage 6: fix next ready type variable with proper constraints
-            if (fixNextReadyVariable(completionMode, topLevelAtoms, topLevelType, postponedArguments))
+            // Stage 6: fix the next ready type variable with proper constraints
+            if (variableForFixation != null && fixVariableIfReady(variableForFixation))
                 continue
 
             // Stage 7: try to complete call with the builder inference if there are uninferred type variables
@@ -164,18 +240,24 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
             if (areThereAppearedProperConstraintsForSomeVariable)
                 continue
 
+            // Stage 8: analyze remaining CLs and CSR names using the bounds of their expected type variables
+            if (completionMode.allPostponedAtomsShouldBeAnalyzed && firstStateForStaticReceiverAtom != null) {
+                analyzer.analyze(firstStateForStaticReceiverAtom)
+                continue
+            }
+
             if (completionMode.fixNotInferredTypeVariablesToErrorType) {
                 // Currently, it's for FULL and UNTIL_FIRST_LAMBDA, but probably should be left only to FULL
-                // Stage 8: report "not enough information" for uninferred type variables
+                // Stage 9: report "not enough information" for uninferred type variables
                 reportNotEnoughTypeInformation(
                     completionMode, topLevelAtoms, topLevelType, postponedArguments
                 )
             }
 
-            // Stage 9: force analysis of remaining not analyzed postponed arguments and rerun stages if there are
+            // Stage 10: force analysis of remaining not analyzed postponed arguments and rerun stages if there are
             // It's either FULL or PCLA_POSTPONED_CALL modes (see `Forcing lambda analysis` at docs/fir/pcla.md)
-            if (completionMode.allLambdasShouldBeAnalyzed) {
-                if (analyzeRemainingNotAnalyzedPostponedArgument(postponedArguments) {
+            if (completionMode.allPostponedAtomsShouldBeAnalyzed) {
+                if (analyzeRemainingNotAnalyzedPostponedArgument(postponedAtomsDependingOnFunctionType) {
                         analyzer.analyze(it, withPCLASession = false)
                     }
                 ) continue
@@ -193,7 +275,6 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
     ): VariableFixationFinder.VariableForFixation? {
         val allTypeVariables = getOrderedAllTypeVariables(topLevelAtoms)
         return variableFixationFinder.findFirstVariableForFixation(
-            this,
             allTypeVariables,
             postponedArguments,
             completionMode,
@@ -201,18 +282,36 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         )
     }
 
+    private fun ConstraintSystemCompletionContext.findFirstAtomWithExpectedTypeAsStaticReceiverForFixation(
+        postponedArguments: List<ConePostponedResolvedAtom>,
+        context: ResolutionContext,
+        dependencyProvider: TypeVariableDependencyInformationProvider,
+    ): StateForAtomWithExpectedTypeAsStaticReceiver<*>? = context(context) {
+        val collectionLiteralStateProducer =
+            StateProducerForAtomWithExpectedTypeAsStaticReceiver(dependencyProvider, CollectionLiteralReceiverStrategy)
+        val contextSensitiveStateProducer =
+            StateProducerForAtomWithExpectedTypeAsStaticReceiver(dependencyProvider, ContextSensitiveResolutionReceiverStrategy)
+        postponedArguments.mapNotNull { atom ->
+            when (atom) {
+                is ConeCollectionLiteralAtom -> collectionLiteralStateProducer.computeState(atom)
+                is ConeSimpleNameForContextSensitiveResolution -> contextSensitiveStateProducer.computeState(atom)
+                else -> null
+            }
+        }.maxOrNull()
+    }
+
     /**
-     * General documentation for builder inference algorithm is located at `/docs/fir/builder_inference.md`
+     * General documentation for PCLA is located at `/docs/fir/pcla.md`
      *
-     * This function checks if any of the postponed arguments are suitable for builder inference, and performs it for all eligible lambda arguments
-     * @return true if we got new proper constraints after builder inference
+     * This function checks if any of the postponed arguments are suitable for PCLA, and performs it for all eligible lambda arguments
+     * @return true if we got new proper constraints after PCLA
      */
     private fun ConstraintSystemCompletionContext.tryToCompleteWithPCLA(
         completionMode: ConstraintSystemCompletionMode,
         postponedArguments: List<ConePostponedResolvedAtom>,
-        analyzer: PostponedAtomAnalyzer,
+        analyzerWithLambdaTracker: AnalyzerWithLambdaTracker,
     ): Boolean {
-        if (!completionMode.allLambdasShouldBeAnalyzed) return false
+        if (!completionMode.allPostponedAtomsShouldBeAnalyzed) return false
 
         val lambdaArguments = postponedArguments.filterIsInstance<ConeResolvedLambdaAtom>().takeIf { it.isNotEmpty() } ?: return false
 
@@ -221,7 +320,7 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
             val notFixedInputTypeVariables = argument.inputTypes.flatMap { it.extractTypeVariables() }.filter { it !in fixedTypeVariables }
 
             if (notFixedInputTypeVariables.isEmpty()) continue
-            analyzer.analyze(argument, withPCLASession = true)
+            analyzerWithLambdaTracker.analyze(argument, withPCLASession = true)
 
             anyAnalyzed = true
         }
@@ -235,12 +334,11 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         argument: PostponedAtomWithRevisableExpectedType,
     ): Boolean = with(c) {
         val revisedExpectedType = argument.revisedExpectedType
-            ?.takeIf { it.isFunctionOrKFunctionWithAnySuspendability() } as ConeKotlinType?
+            ?.takeIf { it.isFunctionOrKFunctionWithAnySuspendability() }?.asCone()
             ?: return false
 
         when (argument) {
-            is ConeResolvedCallableReferenceAtom ->
-                argument.reviseExpectedType(revisedExpectedType)
+            is ConeResolvedCallableReferenceAtom -> return false
             is ConeLambdaWithTypeVariableAsExpectedTypeAtom ->
                 argument.transformToResolvedLambda(c.getBuilder(), resolutionContext, revisedExpectedType)
             else -> throw IllegalStateException("Unsupported postponed argument type of $argument")
@@ -249,22 +347,32 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         return true
     }
 
-    private fun ConstraintSystemCompletionContext.fixNextReadyVariable(
-        completionMode: ConstraintSystemCompletionMode,
-        topLevelAtoms: List<ConeResolutionAtom>,
-        topLevelType: ConeKotlinType,
-        postponedArguments: List<ConePostponedResolvedAtom>,
+    private fun ConstraintSystemCompletionContext.fixVariableIfReady(
+        variableForFixation: VariableFixationFinder.VariableForFixation,
     ): Boolean {
-        val variableForFixation = findFirstVariableForFixation(
-            topLevelAtoms, postponedArguments, completionMode, topLevelType
-        ) ?: return false
-
         val variableWithConstraints = notFixedTypeVariables.getValue(variableForFixation.variable)
         if (!variableForFixation.isReady) return false
 
         fixVariable(this, variableWithConstraints)
 
         return true
+    }
+
+    private fun analyzeContextSensitiveResolutionAlternatives(
+        postponedArguments: List<ConePostponedResolvedAtom>,
+        analyzerWithLambdaTracker: AnalyzerWithLambdaTracker,
+    ): Boolean {
+        if (!languageVersionSettings.getFlag(AnalysisFlags.ideMode)) return false
+        var wasAny = false
+
+        for (atom in postponedArguments) {
+            if (atom is ConeContextSensitiveAlternativeForQualifierAtom) {
+                analyzerWithLambdaTracker.analyze(atom)
+                wasAny = true
+            }
+        }
+
+        return wasAny
     }
 
     private fun ConstraintSystemCompletionContext.reportNotEnoughTypeInformation(
@@ -324,13 +432,11 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         fun ConeTypeVariable?.toTypeConstructor(): TypeConstructorMarker? =
             this?.typeConstructor?.takeIf { it in notFixedTypeVariables.keys }
 
-        fun PostponedAtomWithRevisableExpectedType.collectNotFixedVariables() {
-            revisedExpectedType?.lowerBoundIfFlexible()?.asArgumentList()?.let { typeArgumentList ->
-                for (typeArgument in typeArgumentList) {
-                    val constructor = typeArgument.getType()?.typeConstructor() ?: continue
-                    if (constructor in notFixedTypeVariables) {
-                        result.add(constructor)
-                    }
+        fun PostponedAtomWithRevisableExpectedTypeAndRegisteredTypeVariables.collectNotFixedVariables() {
+            for (typeVariableMarker in registeredTypeVariables) {
+                val constructor = typeVariableMarker.freshTypeConstructor()
+                if (constructor in notFixedTypeVariables) {
+                    result.add(constructor)
                 }
             }
         }
@@ -347,13 +453,15 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
                     is ConeResolvedLambdaAtom -> {
                         result.addIfNotNull(postponedAtom.typeVariableForLambdaReturnType.toTypeConstructor())
                     }
-                    is ConeLambdaWithTypeVariableAsExpectedTypeAtom -> {
+                    is ConePostponedAtomWithRevisableExpectedType -> {
                         postponedAtom.collectNotFixedVariables()
                     }
-                    is ConeResolvedCallableReferenceAtom -> {
-                        if (postponedAtom.mightNeedAdditionalResolution) {
-                            postponedAtom.collectNotFixedVariables()
-                        }
+                    is ConeSimpleNameForContextSensitiveResolution,
+                    is ConeContextSensitiveAlternativeForQualifierAtom,
+                    is ConeCollectionLiteralAtom,
+                        -> {
+                        // No type variables for yet unresolved reference
+                        // And after resolution, the candidate type variables are integrated into
                     }
                 }
             }
@@ -370,11 +478,12 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
         c: ConstraintSystemCompletionContext,
         variableWithConstraints: VariableWithConstraints,
     ) {
-        val resultType = inferenceComponents.resultTypeResolver.findResultType(
-            c,
-            variableWithConstraints,
-            TypeVariableDirectionCalculator.ResolveDirection.UNKNOWN
-        )
+        val resultType = with(c) {
+            inferenceComponents.resultTypeResolver.findResultType(
+                variableWithConstraints,
+                TypeVariableDirectionCalculator.ResolveDirection.UNKNOWN
+            )
+        }
 
         val variable = variableWithConstraints.typeVariable
         c.fixVariable(variable, resultType, ConeFixVariableConstraintPosition(variable))
@@ -457,16 +566,17 @@ class ConstraintSystemCompleter(components: BodyResolveComponents) {
             isUninferredParameter: Boolean = false,
         ): ConeErrorType {
             val diagnostic = when (typeParameterSymbol) {
-                null -> ConeSimpleDiagnostic(message, DiagnosticKind.CannotInferParameterType)
+                null -> ConeCannotInferValueParameterType(
+                    valueParameter = null,
+                    reason = message
+                )
                 else -> ConeCannotInferTypeParameterType(
-                    typeParameterSymbol,
-                    message,
+                    typeParameter = typeParameterSymbol,
+                    reason = message,
                 )
             }
             return ConeErrorType(diagnostic, isUninferredParameter)
         }
-
-
     }
 }
 

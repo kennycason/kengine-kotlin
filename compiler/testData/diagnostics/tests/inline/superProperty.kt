@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: 1.kt
 
 package test
@@ -11,7 +12,7 @@ object X : A() {
         get() = "fail"
 
     <!NOTHING_TO_INLINE!>inline<!> fun doTest(): String {
-        <!SUPER_CALL_FROM_PUBLIC_INLINE_ERROR!>return super.test<!>
+        return <!SUPER_CALL_FROM_PUBLIC_INLINE!>super<!>.test
     }
 }
 
@@ -22,3 +23,6 @@ import test.*
 fun box(): String {
     return X.doTest()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, inline, objectDeclaration, override,
+propertyDeclaration, stringLiteral, superExpression */

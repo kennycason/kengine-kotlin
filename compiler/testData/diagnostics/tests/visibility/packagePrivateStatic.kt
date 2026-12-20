@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-53441
 // FILE: foo/Base.java
 package foo;
@@ -38,3 +38,5 @@ import foo.Derived.baz
 fun test() {
     baz()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaType */

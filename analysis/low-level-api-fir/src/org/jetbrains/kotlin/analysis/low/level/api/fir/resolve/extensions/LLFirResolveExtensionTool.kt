@@ -7,18 +7,19 @@ package org.jetbrains.kotlin.analysis.low.level.api.fir.resolve.extensions
 
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VirtualFile
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import com.intellij.psi.search.GlobalSearchScope
+import org.jetbrains.kotlin.analysis.api.permissions.forbidAnalysis
+import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinDeclarationProvider
+import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinFileBasedDeclarationProvider
+import org.jetbrains.kotlin.analysis.api.platform.packages.KotlinPackageProvider
+import org.jetbrains.kotlin.analysis.api.platform.projectStructure.resolveExtensionFileModule
+import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.resolve.extensions.KaResolveExtension
 import org.jetbrains.kotlin.analysis.api.resolve.extensions.KaResolveExtensionFile
-import org.jetbrains.kotlin.analysis.api.resolve.extensions.KaResolveExtensionProvider
 import org.jetbrains.kotlin.analysis.api.resolve.extensions.KaResolveExtensionNavigationTargetsProvider
-import org.jetbrains.kotlin.analysis.api.permissions.forbidAnalysis
-import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinFileBasedDeclarationProvider
+import org.jetbrains.kotlin.analysis.api.resolve.extensions.KaResolveExtensionProvider
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSession
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
-import org.jetbrains.kotlin.analysis.api.projectStructure.analysisContextModule
-import org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinDeclarationProvider
-import org.jetbrains.kotlin.analysis.api.platform.packages.KotlinPackageProvider
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSessionComponent
 import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolNamesProvider
@@ -35,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Caches generated [KaResolveExtensionFile]s, creates [KotlinDeclarationProvider], [KotlinPackageProvider], [FirSymbolNamesProvider] needed
  * for the [org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProvider].
  */
+@KaImplementationDetail
 abstract class LLFirResolveExtensionTool : FirSessionComponent {
     internal abstract val extensions: List<KaResolveExtension>
 
@@ -45,6 +47,10 @@ abstract class LLFirResolveExtensionTool : FirSessionComponent {
     internal abstract val symbolNamesProvider: FirSymbolNamesProvider
 }
 
+/**
+ * The session's [LLFirResolveExtensionTool], or `null` if the session's module defines no resolve extensions.
+ */
+@KaImplementationDetail
 val FirSession.llResolveExtensionTool: LLFirResolveExtensionTool? by FirSession.nullableSessionComponentAccessor()
 
 internal class LLFirNonEmptyResolveExtensionTool(
@@ -110,6 +116,7 @@ private class LLFirResolveExtensionToolSymbolNamesProvider(
     }
 }
 
+@KaImplementationDetail
 class LLFirResolveExtensionToolPackageFilter(
     private val extensions: List<KaResolveExtension>
 ) {
@@ -150,6 +157,7 @@ class LLFirResolveExtensionToolPackageFilter(
     }
 }
 
+@KaImplementationDetail
 class LLFirResolveExtensionToolDeclarationProvider internal constructor(
     private val extensionProvider: LLFirResolveExtensionsFileProvider,
     private val ktModule: KaModule,
@@ -250,7 +258,7 @@ class LLFirResolveExtensionToolDeclarationProvider internal constructor(
             .mapNotNullTo(mutableListOf()) { it.kotlinFile.script }
     }
 
-    override fun computePackageNames(): Set<String>? =
+    override fun computePackageNames(): Set<String> =
         buildSet {
             extensionProvider.extensions.forEach { extension ->
                 extension.getContainedPackages().forEach { fqName ->
@@ -288,7 +296,6 @@ class LLFirResolveExtensionToolDeclarationProvider internal constructor(
         }
     }
 
-
     private fun createKtFile(
         factory: KtPsiFactory,
         fileName: String,
@@ -297,11 +304,10 @@ class LLFirResolveExtensionToolDeclarationProvider internal constructor(
     ): KtFile {
         val ktFile = factory.createFile(fileName, fileText)
         val virtualFile = ktFile.virtualFile
-        virtualFile.analysisContextModule = ktModule
+        virtualFile.resolveExtensionFileModule = ktModule
         virtualFile.navigationTargetsProvider = navigationTargetsProvider
         return ktFile
     }
-
 
     private inline fun <reified D : KtDeclaration> forEachDeclarationOfType(action: (D) -> Unit) {
         for (file in extensionProvider.getAllFiles()) {
@@ -340,22 +346,18 @@ private class LLFirResolveExtensionToolPackageProvider(
     override fun doesPackageExist(packageFqName: FqName, platform: TargetPlatform): Boolean =
         doesKotlinOnlyPackageExist(packageFqName)
 
-    override fun getSubPackageFqNames(packageFqName: FqName, platform: TargetPlatform, nameFilter: (Name) -> Boolean): Set<Name> =
-        getKotlinOnlySubPackagesFqNames(packageFqName, nameFilter)
+    override fun getSubpackageNames(packageFqName: FqName, platform: TargetPlatform): Set<Name> =
+        getKotlinOnlySubpackageNames(packageFqName)
 
     override fun doesPlatformSpecificPackageExist(packageFqName: FqName, platform: TargetPlatform): Boolean = false
 
-    override fun getPlatformSpecificSubPackagesFqNames(packageFqName: FqName, platform: TargetPlatform, nameFilter: (Name) -> Boolean) =
-        emptySet<Name>()
+    override fun getPlatformSpecificSubpackageNames(packageFqName: FqName, platform: TargetPlatform) = emptySet<Name>()
 
     override fun doesKotlinOnlyPackageExist(packageFqName: FqName): Boolean =
         packageFilter.packageExists(packageFqName)
 
-    override fun getKotlinOnlySubPackagesFqNames(packageFqName: FqName, nameFilter: (Name) -> Boolean): Set<Name> {
-        val subPackageNames = packageFilter.getAllSubPackages(packageFqName)
-        if (subPackageNames.isEmpty()) return emptySet()
-        return subPackageNames.filterTo(mutableSetOf()) { nameFilter(it) }
-    }
+    override fun getKotlinOnlySubpackageNames(packageFqName: FqName): Set<Name> =
+        packageFilter.getAllSubPackages(packageFqName)
 }
 
 private fun ClassId.getTopLevelShortClassName(): Name {
@@ -370,6 +372,7 @@ private fun KaResolveExtensionFile.mayHaveTopLevelCallable(name: Name): Boolean 
     return name in getTopLevelCallableNames()
 }
 
+@KaImplementationDetail
 var VirtualFile.navigationTargetsProvider: KaResolveExtensionNavigationTargetsProvider?
         by UserDataProperty(Key.create("KT_RESOLVE_EXTENSION_NAVIGATION_TARGETS_PROVIDER"))
 

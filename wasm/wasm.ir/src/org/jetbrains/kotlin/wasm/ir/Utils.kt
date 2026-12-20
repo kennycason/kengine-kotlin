@@ -10,13 +10,16 @@ package org.jetbrains.kotlin.wasm.ir
  */
 fun WasmModule.calculateIds() {
     fun List<WasmNamedModuleField>.calculateIds(startIndex: Int = 0) {
-        for ((index, field) in this.withIndex()) {
+        for ([index, field] in this.withIndex()) {
             field.id = index + startIndex
         }
     }
 
-    functionTypes.calculateIds()
-    recGroupTypes.calculateIds(startIndex = functionTypes.size)
+    var recGroupCurrentStartIndex = 0
+    recGroups.forEach { recGroup ->
+        recGroup.calculateIds(startIndex = recGroupCurrentStartIndex)
+        recGroupCurrentStartIndex += recGroup.size
+    }
     importedFunctions.calculateIds()
     importedMemories.calculateIds()
     importedTables.calculateIds()

@@ -3,7 +3,7 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName", "DuplicatedCode")
+@file:Suppress("DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.unitTests.sources.android
 
@@ -12,11 +12,10 @@ import com.android.build.gradle.LibraryPlugin
 import org.gradle.api.internal.project.ProjectInternal
 import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.kotlin.gradle.plugin.KotlinAndroidPluginWrapper
-import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
-import org.junit.Test
+import org.jetbrains.kotlin.gradle.util.configureDefaults
 import kotlin.test.BeforeTest
+import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertSame
 
 class SingleTargetAndroidSourceSetLayoutTest {
     private val project = ProjectBuilder.builder().build() as ProjectInternal
@@ -29,7 +28,7 @@ class SingleTargetAndroidSourceSetLayoutTest {
     @BeforeTest
     fun setup() {
         project.plugins.apply(KotlinAndroidPluginWrapper::class.java)
-        android.compileSdk = 31
+        android.configureDefaults()
     }
 
     @Test

@@ -6,18 +6,17 @@
 package org.jetbrains.kotlin.backend.konan.lower
 
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
-import org.jetbrains.kotlin.backend.common.ir.addDispatchReceiver
-import org.jetbrains.kotlin.backend.common.ir.addExtensionReceiver
+import org.jetbrains.kotlin.backend.common.ir.createExtensionReceiver
 import org.jetbrains.kotlin.backend.common.lower.at
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.konan.Context
-import org.jetbrains.kotlin.backend.konan.ir.isAny
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.backend.konan.ir.isArray
 import org.jetbrains.kotlin.backend.konan.isInlined
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
+import org.jetbrains.kotlin.ir.builders.declarations.buildReceiverParameter
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.irAttribute
@@ -27,15 +26,15 @@ import org.jetbrains.kotlin.ir.objcinterop.isObjCConstructor
 import org.jetbrains.kotlin.ir.types.isAny
 import org.jetbrains.kotlin.ir.types.isString
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementTransformer
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
+import org.jetbrains.kotlin.ir.visitors.IrTransformer
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.utils.addToStdlib.getOrSetIfNull
 
-internal var IrConstructor.loweredConstructorFunction: IrSimpleFunction? by irAttribute(followAttributeOwner = false)
-internal var IrSimpleFunction.originalConstructor: IrConstructor? by irAttribute(followAttributeOwner = false)
+internal var IrConstructor.loweredConstructorFunction: IrSimpleFunction? by irAttribute(copyByDefault = false)
+internal var IrSimpleFunction.originalConstructor: IrConstructor? by irAttribute(copyByDefault = false)
 
-internal fun Context.getLoweredConstructorFunction(irConstructor: IrConstructor): IrSimpleFunction =
+internal fun NativeLoweringContext.getLoweredConstructorFunction(irConstructor: IrConstructor): IrSimpleFunction =
         irConstructor::loweredConstructorFunction.getOrSetIfNull {
             irFactory.buildFun {
                 name = irConstructor.name
@@ -50,18 +49,21 @@ internal fun Context.getLoweredConstructorFunction(irConstructor: IrConstructor)
                 parent = parentClass
                 originalConstructor = irConstructor
 
-                addDispatchReceiver {
-                    startOffset = parentClass.startOffset
-                    endOffset = parentClass.startOffset
+                parameters += buildReceiverParameter {
                     type = parentClass.defaultType
                 }
 
-                require(irConstructor.extensionReceiverParameter == null) { "A constructor with an extension receiver: ${irConstructor.render()}" }
-                irConstructor.dispatchReceiverParameter?.let { outerReceiverParameter ->
-                    addExtensionReceiver(outerReceiverParameter.type)
-                }
+                require(irConstructor.parameters.none { it.kind == IrParameterKind.ExtensionReceiver }) { "A constructor with an extension receiver: ${irConstructor.render()}" }
 
-                valueParameters = irConstructor.valueParameters.map { it.copyTo(function, type = it.type) }
+                irConstructor.parameters.forEach {
+                    if (it.kind == IrParameterKind.DispatchReceiver) {
+                        parameters += createExtensionReceiver(it.type)
+                    } else {
+                        // Erase the default value as it might be unlowered because of cross-file calls.
+                        // Leaving it as is might lead to problems like KT-74739.
+                        parameters += it.copyTo(function, type = it.type, varargElementType = it.varargElementType, defaultValue = null)
+                    }
+                }
 
                 annotations = irConstructor.annotations
             }
@@ -69,10 +71,14 @@ internal fun Context.getLoweredConstructorFunction(irConstructor: IrConstructor)
 
 internal val LOWERED_DELEGATING_CONSTRUCTOR_CALL by IrStatementOriginImpl
 
-internal class ConstructorsLowering(private val context: Context) : FileLoweringPass, IrElementTransformer<IrDeclaration?> {
-    private val createUninitializedInstance = context.ir.symbols.createUninitializedInstance
-    private val createUninitializedArray = context.ir.symbols.createUninitializedArray
-    private val initInstance = context.ir.symbols.initInstance
+/**
+ * Replaces constructor calls by (alloc + static call).
+ */
+internal class ConstructorsLowering(private val context: NativeLoweringContext) : FileLoweringPass, IrTransformer<IrDeclaration?>() {
+    private val createUninitializedInstance = context.symbols.createUninitializedInstance
+    private val createUninitializedArray = context.symbols.createUninitializedArray
+    private val createEmptyString = context.symbols.createEmptyString
+    private val initInstance = context.symbols.initInstance
 
     override fun lower(irFile: IrFile) {
         irFile.transform(this, data = null)
@@ -128,10 +134,11 @@ internal class ConstructorsLowering(private val context: Context) : FileLowering
                             irBuilder.at(expression).irGet(loweredConstructorFunction.dispatchReceiverParameter!!)
                         constructor.dispatchReceiverParameter -> {
                             require(constructedClass.isInner) { "Expected an inner class: ${constructedClass.render()}" }
-                            irBuilder.at(expression).irGet(loweredConstructorFunction.extensionReceiverParameter!!)
+                            irBuilder.at(expression).irGet(loweredConstructorFunction.parameters.find { it.kind == IrParameterKind.ExtensionReceiver }!!)
                         }
-                        is IrValueParameter ->
-                            irBuilder.at(expression).irGet(loweredConstructorFunction.valueParameters[value.index])
+                        is IrValueParameter -> {
+                            irBuilder.at(expression).irGet(loweredConstructorFunction.parameters[value.indexInParameters + 1])
+                        }
                         else -> expression
                     }
                 }
@@ -159,8 +166,8 @@ internal class ConstructorsLowering(private val context: Context) : FileLowering
     override fun visitConstructorCall(expression: IrConstructorCall, data: IrDeclaration?): IrExpression {
         expression.transformChildren(this, data)
 
-        require(expression.extensionReceiver == null) { "A constructor call cannot have the extension receiver: ${expression.render()}" }
         val constructor = expression.symbol.owner
+        require(constructor.parameters.none { it.kind == IrParameterKind.ExtensionReceiver }) { "A constructor call cannot have the extension receiver: ${expression.render()}" }
         val constructedType = constructor.constructedClassType
         val loweredConstructorFunction = context.getLoweredConstructorFunction(constructor)
         val irBuilder = context.createIrBuilder(data!!.symbol, expression.startOffset, expression.endOffset)
@@ -170,21 +177,19 @@ internal class ConstructorsLowering(private val context: Context) : FileLowering
             }
             constructor.constructedClass.isArray -> {
                 require(expression.dispatchReceiver == null) { "An array constructor call cannot have the dispatch receiver: ${expression.render()}" }
-                require(expression.valueArgumentsCount == 1) { "Expected a call to the array constructor with a single argument: ${expression.render()}" }
+                require(expression.arguments.size == 1) { "Expected a call to the array constructor with a single argument: ${expression.render()}" }
                 irBuilder.irCall(createUninitializedArray, constructedType, listOf(constructedType)).apply {
-                    putValueArgument(0, expression.getValueArgument(0)!!)
+                    arguments[0] = expression.arguments[0]!!
                 }
             }
             constructedType.isString() -> irBuilder.run {
                 require(expression.dispatchReceiver == null) { "A string constructor call cannot have the dispatch receiver: ${expression.render()}" }
-                require(expression.valueArgumentsCount == 0) { "Expected a call to the string constructor with no arguments: ${expression.render()}" }
-                irCall(createUninitializedArray, constructedType, listOf(constructedType)).apply {
-                    putValueArgument(0, irInt(0))
-                }
+                require(expression.arguments.isEmpty()) { "Expected a call to the string constructor with no arguments: ${expression.render()}" }
+                irBuilder.irCall(createEmptyString, constructedType)
             }
             constructedType.isAny() -> {
                 require(expression.dispatchReceiver == null) { "A kotlin.Any constructor call cannot have the dispatch receiver: ${expression.render()}" }
-                require(expression.valueArgumentsCount == 0) { "Expected a call to the kotlin.Any constructor with no arguments: ${expression.render()}" }
+                require(expression.arguments.isEmpty()) { "Expected a call to the kotlin.Any constructor with no arguments: ${expression.render()}" }
                 irBuilder.irCall(createUninitializedInstance, constructedType, listOf(constructedType))
             }
             else -> irBuilder.irBlock {
@@ -203,9 +208,9 @@ internal class ConstructorsLowering(private val context: Context) : FileLowering
         if (callee.symbol != initInstance)
             return super.visitCall(expression, data)
 
-        val instance = expression.getValueArgument(0)
-        val constructorCall = expression.getValueArgument(1) as IrConstructorCall
-        val loweredConstructorFunction = context.getLoweredConstructorFunction(constructorCall.symbol.owner)
+        val instance = expression.arguments[0]
+        val constructorCall = expression.arguments[1] as IrFunctionAccessExpression
+        val loweredConstructorFunction = context.getLoweredConstructorFunction(constructorCall.symbol.owner as IrConstructor)
         val irBuilder = context.createIrBuilder(data!!.symbol, expression.startOffset, expression.endOffset)
         return irBuilder.irCall(loweredConstructorFunction).apply {
             dispatchReceiver = instance
@@ -222,10 +227,9 @@ internal class ConstructorsLowering(private val context: Context) : FileLowering
             error("No outer receiver is supplied for an inner class constructor call: ${callSite.render()}")
         if (outerReceiver != null && !constructedClass.isInner)
             error("The outer receiver is supplied for a non-inner class constructor call: ${callSite.render()}")
-        require(callSite.extensionReceiver == null) { "Unexpected extension receiver: ${callSite.render()}" }
-        this.extensionReceiver = outerReceiver
-        (0..<callSite.valueArgumentsCount).forEach {
-            putValueArgument(it, callSite.getValueArgument(it))
+        require(callSite.symbol.owner.parameters.none { it.kind == IrParameterKind.ExtensionReceiver}) { "Unexpected extension receiver: ${callSite.render()}" }
+        (0..<callSite.arguments.size).forEach {
+            arguments[it + 1] = callSite.arguments[it]
         }
     }
 }

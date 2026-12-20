@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.backend.common.actualizer.checker
 
+import org.jetbrains.kotlin.backend.common.actualizer.IrExpectActualMap
 import org.jetbrains.kotlin.backend.common.actualizer.reportJavaDirectActualizationDefaultParametersInExpectFunction
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.util.hasAnnotation
@@ -15,9 +16,10 @@ import org.jetbrains.kotlin.name.StandardClassIds
  * Also see: [IrJavaDirectActualizationDefaultParametersInActualKmpChecker]
  */
 internal object IrJavaDirectActualizationDefaultParametersInExpectKmpChecker : IrExpectActualChecker {
+    @OptIn(IrExpectActualMap.MappingForCheckers::class)
     override fun check(context: IrExpectActualChecker.Context) = with(context) {
         val expectToActual = expectActualMap.expectToActual
-        for ((expectSymbol, actualSymbol) in expectToActual) {
+        for ([expectSymbol, actualSymbol] in expectToActual) {
             if (actualSymbol !is IrFunctionSymbol) continue
             if (expectSymbol !is IrFunctionSymbol) continue
 
@@ -29,7 +31,7 @@ internal object IrJavaDirectActualizationDefaultParametersInExpectKmpChecker : I
             // 2. All fake-overrides that exist in the expect declarations automatically exist in the actual declaration.
             //    And we do check fake overrides in the actual declaration in IrJavaDirectActualizationDefaultParametersInActualKmpChecker
             if (actual.hasAnnotation(StandardClassIds.Annotations.KotlinActual)) {
-                for (parameter in expect.valueParameters) {
+                for (parameter in expect.parameters) {
                     if (parameter.hasDefaultValue()) {
                         diagnosticsReporter.reportJavaDirectActualizationDefaultParametersInExpectFunction(
                             expectFunction = expect,

@@ -2,12 +2,6 @@ plugins {
     kotlin("multiplatform")
 }
 
-with(org.jetbrains.kotlin.gradle.targets.js.d8.D8Plugin.apply(rootProject)) {
-    // Test that we can set the version and it is a String.
-    // But use the default version since update this place every time anyway.
-    version = (version as String)
-}
-
 repositories {
     mavenLocal()
     mavenCentral()
@@ -29,7 +23,9 @@ kotlin {
     }
 }
 
-tasks.named<org.jetbrains.kotlin.gradle.targets.js.npm.LockCopyTask>("kotlinStorePackageLock") {
+rootProject.plugins.apply(org.jetbrains.kotlin.gradle.targets.wasm.d8.D8Plugin::class.java)
+
+tasks.named<org.jetbrains.kotlin.gradle.targets.js.npm.LockCopyTask>("kotlinWasmStorePackageLock") {
     //A little hacky way to make yarn results
     inputFile.fileValue(projectDir.resolve("packageLockStub"))
 }

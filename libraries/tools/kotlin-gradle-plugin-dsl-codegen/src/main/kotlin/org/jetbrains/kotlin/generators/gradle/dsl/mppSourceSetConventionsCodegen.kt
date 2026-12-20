@@ -5,14 +5,16 @@
 
 package org.jetbrains.kotlin.generators.gradle.dsl
 
+import org.jetbrains.kotlin.generators.arguments.getPrinterToFile
+import org.jetbrains.kotlin.utils.Printer
 import java.io.File
 
 fun main() {
-    generateKotlinMultiplatformSourceSetConventionsKt()
-    generateKotlinMultiplatformSourceSetConventionsImplKt()
+    generateKotlinMultiplatformSourceSetConventionsKt(::getPrinterToFile)
+    generateKotlinMultiplatformSourceSetConventionsImplKt(::getPrinterToFile)
 }
 
-private fun generateKotlinMultiplatformSourceSetConventionsKt() {
+internal fun generateKotlinMultiplatformSourceSetConventionsKt(withPrinterToFile: (targetFile: File, Printer.() -> Unit) -> Unit) {
     val sourceFile = File(kotlinGradlePluginApiSourceRoot)
         .resolve("org/jetbrains/kotlin/gradle/dsl/KotlinMultiplatformSourceSetConventions.kt")
 
@@ -34,11 +36,14 @@ private fun generateKotlinMultiplatformSourceSetConventionsKt() {
         .replaceRegion("Native Source Set Accessors", nativeDeclarations)
         .replaceRegion("Non-Native Source Set Accessors", nonNativeDeclarations)
         .replaceRegion("Common Source Set Accessors", commonDeclarations)
+        .trimEnd()
 
-    sourceFile.writeText(newSource)
+    withPrinterToFile(sourceFile) {
+        println(newSource)
+    }
 }
 
-private fun generateKotlinMultiplatformSourceSetConventionsImplKt() {
+internal fun generateKotlinMultiplatformSourceSetConventionsImplKt(withPrinterToFile: (targetFile: File, Printer.() -> Unit) -> Unit) {
     val sourceFile = File(kotlinGradlePluginSourceRoot)
         .resolve("org/jetbrains/kotlin/gradle/internal/dsl/KotlinMultiplatformSourceSetConventionsImpl.kt")
 
@@ -60,8 +65,11 @@ private fun generateKotlinMultiplatformSourceSetConventionsImplKt() {
         .replaceRegion("Native Source Set Accessors", nativeDeclarations)
         .replaceRegion("Non-Native Source Set Accessors", nonNativeDeclarations)
         .replaceRegion("Common Source Set Accessors", commonDeclarations)
+        .trimEnd()
 
-    sourceFile.writeText(newSource)
+    withPrinterToFile(sourceFile) {
+        println(newSource)
+    }
 }
 
 internal data class PlatformSourceSetConvention(
@@ -88,12 +96,13 @@ private val commonSourceSetConventions = listOf(
     CommonSourceSetConvention("linux", "all declared Linux targets", "linuxX64", "linuxArm64"),
     CommonSourceSetConvention("mingw", "all declared Mingw targets", "mingwX64", "mingwX86"),
     CommonSourceSetConvention("androidNative", "all declared Android Native targets", "androidNativeX64", "androidNativeArm64"),
+    CommonSourceSetConvention("web", "all declared JS and WasmJS targets", "js", "wasmJs"),
 )
 
 private val nonNativeSourceSetConventions = listOf(
     PlatformSourceSetConvention("jvm"),
     PlatformSourceSetConvention("js"),
-    PlatformSourceSetConvention("wasmJs", experimentalAnnotation = "@ExperimentalWasmDsl"),
+    PlatformSourceSetConvention("wasmJs"),
     PlatformSourceSetConvention("wasmWasi", experimentalAnnotation = "@ExperimentalWasmDsl"),
 )
 

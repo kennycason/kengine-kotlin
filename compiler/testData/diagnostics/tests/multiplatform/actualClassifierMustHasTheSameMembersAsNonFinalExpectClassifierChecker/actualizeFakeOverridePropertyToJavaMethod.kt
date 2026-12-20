@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: m1-common
 
@@ -24,3 +24,6 @@ public class FooImpl extends Base {
         return 1;
     }
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, integerLiteral, javaType, primaryConstructor,
+propertyDeclaration, typeAliasDeclaration */

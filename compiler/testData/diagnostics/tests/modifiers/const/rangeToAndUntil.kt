@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 const val a = 1
 const val b = 2
@@ -16,3 +16,5 @@ const val b = 2
 <!TYPE_CANT_BE_USED_FOR_CONST_VAL!>const<!> val rangeUntil4 = a.rangeUntil(b)
 <!TYPE_CANT_BE_USED_FOR_CONST_VAL!>const<!> val rangeUntil5 = 1..<b
 <!TYPE_CANT_BE_USED_FOR_CONST_VAL!>const<!> val rangeUntil6 = a..<b
+
+/* GENERATED_FIR_TAGS: const, integerLiteral, propertyDeclaration, rangeExpression */

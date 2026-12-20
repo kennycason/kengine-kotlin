@@ -1,15 +1,79 @@
 KaNamedFunctionSymbol:
+  anchorPsi: KtNamedFunction
   annotations: []
   callableId: /y
-  compilerVisibility: Public
+  contextParameters: [
+    KaContextParameterSymbol:
+      anchorPsi: KtContextReceiver
+      annotations: []
+      callableId: null
+      contextParameters: []
+      contextReceivers: []
+      isActual: false
+      isCompanion: false
+      isDelegated: false
+      isExpect: false
+      isExtension: false
+      isExternal: false
+      isVal: true
+      location: LOCAL
+      modality: FINAL
+      name: Int
+      origin: SOURCE
+      psi: KtContextReceiver
+      realPsi: KtContextReceiver
+      receiverParameter: null
+      returnType: KaUsualClassType:
+        annotations: []
+        typeArguments: []
+        type: kotlin/Int
+      typeParameters: []
+      visibility: PUBLIC
+      getContainingFileSymbol: KaFileSymbol(contextReceiversOnFunction.kt)
+      getContainingJvmClassName: ContextReceiversOnFunctionKt
+      getContainingModule: KaSourceModule "Sources of main"
+      deprecation: null
+      importableFqName: null
+    KaContextParameterSymbol:
+      anchorPsi: KtContextReceiver
+      annotations: []
+      callableId: null
+      contextParameters: []
+      contextReceivers: []
+      isActual: false
+      isCompanion: false
+      isDelegated: false
+      isExpect: false
+      isExtension: false
+      isExternal: false
+      isVal: true
+      location: LOCAL
+      modality: FINAL
+      name: s
+      origin: SOURCE
+      psi: KtContextReceiver
+      realPsi: KtContextReceiver
+      receiverParameter: null
+      returnType: KaUsualClassType:
+        annotations: []
+        typeArguments: []
+        type: kotlin/String
+      typeParameters: []
+      visibility: PUBLIC
+      getContainingFileSymbol: KaFileSymbol(contextReceiversOnFunction.kt)
+      getContainingJvmClassName: ContextReceiversOnFunctionKt
+      getContainingModule: KaSourceModule "Sources of main"
+      deprecation: null
+      importableFqName: null
+  ]
   contextReceivers: [
-    KtContextReceiver:
-      label: null
+    KaContextReceiver:
+      label: Int
       type: KaUsualClassType:
         annotations: []
         typeArguments: []
         type: kotlin/Int
-    KtContextReceiver:
+    KaContextReceiver:
       label: s
       type: KaUsualClassType:
         annotations: []
@@ -20,6 +84,7 @@ KaNamedFunctionSymbol:
   hasStableParameterNames: true
   isActual: false
   isBuiltinFunctionInvoke: false
+  isCompanion: false
   isExpect: false
   isExtension: false
   isExternal: false
@@ -34,6 +99,8 @@ KaNamedFunctionSymbol:
   modality: FINAL
   name: y
   origin: SOURCE
+  psi: KtNamedFunction
+  realPsi: KtNamedFunction
   receiverParameter: null
   returnType: KaUsualClassType:
     annotations: []
@@ -44,5 +111,9 @@ KaNamedFunctionSymbol:
   visibility: PUBLIC
   getContainingFileSymbol: KaFileSymbol(contextReceiversOnFunction.kt)
   getContainingJvmClassName: ContextReceiversOnFunctionKt
+  canBeOperator: false
   getContainingModule: KaSourceModule "Sources of main"
-  deprecationStatus: null
+  deprecation: null
+  returnValueStatus: Unspecified
+  javaMethodName: y
+  importableFqName: y

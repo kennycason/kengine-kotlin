@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.resolve.calls
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.UnsignedTypes
 import org.jetbrains.kotlin.builtins.functions.FunctionInvokeDescriptor
 import org.jetbrains.kotlin.builtins.isExtensionFunctionType
@@ -60,6 +61,7 @@ import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
+@K1Deprecation
 class DiagnosticReporterByTrackingStrategy(
     val constantExpressionEvaluator: ConstantExpressionEvaluator,
     val context: BasicCallResolutionContext,
@@ -517,7 +519,7 @@ class DiagnosticReporterByTrackingStrategy(
         val report = if (isWarning) trace::reportDiagnosticOnce else trace::report
 
         when (position) {
-            is ArgumentConstraintPosition<*> -> {
+            is RegularArgumentConstraintPosition<*> -> {
                 reportArgumentConstraintErrorByPosition(
                     error, position.argument as KotlinCallArgument,
                     isWarning, typeMismatchDiagnostic,
@@ -603,7 +605,8 @@ class DiagnosticReporterByTrackingStrategy(
             is InjectedAnotherStubTypeConstraintPosition<*>,
             is SimpleConstraintSystemConstraintPosition,
             ProvideDelegateFixationPosition,
-            is SemiFixVariableConstraintPosition
+            is ThrowableUpperBoundAllowingToFixIntoIt,
+            is SemiFixVariableConstraintPosition,
             -> {
                 if (AbstractTypeChecker.RUN_SLOW_ASSERTIONS) {
                     throw AssertionError("Constraint error in unexpected position: $position")
@@ -815,8 +818,6 @@ class DiagnosticReporterByTrackingStrategy(
             is ConstrainingTypeIsError -> {}
             // LowerPriorityToPreserveCompatibility is not expected to report something
             is LowerPriorityToPreserveCompatibility -> {}
-            // NoSuccessfulFork does not exist in K1
-            is NoSuccessfulFork -> shouldNotBeCalled()
             // MultiLambdaBuilderInferenceRestriction does not exist in K1
             is org.jetbrains.kotlin.resolve.calls.inference.model.MultiLambdaBuilderInferenceRestriction<*> -> shouldNotBeCalled()
             // NotEnoughInformationForTypeParameterImpl is already considered above
@@ -831,8 +832,7 @@ class DiagnosticReporterByTrackingStrategy(
             KtPsiUtil.deparenthesize(it) ?: it
         }
         if (expression != null) {
-            @Suppress("USELESS_IS_CHECK") // K2 warning suppression, TODO: KT-62472
-            if (expression.isNull() && expression is KtConstantExpression) {
+            if (expression.isNull()) {
                 val factory = when (diagnostic) {
                     is ArgumentNullabilityErrorDiagnostic -> NULL_FOR_NONNULL_TYPE
                     is ArgumentNullabilityWarningDiagnostic -> NULL_FOR_NONNULL_TYPE_WARNING
@@ -938,5 +938,7 @@ class DiagnosticReporterByTrackingStrategy(
 
 }
 
+@K1Deprecation
 val NewConstraintMismatch.upperKotlinType get() = upperType as KotlinType
+@K1Deprecation
 val NewConstraintMismatch.lowerKotlinType get() = lowerType as KotlinType

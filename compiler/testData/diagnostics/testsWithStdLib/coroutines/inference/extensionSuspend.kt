@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VARIABLE
 
@@ -41,3 +41,7 @@ fun <X> setOf(vararg x: X): Set<X> = TODO()
 interface A
 object B : A
 object C : A
+
+/* GENERATED_FIR_TAGS: annotationUseSiteTargetFile, classDeclaration, classReference, funWithExtensionReceiver,
+functionDeclaration, functionalType, integerLiteral, interfaceDeclaration, lambdaLiteral, nullableType,
+objectDeclaration, propertyDeclaration, suspend, typeParameter, typeWithExtension, vararg */

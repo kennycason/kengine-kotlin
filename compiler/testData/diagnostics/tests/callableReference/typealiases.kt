@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // Issue: KT-31199
 
@@ -13,3 +13,6 @@ inline fun <T, R> Iterable<T>.myMap(transform: (T) -> R): List<R> {
 fun usesGlobal(p: List<Global>) {
     p.myMap(Global::toUpperCase)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, functionalType, inline,
+nullableType, typeAliasDeclaration, typeParameter */

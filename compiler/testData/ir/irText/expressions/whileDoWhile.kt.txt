@@ -7,12 +7,10 @@ fun test() {
     tmp_0
   } /*~> Unit */
   while (less(arg0 = x, arg1 = 10)) { // BLOCK
-    { // BLOCK
-      val tmp_1: Int = x
-      x = tmp_1.inc()
-      tmp_1
-    } /*~> Unit */
-  }
+    val tmp_1: Int = x
+    x = tmp_1.inc()
+    tmp_1
+  } /*~> Unit */
   { // BLOCK
     do    while (less(arg0 = x, arg1 = 0))
   }

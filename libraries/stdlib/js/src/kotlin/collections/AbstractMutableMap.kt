@@ -36,15 +36,17 @@ public actual abstract class AbstractMutableMap<K, V> protected actual construct
         entries.clear()
     }
 
+    @IgnorableReturnValue
     actual abstract override fun put(key: K, value: V): V?
 
     actual override fun putAll(from: Map<out K, V>) {
         checkIsMutable()
-        for ((key, value) in from) {
+        for ([key, value] in from) {
             put(key, value)
         }
     }
 
+    @IgnorableReturnValue
     actual override fun remove(key: K): V? {
         checkIsMutable()
         val iter = entries.iterator()

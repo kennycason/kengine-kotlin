@@ -5,56 +5,155 @@
 
 package org.jetbrains.sir.lightclasses
 
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.symbols.*
+import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.sir.SirDeclaration
+import org.jetbrains.kotlin.sir.SirEnum
+import org.jetbrains.kotlin.sir.SirFunction
+import org.jetbrains.kotlin.sir.SirProtocol
+import org.jetbrains.kotlin.sir.SirVariable
 import org.jetbrains.kotlin.sir.providers.SirDeclarationProvider
 import org.jetbrains.kotlin.sir.providers.SirSession
+import org.jetbrains.kotlin.sir.providers.SirTranslationResult
+import org.jetbrains.kotlin.sir.providers.getSirParent
+import org.jetbrains.kotlin.sir.providers.source.KotlinSource
+import org.jetbrains.kotlin.sir.providers.utils.deprecatedAnnotation
+import org.jetbrains.kotlin.sir.providers.withSessions
+import org.jetbrains.kotlin.sir.util.isUnavailable
+import org.jetbrains.kotlin.sir.util.swiftIdentifier
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.sir.lightclasses.nodes.*
+import org.jetbrains.sir.lightclasses.utils.SirOperatorTranslationStrategy
 
 public class SirDeclarationFromKtSymbolProvider(
-    private val ktModule: KaModule,
     private val sirSession: SirSession,
 ) : SirDeclarationProvider {
-
-    override fun KaDeclarationSymbol.sirDeclaration(): SirDeclaration {
-        return when (val ktSymbol = this@sirDeclaration) {
+    public override fun KaDeclarationSymbol.toSir(): SirTranslationResult =
+        when (val ktSymbol = this@toSir) {
             is KaNamedClassSymbol -> {
-                SirClassFromKtSymbol(
-                    ktSymbol = ktSymbol,
-                    ktModule = ktModule,
-                    sirSession = sirSession,
-                )
+                when (ktSymbol.classKind) {
+                    KaClassKind.INTERFACE -> {
+                        val protocol = when {
+                            ktSymbol.classId in SirFlowFromKtSymbol.CLASS_IDS -> SirFlowFromKtSymbol(
+                                ktSymbol = ktSymbol,
+                                sirSession = sirSession,
+                            )
+                            else -> SirProtocolFromKtSymbol(
+                                ktSymbol = ktSymbol,
+                                sirSession = sirSession,
+                            )
+                        }
+                        SirTranslationResult.RegularInterface(
+                            declaration = protocol,
+                            bridgedImplementation = SirBridgedProtocolImplementationFromKtSymbol(protocol),
+                            markerDeclaration = protocol.existentialMarker,
+                            implementationMarkerDeclaration = protocol.implementationMarker,
+                            penBoxMarkerConformance = protocol.penBoxMarkerConformance,
+                            existentialExtension = protocol.existentialExtension,
+                            auxExtension = protocol.auxExtension,
+                            samConverter = protocol.samConverter,
+                            sealedType = protocol.sealedType,
+                        )
+                    }
+                    KaClassKind.ENUM_CLASS -> {
+                        createSirEnumFromKtSymbol(ktSymbol, sirSession).let(SirTranslationResult::Enum)
+                    }
+                    else -> {
+                        createSirClassFromKtSymbol(
+                            ktSymbol = ktSymbol,
+                            sirSession = sirSession,
+                        ).let {
+                            SirTranslationResult.RegularClass(
+                                declaration = it,
+                                sealedType = it.sealedType
+                            )
+                        }
+                    }
+                }
             }
             is KaConstructorSymbol -> {
-                SirInitFromKtSymbol(
+                SirRegularInitFromKtSymbol(
                     ktSymbol = ktSymbol,
-                    ktModule = ktModule,
                     sirSession = sirSession,
-                )
+                ).let(SirTranslationResult::Constructor)
             }
-            is KaFunctionSymbol -> {
-                SirFunctionFromKtSymbol(
-                    ktSymbol = ktSymbol,
-                    ktModule = ktModule,
-                    sirSession = sirSession,
-                )
+            is KaNamedFunctionSymbol -> {
+                SirOperatorTranslationStrategy(ktSymbol)?.translate(sirSession)
+                    ?: runIf(sirSession.withSessions { ktSymbol.getSirParent() is SirEnum }) {
+                        if (ktSymbol.isStatic && ktSymbol.name == StandardNames.ENUM_VALUE_OF) {
+                            SirTranslationResult.Untranslatable(KotlinSource(ktSymbol))
+                        } else null
+                    } ?: SirFunctionFromKtSymbol(
+                        ktSymbol = ktSymbol,
+                        sirSession = sirSession,
+                    ).takeUnlessUnavailableInProtocol()?.takeUnlessNSObjectConflict()
+                        ?.let(SirTranslationResult::RegularFunction)
+                    ?: SirTranslationResult.Untranslatable(KotlinSource(ktSymbol))
+            }
+            is KaEnumEntrySymbol -> {
+                SirTranslationResult.EnumCase(createSirEnumCaseFromKtSymbol(ktSymbol, sirSession))
             }
             is KaVariableSymbol -> {
-                SirVariableFromKtSymbol(
-                    ktSymbol = ktSymbol,
-                    ktModule = ktModule,
-                    sirSession = sirSession,
-                )
+                if (ktSymbol is KaPropertySymbol && (ktSymbol.isExtension || ktSymbol.contextParameters.isNotEmpty())) {
+                    ktSymbol.getter?.let {
+                        SirGetterFunctionFromKtSymbol(ktSymbol, it, sirSession)
+                    }?.takeUnlessUnavailableInProtocol()?.takeUnlessNSObjectConflict()?.let { getter ->
+                        val setter = ktSymbol.setter?.takeUnless { it.deprecatedAnnotation?.level == DeprecationLevel.HIDDEN }
+                            ?.let { SirSetterFunctionFromKtSymbol(ktSymbol, it, sirSession, getter) }
+                            ?.takeUnlessUnavailableInProtocol()?.takeUnlessNSObjectConflict()
+                        getter.setter = setter
+                        SirTranslationResult.ExtensionProperty(getter, setter)
+                    } ?: SirTranslationResult.Untranslatable(KotlinSource(ktSymbol))
+                } else {
+                    ktSymbol.toSirVariable()?.takeUnlessUnavailableInProtocol()?.takeUnlessNSObjectConflict()
+                        ?.let(SirTranslationResult::RegularProperty)
+                        ?: SirTranslationResult.Untranslatable(KotlinSource(ktSymbol))
+                }
             }
             is KaTypeAliasSymbol -> {
                 SirTypealiasFromKtSymbol(
                     ktSymbol = ktSymbol,
-                    ktModule = ktModule,
                     sirSession = sirSession,
-                )
+                ).let(SirTranslationResult::TypeAlias)
             }
             else -> TODO("encountered unknown symbol type - $ktSymbol. Error system should be reworked KT-65980")
         }
+
+    private fun KaVariableSymbol.toSirVariable(): SirAbstractVariableFromKtSymbol? =
+        if (this is KaPropertySymbol
+            && isStatic
+            && name == StandardNames.ENUM_ENTRIES
+        ) {
+            null
+        } else {
+            SirVariableFromKtSymbol(
+                ktSymbol = this@toSirVariable,
+                sirSession = sirSession,
+            )
+        }
+
+    private fun <T : SirDeclaration> T.takeUnlessUnavailableInProtocol(): T? =
+        takeUnless { it.parent is SirProtocol && it.isUnavailable }
+
+    private val nsObjectReservedProperties = setOf(
+        "debugDescription", "description", "hash", "hashValue", "superclass",
+    )
+    private val nsObjectReservedFunctions = setOf(
+        "copy()", "doesNotRecognizeSelector(_:)", "finalize()", "forwardingTarget(for:)", "hash(into:)", "method(for:)", "mutableCopy()",
+        "release()",
+    )
+
+    private fun <T : SirDeclaration> T.takeUnlessNSObjectConflict(): T? = when (this) {
+        is SirFromKtSymbol<*> if ktSymbol.isTopLevel -> this
+        is SirVariable -> this.takeUnless { name in nsObjectReservedProperties }
+        is SirFunction -> {
+            // Being lazy here, just checking the basic signature instead of the complete one
+            val parameters = listOfNotNull(contextParameter, extensionReceiverParameter) + parameters
+            val signature = parameters.joinToString(prefix = "${name.swiftIdentifier.trim('`')}(", postfix = ")", separator = "") {
+                "${it.argumentName?.swiftIdentifier?.trim('`') ?: "_"}:"
+            }
+            this.takeUnless { signature in nsObjectReservedFunctions }
+        }
+        else -> this
     }
 }

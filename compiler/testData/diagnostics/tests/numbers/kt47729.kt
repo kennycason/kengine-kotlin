@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: Kt-47447, KT-47729
 
 fun takeLong(value : Long) {}
@@ -20,3 +20,5 @@ fun test_1() {
     takeGeneric(1 + 1) // ok
     takeGenericX(1 + 1) // ok
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, nullableType, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun f(vararg t : Int, f : ()->Unit) {
 }
 
@@ -12,3 +12,5 @@ fun test() {
 
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, integerLiteral, lambdaLiteral, vararg */

@@ -26,7 +26,7 @@ open class KotlinJsBinaryContainer
 @Inject
 constructor(
     val target: KotlinTargetWithBinaries<KotlinJsIrCompilation, KotlinJsBinaryContainer>,
-    backingContainer: DomainObjectSet<JsIrBinary>,
+    private val backingContainer: DomainObjectSet<JsIrBinary>,
 ) : DomainObjectSet<JsIrBinary> by backingContainer {
     val project: Project
         get() = target.project
@@ -47,16 +47,9 @@ constructor(
         compilation: KotlinJsCompilation = defaultCompilation,
     ): List<JsIrBinary> {
         if (target is KotlinJsIrTarget) {
-            target.whenBrowserConfigured {
-                (this as KotlinJsIrSubTarget).produceExecutable()
-            }
 
-            target.whenNodejsConfigured {
-                (this as KotlinJsIrSubTarget).produceExecutable()
-            }
-
-            target.whenD8Configured {
-                (this as KotlinJsIrSubTarget).produceExecutable()
+            target.subTargets.all { subTarget ->
+                subTarget.processBinary()
             }
 
             return compilation.binaries.executableIrInternal(compilation as KotlinJsIrCompilation)
@@ -83,29 +76,27 @@ constructor(
         compilation: KotlinJsIrCompilation = defaultCompilation,
     ): List<JsIrBinary> {
         if (target is KotlinJsIrTarget) {
-            target.whenBrowserConfigured {
-                (this as KotlinJsIrSubTarget).produceLibrary()
+            target.subTargets.all { subTarget ->
+                subTarget.processBinary()
             }
 
-            target.whenNodejsConfigured {
-                (this as KotlinJsIrSubTarget).produceLibrary()
-            }
-
-            target.whenD8Configured {
-                (this as KotlinJsIrSubTarget).produceLibrary()
+            val factory = if (target.platformType == KotlinPlatformType.wasm) {
+                ::LibraryWasm
+            } else {
+                ::Library
             }
 
             return createBinaries(
                 compilation = compilation,
                 jsBinaryType = KotlinJsBinaryType.LIBRARY,
-                create = ::Library
+                create = factory
             )
         }
 
         throw GradleException(
             """
             Library can be produced only for IR compiler.
-            Use `kotlin.js.compiler=ir` Gradle property or `js(IR)` target declaration.
+            Use a `js {}` target declaration.
             """
         )
     }
@@ -160,6 +151,10 @@ constructor(
         }
 
         return binary
+    }
+
+    override fun disallowChanges() {
+        backingContainer.disallowChanges()
     }
 
     companion object {

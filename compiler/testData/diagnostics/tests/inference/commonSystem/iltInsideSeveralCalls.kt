@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNCHECKED_CAST -UNUSED_EXPRESSION
 
 fun <T> consumeLongAndMaterialize(x: Long): T = null as T
@@ -11,3 +11,6 @@ fun main() {
         consumeLongAndMaterialize(3L * 1000)
     } else true
 }
+
+/* GENERATED_FIR_TAGS: asExpression, functionDeclaration, ifExpression, integerLiteral, multiplicativeExpression,
+nullableType, typeParameter */

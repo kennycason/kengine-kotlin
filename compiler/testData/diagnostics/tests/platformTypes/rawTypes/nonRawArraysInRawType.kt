@@ -1,5 +1,5 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: Generic.java
 
@@ -25,3 +25,6 @@ fun main() {
         x.length // Arrays don't become raw
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, forLoop, functionDeclaration, javaFunction, javaProperty, localProperty,
+propertyDeclaration */

@@ -7,14 +7,12 @@ plugins {
     id("com.github.johnrengelman.shadow") version "4.0.3" apply false
 }
 
-repositories {
-    mavenCentral()
-}
 
-val baseProtobuf by configurations.creating
-val baseProtobufSources by configurations.creating
+val baseProtobuf = configurations.create("baseProtobuf")
+val baseProtobufSources = configurations.create("baseProtobufSources")
+val protobufPatches = configurations.create("protobufPatches")
 
-val protobufVersion: String by rootProject.extra
+val protobufVersion = rootProject.extra["protobufVersion"] as String
 val protobufJarPrefix = "protobuf-$protobufVersion"
 
 val renamedSources = "$buildDir/renamedSrc/"
@@ -22,18 +20,17 @@ val outputJarsPath = "$buildDir/libs"
 
 dependencies {
     baseProtobuf("com.google.protobuf:protobuf-java:$protobufVersion")
+    protobufPatches(project(":protobuf-patches"))
     baseProtobufSources("com.google.protobuf:protobuf-java:$protobufVersion:sources")
 }
 
-val prepare = tasks.register<ShadowJar>("prepare") {
+val prepare = tasks.register<ShadowJar>("shadow") {
+    dependsOn(":protobuf-patches:build")
     destinationDirectory.set(File(outputJarsPath))
     archiveVersion.set(protobufVersion)
-    archiveClassifier.set("")
-    from(
-        provider {
-            baseProtobuf.files.find { it.name.startsWith("protobuf-java") }?.canonicalPath
-        }
-    )
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(zipTree(protobufPatches.resolvedConfiguration.resolvedArtifacts.single { it.name == "protobuf-patches" }.file))
+    from(zipTree(baseProtobuf.files.find { it.name.startsWith("protobuf-java") }!!.canonicalPath))
 
     relocate("com.google.protobuf", "org.jetbrains.kotlin.protobuf" ) {
         exclude("META-INF/maven/com.google.protobuf/protobuf-java/pom.properties")
@@ -43,12 +40,17 @@ val prepare = tasks.register<ShadowJar>("prepare") {
 artifacts.add("default", prepare)
 
 val relocateSources = task<Copy>("relocateSources") {
+    dependsOn(":protobuf-patches:build")
     from(
         provider {
             zipTree(baseProtobufSources.files.find { it.name.startsWith("protobuf-java") && it.name.endsWith("-sources.jar") }
                         ?: throw GradleException("sources jar not found among ${baseProtobufSources.files}"))
         }
-    )
+    ) {
+        exclude("com/google/protobuf/CodedInputStream.java")
+    }
+
+    from(project(":protobuf-patches").extensions.getByType(SourceSetContainer::class.java).getByName("main").allSource.srcDirs)
 
     into(renamedSources)
 
@@ -78,7 +80,7 @@ publishing {
         }
         maven {
             name = "kotlinSpace"
-            url = uri("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies")
+            url = uri("https://packages.jetbrains.team/maven/p/kt/kotlin-dependencies")
             credentials(org.gradle.api.artifacts.repositories.PasswordCredentials::class)
         }
     }

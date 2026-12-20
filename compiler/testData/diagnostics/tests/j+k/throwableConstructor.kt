@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 
 class A : Throwable {
@@ -16,3 +16,5 @@ fun foo() {
     Throwable()
     Throwable("", Exception())
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, secondaryConstructor, stringLiteral */

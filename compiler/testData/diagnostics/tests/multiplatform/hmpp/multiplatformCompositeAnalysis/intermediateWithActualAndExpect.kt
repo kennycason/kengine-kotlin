@@ -1,15 +1,15 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 expect class A
 expect class B
 
 // MODULE: intermediate()()(common)
-// TARGET_PLATFORM: Common
 actual class B
 expect class C
 
 // MODULE: main()()(intermediate)
 actual class A
 actual class C
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect */

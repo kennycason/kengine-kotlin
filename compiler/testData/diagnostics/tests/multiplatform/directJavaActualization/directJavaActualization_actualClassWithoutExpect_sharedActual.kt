@@ -1,10 +1,11 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // WITH_STDLIB
 
 // MODULE: m1-common
 // FILE: common.kt
-expect class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!>
+<!JAVA_DIRECT_ACTUAL_WITHOUT_EXPECT{JVM}!>expect<!> class Foo
 
 expect class Bar {
     class TypealiasOnly
@@ -18,3 +19,5 @@ expect class Bar {
 
 // FILE: jvm.kt
 actual typealias Bar = Foo
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, javaType, nestedClass, typeAliasDeclaration */

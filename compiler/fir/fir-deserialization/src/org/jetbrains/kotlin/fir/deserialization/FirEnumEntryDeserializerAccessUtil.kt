@@ -17,12 +17,21 @@ import org.jetbrains.kotlin.fir.references.builder.buildErrorNamedReference
 import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
 import org.jetbrains.kotlin.fir.resolve.providers.getClassDeclaredPropertySymbols
 import org.jetbrains.kotlin.fir.resolve.toSymbol
-import org.jetbrains.kotlin.fir.types.ConeTypeProjection
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
+import org.jetbrains.kotlin.fir.types.constructClassType
 import org.jetbrains.kotlin.fir.types.toLookupTag
+import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.Name
 
-fun FirEnumEntryDeserializedAccessExpression.toQualifiedPropertyAccessExpression(session: FirSession): FirPropertyAccessExpression =
-    buildPropertyAccessExpression {
+fun FirEnumEntryDeserializedAccessExpression.toQualifiedPropertyAccessExpression(session: FirSession): FirPropertyAccessExpression {
+    return buildEnumEntryAccessExpression(this.enumClassId, this.enumEntryName, session)
+}
+
+fun buildEnumEntryAccessExpression(
+    enumClassId: ClassId,
+    enumEntryName: Name,
+    session: FirSession,
+): FirPropertyAccessExpression {
+    return buildPropertyAccessExpression {
         val entryPropertySymbol = session.getClassDeclaredPropertySymbols(
             enumClassId, enumEntryName,
         ).firstOrNull { it.isStatic }
@@ -40,20 +49,24 @@ fun FirEnumEntryDeserializedAccessExpression.toQualifiedPropertyAccessExpression
                         "Strange deserialized enum value: $enumClassId.$enumEntryName",
                         DiagnosticKind.Java,
                     )
+                    name = enumEntryName
                 }
             }
         }
 
-        val enumClassLookupTag = enumClassId.toLookupTag()
-        val enumClassType = ConeClassLikeTypeImpl(enumClassLookupTag, ConeTypeProjection.EMPTY_ARRAY, isMarkedNullable = false)
-        coneTypeOrNull = enumClassType
-
+        val lookupTag = enumClassId.toLookupTag()
+        val type = lookupTag.constructClassType()
         val receiver = buildResolvedQualifier {
-            coneTypeOrNull = enumClassType
+            coneTypeOrNull = type
             packageFqName = enumClassId.packageFqName
             relativeClassFqName = enumClassId.relativeClassName
-            symbol = enumClassLookupTag.toSymbol(session)
+            qualifierSymbol = lookupTag.toSymbol(session)
+            resolvedToCompanionObject = false
         }
+
+        coneTypeOrNull = type
         dispatchReceiver = receiver
         explicitReceiver = receiver
     }
+}
+

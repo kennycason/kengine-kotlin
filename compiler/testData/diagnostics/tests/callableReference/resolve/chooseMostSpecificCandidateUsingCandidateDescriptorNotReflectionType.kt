@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun test() {
@@ -13,3 +13,6 @@ fun valueParameter(c: CharSequence): CharSequence = TODO()
 fun valueParameter(s: String): CharSequence = TODO()
 
 fun <R> foo(f: (String) -> R) {}
+
+/* GENERATED_FIR_TAGS: callableReference, funWithExtensionReceiver, functionDeclaration, functionalType, nullableType,
+typeParameter */

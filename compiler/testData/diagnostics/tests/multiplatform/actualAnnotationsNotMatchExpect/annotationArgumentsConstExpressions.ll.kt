@@ -1,3 +1,7 @@
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // MODULE: m1-common
 // FILE: common.kt
@@ -136,3 +140,7 @@ actual fun complexNestedAnnotations() {}
     )
 )
 actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>complexNestedAnnotationsNotMatch<!>() {}
+
+/* GENERATED_FIR_TAGS: actual, additiveExpression, annotationDeclaration, classDeclaration, classReference,
+collectionLiteral, const, enumDeclaration, enumEntry, expect, functionDeclaration, nestedClass, objectDeclaration,
+outProjection, primaryConstructor, propertyDeclaration, starProjection, stringLiteral, vararg */

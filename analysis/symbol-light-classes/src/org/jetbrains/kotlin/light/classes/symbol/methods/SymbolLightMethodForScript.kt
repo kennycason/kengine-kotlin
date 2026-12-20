@@ -1,11 +1,13 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.light.classes.symbol.methods
 
 import com.intellij.psi.*
+import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
 import org.jetbrains.kotlin.asJava.builder.LightMemberOriginForDeclaration
 import org.jetbrains.kotlin.asJava.classes.lazyPub
 import org.jetbrains.kotlin.asJava.elements.KtLightIdentifier
@@ -14,6 +16,7 @@ import org.jetbrains.kotlin.light.classes.symbol.modifierLists.InitializedModifi
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightMemberModifierList
 import org.jetbrains.kotlin.light.classes.symbol.parameters.SymbolLightParameterList
 import org.jetbrains.kotlin.light.classes.symbol.parameters.SymbolLightScriptMainParameter
+import org.jetbrains.kotlin.light.classes.symbol.utils.cachedValue
 import org.jetbrains.kotlin.psi.KtScript
 import org.jetbrains.kotlin.resolve.jvm.diagnostics.JvmDeclarationOriginKind
 
@@ -21,20 +24,21 @@ internal sealed class SymbolLightMethodForScript(
     private val ktScript: KtScript,
     containingClass: SymbolLightClassBase,
     methodIndex: Int,
-) : SymbolLightMethodBase(
-    LightMemberOriginForDeclaration(ktScript, JvmDeclarationOriginKind.OTHER),
-    containingClass,
-    methodIndex
+) : SymbolLightMethodBaseImpl<KaScriptSymbol>(
+    lightMemberOrigin = LightMemberOriginForDeclaration(ktScript, JvmDeclarationOriginKind.OTHER),
+    containingClass = containingClass,
+    methodIndex = methodIndex,
+    generationMode = MethodGenerationMode.Regular(),
 ) {
     abstract override fun getName(): String
 
     override fun getNameIdentifier(): PsiIdentifier = KtLightIdentifier(this, ktDeclaration = null, name)
-
     override fun hasTypeParameters(): Boolean = false
     override fun getTypeParameterList(): PsiTypeParameterList? = null
     override fun getTypeParameters(): Array<PsiTypeParameter> = PsiTypeParameter.EMPTY_ARRAY
 
     override fun getParameterList(): PsiParameterList = _parameterList
+    override fun isVarArgs(): Boolean = false
 
     private val _parameterList by lazyPub {
         SymbolLightParameterList(
@@ -58,6 +62,7 @@ internal class SymbolLightMethodForScriptDefaultConstructor(
     ktScript: KtScript,
     containingClass: SymbolLightClassBase,
     methodIndex: Int,
+    override val symbolPointer: KaSymbolPointer<KaScriptSymbol>,
 ) : SymbolLightMethodForScript(
     ktScript,
     containingClass,
@@ -65,12 +70,10 @@ internal class SymbolLightMethodForScriptDefaultConstructor(
 ) {
     override fun getName(): String = containingClass.name ?: ""
 
-    override fun getModifierList(): PsiModifierList = _modifierList
-
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightMemberModifierList(
             containingDeclaration = this@SymbolLightMethodForScriptDefaultConstructor,
-            modifiersBox = InitializedModifiersBox(PsiModifier.PUBLIC)
+            modifiersBox = InitializedModifiersBox(PsiModifier.PUBLIC),
         )
     }
 
@@ -85,6 +88,7 @@ internal class SymbolLightMethodForScriptMain(
     ktScript: KtScript,
     containingClass: SymbolLightClassBase,
     methodIndex: Int,
+    override val symbolPointer: KaSymbolPointer<KaScriptSymbol>,
 ) : SymbolLightMethodForScript(
     ktScript,
     containingClass,
@@ -92,12 +96,10 @@ internal class SymbolLightMethodForScriptMain(
 ) {
     override fun getName(): String = "main"
 
-    override fun getModifierList(): PsiModifierList = _modifierList
-
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightMemberModifierList(
             containingDeclaration = this@SymbolLightMethodForScriptMain,
-            modifiersBox = InitializedModifiersBox(PsiModifier.PUBLIC, PsiModifier.STATIC, PsiModifier.FINAL)
+            modifiersBox = InitializedModifiersBox(PsiModifier.PUBLIC, PsiModifier.STATIC, PsiModifier.FINAL),
         )
     }
 

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 class Controller<T> {
     fun yield(t: T): Boolean = true
 }
@@ -17,9 +18,9 @@ fun <T> bar(a: A<T>, w: T) {
         baz(a, w)
 
         if (a is B) {
-            baz(<!DEBUG_INFO_SMARTCAST!>a<!>, 1)
-            baz(<!DEBUG_INFO_SMARTCAST!>a<!>, <!TYPE_MISMATCH!>w<!>)
-            baz(<!DEBUG_INFO_SMARTCAST!>a<!>, <!TYPE_MISMATCH!>""<!>)
+            baz(a, 1)
+            baz(a, w)
+            baz(a, <!ARGUMENT_TYPE_MISMATCH!>""<!>)
         }
 
         if (a is B || a is C) {
@@ -27,3 +28,7 @@ fun <T> bar(a: A<T>, w: T) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, disjunctionExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, ifExpression, integerLiteral, interfaceDeclaration, intersectionType, isExpression, lambdaLiteral,
+nullableType, smartcast, starProjection, stringLiteral, suspend, typeParameter, typeWithExtension */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: A.java
 
 public class A {
@@ -8,5 +9,7 @@ public class A {
 
 fun test(vararg values: A) {
     A.foo(*values)
-    A.foo(<!TYPE_MISMATCH!>values<!>)
+    A.foo(<!ARGUMENT_TYPE_MISMATCH!>values<!>)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, outProjection, vararg */

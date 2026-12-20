@@ -19,7 +19,7 @@ import org.jetbrains.kotlin.ir.builders.irSetField
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.types.typeWith
-import org.jetbrains.kotlin.ir.util.createImplicitParameterDeclarationWithWrappedDescriptor
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.name.Name
@@ -36,7 +36,10 @@ import org.jetbrains.kotlin.name.Name
 //    both `E.entries` and `enumEntries<E>` calls to the same enum in the same container.
 // 2) Static initializers have been lowered, so we're generating the `<clinit>` method manually, as opposed to adding static init sections
 //    as `EnumExternalEntriesLowering` does.
-class EnumEntriesIntrinsicMappingsCacheImpl(private val context: JvmBackendContext) : EnumEntriesIntrinsicMappingsCache() {
+class EnumEntriesIntrinsicMappingsCacheImpl(
+    private val context: JvmBackendContext,
+    val intrinsicExtensions: List<JvmIrIntrinsicExtension>,
+) : EnumEntriesIntrinsicMappingsCache() {
     private val storage = mutableMapOf<IrClass, MappingsClass>()
 
     private inner class MappingsClass(val containingClass: IrClass) {
@@ -44,7 +47,7 @@ class EnumEntriesIntrinsicMappingsCacheImpl(private val context: JvmBackendConte
             name = Name.identifier("EntriesIntrinsicMappings")
             origin = JvmLoweredDeclarationOrigin.ENUM_MAPPINGS_FOR_ENTRIES
         }.apply {
-            createImplicitParameterDeclarationWithWrappedDescriptor()
+            createThisReceiverParameter()
             parent = containingClass
         }
 
@@ -57,7 +60,7 @@ class EnumEntriesIntrinsicMappingsCacheImpl(private val context: JvmBackendConte
         val field = mappingsClass.enums.getOrPut(enumClass) {
             mappingsClass.irClass.addField {
                 name = Name.identifier("entries\$${mappingsClass.enums.size}")
-                type = context.ir.symbols.enumEntries.typeWith(enumClass.defaultType)
+                type = context.symbols.enumEntries.typeWith(enumClass.defaultType)
                 origin = JvmLoweredDeclarationOrigin.ENUM_MAPPINGS_FOR_ENTRIES
                 isFinal = true
                 isStatic = true
@@ -77,20 +80,20 @@ class EnumEntriesIntrinsicMappingsCacheImpl(private val context: JvmBackendConte
             clinit.body = context.createIrBuilder(clinit.symbol).irBlockBody(clinit) {
                 // Sort fields by name. Note that if there are a lot of calls to entries of different enums in the same container, it would
                 // result in the ordering "entries$0, entries$1, entries$10, entries$11, entries$12, ...", but it's not a big deal.
-                for ((enum, field) in klass.enums.entries.sortedBy { it.value.name }) {
+                for ([enum, field] in klass.enums.entries.sortedBy { it.value.name }) {
                     // For each field, we're generating:
                     //     entries$N = kotlin.enums.EnumEntriesKt.enumEntries(E.values())
                     val enumValues = enum.findEnumValuesFunction(backendContext)
                     +irSetField(
                         null, field,
-                        irCall(backendContext.ir.symbols.createEnumEntries).apply {
-                            putValueArgument(0, irCall(enumValues))
+                        irCall(backendContext.symbols.createEnumEntries).apply {
+                            arguments[0] = irCall(enumValues)
                         }
                     )
                 }
             }
 
-            ClassCodegen.getOrCreate(klass.irClass, backendContext).generate()
+            ClassCodegen.getOrCreate(klass.irClass, backendContext, intrinsicExtensions).generate()
         }
     }
 }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-64066, KT-53478
 // LANGUAGE: +NoBuilderInferenceWithoutAnnotationRestriction
@@ -24,3 +24,7 @@ fun box2() {
         uncompilingFun = { handleInt(it) }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, forLoop, functionDeclaration, functionalType, integerLiteral,
+lambdaLiteral, localProperty, nullableType, primaryConstructor, propertyDeclaration, typeConstraint, typeParameter,
+typeWithExtension */

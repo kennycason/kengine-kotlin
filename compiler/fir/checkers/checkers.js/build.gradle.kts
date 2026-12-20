@@ -1,9 +1,9 @@
-import org.jetbrains.kotlin.ideaExt.idea
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
-    id("generators.checkers.generated-sources")
+    id("generated-sources")
+    id("require-explicit-types")
 }
 
 dependencies {
@@ -12,16 +12,15 @@ dependencies {
     api(project(":compiler:fir:checkers"))
     api(project(":compiler:fir:checkers:checkers.web.common"))
 
-    // FE checks for modules use ModuleKind
-    // This dependency can be removed when we stop supporting PLAIN and UMD module systems
-    implementation(project(":js:js.serializer"))
+    implementation(project(":compiler:fir:diagnostic-renderers"))
+    implementation(project(":js:js.config"))
 
     /*
      * We can't remove this dependency until we use
      *   diagnostics framework from FE 1.0
      */
     implementation(project(":compiler:frontend"))
-    implementation(project(":compiler:psi"))
+    implementation(project(":compiler:psi:psi-api"))
 
     compileOnly(intellijCore())
 }
@@ -33,9 +32,4 @@ sourceSets {
     "test" { none() }
 }
 
-if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-    apply(plugin = "idea")
-    idea {
-        this.module.generatedSourceDirs.add(projectDir.resolve("gen"))
-    }
-}
+generatedDiagnosticContainersAndCheckerComponents()

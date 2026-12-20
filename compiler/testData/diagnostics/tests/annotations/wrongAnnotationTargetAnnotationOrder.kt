@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68489
 
 // FILE: BadA.java
@@ -25,3 +26,5 @@ val fieldedBadName: String = "badField"
 
 @field:GoodA
 val fieldedGoodName: String = "goodField"
+
+/* GENERATED_FIR_TAGS: annotationUseSiteTargetField, interfaceDeclaration, javaType, propertyDeclaration, stringLiteral */

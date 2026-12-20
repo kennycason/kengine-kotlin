@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-68469
 // FILE: Bar.java
@@ -18,3 +18,6 @@ class Foo {
 
     interface Inner
 }
+
+/* GENERATED_FIR_TAGS: annotationUseSiteTargetFile, classDeclaration, flexibleType, functionDeclaration,
+interfaceDeclaration, javaFunction, javaType, nestedClass, stringLiteral */

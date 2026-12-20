@@ -22,8 +22,8 @@ import org.jetbrains.kotlin.fir.expressions.impl.FirUnitExpression
 
 @FirBuilderDsl
 class FirUnitExpressionBuilder : FirAnnotationContainerBuilder {
-    override var source: KtSourceElement? = null
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
+    var source: KtSourceElement? = null
+    override val annotations: MutableList<FirAnnotation> = []
 
     @OptIn(FirImplementationDetail::class)
     override fun build(): FirExpression {

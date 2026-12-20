@@ -31,7 +31,7 @@ class TypeRemapper private constructor(
         typeMapping[type] = newType
     }
 
-    fun hasNoAdditionalMapping(type: String): Boolean {
+    fun hasPrimaryMapping(type: String): Boolean {
         return typeMapping.containsKey(type)
     }
 
@@ -44,10 +44,9 @@ class TypeRemapper private constructor(
     }
 
     fun registerTypeParameter(name: String) {
-        //TODO: enable after KT-34656 proper fix
-//        assert(typeParametersMapping[name] == null) {
-//            "Type parameter already registered $name"
-//        }
+        assert(typeParametersMapping[name] == null) {
+            "Type parameter already registered $name"
+        }
         typeParametersMapping[name] = null
     }
 
@@ -63,7 +62,7 @@ class TypeRemapper private constructor(
 
     companion object {
         @JvmStatic
-        fun createRoot(formalTypeParameters: TypeParameterMappings<*>): TypeRemapper {
+        fun createRoot(formalTypeParameters: TypeParameterMappings): TypeRemapper {
             return TypeRemapper(HashMap()).apply {
                 formalTypeParameters.forEach(::registerTypeParameter)
             }

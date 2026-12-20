@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 import kotlin.reflect.KMutableProperty0
 
@@ -36,3 +36,7 @@ class A : Screen {
         }.screen
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, getter, in, interfaceDeclaration, lambdaLiteral, nullableType, propertyDeclaration,
+propertyWithExtensionReceiver, stringLiteral, suspend, typeConstraint, typeParameter, typeWithExtension */

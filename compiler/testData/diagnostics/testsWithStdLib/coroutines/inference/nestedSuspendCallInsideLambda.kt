@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -CONTEXT_RECEIVERS_DEPRECATED
-// FIR_IDENTICAL
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 suspend fun wrapUp2() {
@@ -9,3 +9,5 @@ suspend fun wrapUp2() {
 }
 suspend fun <T> withContext(block: suspend () -> T) {}
 suspend fun <R> other(): R = TODO()
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, nullableType, suspend, typeParameter */

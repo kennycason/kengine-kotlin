@@ -13,26 +13,26 @@ import org.jetbrains.kotlin.fir.declarations.builder.buildImport
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
 import org.jetbrains.kotlin.fir.resolve.transformers.FirImportResolveTransformer
 import org.jetbrains.kotlin.fir.scopes.DelicateScopeAPI
-import org.jetbrains.kotlin.fir.scopes.defaultImportProvider
+import org.jetbrains.kotlin.fir.scopes.defaultImportsProvider
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
 class FirDefaultSimpleImportingScope(
     session: FirSession,
     scopeSession: ScopeSession,
-    private val priority: DefaultImportPriority,
+    val priority: DefaultImportPriority,
     private val excludedImportNames: Set<FqName>,
 ) : FirAbstractSimpleImportingScope(session, scopeSession) {
 
-    private fun FirImport.resolve(importResolveTransformer: FirImportResolveTransformer) =
+    private fun FirImport.resolve(importResolveTransformer: FirImportResolveTransformer): FirResolvedImport? =
         importResolveTransformer.transformImport(this, null) as? FirResolvedImport
 
     override val simpleImports: Map<Name, List<FirResolvedImport>> = run {
         val importResolveTransformer = FirImportResolveTransformer(session)
-        val defaultImportProvider = session.defaultImportProvider
-        val allDefaultImports = priority.getAllDefaultImports(defaultImportProvider, LanguageVersionSettingsImpl.DEFAULT)
+        val defaultImportsProvider = session.defaultImportsProvider
+        val allDefaultImports = priority.getAllDefaultImports(defaultImportsProvider, LanguageVersionSettingsImpl.DEFAULT)
         allDefaultImports
-            ?.filter { !it.isAllUnder && it.fqName !in excludedImportNames && it.fqName !in defaultImportProvider.excludedImports }
+            ?.filter { !it.isAllUnder && it.fqName !in excludedImportNames && it.fqName !in defaultImportsProvider.excludedImports }
             ?.mapNotNull {
                 buildImport {
                     importedFqName = it.fqName

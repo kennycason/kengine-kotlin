@@ -24,14 +24,10 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.FirResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.FirUserTypeRef
-import org.jetbrains.kotlin.fir.types.builder.buildUserTypeRef
-import org.jetbrains.kotlin.fir.types.impl.FirQualifierPartImpl
-import org.jetbrains.kotlin.fir.types.impl.FirTypeArgumentListImpl
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.plugin.sandbox.fir.fqn
-import org.jetbrains.kotlin.plugin.sandbox.fir.generators.NestedClassGeneratorWithSupertypesDependantOnAnnotationArgument.Key
+import org.jetbrains.kotlin.plugin.sandbox.fir.generators.NestedClassGeneratorWithSupertypesDependantOnAnnotationArgument.NestedClassGeneratorWithSupertypesDependantOnAnnotationArgumentGeneratorKey
 import org.jetbrains.kotlin.plugin.sandbox.fir.generators.SupertypesDependantOnAnnotationArgumentComponent.Companion.ANNOTATION_ID
 
 /**
@@ -62,7 +58,9 @@ class NestedClassGeneratorWithSupertypesDependantOnAnnotationArgument(session: F
         return when (name) {
             GENERATED -> {
                 if (owner !in session.myComponent.matchedClasses) return null
-                createNestedClass(owner, GENERATED, Key, classKind = ClassKind.INTERFACE) {
+                createNestedClass(
+                    owner, GENERATED, NestedClassGeneratorWithSupertypesDependantOnAnnotationArgumentGeneratorKey, ClassKind.INTERFACE,
+                ) {
                     modality = Modality.ABSTRACT
                 }.symbol
             }
@@ -74,7 +72,7 @@ class NestedClassGeneratorWithSupertypesDependantOnAnnotationArgument(session: F
         register(SupertypesDependantOnAnnotationArgumentComponent.PREDICATE)
     }
 
-    object Key : GeneratedDeclarationKey()
+    data object NestedClassGeneratorWithSupertypesDependantOnAnnotationArgumentGeneratorKey : GeneratedDeclarationKey()
 }
 
 class NestedClassSupertypesDependantOnAnnotationArgumentAdder(session: FirSession) : FirSupertypeGenerationExtension(session) {
@@ -83,7 +81,7 @@ class NestedClassSupertypesDependantOnAnnotationArgumentAdder(session: FirSessio
     }
 
     override fun needTransformSupertypes(declaration: FirClassLikeDeclaration): Boolean {
-        return declaration.origin.key == Key
+        return declaration.origin.key == NestedClassGeneratorWithSupertypesDependantOnAnnotationArgumentGeneratorKey
     }
 
     override fun computeAdditionalSupertypes(
@@ -96,14 +94,23 @@ class NestedClassSupertypesDependantOnAnnotationArgumentAdder(session: FirSessio
     override fun computeAdditionalSupertypesForGeneratedNestedClass(
         klass: FirRegularClass,
         typeResolver: TypeResolveService,
-    ): List<FirResolvedTypeRef> {
-        require(klass.origin.key == Key)
+    ): List<ConeKotlinType> {
+        require(klass.origin.key == NestedClassGeneratorWithSupertypesDependantOnAnnotationArgumentGeneratorKey)
         val container = klass.getContainingDeclaration(session) ?: return emptyList()
         val annotation = container.annotations.getAnnotationByClassId(ANNOTATION_ID, session) as? FirAnnotationCall ?: return emptyList()
         val getClassCall = annotation.arguments.singleOrNull() as? FirGetClassCall ?: return emptyList()
         val qualifierParts = createQualifier(getClassCall.argument) ?: return emptyList()
-        val unresolvedType = createUserType(qualifierParts)
-        return listOf(typeResolver.resolveUserType(unresolvedType))
+        return listOf(
+            typeFromQualifierParts(
+                isMarkedNullable = false,
+                source = klass.source!!,
+                typeResolver = typeResolver
+            ) {
+                for (name in qualifierParts) {
+                    part(name)
+                }
+            }
+        )
     }
 
     private fun createQualifier(argument: FirExpression): List<Name>? {
@@ -118,15 +125,6 @@ class NestedClassSupertypesDependantOnAnnotationArgumentAdder(session: FirSessio
 
         createQualifierImpl(argument)
         return result.takeIf { it.isNotEmpty() }
-    }
-
-    private fun createUserType(qualifierParts: List<Name>): FirUserTypeRef {
-        return buildUserTypeRef {
-            isMarkedNullable = false
-            qualifierParts.mapTo(qualifier) {
-                FirQualifierPartImpl(source = null, it, typeArgumentList = FirTypeArgumentListImpl(source = null))
-            }
-        }
     }
 }
 

@@ -36,7 +36,7 @@ import org.jetbrains.kotlin.gradle.tasks.K2MultiplatformStructure
 import org.jetbrains.kotlin.gradle.tasks.KaptGenerateStubs
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jetbrains.kotlin.gradle.tasks.toSingleCompilerPluginOptions
-import org.jetbrains.kotlin.gradle.utils.*
+import org.jetbrains.kotlin.gradle.utils.KotlinJvmCompilerOptionsDefault
 import org.jetbrains.kotlin.gradle.utils.classpathAsList
 import org.jetbrains.kotlin.gradle.utils.destinationAsFile
 import org.jetbrains.kotlin.gradle.utils.toPathsArray
@@ -72,9 +72,6 @@ abstract class KaptGenerateStubsTask @Inject constructor(
     @get:Input
     abstract val verbose: Property<Boolean>
 
-    @get:Input
-    abstract val useK2Kapt: Property<Boolean>
-
     /**
      * Changes in this additional sources will trigger stubs regeneration,
      * but the sources themselves will not be used to find kapt annotations and generate stubs.
@@ -100,9 +97,6 @@ abstract class KaptGenerateStubsTask @Inject constructor(
     override val scriptSources: FileCollection = objectFactory.fileCollection()
 
     @get:Internal
-    override val androidLayoutResources: FileCollection = objectFactory.fileCollection()
-
-    @get:Internal
     abstract val kotlinCompileDestinationDirectory: DirectoryProperty
 
     override val incrementalProps: List<FileCollection>
@@ -110,7 +104,6 @@ abstract class KaptGenerateStubsTask @Inject constructor(
             sources,
             javaSources,
             commonSourceSet,
-            classpathSnapshotProperties.classpath,
             classpathSnapshotProperties.classpathSnapshot
         )
 
@@ -120,7 +113,6 @@ abstract class KaptGenerateStubsTask @Inject constructor(
 
             KotlinJvmCompilerOptionsHelper.fillCompilerArguments(compilerOptions, args)
 
-            overrideArgsUsingTaskModuleNameWithWarning(args)
             requireNotNull(args.moduleName)
 
             // Copied from KotlinCompile
@@ -135,10 +127,6 @@ abstract class KaptGenerateStubsTask @Inject constructor(
 
             args.verbose = verbose.get()
             args.destinationAsFile = destinationDirectory.get().asFile
-
-            if (useK2Kapt.get()) {
-                args.freeArgs += "-Xuse-k2-kapt"
-            }
         }
 
         pluginClasspath { args ->
@@ -146,7 +134,7 @@ abstract class KaptGenerateStubsTask @Inject constructor(
                 listOfNotNull(
                     pluginClasspath, kotlinPluginData?.orNull?.classpath
                 ).reduce(FileCollection::plus).toPathsArray()
-            }
+            } ?: emptyArray()
         }
 
         dependencyClasspath { args ->
@@ -154,7 +142,7 @@ abstract class KaptGenerateStubsTask @Inject constructor(
             args.friendPaths = friendPaths.toPathsArray()
         }
 
-        sources{ args ->
+        sources { args ->
             args.freeArgs += (scriptSources.asFileTree.files + javaSources.files + sources.asFileTree.files).map { it.absolutePath }
         }
     }

@@ -4,6 +4,7 @@
  */
 package org.jetbrains.kotlin.native.interop.gen
 
+import org.jetbrains.kotlin.native.interop.gen.jvm.CCallMode
 import org.jetbrains.kotlin.native.interop.gen.jvm.GenerationMode
 import org.jetbrains.kotlin.native.interop.gen.jvm.KotlinPlatform
 import org.jetbrains.kotlin.native.interop.indexer.*
@@ -78,43 +79,11 @@ internal class StructStubBuilder(
                 AnnotationStub.CStruct(it)
             }
         }
-        val cPlusPlusClassAnnotation = if (context.configuration.library.language == Language.CPP
-                && def.kind == StructDef.Kind.CLASS) {
-            AnnotationStub.CStruct.CPlusPlusClass
-        } else {
-            null
-        }
-        val structAnnotations = listOfNotNull(structAnnotation, cPlusPlusClassAnnotation)
+        val structAnnotations = listOfNotNull(structAnnotation)
 
         val classifier = context.getKotlinClassForPointed(decl)
 
-        val destructor = if (def.methods.any { it.isCxxDestructor && it.name == "__destroy__" }) {
-            listOf(
-                    FunctionStub(
-                            name = "__destroy__",
-                            returnType = ClassifierStubType(Classifier("kotlin", "Unit")),
-                            parameters = emptyList(),
-                            origin = StubOrigin.Synthetic.ManagedTypeDetails,
-                            annotations = mutableListOf(),
-                            receiver = null, // ReceiverParameterStub()
-                            modality = MemberStubModality.FINAL
-                    )
-            )
-        } else emptyList()
-
-        val methods: List<FunctionStub> =
-            def.methods
-                    .filter { it.isCxxInstanceMethod }
-                    // TODO: this excludes all similar named methods from all calsses.
-                    // Consider using fqnames or something.
-                    .filterNot { it.name in context.configuration.excludedFunctions }
-                    .map { func ->
-                        try {
-                            (FunctionStubBuilder(context, func, skipOverloads = true).build().map { it as FunctionStub }).single()
-                        } catch (e: Throwable) {
-                            null
-                        }
-                    }.filterNotNull() + destructor
+        val methods: List<FunctionStub> = emptyList()
 
         val fields: List<PropertyStub?> = def.fields.map { field ->
             try {
@@ -216,52 +185,6 @@ internal class StructStubBuilder(
             context.generationMode == GenerationMode.METADATA
         }
 
-        val classMethods: List<FunctionStub> =
-                def.methods
-                        .filter { !it.isCxxInstanceMethod }
-                        .map { func ->
-                            try {
-                                FunctionStubBuilder(context, func, skipOverloads = true).build().map { it as FunctionStub }.single()
-                            } catch (e: Throwable) {
-                                null
-                            }
-                        }.filterNotNull()
-
-        // Here's what we have for C++.
-        // Note that we account for constructors and the destructor twice.
-        // class XXX {
-        //
-        //    // These are in the `secondaryConstructors` variable.
-        //    // their signatures match the signatures of __init__ modulo `self` parameters.
-        //    // The primary constructor will be created for the class the same way as for interop structs.
-        //    constructor(z)
-        //    constructor(t, u)
-        //    __destroy__()
-        //
-        //    // These go into `methods`
-        //    foo()
-        //    bar(x, y)
-        //
-        //    Companion {
-        //      // These all go to `classMethods`
-        //      __init__(self, z)
-        //      __init__(self, t, u)
-        //      __destroy__(self)
-        //      aStaticMathod()
-        //    }
-        //  }
-
-        val secondaryConstructors: List<ConstructorStub> =
-                def.methods
-                    .filter { it.isCxxConstructor }
-                    .map { func ->
-                        try {
-                            ConstructorStubBuilder(context, func).build().map { it as ConstructorStub }.single()
-                        } catch (e: Throwable) {
-                            null
-                        }
-                    }.filterNotNull()
-
         val classFields = def.staticFields
                 .map { field -> (GlobalStubBuilder(context, field).build().map{ it as PropertyStub }).single() }
 
@@ -270,87 +193,22 @@ internal class StructStubBuilder(
             superClassInit = companionSuperInit,
             annotations = listOfNotNull(annotation, AnnotationStub.Deprecated.deprecatedCVariableCompanion),
             properties = classFields,
-            methods = classMethods
+            methods = emptyList()
         )
-
-        val interfaces = if (context.configuration.library.language == Language.CPP && def.kind == StructDef.Kind.CLASS) {
-            listOfNotNull(
-                    ClassifierStubType(Classifier.topLevel("kotlinx.cinterop", "CPlusPlusClass")),
-                    // TODO: Only if skia plugin is active!
-                    if (methods.any { it.name == "unref" }) {
-                        ClassifierStubType(Classifier.topLevel("kotlinx.cinterop", "SkiaRefCnt"))
-                    } else {
-                        null
-                    }
-            )
-        } else emptyList()
 
         val classStub = ClassStub.Simple(
                 classifier,
                 origin = origin,
                 properties = fields.filterNotNull() + if (platform == KotlinPlatform.NATIVE) bitFields else emptyList(),
-                constructors = listOf(primaryConstructor) + secondaryConstructors,
+                constructors = listOf(primaryConstructor),
                 methods = methods,
                 modality = ClassStubModality.NONE,
                 annotations = structAnnotations,
                 superClassInit = superClassInit,
                 companion = companion,
-                interfaces = interfaces
+                interfaces = emptyList()
         )
-
-        return if (context.configuration.library.language == Language.CPP && def.kind == StructDef.Kind.CLASS) {
-            try {
-                listOfNotNull(classStub, buildManagedWrapper(classStub))
-            } catch (e: Throwable) {
-                emptyList()
-            }
-        } else {
-            listOf(classStub)
-        }
-    }
-
-    private fun buildManagedWrapper(classStub: ClassStub.Simple): ClassStub.Simple? {
-        val copier = DeepCopyForManagedWrapper(classStub, context)
-
-        val managedName = copier.managedWrapperClassifier(classStub.classifier) ?: run {
-            return null
-        }
-
-        val managed = PropertyStub(
-                name = "managed",
-                type = ClassifierStubType(Classifier.topLevel("kotlin", "Boolean")),
-                kind = PropertyStub.Kind.Val(getter = PropertyAccessor.Getter.SimpleGetter()),
-                modality = MemberStubModality.FINAL,
-                origin = StubOrigin.Synthetic.ManagedTypeDetails
-        )
-
-        val constructors = classStub.constructors.map { copier.visitConstructor(it) }
-
-        val managedWrapper = ClassStub.Simple(
-                managedName,
-                classStub.modality,
-                constructors,
-                classStub.methods.map { copier.visitFunction(it) } ,
-                superClassInit = SuperClassInit(
-                        ClassifierStubType(
-                                Classifier.topLevel("kotlinx.cinterop", "ManagedType"),
-                                listOf(TypeArgumentStub(ClassifierStubType(classStub.classifier)))
-                        ),
-                        listOf( GetConstructorParameter(constructors.single { it.isPrimary }.parameters.first()) )
-                ),
-                interfaces = emptyList(),
-                properties = listOf(managed) + classStub.properties.map { copier.visitProperty(it) },
-                classStub.origin,
-                annotations = listOf(AnnotationStub.CStruct.ManagedType),
-                childrenClasses = emptyList(),
-                companion = ClassStub.Companion(
-                        classifier = managedName.nested("Companion"),
-                        methods = classStub.companion!!.methods
-                                .filterNot { it.name == "__init__" || it.name == "__destroy__" }
-                                .map { copier.visitFunction(it) },
-                )
-        )
-        return managedWrapper
+        return listOf(classStub)
     }
 
     private fun getArrayLength(type: ArrayType): Long {
@@ -431,7 +289,7 @@ internal class EnumStubBuilder(
                         accumulator
                     }
                 }
-        val (canonicalConstants, aliasConstants) = enumDef.constants.partition { canonicalsByValue[it.value] == it }
+        val [canonicalConstants, aliasConstants] = enumDef.constants.partition { canonicalsByValue[it.value] == it }
 
         val canonicalEntriesWithAliases = canonicalConstants
                 .sortedBy { it.value } // TODO: Is it stable enough?
@@ -628,14 +486,30 @@ internal abstract class FunctionalStubBuilder(
 
     abstract override fun build(): List<StubIrElement>
 
-    fun buildParameters(parameters: MutableList<FunctionParameterStub>, platform: KotlinPlatform): Boolean {
+    data class ParametersBuildResult(
+            val primary: List<FunctionParameterStub>,
+            /** Parallel list to [primary] where eligible parameters are replaced by their
+             *  `kotlin.String?` form. `null` when no parameter is eligible. */
+            val stringConverted: List<FunctionParameterStub>?,
+            val hasStableParameterNames: Boolean,
+    )
+
+    /**
+     * Builds Kotlin parameter stubs for [func] in a single pass, producing the canonical
+     * form (`primary`) and, when any C parameter is eligible for `kotlin.String?`
+     * conversion, a parallel `stringConverted` form. `stringConverted` is `null` when no
+     * parameter is eligible, signalling that a second overload would be redundant.
+     *
+     * String-form stubs are also registered with [BridgeGenerationComponentsBuilder] so
+     * the bridge can later wrap arguments with `?.cstr?.getPointer(memScope)`.
+     */
+    fun buildParameters(): ParametersBuildResult {
+        val primary = mutableListOf<FunctionParameterStub>()
+        val stringConverted = mutableListOf<FunctionParameterStub>()
         var hasStableParameterNames = true
-        val funcParameters = if (func.isCxxInstanceMethod) {
-            func.parameters.drop(1)
-        } else {
-            func.parameters
-        }
-        funcParameters.forEachIndexed { index, parameter ->
+        var anyStringConversion = false
+
+        func.parameters.forEachIndexed { index, parameter ->
             val parameterName = parameter.name.let {
                 if (it == null || it.isEmpty()) {
                     hasStableParameterNames = false
@@ -645,43 +519,72 @@ internal abstract class FunctionalStubBuilder(
                 }
             }
 
-            val representAsValuesRef = representCFunctionParameterAsValuesRef(parameter.type)
-            parameters += when {
-                representCFunctionParameterAsString(func, parameter.type) -> {
-                    val annotations = when (platform) {
-                        KotlinPlatform.JVM -> emptyList()
-                        KotlinPlatform.NATIVE -> listOf(AnnotationStub.CCall.CString)
-                    }
-                    val type = KotlinTypes.string.makeNullable().toStubIrType()
-                    val functionParameterStub = FunctionParameterStub(parameterName, type, annotations)
-                    context.bridgeComponentsBuilder.cStringParameters += functionParameterStub
-                    functionParameterStub
-                }
-                representCFunctionParameterAsWString(func, parameter.type) -> {
-                    val annotations = when (platform) {
-                        KotlinPlatform.JVM -> emptyList()
-                        KotlinPlatform.NATIVE -> listOf(AnnotationStub.CCall.WCString)
-                    }
-                    val type = KotlinTypes.string.makeNullable().toStubIrType()
-                    val functionParameterStub = FunctionParameterStub(parameterName, type, annotations)
-                    context.bridgeComponentsBuilder.wCStringParameters += functionParameterStub
-                    functionParameterStub
-                }
-                representAsValuesRef != null -> {
-                    FunctionParameterStub(parameterName, representAsValuesRef.toStubIrType())
-                }
-                else -> {
-                    val mirror = context.mirror(parameter.type)
-                    val type = mirror.argType.toStubIrType()
-                    FunctionParameterStub(parameterName, type)
-                }
+            val primaryStub = buildPrimaryParameterStub(parameterName, parameter)
+            primary += primaryStub
+
+            val stringStub = buildStringParameterStub(parameterName, parameter)
+            if (stringStub != null) {
+                anyStringConversion = true
+                stringConverted += stringStub
+            } else {
+                stringConverted += primaryStub
             }
         }
-        return hasStableParameterNames
+
+        return ParametersBuildResult(
+                primary = primary,
+                stringConverted = stringConverted.takeIf { anyStringConversion },
+                hasStableParameterNames = hasStableParameterNames,
+        )
+    }
+
+    private fun buildPrimaryParameterStub(
+            parameterName: String,
+            parameter: Parameter,
+    ): FunctionParameterStub {
+        val representAsValuesRef = representCFunctionParameterAsValuesRef(parameter.type)
+        return if (representAsValuesRef != null) {
+            FunctionParameterStub(parameterName, representAsValuesRef.toStubIrType())
+        } else {
+            val mirror = context.mirror(parameter.type)
+            FunctionParameterStub(parameterName, mirror.argType.toStubIrType())
+        }
+    }
+
+    private fun buildStringParameterStub(
+            parameterName: String,
+            parameter: Parameter,
+    ): FunctionParameterStub? = when {
+        representCFunctionParameterAsString(parameter.type) -> {
+            val annotations = when (context.platform) {
+                KotlinPlatform.JVM -> emptyList()
+                KotlinPlatform.NATIVE -> listOf(AnnotationStub.CCall.CString)
+            }
+            val type = KotlinTypes.string.makeNullable().toStubIrType()
+            FunctionParameterStub(parameterName, type, annotations).also {
+                context.bridgeComponentsBuilder.cStringParameters += it
+            }
+        }
+        representCFunctionParameterAsWString(parameter.type) -> {
+            val annotations = when (context.platform) {
+                KotlinPlatform.JVM -> emptyList()
+                KotlinPlatform.NATIVE -> listOf(AnnotationStub.CCall.WCString)
+            }
+            val type = KotlinTypes.string.makeNullable().toStubIrType()
+            FunctionParameterStub(parameterName, type, annotations).also {
+                context.bridgeComponentsBuilder.wCStringParameters += it
+            }
+        }
+        else -> null
     }
 
     protected fun buildFunctionAnnotations(func: FunctionDecl, stubName: String = func.name) =
-            listOf(AnnotationStub.CCall.Symbol("${context.generateNextUniqueId("knifunptr_")}_${stubName}"))
+            cCallModeAnnotations(
+                    name = func.name,
+                    directAccess = func.directAccess,
+                    direct = { symbolName -> listOf(AnnotationStub.CCall.Direct(symbolName)) },
+                    indirect = { AnnotationStub.CCall.Symbol(context.generateBridgeSymbol("knifunptr", stubName)) },
+            )
 
     protected fun FunctionDecl.returnsVoid(): Boolean = this.returnType.unwrapTypedefs() is VoidType
 
@@ -715,9 +618,6 @@ internal abstract class FunctionalStubBuilder(
 
     private val platformWStringTypes = setOf("LPCWSTR")
 
-    private val noStringConversion: Set<String>
-        get() = context.configuration.noStringConversion
-
     private fun Type.isAliasOf(names: Set<String>): Boolean {
         var type = this
         while (type is Typedef) {
@@ -727,16 +627,14 @@ internal abstract class FunctionalStubBuilder(
         return false
     }
 
-    private fun representCFunctionParameterAsString(function: FunctionDecl, type: Type): Boolean {
+    private fun representCFunctionParameterAsString(type: Type): Boolean {
         val unwrappedType = type.unwrapTypedefs()
         return unwrappedType is PointerType && unwrappedType.pointeeIsConst &&
-                unwrappedType.pointeeType.unwrapTypedefs() == CharType &&
-                !noStringConversion.contains(function.name)
+                unwrappedType.pointeeType.unwrapTypedefs() == CharType
     }
 
     // We take this approach as generic 'const short*' shall not be used as String.
-    private fun representCFunctionParameterAsWString(function: FunctionDecl, type: Type) = type.isAliasOf(platformWStringTypes)
-            && !noStringConversion.contains(function.name)
+    private fun representCFunctionParameterAsWString(type: Type) = type.isAliasOf(platformWStringTypes)
 }
 
 internal class FunctionStubBuilder(
@@ -746,97 +644,87 @@ internal class FunctionStubBuilder(
 ) : FunctionalStubBuilder(context, func, skipOverloads) {
 
     override fun build(): List<StubIrElement> {
-        val platform = context.platform
-        val parameters = mutableListOf<FunctionParameterStub>()
+        val builtParameters = buildParameters()
+        // Compute the return type before registering the function: any throw from
+        // `mirror(returnType)` must propagate without leaving the name registered, otherwise
+        // subsequent overloads of the same function would be silently dedup'd against
+        // a phantom registration.
+        val returnType = computeReturnType()
 
-        val hasStableParameterNames = buildParameters(parameters, platform)
-
-        val returnType = when {
-            func.returnsVoid() -> KotlinTypes.unit
-            else -> context.mirror(func.returnType).argType
-        }.toStubIrType()
-
-        if (skipOverloads && context.isOverloading(func.fullName, parameters.map { it.type }))
+        if (skipOverloads && !context.tryRegisterFunction(func.fullName, builtParameters.primary.map { it.type }))
             return emptyList()
 
+        // NB: The order of synthesized overloads is historical:
+        // 1. String-converting overload (if any)
+        // 2. Primary overload
+        // This order should affect only the internal numeration of stub IDs and nothing more.
+        // It means we probably can change it if a need arise.
+        val stringConvertedParams = builtParameters.stringConverted
+                ?.takeIf { func.name !in context.configuration.noStringConversion }
+
+        val overloads = mutableListOf<StubIrElement>()
+        if (stringConvertedParams != null) {
+            overloads += assembleFunctionStub(stringConvertedParams, returnType, builtParameters.hasStableParameterNames)
+        }
+        val primaryStub = assembleFunctionStub(builtParameters.primary, returnType, builtParameters.hasStableParameterNames)
+        if (stringConvertedParams != null) {
+            // When a String-converting twin is emitted alongside the primary, deprioritize the primary so
+            // unconstrained references like `::foo` and ambiguous calls like `foo(null)` keep resolving to
+            // the String-converting overload - preserving the behavior that existed before this dual-overload
+            // twin was introduced. Explicit `CValuesRef`/`CPointer` arguments still pick the primary
+            // unambiguously.
+            primaryStub.annotations += AnnotationStub.LowPriorityInOverloadResolution
+            // Mark the new `CValuesRef`-accepting overload as experimental unconditionally - even in
+            // platform libraries, which are built with `-Xdisable-experimental-annotation`. Otherwise users
+            // of platform libs would silently start hitting the new overload (e.g. when passing a
+            // `CValuesRef`) without any opt-in signal. The global `addExperimentalAnnotations` pass
+            // dedupes, so user-built cinterop libs won't get a duplicate annotation.
+            primaryStub.annotations += AnnotationStub.ExperimentalForeignApi
+        }
+        overloads += primaryStub
+        return overloads
+    }
+
+    private fun computeReturnType(): StubType = when {
+        func.returnsVoid() -> KotlinTypes.unit
+        else -> context.mirror(func.returnType).argType
+    }.toStubIrType()
+
+    private fun assembleFunctionStub(
+            parameters: List<FunctionParameterStub>,
+            returnType: StubType,
+            hasStableParameterNames: Boolean,
+    ): FunctionStub {
         val annotations: List<AnnotationStub>
         val mustBeExternal: Boolean
-        if (platform == KotlinPlatform.JVM) {
+        val finalParameters: List<FunctionParameterStub>
+        if (context.platform == KotlinPlatform.JVM) {
             annotations = emptyList()
             mustBeExternal = false
+            finalParameters = parameters
         } else {
-            if (func.isVararg) {
-                val type = KotlinTypes.any.makeNullable().toStubIrType()
-                parameters += FunctionParameterStub("variadicArguments", type, isVararg = true)
+            finalParameters = if (func.isVararg) {
+                val variadicType = KotlinTypes.any.makeNullable().toStubIrType()
+                parameters + FunctionParameterStub("variadicArguments", variadicType, isVararg = true)
+            } else {
+                parameters
             }
             annotations = buildFunctionAnnotations(func)
             mustBeExternal = true
         }
-        val name = if (context.configuration.library.language == Language.CPP && !func.isCxxMethod) {
-            func.fullName
-        } else {
-            func.name
-        }
-        val functionStub = FunctionStub(
-            name,
-            returnType,
-            parameters.toList(),
-            StubOrigin.Function(func),
-            annotations.toMutableList(),
-            mustBeExternal,
-            null,
-            MemberStubModality.FINAL,
-            hasStableParameterNames = hasStableParameterNames
+        return FunctionStub(
+                func.name,
+                returnType,
+                finalParameters,
+                StubOrigin.Function(func),
+                annotations.toMutableList(),
+                mustBeExternal,
+                null,
+                MemberStubModality.FINAL,
+                hasStableParameterNames = hasStableParameterNames
         )
-        return listOf(functionStub)
-    }
-
-}
-
-internal class ConstructorStubBuilder(
-    context: StubsBuildingContext,
-    func: FunctionDecl,
-    skipOverloads: Boolean = false
-) : FunctionalStubBuilder(context, func, skipOverloads) {
-
-    override fun build(): List<StubIrElement> {
-        if (context.configuration.library.language != Language.CPP) return emptyList() // TODO: Should we assert here?
-
-        val platform = context.platform
-        val parameters = mutableListOf<FunctionParameterStub>()
-
-        val name = func.parentName ?: return emptyList()
-
-        buildParameters(parameters, platform)
-
-        // We build it on the basis of "__init__" member, so drop the "placement" argugment.
-        parameters.removeFirst()
-
-        if (skipOverloads && context.isOverloading(func.fullName, parameters.map { it.type }))
-            return emptyList()
-
-        val annotations =
-            if (platform == KotlinPlatform.JVM) {
-                emptyList()
-            } else {
-                if (func.isVararg) {
-                    val type = KotlinTypes.any.makeNullable().toStubIrType()
-                    parameters += FunctionParameterStub("variadicArguments", type, isVararg = true)
-                }
-                buildFunctionAnnotations(func, name) + AnnotationStub.CCall.CppClassConstructor
-            }
-
-        val result = ConstructorStub(
-            parameters,
-            annotations,
-            isPrimary = false,
-            origin = StubOrigin.Function(func),
-        )
-
-        return listOf(result)
     }
 }
-
 
 internal class GlobalStubBuilder(
         override val context: StubsBuildingContext,
@@ -859,9 +747,16 @@ internal class GlobalStubBuilder(
                     }
                 }
                 KotlinPlatform.NATIVE -> {
-                    val cCallAnnotation = AnnotationStub.CCall.Symbol("${context.generateNextUniqueId("knifunptr_")}_${global.fullName}_getter")
-                    PropertyAccessor.Getter.ExternalGetter(listOf(cCallAnnotation)).also {
-                        context.wrapperComponentsBuilder.getterToWrapperInfo[it] = WrapperGenerationInfo(global)
+                    val annotations = cCallOrGlobalAccess(
+                            isPointer = true,
+                            indirect = {
+                                AnnotationStub.CCall.Symbol(
+                                        context.generateBridgeSymbol("knifunptr", "${global.fullName}_getter")
+                                )
+                            }
+                    )
+                    PropertyAccessor.Getter.ExternalGetter(annotations).also {
+                        addWrapperGenerationInfo(it)
                     }
                 }
             }
@@ -878,9 +773,14 @@ internal class GlobalStubBuilder(
                             }
                         }
                         KotlinPlatform.NATIVE -> {
-                            val cCallAnnotation = AnnotationStub.CCall.Symbol("${context.generateNextUniqueId("knifunptr_")}_${global.fullName}_getter")
-                            PropertyAccessor.Getter.ExternalGetter(listOf(cCallAnnotation)).also {
-                                context.wrapperComponentsBuilder.getterToWrapperInfo[it] = WrapperGenerationInfo(global)
+                            val annotations = cCallOrGlobalAccess(
+                                    isPointer = false,
+                                    indirect = {
+                                        AnnotationStub.CCall.Symbol(context.generateBridgeSymbol("knifunptr", "${global.fullName}_getter"))
+                                    }
+                            )
+                            PropertyAccessor.Getter.ExternalGetter(annotations).also {
+                                addWrapperGenerationInfo(it)
                             }
                         }
                     }
@@ -895,9 +795,14 @@ internal class GlobalStubBuilder(
                                 }
                             }
                             KotlinPlatform.NATIVE -> {
-                                val cCallAnnotation = AnnotationStub.CCall.Symbol("${context.generateNextUniqueId("knifunptr_")}_${global.fullName}_setter")
-                                PropertyAccessor.Setter.ExternalSetter(listOf(cCallAnnotation)).also {
-                                    context.wrapperComponentsBuilder.setterToWrapperInfo[it] = WrapperGenerationInfo(global)
+                                val annotations = cCallOrGlobalAccess(
+                                        isPointer = false,
+                                        indirect = {
+                                            AnnotationStub.CCall.Symbol(context.generateBridgeSymbol("knifunptr", "${global.fullName}_setter"))
+                                        }
+                                )
+                                PropertyAccessor.Setter.ExternalSetter(annotations).also {
+                                    addWrapperGenerationInfo(it)
                                 }
                             }
                         }
@@ -911,19 +816,106 @@ internal class GlobalStubBuilder(
                             PropertyAccessor.Getter.InterpretPointed(global.fullName, kotlinType.toStubIrType())
                         }
                         GenerationMode.METADATA -> {
-                            val cCallAnnotation = AnnotationStub.CCall.Symbol("${context.generateNextUniqueId("knifunptr_")}_${global.fullName}_getter")
-                            PropertyAccessor.Getter.ExternalGetter(listOf(cCallAnnotation)).also {
-                                context.wrapperComponentsBuilder.getterToWrapperInfo[it] = WrapperGenerationInfo(global, passViaPointer = true)
+                            val annotations = cCallOrGlobalAccess(
+                                    isPointer = true,
+                                    indirect = {
+                                        AnnotationStub.CCall.Symbol(context.generateBridgeSymbol("knifunptr", "${global.fullName}_getter"))
+                                    }
+                            )
+                            PropertyAccessor.Getter.ExternalGetter(annotations).also {
+                                addWrapperGenerationInfo(it, passViaPointer = true)
                             }
                         }
                     }
                     kind = PropertyStub.Kind.Val(getter)
                 }
-                is TypeMirror.Managed -> error("We don't support managed globals for now")
             }
         }
         return listOf(PropertyStub(global.name, kotlinType.toStubIrType(), kind, origin = origin))
     }
+
+    private fun cCallOrGlobalAccess(
+            isPointer: Boolean,
+            indirect: () -> AnnotationStub.CCall.Symbol
+    ): List<AnnotationStub> = cCallModeAnnotations(
+            name = global.name,
+            directAccess = global.directAccess,
+            direct = { symbolName: String ->
+                buildList {
+                    add(AnnotationStub.CGlobalAccess.Symbol(symbolName))
+                    if (isPointer) {
+                        add(AnnotationStub.CGlobalAccess.Pointer)
+                    }
+                }
+            },
+            indirect = indirect
+    )
+
+    private fun addWrapperGenerationInfo(
+            getter: PropertyAccessor.Getter.ExternalGetter,
+            passViaPointer: Boolean = false
+    ) {
+        context.wrapperComponentsBuilder.getterToWrapperInfo[getter] =
+                wrapperGenerationInfo(getter, passViaPointer = passViaPointer) ?: return
+    }
+
+    private fun addWrapperGenerationInfo(
+            setter: PropertyAccessor.Setter.ExternalSetter
+    ) {
+        context.wrapperComponentsBuilder.setterToWrapperInfo[setter] =
+                wrapperGenerationInfo(setter, passViaPointer = false) ?: return
+    }
+
+    private fun wrapperGenerationInfo(
+            accessor: PropertyAccessor,
+            passViaPointer: Boolean
+    ): WrapperGenerationInfo? = if (accessor.annotations.any { it is AnnotationStub.CCall.Symbol }) {
+        WrapperGenerationInfo(global, passViaPointer = passViaPointer)
+    } else {
+        null
+    }
+}
+
+private fun StubElementBuilder.cCallModeAnnotations(
+        name: String,
+        directAccess: DirectAccess,
+        direct: (symbolName: String) -> List<AnnotationStub>,
+        indirect: () -> AnnotationStub.CCall.Symbol
+): List<AnnotationStub> = buildList {
+    val cCallMode = context.configuration.cCallMode
+    if (cCallMode != CCallMode.INDIRECT) {
+        when (directAccess) {
+            is DirectAccess.Symbol -> {
+                val directAnnotations = direct(directAccess.name)
+                check(directAnnotations.isNotEmpty()) { "Got no direct access annotations for $name" }
+                addAll(directAnnotations)
+            }
+            is DirectAccess.Unavailable -> {
+                if (cCallMode == CCallMode.DIRECT) {
+                    // The declaration is not supported in the requested direct mode.
+                    // Mark it accordingly.
+                    //
+                    // The trick here is that we generate a symbol name that can't be resolved into anything.
+                    // So, if such a declaration is used, the linkage will fail with this string as a message.
+                    // This serves two purposes:
+                    // 1. Such problems are reported not during compilation but during linkage,
+                    //    along with other linkage failures caused by `-Xccall-mode direct`
+                    //    (e.g. usages of header-defined functions), allowing a user to collect more problems at once.
+                    // 2. If such a declaration is used in unreachable code, it doesn't make the compilation fail.
+                    add(AnnotationStub.CCall.Direct("$name unsupported: ${directAccess.reason}"))
+                    // Note: the link leads to the issue about non-constant macros (that are also handled with this code).
+                    // That's fine, because it is the only case that reaches this code for now.
+                }
+                // TODO: KT-79757 add @LimitedCompatibility(directAccess.reason)
+            }
+        }
+    }
+
+    if (cCallMode != CCallMode.DIRECT) {
+        add(indirect())
+    }
+
+    check(this.isNotEmpty()) { "The generated annotation list is empty for $name" }
 }
 
 internal class TypedefStubBuilder(
@@ -946,10 +938,6 @@ internal class TypedefStubBuilder(
                 )
             }
             is TypeMirror.ByRef -> {
-                val varTypeAliasee = baseMirror.pointedType
-                listOf(TypealiasStub(varType, varTypeAliasee.toStubIrType(), origin))
-            }
-            is TypeMirror.Managed -> {
                 val varTypeAliasee = baseMirror.pointedType
                 listOf(TypealiasStub(varType, varTypeAliasee.toStubIrType(), origin))
             }

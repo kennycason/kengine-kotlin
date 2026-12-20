@@ -5,130 +5,29 @@
 
 package org.jetbrains.kotlin.gradle
 
-import org.gradle.api.logging.LogLevel
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import org.gradle.kotlin.dsl.getByType
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.testbase.BuildOptions.ConfigurationCacheValue.ENABLED
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
 import org.jetbrains.kotlin.test.TestMetadata
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.security.MessageDigest
+import kotlin.io.path.Path
 import kotlin.io.path.appendText
 import kotlin.io.path.createFile
 import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @DisplayName("Compose compiler Gradle plugin")
 class ComposeIT : KGPBaseTest() {
-
-    @DisplayName("Should not affect Android project where compose is not enabled")
-    @AndroidGradlePluginTests
-    @GradleAndroidTest
-    @TestMetadata("AndroidSimpleApp")
-    fun testAndroidDisabledCompose(
-        gradleVersion: GradleVersion,
-        agpVersion: String,
-        providedJdk: JdkVersions.ProvidedJdk
-    ) {
-        project(
-            projectName = "AndroidSimpleApp",
-            gradleVersion = gradleVersion,
-            buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
-        ) {
-            buildGradle.modify { originalBuildScript ->
-                """
-                |plugins {
-                |    id "org.jetbrains.kotlin.plugin.compose"
-                |${originalBuildScript.substringAfter("plugins {")}
-                |
-                |dependencies {
-                |    implementation "androidx.compose.runtime:runtime:1.6.4"
-                |}
-                """.trimMargin()
-            }
-
-            gradleProperties.appendText(
-                """
-                android.useAndroidX=true
-                """.trimIndent()
-            )
-
-            build("assembleDebug") {
-                assertOutputDoesNotContain("Detected Android Gradle Plugin compose compiler configuration")
-                assertOutputDoesNotContain(APPLY_COMPOSE_SUGGESTION)
-                assertCompilerArgument(
-                    ":compileDebugKotlin",
-                    "-P plugin:androidx.compose.compiler.plugins.kotlin:generateFunctionKeyMetaClasses=false," +
-                            "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=false," +
-                            "plugin:androidx.compose.compiler.plugins.kotlin:traceMarkersEnabled=true",
-                    LogLevel.INFO
-                )
-            }
-        }
-    }
-
-    @DisplayName("Should conditionally suggest to migrate to new compose plugin")
-    @AndroidTestVersions(
-        maxVersion = TestVersions.AGP.AGP_86,
-        additionalVersions = [TestVersions.AGP.AGP_85]
-    )
-    @AndroidGradlePluginTests
-    @GradleAndroidTest
-    @TestMetadata("AndroidSimpleApp")
-    fun testAndroidComposeSuggestion(
-        gradleVersion: GradleVersion,
-        agpVersion: String,
-        providedJdk: JdkVersions.ProvidedJdk
-    ) {
-        project(
-            projectName = "AndroidSimpleApp",
-            gradleVersion = gradleVersion,
-            buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
-        ) {
-            buildGradle.modify { originalBuildScript ->
-                """
-                |$originalBuildScript
-                |
-                |dependencies {
-                |    implementation "androidx.compose.runtime:runtime:1.6.4"
-                |}
-                |
-                |android.buildFeatures.compose = true
-                |
-                """.trimMargin()
-            }
-
-            gradleProperties.appendText(
-                """
-                android.useAndroidX=true
-                """.trimIndent()
-            )
-
-            buildAndFail("assembleDebug") {
-                when (agpVersion) {
-                    TestVersions.AgpCompatibilityMatrix.AGP_73.version,
-                    TestVersions.AgpCompatibilityMatrix.AGP_74.version,
-                    TestVersions.AgpCompatibilityMatrix.AGP_80.version,
-                    TestVersions.AgpCompatibilityMatrix.AGP_81.version,
-                    TestVersions.AgpCompatibilityMatrix.AGP_82.version,
-                    TestVersions.AgpCompatibilityMatrix.AGP_83.version,
-                    TestVersions.AgpCompatibilityMatrix.AGP_84.version,
-                        -> {
-                        assertOutputContains(APPLY_COMPOSE_SUGGESTION)
-                    }
-                    else -> {
-                        // This error should come from AGP side
-                        assertOutputContains(
-                            "Starting in Kotlin 2.0, the Compose Compiler Gradle plugin is required\n" +
-                                    "  when compose is enabled. See the following link for more information:\n" +
-                                    "  https://d.android.com/r/studio-ui/compose-compiler"
-                        )
-                    }
-                }
-            }
-        }
-    }
 
     @DisplayName("Should work correctly when compose in Android is enabled")
     @AndroidGradlePluginTests
@@ -137,17 +36,17 @@ class ComposeIT : KGPBaseTest() {
     fun testAndroidWithCompose(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        providedJdk: JdkVersions.ProvidedJdk
+        providedJdk: JdkVersions.ProvidedJdk,
     ) {
         project(
             projectName = "AndroidSimpleComposeApp",
             gradleVersion = gradleVersion,
             buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion),
         ) {
             build("assembleDebug") {
                 assertOutputContains("Detected Android Gradle Plugin compose compiler configuration")
-                assertOutputDoesNotContain(APPLY_COMPOSE_SUGGESTION)
             }
         }
     }
@@ -176,7 +75,9 @@ class ComposeIT : KGPBaseTest() {
             localCacheDir
         )
 
-        project1.build("assembleDebug") {
+        project1.build(
+            "assembleDebug"
+        ) {
             assertTasksExecuted(":compileDebugKotlin")
         }
 
@@ -188,39 +89,37 @@ class ComposeIT : KGPBaseTest() {
     @DisplayName("Should work with JB Compose plugin")
     @AndroidGradlePluginTests
     @GradleAndroidTest
-    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_80)
     @TestMetadata("JBComposeApp")
     fun testJBCompose(
         gradleVersion: GradleVersion,
         agpVersion: String,
         providedJdk: JdkVersions.ProvidedJdk,
     ) {
+        var buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
+            .suppressDeprecationWarningsOn(
+                "JB Compose produces deprecation warning: CMP-3945"
+            ) {
+                gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_0)
+            }
+        if (OS.WINDOWS.isCurrentOs) {
+            // CMP-8375 Compose Gradle Plugin is not compatible with Gradle isolated projects on Windows
+            buildOptions = buildOptions.disableIsolatedProjects()
+        }
+
         project(
             projectName = "JBComposeApp",
             gradleVersion = gradleVersion,
             buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
-                .suppressDeprecationWarningsOn(
-                    "JB Compose produces deprecation warning: https://github.com/JetBrains/compose-multiplatform/issues/3945"
-                ) {
-                    gradleVersion >= GradleVersion.version(TestVersions.Gradle.G_8_4)
-                }
+            buildOptions = buildOptions,
         ) {
-            build(":composeApp:assembleDebug") {
-                assertOutputDoesNotContain("Detected Android Gradle Plugin compose compiler configuration")
-                assertOutputDoesNotContain(APPLY_COMPOSE_SUGGESTION)
-            }
-
-            build(":composeApp:desktopJar") {
-                assertOutputDoesNotContain(APPLY_COMPOSE_SUGGESTION)
-            }
+            build(":composeApp:assembleDebug")
+            build(":composeApp:desktopJar")
         }
     }
 
     @DisplayName("Should not suggest apply Kotlin compose plugin in JB Compose plugin")
     @AndroidGradlePluginTests
     @GradleAndroidTest
-    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_80)
     @TestMetadata("JBComposeApp")
     fun testAndroidJBComposeNoSuggestion(
         gradleVersion: GradleVersion,
@@ -237,9 +136,7 @@ class ComposeIT : KGPBaseTest() {
                 it.replace("kotlin(\"plugin.compose\")", "")
             }
 
-            buildAndFail(":composeApp:assembleDebug") {
-                assertOutputDoesNotContain(APPLY_COMPOSE_SUGGESTION)
-            }
+            buildAndFail(":composeApp:assembleDebug")
         }
     }
 
@@ -253,10 +150,11 @@ class ComposeIT : KGPBaseTest() {
             projectName = "AndroidSimpleComposeApp",
             gradleVersion = gradleVersion,
             buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(
-                androidVersion = agpVersion,
-                buildCacheEnabled = true,
-            )
+            buildOptions = defaultBuildOptions
+                .copy(
+                    androidVersion = agpVersion,
+                    buildCacheEnabled = true,
+                )
         ) {
             projectPath.resolve("stability-configuration.conf").writeText(
                 """
@@ -272,7 +170,7 @@ class ComposeIT : KGPBaseTest() {
                 |composeCompiler {
                 |    metricsDestination.set(project.layout.buildDirectory.dir("metrics"))
                 |    reportsDestination.set(project.layout.buildDirectory.dir("reports"))
-                |    stabilityConfigurationFile.set(project.layout.projectDirectory.file("stability-configuration.conf"))
+                |    stabilityConfigurationFiles.set(listOf(project.layout.projectDirectory.file("stability-configuration.conf")))
                 |}
                 """.trimMargin()
             )
@@ -288,13 +186,14 @@ class ComposeIT : KGPBaseTest() {
     fun testComposePluginWithRuntimeV1_0(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        providedJdk: JdkVersions.ProvidedJdk
+        providedJdk: JdkVersions.ProvidedJdk,
     ) {
         project(
             projectName = "AndroidSimpleApp",
             gradleVersion = gradleVersion,
             buildJdk = providedJdk.location,
-            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion)
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion),
         ) {
             buildGradle.modify { originalBuildScript ->
                 """
@@ -322,7 +221,8 @@ class ComposeIT : KGPBaseTest() {
                 |import androidx.compose.runtime.Composable
                 |
                 |@Composable fun Test() { Test() }
-            """.trimMargin())
+            """.trimMargin()
+            )
 
             build("assembleDebug") {
                 assertTasksExecuted(":compileDebugKotlin")
@@ -338,10 +238,10 @@ class ComposeIT : KGPBaseTest() {
     fun testComposePluginWithRuntimeLatest(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        providedJdk: JdkVersions.ProvidedJdk
+        providedJdk: JdkVersions.ProvidedJdk,
     ) {
-        val composeSnapshotId = System.getProperty("composeSnapshotId")
-        val composeSnapshotVersion = System.getProperty("composeSnapshotVersion")
+        val composeSnapshotId = TestVersions.Compose.composeSnapshotId
+        val composeSnapshotVersion = TestVersions.Compose.composeVersion
         project(
             projectName = "AndroidSimpleApp",
             gradleVersion = gradleVersion,
@@ -377,7 +277,8 @@ class ComposeIT : KGPBaseTest() {
                 |import androidx.compose.runtime.Composable
                 |
                 |@Composable fun Test() { Test() }
-            """.trimMargin())
+            """.trimMargin()
+            )
 
             build("assembleDebug") {
                 assertTasksExecuted(":compileDebugKotlin")
@@ -385,8 +286,572 @@ class ComposeIT : KGPBaseTest() {
         }
     }
 
+    @DisplayName("Run test against older versions of open @Composable function")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_813, maxVersion = TestVersions.AGP.AGP_813)
+    @GradleTestVersions(maxVersion = TestVersions.Gradle.G_8_14) // Kotlin 1.9.2x is not compatible with Gradle 9+
+    @OtherGradlePluginTests
+    @TestMetadata("composeMultiModule")
+    @OsCondition(
+        supportedOn = [OS.LINUX, OS.MAC],
+        enabledOnCI = [OS.LINUX],
+    )
+    fun testComposeDefaultParamsInOpenFunctionK1ToK2(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        providedJdk: JdkVersions.ProvidedJdk,
+    ) {
+        val composeSnapshotId = TestVersions.Compose.composeSnapshotId
+        val composeSnapshotVersion = TestVersions.Compose.composeVersion
+        project(
+            projectName = "composeMultiModule/dep",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion, kotlinVersion = "1.9.21")
+                .suppressDeprecationWarningsSinceGradleVersion(
+                    TestVersions.Gradle.G_8_14,
+                    gradleVersion,
+                    "Old Kotlin release produces deprecation warning"
+                )
+        ) {
+            val composeBase = projectPath.resolve("src/main/kotlin/com/example/Compose.kt").createFile()
+            composeBase.writeText(
+                //language=kotlin
+                """
+                |package com.example
+                |
+                |import androidx.compose.runtime.Composable
+                |
+                |open class TestComposable {
+                |    @Composable
+                |    open fun UnitFun(value: Int = 42) {
+                |    }
+                |
+                |    @Composable
+                |    open fun openFun(value: Int = 42): Int {
+                |       return value
+                |    }
+                |}
+                |
+                |interface TestInterface {
+                |    @Composable fun Content()
+                |}
+                |
+                |class OtherModuleImpl : TestInterface {
+                |    @Composable override fun Content() {}
+                |}
+                """.trimMargin()
+            )
+            build("publishToMavenLocal") {
+                assertTasksExecuted(":compileReleaseKotlin")
+            }
+        }
+        val runtimeTestUtilsClasspath = System.getProperty("composeCompilerRuntimeTestUtilsClasspath")
+        project(
+            projectName = "composeMultiModule",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+            dependencyManagement = DependencyManagement.DefaultDependencyManagement(
+                additionalRepos = setOf("https://androidx.dev/snapshots/builds/${composeSnapshotId}/artifacts/repository")
+            )
+        ) {
+            buildGradleKts.appendComposePlugin()
+            buildGradleKts.appendText(
+                """
+                |
+                |dependencies {
+                |    implementation("androidx.compose.runtime:runtime:$composeSnapshotVersion")
+                |    implementation(files("$runtimeTestUtilsClasspath"))
+                |    implementation(kotlin("test-junit"))
+                |    
+                |    implementation("com.example:dep:1.0")
+                |}
+                """.trimMargin()
+            )
+
+            val testFile = projectPath.resolve("src/test/kotlin/com/example/ComposeTest.kt")
+            testFile.writeText(
+                //language=kotlin
+                """
+                |package com.example
+                |
+                |import androidx.compose.runtime.*
+                |import androidx.compose.runtime.mock.*
+                |import org.junit.Test
+                |
+                |class ComposeTest {
+                |    @Test
+                |    fun test() = compositionTest {
+                |       val testImpl = TestImpl()
+                |       val otherModuleImpl = OtherModuleImpl()
+                |       compose {
+                |           testImpl.UnitFun(1)
+                |           testImpl.UnitFun()
+                |           Text("${'$'}{testImpl.openFun(1)}")
+                |           Text("${'$'}{testImpl.openFun()}")
+                |           otherModuleImpl.Content() // Just executing this successfully is enough
+                |       }
+                |       
+                |       validate {
+                |           Text("1")
+                |           Text("0") // Expected bug behavior
+                |           Text("1")
+                |           Text("0") // Expected bug behavior
+                |       }
+                |    }
+                |}
+                |
+                |private class TestImpl : TestComposable() {
+                |    @Composable
+                |    override fun UnitFun(value: Int) {
+                |       Text("${'$'}value")
+                |    }
+                |
+                |    @Composable
+                |    override fun openFun(value: Int): Int {
+                |       return super.openFun(value)
+                |    }
+                |}
+                """.trimMargin()
+            )
+
+            build("testReleaseUnitTest") {
+                assertTasksExecuted(":compileReleaseUnitTestKotlin")
+                assertOutputContainsExactlyTimes(LEGACY_OPEN_FUNCTION_WARNING, 2)
+            }
+        }
+    }
+
+    @DisplayName("Run source information test with older versions of Compose runtime")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_813, maxVersion = TestVersions.AGP.AGP_813)
+    @OtherGradlePluginTests
+    @TestMetadata("composeMultiModule")
+    fun testComposeSourceInformationOldRuntime(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        providedJdk: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            projectName = "composeMultiModule",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+            dependencyManagement = DependencyManagement.DefaultDependencyManagement()
+        ) {
+            buildGradleKts.appendComposePlugin()
+            buildScriptInjection {
+                project.configurations.getByName("implementation").dependencies.add(
+                    project.dependencies.create("androidx.compose.runtime:runtime:1.8.1")
+                )
+            }
+
+            val testFile = projectPath.resolve("src/test/kotlin/com/example/ComposeTest.kt")
+            testFile.writeText(
+                //language=kotlin
+                """
+                package com.example
+                
+                import androidx.compose.runtime.*
+                import androidx.compose.runtime.tooling.*
+                import kotlinx.coroutines.test.runTest
+                import kotlinx.coroutines.launch
+                import kotlin.coroutines.EmptyCoroutineContext
+                
+                import org.junit.Test
+                import org.junit.Assert.assertEquals
+                
+                class ComposeTest {
+                    @Test
+                    fun test() = runTest {
+                        val clock = object : MonotonicFrameClock {
+                            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                                return onFrame(0L)
+                            }
+                        }
+                        val recomposer = Recomposer(EmptyCoroutineContext)
+                        launch(clock) {
+                            recomposer.runRecomposeAndApplyChanges()
+                        }
+                
+                        val applier = object : AbstractApplier<Unit>(Unit) {
+                            override fun insertBottomUp(index: Int, instance: Unit) {}
+                            override fun insertTopDown(index: Int, instance: Unit) {}
+                            override fun move(from: Int, to: Int, count: Int) {}
+                            override fun remove(index: Int, count: Int) {}
+                            override fun onClear() {}
+                        }
+                
+                        val composition = Composition(applier, recomposer)
+                        var composer: Composer? = null
+                
+                        val content = @Composable {
+                            Text("Hello, World!", 0)
+                        }
+                
+                        composition.setContent {
+                            composer = currentComposer
+                            currentComposer.collectParameterInformation()
+                
+                            content()
+                        }
+                
+                        fun CompositionData.flatten(): List<CompositionGroup> =
+                            compositionGroups.flatMap { it.flatten() + it }
+                
+                        val textGroup = composer!!.compositionData.flatten().find { it.sourceInfo?.contains("Text") == true }
+                        assertEquals(
+                            "C(Text)P(1):ComposeTest.kt#to5c3",
+                            textGroup?.sourceInfo
+                        )
+                
+                        recomposer.cancel()
+                    }
+                }
+                
+                @Composable fun Text(value: String, modifier: Int) {
+                    println(value)
+                    println(modifier)
+                }
+                """.trimIndent()
+            )
+
+            build("testReleaseUnitTest") {
+                assertTasksExecuted(":testReleaseUnitTest")
+                assertOutputDoesNotContain("org.junit.ComparisonFailure")
+            }
+        }
+    }
+
+    @DisplayName("Minified app contains Compose mapping file")
+    @AndroidGradlePluginTests
+    @AndroidTestVersions(
+        additionalVersions = [TestVersions.AGP.AGP_91]
+    )
+    @GradleAndroidTest
+    @DisabledOnOs(
+        OS.WINDOWS, disabledReason = "AGP contains a bug that prevents test output files from being cleaned up on Windows. " +
+                "See: https://issuetracker.google.com/issues/445967244"
+    )
+    @TestMetadata("AndroidSimpleComposeApp")
+    fun testMinifyWithCompose(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        providedJdk: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            projectName = "AndroidSimpleComposeApp",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+                buildCacheEnabled = true,
+                configurationCache = ENABLED
+            )
+        ) {
+            buildScriptInjection {
+                val appExtension = project.extensions.getByType<ApplicationAndroidComponentsExtension>()
+                appExtension.beforeVariants {
+                    if (it.name == "release") {
+                        it.isMinifyEnabled = true
+                        it.shrinkResources = true
+                    }
+                }
+                // Known dependency that is compiled with JDK 25
+                // Tests for CMP-9459
+                dependencies.add(
+                    "implementation",
+                    "org.bouncycastle:bcprov-jdk18on:1.83"
+                )
+            }
+
+            build("assembleRelease") {
+                assertTasksExecuted(":produceReleaseComposeMapping")
+                assertOutputDoesNotContain("warning: Compose mapping: ")
+                val mappingDir = projectPath.resolve(Path("build/intermediates/compose_mapping/release/")).toFile()
+                assertFileExists(mappingDir.resolve("compose-mapping.txt"), "Expected Compose mapping file")
+                val errorsFile = mappingDir.resolve("compose-mapping-errors.txt")
+                assertFileExists(mappingDir.resolve("compose-mapping-errors.txt"), "Expected Compose mapping error file")
+                assertEquals("", errorsFile.readText())
+
+                assertTasksExecuted(":mergeReleaseComposeMapping")
+
+                // validate all mapping files are present
+                val expectedOutputFiles = listOf(
+                    "mapping.txt",
+                    "seeds.txt",
+                    "configuration.txt",
+                    "usage.txt",
+                    "resources.txt",
+                )
+                for (name in expectedOutputFiles) {
+                    val file = projectPath.resolve(Path("build/outputs/mapping/release/$name")).toFile()
+                    assertFileExists(file, "Missing $name from R8 outputs")
+                }
+                val outputMapping = projectPath.resolve(Path("build/outputs/mapping/release/mapping.txt")).toFile()
+                var hasComposeMapping = false
+                var hasAppFrames = false
+                outputMapping.useLines { lines ->
+                    for (line in lines) {
+                        if (line == $$"ComposeStackTrace -> \$$compose:") {
+                            hasComposeMapping = true
+                        }
+
+                        if (hasComposeMapping && line.contains("org.jetbrains.kotlin.android.example.MainActivityKt")) {
+                            hasAppFrames = true
+                            break
+                        }
+                    }
+                }
+                assertTrue(hasComposeMapping, "Expected compose mapping added to the mapping.txt")
+                assertTrue(hasAppFrames, "Expected app-specific mapping added to the mapping.txt")
+
+                // validate mapping hash recorded in the file
+                var recordedHash = ""
+                outputMapping.useLines { lines ->
+                    for (line in lines) {
+                        if (line.startsWith("# pg_map_hash: SHA-256")) {
+                            recordedHash = line.substringAfter("SHA-256 ")
+                            break
+                        }
+                    }
+                }
+
+                var calculatedHash = ""
+                outputMapping.useLines { lines ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    lines.dropWhile { it.startsWith("#") }.forEach { line ->
+                        digest.update(line.toByteArray())
+                        digest.update("\n".toByteArray())
+                    }
+                    calculatedHash = digest.digest().joinToString("") { "%02x".format(it) }
+                }
+
+                assertEquals(calculatedHash, recordedHash)
+            }
+        }
+    }
+
+    @DisplayName("Minified app with disabled mapping does not run Compose tasks.")
+    @AndroidGradlePluginTests
+    @GradleAndroidTest
+    @DisabledOnOs(
+        OS.WINDOWS, disabledReason = "AGP contains a bug that prevents test output files from being cleaned up on Windows. " +
+                "See: https://issuetracker.google.com/issues/445967244"
+    )
+    @TestMetadata("AndroidSimpleComposeApp")
+    fun testMinifyWithComposeDisabled(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        providedJdk: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            projectName = "AndroidSimpleComposeApp",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions
+                .copy(androidVersion = agpVersion),
+        ) {
+            buildScriptInjection {
+                val appExtension = project.extensions.getByType<ApplicationAndroidComponentsExtension>()
+                appExtension.beforeVariants {
+                    if (it.name == "release") {
+                        it.isMinifyEnabled = true
+                    }
+                }
+                val composeExtension = project.extensions.getByType<ComposeCompilerGradlePluginExtension>()
+                composeExtension.includeComposeMappingFile.set(false)
+            }
+
+            build("assembleRelease") {
+                assertTasksAreNotInTaskGraph(
+                    ":produceReleaseComposeMapping",
+                    ":mergeReleaseComposeMapping"
+                )
+            }
+        }
+    }
+
+    @DisplayName("CMP-9167 verification")
+    @GradleTest
+    @OtherGradlePluginTests
+    fun testComposeDefaultValueParamStubs(
+        gradleVersion: GradleVersion,
+    ) {
+        project(
+            projectName = "empty",
+            gradleVersion = gradleVersion,
+            buildOptions = defaultBuildOptions.copy(
+                nativeOptions = super.defaultBuildOptions.nativeOptions.copy(
+                    version = TestVersions.Kotlin.CURRENT
+                ),
+                isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED
+            ),
+            dependencyManagement = DependencyManagement.DefaultDependencyManagement(setOf("https://redirector.kotlinlang.org/maven/compose-dev")),
+            enableGradleDaemonMemoryLimitInMb = 2048,
+            enableKotlinDaemonMemoryLimitInMb = 2048,
+        ) {
+            plugins {
+                id("org.jetbrains.kotlin.plugin.compose")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    listOf(
+                        iosArm64(),
+                        iosSimulatorArm64()
+                    ).forEach { iosTarget ->
+                        iosTarget.binaries.framework {
+                            baseName = "ComposeApp"
+                            isStatic = true
+                        }
+                    }
+                    jvm()
+
+                    wasmJs {
+                        browser()
+                        binaries.library()
+                    }
+
+                    js {
+                        browser()
+                        binaries.library()
+                    }
+                    sourceSets.commonMain {
+                        compileSource(
+                            //language=kotlin
+                            """
+                            package com.example
+                            
+                            import androidx.compose.runtime.Composable
+                            import kotlin.jvm.JvmInline
+                            
+                            @JvmInline
+                            value class ImeAction private constructor(val value: Int) {
+                                companion object {
+                                    val Default = ImeAction(0)
+                                }
+                            }
+                            
+                            @Composable
+                            fun <T> TextCompose(genericText: (T) -> String, imeAction: ImeAction = ImeAction.Default) {}
+                            """.trimIndent()
+                        )
+                        dependencies {
+                            implementation("org.jetbrains.compose.runtime:runtime:1.9.1")
+                        }
+                    }
+                }
+            }
+
+            build(":compileKotlinIosSimulatorArm64") {
+                assertTasksExecuted(":compileKotlinIosSimulatorArm64")
+            }
+            build(":compileKotlinWasmJs") {
+                assertTasksExecuted(":compileKotlinWasmJs")
+            }
+            build(":compileKotlinJs") {
+                assertTasksExecuted(":compileKotlinJs")
+            }
+        }
+    }
+
+    @DisplayName($$"Ensure that older versions of the compiler can access the backing field of a $stable property")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_813, maxVersion = TestVersions.AGP.AGP_813)
+    @GradleTestVersions(minVersion = GRADLE_VERSION_FOR_STABLE_PROPERTY_TEST, maxVersion = GRADLE_VERSION_FOR_STABLE_PROPERTY_TEST)
+    @OtherGradlePluginTests
+    @TestMetadata("composeMultiModule")
+    fun testOlderCompilerCanAccessBackingFieldOfStableProperty(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        providedJdk: JdkVersions.ProvidedJdk,
+    ) {
+        val composeSnapshotId = TestVersions.Compose.composeSnapshotId
+        val composeSnapshotVersion = TestVersions.Compose.composeVersion
+        project(
+            projectName = "composeMultiModule/dep",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
+            dependencyManagement = DependencyManagement.DefaultDependencyManagement(
+                setOf("https://androidx.dev/snapshots/builds/${composeSnapshotId}/artifacts/repository")
+            )
+        ) {
+            buildGradleKts.appendComposePlugin()
+
+            kotlinSourcesDir().source("com/example/dep/A.kt") {
+                //language=kotlin
+                """
+                |package com.example.dep
+                |
+                |class A(val value: Int)
+                """.trimMargin()
+            }
+
+            build("publishToMavenLocal") {
+                assertOutputContains("kotlin-compose-compiler-plugin-embeddable-$KOTLIN_VERSION.jar")
+                assertTasksExecuted(":compileReleaseKotlin")
+            }
+        }
+
+        project(
+            projectName = "composeMultiModule",
+            gradleVersion = gradleVersion,
+            buildJdk = providedJdk.location,
+            buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion, kotlinVersion = "2.4.0"),
+            dependencyManagement = DependencyManagement.DefaultDependencyManagement(
+                additionalRepos = setOf("https://androidx.dev/snapshots/builds/${composeSnapshotId}/artifacts/repository")
+            )
+        ) {
+            buildGradleKts.appendComposePlugin()
+            buildScriptInjection {
+                dependencies.add("implementation", "com.example:dep:1.0")
+            }
+
+            projectPath.source("src/test/kotlin/com/example/ComposeTest.kt") {
+                //language=kotlin
+                """
+                |package com.example
+                |
+                |import org.junit.Test
+                |import com.example.dep.A
+                |
+                |class B(val a: A)
+                |
+                |class ComposeTest {
+                |    @Test
+                |    fun test() {
+                |       println(B(A(1)).a.value)
+                |    }
+                |}
+                """.trimMargin()
+            }
+
+            build("testReleaseUnitTest") {
+                assertTasksExecuted(":compileReleaseUnitTestKotlin")
+            }
+        }
+    }
+
+    private fun Path.appendComposePlugin() {
+        modify { originalBuildScript ->
+            """
+                |${originalBuildScript.substringBefore("plugins {")}
+                |plugins {
+                |    id("org.jetbrains.kotlin.plugin.compose")
+                |${originalBuildScript.substringAfter("plugins {")}
+            """.trimMargin()
+        }
+    }
+
     companion object {
-        private const val APPLY_COMPOSE_SUGGESTION =
-            "The Compose compiler plugin is now a part of Kotlin, please apply the 'org.jetbrains.kotlin.plugin.compose' Gradle plugin to enable it."
+        private const val LEGACY_OPEN_FUNCTION_WARNING =
+            "Detected a @Composable function that overrides an open function compiled with older compiler that is known to crash " +
+                    "at runtime."
+
+        // Gradle version known to be compatible with Kotlin 2.3.10
+        private const val GRADLE_VERSION_FOR_STABLE_PROPERTY_TEST = TestVersions.Gradle.G_9_3
     }
 }

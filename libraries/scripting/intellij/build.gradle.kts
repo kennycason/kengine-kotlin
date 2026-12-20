@@ -1,8 +1,10 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
@@ -18,10 +20,10 @@ sourceSets {
 }
 
 tasks.withType<KotlinJvmCompile>().configureEach {
+    compilerOptions.jvmDefault = JvmDefaultMode.NO_COMPATIBILITY
     compilerOptions.freeCompilerArgs.addAll(
         listOf(
             "-Xallow-kotlin-package",
-            "-Xjvm-default=all",
         )
     )
 }

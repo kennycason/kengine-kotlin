@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a/x.java
 package a;
 
@@ -24,3 +24,5 @@ package test
 import a.*
 
 fun test() = x.Nested().getT().getT()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

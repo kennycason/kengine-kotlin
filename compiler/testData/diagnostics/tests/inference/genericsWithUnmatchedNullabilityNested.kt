@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-67912
 // WITH_STDLIB
 
@@ -7,6 +8,9 @@ inline fun <reified F : Bound> foo(key: String): F? = null
 
 fun main() {
     val value: Map<String, String> = requireNotNull(
-        foo("")
+        <!TYPE_INTERSECTION_AS_REIFIED_ERROR!>foo<!>("")
     )
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, inline, interfaceDeclaration, intersectionType, localProperty, nullableType,
+propertyDeclaration, reified, stringLiteral, typeConstraint, typeParameter */

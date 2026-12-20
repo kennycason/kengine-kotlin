@@ -55,6 +55,10 @@ object Aggregates : TemplateGroupBase() {
             return true
             """
         }
+
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.allWithPredicate")
+        }
     }
 
     val f_none_predicate = fn("none(predicate: (T) -> Boolean)") {
@@ -81,6 +85,10 @@ object Aggregates : TemplateGroupBase() {
             for (element in this) if (predicate(element)) return false
             return true
             """
+        }
+
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.noneWithPredicate")
         }
     }
 
@@ -112,6 +120,10 @@ object Aggregates : TemplateGroupBase() {
         body(Maps, CharSequences, ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned) {
             "return isEmpty()"
         }
+
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.none")
+        }
     }
 
     val f_any_predicate = fn("any(predicate: (T) -> Boolean)") {
@@ -138,6 +150,10 @@ object Aggregates : TemplateGroupBase() {
             for (element in this) if (predicate(element)) return true
             return false
             """
+        }
+
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.anyWithPredicate")
         }
     }
 
@@ -167,8 +183,308 @@ object Aggregates : TemplateGroupBase() {
             inlineOnly()
             body { "return storage.any()" }
         }
+
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.any")
+        }
     }
 
+    private fun MemberBuilder.allEqualSampleRef(methodName: String): String = "samples.generated.allequal." + when (f) {
+        ArraysOfObjects -> "AllEqualArraySamples.$methodName"
+        ArraysOfPrimitives, ArraysOfUnsigned -> "AllEqual${primitive!!.name}ArraySamples.$methodName"
+        else -> "AllEqual${f}Samples.$methodName"
+    }
+
+    private fun MemberBuilder.appendFloatingPointEqualityNote() {
+        if (f == ArraysOfPrimitives && primitive?.isFloatingPoint() == true) {
+            doc {
+                doc + """
+                `NaN` is considered equal to `NaN`, and `-0.0` is considered not equal to `0.0`,
+                consistent with [${primitive!!.name}.equals].
+                """
+            }
+        }
+        if (f == Iterables || f == Sequences || f == ArraysOfObjects) {
+            doc {
+                doc + """
+                For elements of floating-point types (`Double`, `Float`), `NaN` is considered equal to `NaN`,
+                and `-0.0` is considered not equal to `0.0`, consistent with [Double.equals] and [Float.equals].
+                """
+            }
+        }
+    }
+
+    // The `*By` overloads compare selector results of type `K`, independent of the receiver's element type,
+    // so the note applies uniformly to every overload.
+    private fun MemberBuilder.appendSelectorFloatingPointEqualityNote() {
+        doc {
+            doc + """
+            For selector values of floating-point types (`Double`, `Float`), `NaN` is considered equal to `NaN`,
+            and `-0.0` is considered not equal to `0.0`, consistent with [Double.equals] and [Float.equals].
+            """
+        }
+    }
+
+    val f_allEqual = fn("allEqual()") {
+        includeDefault()
+        include(ArraysOfUnsigned)
+    } builder {
+        since("2.4")
+        annotation("@ExperimentalStdlibApi")
+        returns("Boolean")
+        doc {
+            val equalityPhrase = if (f == ArraysOfPrimitives && primitive?.isFloatingPoint() == true)
+                "equality semantics consistent with [${primitive!!.name}.equals]"
+            else
+                "structural equality (`==`)"
+            """
+            Returns `true` if all ${f.element.pluralize()} in the ${f.collection} are equal to each other.
+
+            Returns `true` for an empty ${f.collection}.
+
+            The ${f.element.pluralize()} are compared sequentially using $equalityPhrase,
+            and all ${f.element.pluralize()} are considered equal if the first ${f.element} equals
+            every subsequent ${f.element}.
+            """
+        }
+        appendFloatingPointEqualityNote()
+        sample(allEqualSampleRef("allEqual"))
+        body {
+            """
+            val iterator = iterator()
+            if (!iterator.hasNext()) return true
+            val first = iterator.next()
+            while (iterator.hasNext()) {
+                if (first != iterator.next()) return false
+            }
+            return true
+            """
+        }
+        body(ArraysOfObjects) {
+            """
+            if (size < 2) return true
+            val first = this[0]
+            for (i in 1..lastIndex) {
+                if (first != this[i]) return false
+            }
+            return true
+            """
+        }
+        body(ArraysOfPrimitives, ArraysOfUnsigned) {
+            val condition = if (primitive?.isFloatingPoint() == true)
+                "first.compareTo(this[i]) != 0"
+            else
+                "first != this[i]"
+            """
+            if (size < 2) return true
+            val first = this[0]
+            for (i in 1..lastIndex) {
+                if ($condition) return false
+            }
+            return true
+            """
+        }
+    }
+
+    val f_allEqualBy = fn("allEqualBy(selector: (T) -> K)") {
+        includeDefault()
+        include(ArraysOfUnsigned)
+    } builder {
+        since("2.4")
+        annotation("@ExperimentalStdlibApi")
+        inline()
+        returns("Boolean")
+        typeParam("K")
+        doc {
+            """
+            Returns `true` if all ${f.element.pluralize()} in the ${f.collection} yield the same value
+            produced by the given [selector] function.
+
+            Returns `true` for an empty ${f.collection}.
+
+            The [selector] values are compared sequentially using structural equality (`==`),
+            and all ${f.element.pluralize()} are considered equal by the [selector] value if the [selector]
+            value of the first ${f.element} equals the [selector] value of every subsequent ${f.element}.
+            """
+        }
+        appendSelectorFloatingPointEqualityNote()
+        sample(allEqualSampleRef("allEqualBy"))
+        body {
+            """
+            val iterator = iterator()
+            if (!iterator.hasNext()) return true
+            var element = iterator.next()
+            if (!iterator.hasNext()) return true
+            var firstKey: K? = null
+            var isFirst = true
+            while (true) {
+                val key = selector(element)
+                if (isFirst) {
+                    firstKey = key
+                    isFirst = false
+                } else if (firstKey != key) {
+                    return false
+                }
+                if (!iterator.hasNext()) break
+                element = iterator.next()
+            }
+            return true
+            """
+        }
+        body(ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned) {
+            """
+            if (size < 2) return true
+            var firstKey: K? = null
+            for (i in indices) {
+                val key = selector(this[i])
+                if (i == 0) {
+                    firstKey = key
+                } else if (firstKey != key) {
+                    return false
+                }
+            }
+            return true
+            """
+        }
+    }
+
+    private fun MemberBuilder.allDistinctSampleRef(methodName: String): String = "samples.generated.alldistinct." + when (f) {
+        ArraysOfObjects -> "AllDistinctArraySamples.$methodName"
+        ArraysOfPrimitives, ArraysOfUnsigned -> "AllDistinct${primitive!!.name}ArraySamples.$methodName"
+        else -> "AllDistinct${f}Samples.$methodName"
+    }
+
+    val f_allDistinct = fn("allDistinct()") {
+        includeDefault()
+        include(ArraysOfUnsigned)
+    } builder {
+        since("2.4")
+        annotation("@ExperimentalStdlibApi")
+        returns("Boolean")
+        doc {
+            val equalityPhrase = if (f == ArraysOfPrimitives && primitive?.isFloatingPoint() == true)
+                "equality semantics consistent with [${primitive!!.name}.equals]"
+            else
+                "structural equality (`==`)"
+            """
+            Returns `true` if all ${f.element.pluralize()} in the ${f.collection} are distinct from each other,
+            that is, no two ${f.element.pluralize()} are equal.
+
+            Returns `true` for an empty ${f.collection}.
+
+            The ${f.element.pluralize()} are compared using $equalityPhrase.
+            The operation returns `false` as soon as a duplicate ${f.element} is found.
+            """
+        }
+        appendFloatingPointEqualityNote()
+        sample(allDistinctSampleRef("allDistinct"))
+        body {
+            """
+            val iterator = iterator()
+            if (!iterator.hasNext()) return true
+            val first = iterator.next()
+            if (!iterator.hasNext()) return true
+            val seen = HashSet<T>()
+            seen.add(first)
+            do {
+                if (!seen.add(iterator.next())) return false
+            } while (iterator.hasNext())
+            return true
+            """
+        }
+        body(ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned) {
+            when (primitive) {
+                PrimitiveType.Boolean ->
+                    """
+                    if (size < 2) return true
+                    // more than 2 values force a duplicate
+                    return size == 2 && this[0] != this[1]
+                    """
+                PrimitiveType.Byte, PrimitiveType.UByte -> {
+                    val key = if (primitive == PrimitiveType.Byte) "element.toUByte()" else "element"
+                    """
+                    if (size < 2) return true
+                    // more than ${1 shl Byte.SIZE_BITS} values force a duplicate
+                    if (size > (1 shl ${primitive!!.name}.SIZE_BITS)) return false
+                    val seen = UByteValueSet()
+                    for (element in this) {
+                        if (!seen.add($key)) return false
+                    }
+                    return true
+                    """
+                }
+                PrimitiveType.Short, PrimitiveType.UShort, PrimitiveType.Char ->
+                    """
+                    if (size < 2) return true
+                    // more than ${1 shl Short.SIZE_BITS} values force a duplicate
+                    if (size > (1 shl ${primitive!!.name}.SIZE_BITS)) return false
+                    val seen = HashSet<T>()
+                    for (element in this) {
+                        if (!seen.add(element)) return false
+                    }
+                    return true
+                    """
+                else ->
+                    """
+                    if (size < 2) return true
+                    val seen = HashSet<T>()
+                    for (element in this) {
+                        if (!seen.add(element)) return false
+                    }
+                    return true
+                    """
+            }
+        }
+    }
+
+    val f_allDistinctBy = fn("allDistinctBy(selector: (T) -> K)") {
+        includeDefault()
+        include(ArraysOfUnsigned)
+    } builder {
+        since("2.4")
+        annotation("@ExperimentalStdlibApi")
+        inline()
+        returns("Boolean")
+        typeParam("K")
+        doc {
+            """
+            Returns `true` if all values produced by applying the given [selector] function to the
+            ${f.element.pluralize()} in the ${f.collection} are distinct from each other.
+
+            Returns `true` for an empty ${f.collection}.
+
+            The [selector] values are compared using structural equality (`==`).
+            The operation returns `false` as soon as a duplicate [selector] value is found.
+            """
+        }
+        appendSelectorFloatingPointEqualityNote()
+        sample(allDistinctSampleRef("allDistinctBy"))
+        body {
+            """
+            val iterator = iterator()
+            if (!iterator.hasNext()) return true
+            var element = iterator.next()
+            if (!iterator.hasNext()) return true
+            val seen = HashSet<K>()
+            while (true) {
+                if (!seen.add(selector(element))) return false
+                if (!iterator.hasNext()) break
+                element = iterator.next()
+            }
+            return true
+            """
+        }
+        body(ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned) {
+            """
+            if (size < 2) return true
+            val seen = HashSet<K>()
+            for (element in this) {
+                if (!seen.add(selector(element))) return false
+            }
+            return true
+            """
+        }
+    }
 
     val f_count_predicate = fn("count(predicate: (T) -> Boolean)") {
         includeDefault()
@@ -268,15 +584,16 @@ object Aggregates : TemplateGroupBase() {
                 selectorType.startsWith("java") -> selectorType.substringAfterLast('.')
                 else -> selectorType
             }
-            annotation("@OptIn(kotlin.experimental.ExperimentalTypeInference::class)")
-            annotation("@OverloadResolutionByLambdaReturnType")
+            if (selectorType !in listOf("Int", "UInt")) {
+                annotation("@OptIn(kotlin.experimental.ExperimentalTypeInference::class)")
+                annotation("@OverloadResolutionByLambdaReturnType")
+            }
             specialFor(ArraysOfUnsigned) {
                 annotation("""@Suppress("INAPPLICABLE_JVM_NAME")""")
             }
             annotation("""@kotlin.jvm.JvmName("sumOf$typeShortName")""") // should not be needed if inline return type is mangled
             if (selectorType.startsWith("U")) {
                 since("1.5")
-                wasExperimental("ExperimentalUnsignedTypes")
             }
 
             doc { "Returns the sum of all values produced by [selector] function applied to each ${f.element} in the ${f.collection}." }
@@ -334,11 +651,11 @@ object Aggregates : TemplateGroupBase() {
 
                 val isFloat = primitive?.isFloatingPoint() == true
                 val isUnsigned = family == ArraysOfUnsigned
+                val isGeneric = family in listOf(Iterables, Sequences, ArraysOfObjects)
 
                 if (!nullable || legacy) suppress("CONFLICTING_OVERLOADS")
                 if (legacy) {
                     deprecate(Deprecation("Use ${op}OrNull instead.", "this.${op}OrNull()", warningSince = "1.4", errorSince = "1.5", hiddenSince = "1.6"))
-                    val isGeneric = f in listOf(Iterables, Sequences, ArraysOfObjects)
                     if (isFloat && isGeneric) {
                         since("1.1")
                     }
@@ -354,13 +671,28 @@ object Aggregates : TemplateGroupBase() {
                 if (!nullable) since("1.7")
 
                 doc {
-                    "Returns the ${if (op == "max") "largest" else "smallest"} ${f.element}${" or `null` if there are no ${f.element.pluralize()}".ifOrEmpty(nullable)}." +
-                    if (isFloat) "\n\n" + "If any of ${f.element.pluralize()} is `NaN` returns `NaN`." else ""
+                    val isMax = op == "max"
+                    val elements = f.element.pluralize()
+                    """
+                    Returns the ${if (isMax) "largest" else "smallest"} ${f.element}${" or `null` if the ${f.collection} is empty".ifOrEmpty(nullable)}.
+                    """ +
+                    """
+                    If there are multiple equal ${if (isMax) "maximal" else "minimal"} $elements, this function returns the first of those $elements.
+                    """.ifOrEmpty(isGeneric && primitive == null) +
+                    """
+                    If any of $elements is `NaN`, this function returns `NaN`.
+                    """.ifOrEmpty(isFloat)
                 }
                 if (!nullable) {
                     throws("NoSuchElementException", "if the ${f.collection} is empty.")
                     annotation("@kotlin.jvm.JvmName(\"${op}OrThrow${"-U".ifOrEmpty(isUnsigned)}\")")
                 }
+                val sampleFun = "maxMin" + when {
+                    isFloat -> "Floating"
+                    isGeneric -> "Generic"
+                    else -> "Primitive"
+                }
+                sample("samples.collections.Collections.Aggregates.$sampleFun")
 
                 val acc = op
                 val cmpBlock = if (isFloat)
@@ -406,9 +738,10 @@ object Aggregates : TemplateGroupBase() {
                 includeDefault()
                 include(Maps, CharSequences, ArraysOfUnsigned)
             } builder {
+                val isMax = op == "maxBy"
                 inline()
                 specialFor(ArraysOfUnsigned) { inlineOnly() }
-                specialFor(Maps) { if (op == "maxBy" || !legacy) inlineOnly() }
+                specialFor(Maps) { if (isMax || !legacy) inlineOnly() }
                 typeParam("R : Comparable<R>")
                 returns("T" + "?".ifOrEmpty(nullable))
                 val isUnsigned = family == ArraysOfUnsigned
@@ -425,15 +758,27 @@ object Aggregates : TemplateGroupBase() {
                 since("1.4")
                 if (!nullable) since("1.7")
 
-                doc { "Returns the first ${f.element} yielding the ${if (op == "maxBy") "largest" else "smallest"} value of the given function${" or `null` if there are no ${f.element.pluralize()}".ifOrEmpty(nullable)}." }
-                sample("samples.collections.Collections.Aggregates.$op$orNull")
+                doc {
+                    """
+                        Returns the first ${f.element} yielding the ${if (isMax) "largest" else "smallest"} value of the given [selector] function${
+                        " or `null` if there are no ${f.element.pluralize()}".ifOrEmpty(nullable)}.
+                        
+                        If there are multiple equal ${if (isMax) "maximal" else "minimal"} values returned by the [selector] function, 
+                        this function returns the first of ${f.element.pluralize()} corresponding to these values.
+                        
+                        Note that the function [selector] is not invoked when the ${f.collection} contains zero or one ${f.element.pluralize()} 
+                        because in these cases it is clear which ${f.element} to return without invoking the [selector].
+                        Therefore it's recommended to avoid relying on side effects being performed by the [selector] function on each ${f.element}.
+                    """
+                }
+                sample("samples.collections.Collections.Aggregates.minMaxByOrNull")
 
                 if (!nullable) {
                     throws("NoSuchElementException", "if the ${f.collection} is empty.")
                     annotation("@kotlin.jvm.JvmName(\"${op}OrThrow${"-U".ifOrEmpty(isUnsigned)}\")")
                 }
 
-                val (elem, value, cmp) = if (op == "minBy") Triple("minElem", "minValue", ">") else Triple("maxElem", "maxValue", "<")
+                val [elem, value, cmp] = if (!isMax) Triple("minElem", "minValue", ">") else Triple("maxElem", "maxValue", "<")
                 body {
                     """
                     val iterator = iterator()
@@ -511,7 +856,7 @@ object Aggregates : TemplateGroupBase() {
                     annotation("@kotlin.jvm.JvmName(\"${op}OrThrow${"-U".ifOrEmpty(isUnsigned)}\")")
                 }
 
-                val (acc, cmp) = if (op == "minWith") Pair("min", ">") else Pair("max", "<")
+                val [acc, cmp] = if (op == "minWith") Pair("min", ">") else Pair("max", "<")
                 body {
                     """
                     val iterator = iterator()
@@ -560,10 +905,15 @@ object Aggregates : TemplateGroupBase() {
                 val isFloat = selectorType != "R"
 
                 doc {
+                    val isMax = op == "max"
+                    val elements = f.element.pluralize()
                     """
-                    Returns the ${if (op == "max") "largest" else "smallest"} value among all values produced by [selector] function 
-                    applied to each ${f.element} in the ${f.collection}${" or `null` if there are no ${f.element.pluralize()}".ifOrEmpty(nullable)}.
+                    Returns the ${if (isMax) "largest" else "smallest"} value among all values produced by [selector] function 
+                    applied to each ${f.element} in the ${f.collection}${" or `null` if the ${f.collection} is empty".ifOrEmpty(nullable)}.
                     """ +
+                    """
+                    If multiple $elements produce the ${if (isMax) "maximal" else "minimal"} value, this function returns the first of those values.
+                    """.ifOrEmpty(!isFloat) +
                     """
                     If any of values produced by [selector] function is `NaN`, the returned result is `NaN`.
                     """.ifOrEmpty(isFloat)
@@ -571,6 +921,12 @@ object Aggregates : TemplateGroupBase() {
                 if (!nullable) {
                     throws("NoSuchElementException", "if the ${f.collection} is empty.")
                 }
+                val sampleFun = "maxOfMinOf" + when {
+                    isFloat -> "FloatingResult"
+                    primitive != null -> "Primitive"
+                    else -> "Generic"
+                }
+                sample("samples.collections.Collections.Aggregates.$sampleFun")
 
                 if (!isFloat) typeParam("R : Comparable<R>")
                 returns(selectorType + "?".ifOrEmpty(nullable))
@@ -632,14 +988,20 @@ object Aggregates : TemplateGroupBase() {
                 annotation("@OverloadResolutionByLambdaReturnType")
 
                 doc {
+                    val isMax = op == "max"
+                    val elements = f.element.pluralize()
                     """
-                    Returns the ${if (op == "max") "largest" else "smallest"} value according to the provided [comparator] 
-                    among all values produced by [selector] function applied to each ${f.element} in the ${f.collection}${" or `null` if there are no ${f.element.pluralize()}".ifOrEmpty(nullable)}.
+                    Returns the ${if (isMax) "largest" else "smallest"} value according to the provided [comparator] 
+                    among all values produced by [selector] function applied to each ${f.element} in the ${f.collection}${" or `null` if the ${f.collection} is empty".ifOrEmpty(nullable)}.
+
+                    If multiple $elements produce the ${if (isMax) "maximal" else "minimal"} value, this function returns the first of those values.
                     """ +
                     """
                     @throws NoSuchElementException if the ${f.collection} is empty.
                     """.ifOrEmpty(!nullable)
                 }
+                val sampleFun = "maxOfWithMinOfWith" + if (primitive != null) "Primitive" else "Generic"
+                sample("samples.collections.Collections.Aggregates.$sampleFun")
 
                 typeParam(selectorType)
                 returns(selectorType + "?".ifOrEmpty(nullable))

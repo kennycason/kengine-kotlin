@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: -PCLAEnhancementsIn21
 
 class Container<A> {
@@ -11,7 +12,10 @@ fun <B> build(
 
 fun main() {
     build(
-        <!BUILDER_INFERENCE_MULTI_LAMBDA_RESTRICTION!>{ container -> { <!CANNOT_INFER_PARAMETER_TYPE!>arg<!> -> <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>arg<!>.<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>length<!> } }<!>,
-        <!BUILDER_INFERENCE_MULTI_LAMBDA_RESTRICTION!>{ container -> container.consume("") }<!>,
+        { container -> { arg -> arg.length } },
+        { container -> container.consume("") },
     )
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType, stringLiteral,
+typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DUMP_CFG
 // ISSUE: KT-67456
 
@@ -25,3 +25,6 @@ class B {
         this.a = a
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, propertyDeclaration, secondaryConstructor, thisExpression,
+whileLoop */

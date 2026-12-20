@@ -3,13 +3,16 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-package org.jetbrains.kotlin.buildtools.api.tests.compilation.scenario
+package org.jetbrains.kotlin.buildtools.tests.compilation.scenario
 
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.CompilationOutcome
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.LogLevel
-import org.jetbrains.kotlin.buildtools.api.tests.compilation.model.Module
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.CompilationOutcome
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.ExecutionOutcome
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.LogLevel
+import org.jetbrains.kotlin.buildtools.tests.compilation.model.ModuleContext
 
-interface ScenarioModule {
+interface ScenarioDependency
+
+interface ScenarioModule : ScenarioDependency {
     /**
      * Performs registered existing file modification.
      *
@@ -51,6 +54,16 @@ interface ScenarioModule {
 
     fun compile(
         forceOutput: LogLevel? = null,
-        assertions: CompilationOutcome.(Module, ScenarioModule) -> Unit = { _, _ -> },
+        assertions: context(ModuleContext, ScenarioModule) CompilationOutcome.() -> Unit = {},
+    )
+
+    fun link(
+        forceOutput: LogLevel? = null,
+        assertions: context(ModuleContext, ScenarioModule) CompilationOutcome.() -> Unit = {},
+    )
+
+    fun executeCompiledCode(
+        mainClassFqn: String,
+        assertions: ExecutionOutcome.() -> Unit = {}
     )
 }

@@ -6,9 +6,9 @@
 package org.jetbrains.kotlin.ir.backend.js.lower
 
 import org.jetbrains.kotlin.backend.common.BodyLoweringPass
-import org.jetbrains.kotlin.backend.common.CommonBackendContext
 import org.jetbrains.kotlin.backend.common.compilationException
 import org.jetbrains.kotlin.backend.common.ir.isPure
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
@@ -16,7 +16,8 @@ import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
 import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
-import org.jetbrains.kotlin.ir.backend.js.utils.typeArguments
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.JsSuspendFunctionWithGeneratorsLowering
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.JsSuspendFunctionsLowering
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
@@ -33,10 +34,15 @@ import org.jetbrains.kotlin.ir.visitors.IrTransformer
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.utils.addIfNotNull
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 
+/**
+ * Transforms statement-like-expression nodes into pure-statement to make it easily transform into JS.
+ */
+@PhasePrerequisites(TypeOperatorLowering::class, JsSuspendFunctionsLowering::class, JsSuspendFunctionWithGeneratorsLowering::class)
 class JsBlockDecomposerLowering(val context: JsIrBackendContext) : AbstractBlockDecomposerLowering(context) {
     override fun unreachableExpression(): IrExpression =
-        JsIrBuilder.buildCall(context.intrinsics.unreachable, context.irBuiltIns.nothingType)
+        JsIrBuilder.buildCall(context.symbols.unreachable, context.irBuiltIns.nothingType)
 }
 
 abstract class AbstractBlockDecomposerLowering(private val context: JsCommonBackendContext) : BodyLoweringPass {
@@ -151,7 +157,13 @@ class BlockDecomposerTransformer(
     }
 
     private fun makeTempVar(type: IrType, init: IrExpression? = null) =
-        JsIrBuilder.buildVar(type, function, initializer = init, isVar = true)
+        JsIrBuilder.buildVar(
+            type,
+            function,
+            initializer = init,
+            isVar = true,
+            origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
+        )
 
     private fun makeLoopLabel() = "\$l\$${tmpVarCounter++}"
 
@@ -405,7 +417,7 @@ class BlockDecomposerTransformer(
             }
 
             if (compositeCount == 0) {
-                val branches = results.memoryOptimizedMap { (cond, res, orig) ->
+                val branches = results.memoryOptimizedMap { [cond, res, orig] ->
                     when {
                         isElseBranch(orig) -> IrElseBranchImpl(orig.startOffset, orig.endOffset, cond, res)
                         else /* IrBranch */ -> IrBranchImpl(orig.startOffset, orig.endOffset, cond, res)
@@ -417,13 +429,14 @@ class BlockDecomposerTransformer(
             val block = IrBlockImpl(expression.startOffset, expression.endOffset, unitType, expression.origin)
 
             // TODO: consider decomposing only when it is really required
-            results.foldIndexed(block) { i, appendBlock, (cond, res, orig) ->
+            var appendBlock: IrBlockImpl = block
+            results.forEachIndexed { i, [cond, res, orig] ->
                 val condStatements = destructureComposite(cond)
                 val condValue = condStatements.last() as IrExpression
 
                 appendBlock.statements += condStatements.run { subList(0, lastIndex) }
 
-                JsIrBuilder.buildBlock(unitType).also {
+                appendBlock = JsIrBuilder.buildBlock(unitType).also {
                     val elseBlock = it.takeIf { results.lastIndex != i }
                     val additionalStatements = when {
                         isElseBranch(orig) -> (res as? IrBlock)?.statements ?: listOf(res)
@@ -528,7 +541,7 @@ class BlockDecomposerTransformer(
             var compositesLeft = compositeCount
             val arguments = mutableListOf<IrExpression?>()
 
-            for ((index, arg) in oldArguments.withIndex()) {
+            for ([index, arg] in oldArguments.withIndex()) {
                 val value = if (arg is IrComposite) {
                     compositesLeft--
                     newStatements += arg.statements.run { subList(0, lastIndex) }
@@ -539,10 +552,10 @@ class BlockDecomposerTransformer(
                     compositesLeft == 0 -> value
                     index == 0 && dontDetachFirstArgument -> value
                     value == null -> value
-                    value.isPure(anyVariable = false, context = context) -> value
+                    value.isPure(anyVariable = false, symbols = context.symbols) -> value
                     else -> {
                         // TODO: do not wrap if value is pure (const, variable, etc)
-                        val (newArg, tempVar) = mapArgument(value)
+                        val [newArg, tempVar] = mapArgument(value)
                         newStatements += tempVar
                         newArg
                     }
@@ -573,10 +586,10 @@ class BlockDecomposerTransformer(
                     rootIntrinsicCall = lastIntrinsicCall
                 } else {
                     val nextCall = JsIrBuilder.buildCall(saveToTmp.symbol, saveToTmp.type, saveToTmp.typeArguments.filterNotNull())
-                    lastIntrinsicCall.putValueArgument(0, nextCall)
+                    lastIntrinsicCall.arguments[0] = nextCall
                     lastIntrinsicCall = nextCall
                 }
-                saveToTmp = saveToTmp.getValueArgument(0)
+                saveToTmp = saveToTmp.arguments[0]
                     ?: irError("expect passing 1 argument to boxing intrinsic") {
                         withIrEntry("arg", arg)
                         withIrEntry("saveToTmp", saveToTmp)
@@ -586,7 +599,7 @@ class BlockDecomposerTransformer(
             val irTempVar = makeTempVar(saveToTmp.type, saveToTmp)
             val irGetTempVar = JsIrBuilder.buildGetValue(irTempVar.symbol)
             val newArg = lastIntrinsicCall?.let {
-                it.putValueArgument(0, irGetTempVar)
+                it.arguments[0] = irGetTempVar
                 rootIntrinsicCall
             } ?: irGetTempVar
 
@@ -608,7 +621,7 @@ class BlockDecomposerTransformer(
                 newStatements
             )
 
-            val arguments = expression.elements.withIndex().map { (i, v) ->
+            val arguments = expression.elements.withIndex().map { [i, v] ->
                 val expr = argumentsExpressions[i]!!
                 (v as? IrSpreadElement)?.run { IrSpreadElementImpl(startOffset, endOffset, expr) } ?: expr
             }
@@ -632,8 +645,7 @@ class BlockDecomposerTransformer(
         override fun visitMemberAccess(expression: IrMemberAccessExpression<*>): IrExpression {
             expression.transformChildrenVoid(expressionTransformer)
 
-            val oldArguments = mutableListOf(expression.dispatchReceiver, expression.extensionReceiver)
-            for (i in 0 until expression.valueArgumentsCount) oldArguments += expression.getValueArgument(i)
+            val oldArguments = expression.arguments
             val compositeCount = oldArguments.count { it is IrComposite }
 
             if (compositeCount == 0) return expression
@@ -641,12 +653,7 @@ class BlockDecomposerTransformer(
             val newStatements = mutableListOf<IrStatement>()
             val newArguments = mapArguments(oldArguments, compositeCount, newStatements)
 
-            expression.dispatchReceiver = newArguments[0]
-            expression.extensionReceiver = newArguments[1]
-
-            for (i in 0 until expression.valueArgumentsCount) {
-                expression.putValueArgument(i, newArguments[i + 2])
-            }
+            expression.arguments.assignFrom(newArguments)
 
             newStatements += expression
 
@@ -803,7 +810,7 @@ class BlockDecomposerTransformer(
             if (hasComposites) {
                 val irVar = makeTempVar(expression.type)
 
-                val newBranches = decomposedResults.memoryOptimizedMap { (branch, condition, result) ->
+                val newBranches = decomposedResults.memoryOptimizedMap { [branch, condition, result] ->
                     val newResult = wrap(result, irVar)
                     when {
                         isElseBranch(branch) -> IrElseBranchImpl(branch.startOffset, branch.endOffset, condition, newResult)
@@ -817,7 +824,7 @@ class BlockDecomposerTransformer(
 
                 return JsIrBuilder.buildComposite(expression.type, listOf(irVar, newWhen, JsIrBuilder.buildGetValue(irVar.symbol)))
             } else {
-                val newBranches = decomposedResults.memoryOptimizedMap { (branch, condition, result) ->
+                val newBranches = decomposedResults.memoryOptimizedMap { [branch, condition, result] ->
                     when {
                         isElseBranch(branch) -> IrElseBranchImpl(branch.startOffset, branch.endOffset, condition, result)
                         else /* IrBranch  */ -> IrBranchImpl(branch.startOffset, branch.endOffset, condition, result)

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // See KT-9303: synthetic field variable does not exist for extension properties
 val String.foo: Int
     get() {
@@ -16,3 +16,6 @@ class My {
         // Error
         get() = <!UNRESOLVED_REFERENCE!>field<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, getter, integerLiteral, localProperty, propertyDeclaration,
+propertyWithExtensionReceiver */

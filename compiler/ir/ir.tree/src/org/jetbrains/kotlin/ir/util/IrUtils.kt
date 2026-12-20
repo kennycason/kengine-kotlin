@@ -1,11 +1,13 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.ir.util
 
 import org.jetbrains.kotlin.AbstractKtSourceElement
+import org.jetbrains.kotlin.CompilerVersionOfApiDeprecation
+import org.jetbrains.kotlin.DeprecatedForRemovalCompilerApi
 import org.jetbrains.kotlin.KtOffsetsOnlySourceElement
 import org.jetbrains.kotlin.builtins.PrimitiveType
 import org.jetbrains.kotlin.builtins.StandardNames
@@ -14,9 +16,13 @@ import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.KotlinRetention
 import org.jetbrains.kotlin.ir.*
 import org.jetbrains.kotlin.ir.builders.IrBuilderWithScope
-import org.jetbrains.kotlin.ir.builders.declarations.*
+import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
+import org.jetbrains.kotlin.ir.builders.declarations.buildClass
+import org.jetbrains.kotlin.ir.builders.declarations.buildReceiverParameter
+import org.jetbrains.kotlin.ir.builders.declarations.buildTypeParameter
 import org.jetbrains.kotlin.ir.builders.irImplicitCast
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.declarations.impl.IrModuleFragmentImpl
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
 import org.jetbrains.kotlin.ir.overrides.FakeOverrideBuilderStrategy
@@ -27,69 +33,18 @@ import org.jetbrains.kotlin.ir.symbols.impl.IrValueParameterSymbolImpl
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
 import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
+import org.jetbrains.kotlin.ir.visitors.IrVisitor
+import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.types.Variance
+import org.jetbrains.kotlin.types.error.ErrorModuleDescriptor
 import org.jetbrains.kotlin.util.OperatorNameConventions
-import org.jetbrains.kotlin.utils.*
+import org.jetbrains.kotlin.utils.DFS
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
+import org.jetbrains.kotlin.utils.memoryOptimizedMap
+import org.jetbrains.kotlin.utils.memoryOptimizedMapIndexed
+import org.jetbrains.kotlin.utils.memoryOptimizedPlus
 import java.io.StringWriter
-
-/**
- * Binds the arguments explicitly represented in the IR to the parameters of the accessed function.
- * The arguments are to be evaluated in the same order as they appear in the resulting list.
- */
-@Suppress("unused") // used in kotlin-native
-@ObsoleteDescriptorBasedAPI
-fun IrMemberAccessExpression<*>.getArguments(): List<Pair<ParameterDescriptor, IrExpression>> {
-    val res = mutableListOf<Pair<ParameterDescriptor, IrExpression>>()
-    val descriptor = symbol.descriptor as CallableDescriptor
-
-    // TODO: ensure the order below corresponds to the one defined in Kotlin specs.
-
-    dispatchReceiver?.let {
-        res += (descriptor.dispatchReceiverParameter!! to it)
-    }
-
-    extensionReceiver?.let {
-        res += (descriptor.extensionReceiverParameter!! to it)
-    }
-
-    descriptor.valueParameters.forEach {
-        val arg = getValueArgument(it.index)
-        if (arg != null) {
-            res += (it to arg)
-        }
-    }
-
-    return res
-}
-
-/**
- * Binds the arguments explicitly represented in the IR to the parameters of the accessed function.
- * The arguments are to be evaluated in the same order as they appear in the resulting list.
- */
-@ObsoleteDescriptorBasedAPI
-@Suppress("unused") // Used in kotlin-native
-fun IrFunctionAccessExpression.getArgumentsWithSymbols(): List<Pair<IrValueParameterSymbol, IrExpression>> {
-    val res = mutableListOf<Pair<IrValueParameterSymbol, IrExpression>>()
-    val irFunction = symbol.owner
-
-    dispatchReceiver?.let {
-        res += (irFunction.dispatchReceiverParameter!!.symbol to it)
-    }
-
-    extensionReceiver?.let {
-        res += (irFunction.extensionReceiverParameter!!.symbol to it)
-    }
-
-    irFunction.valueParameters.forEach {
-        val arg = getValueArgument((it.descriptor as ValueParameterDescriptor).index)
-        if (arg != null) {
-            res += (it.symbol to arg)
-        }
-    }
-
-    return res
-}
 
 /**
  * Binds all arguments represented in the IR to the parameters of the accessed function.
@@ -99,31 +54,16 @@ fun IrMemberAccessExpression<*>.getAllArgumentsWithIr(): List<Pair<IrValueParame
     val irFunction = when (this) {
         is IrFunctionAccessExpression -> this.symbol.owner
         is IrFunctionReference -> this.symbol.owner
-        is IrPropertyReference -> {
-            assert(this.field == null) { "Field should be null to use `getArgumentsWithIr` on IrPropertyReference: ${this.dump()}}" }
-            this.getter!!.owner
+        is IrPropertyReference if getter != null -> this.getter!!.owner
+        is IrPropertyReference if field != null -> {
+            val field = field!!.owner
+            return if (field.isStatic) emptyList() else listOf(field.parentAsClass.thisReceiver!! to arguments.single())
         }
-        else -> error(this)
+        is IrPropertyReference -> error("There should be getter or field to use `getArgumentsWithIr` on IrPropertyReference: ${this.dump()}}")
+        else -> error(dump())
     }
 
-    return getAllArgumentsWithIr(irFunction)
-}
-
-/**
- * Binds all arguments represented in the IR to the parameters of the explicitly given function.
- * The arguments are to be evaluated in the same order as they appear in the resulting list.
- */
-fun IrMemberAccessExpression<*>.getAllArgumentsWithIr(irFunction: IrFunction): List<Pair<IrValueParameter, IrExpression?>> {
-    val res = mutableListOf<Pair<IrValueParameter, IrExpression?>>()
-
-    irFunction.dispatchReceiverParameter?.let { parameter -> res += (parameter to dispatchReceiver) }
-    irFunction.extensionReceiverParameter?.let { parameter -> res += (parameter to extensionReceiver) }
-
-    irFunction.valueParameters.forEachIndexed { index, it ->
-        res += it to getValueArgument(index)
-    }
-
-    return res
+    return irFunction.parameters zip arguments
 }
 
 /**
@@ -135,34 +75,6 @@ fun IrMemberAccessExpression<*>.getArgumentsWithIr(): List<Pair<IrValueParameter
     return getAllArgumentsWithIr().filter { it.second != null } as List<Pair<IrValueParameter, IrExpression>>
 }
 
-/**
- * Sets arguments that are specified by given mapping of parameters.
- */
-@ObsoleteDescriptorBasedAPI
-fun IrMemberAccessExpression<*>.addArguments(args: Map<ParameterDescriptor, IrExpression>) {
-    val descriptor = symbol.descriptor as CallableDescriptor
-    descriptor.dispatchReceiverParameter?.let {
-        val arg = args[it]
-        if (arg != null) {
-            this.dispatchReceiver = arg
-        }
-    }
-
-    descriptor.extensionReceiverParameter?.let {
-        val arg = args[it]
-        if (arg != null) {
-            this.extensionReceiver = arg
-        }
-    }
-
-    descriptor.valueParameters.forEach {
-        val arg = args[it]
-        if (arg != null) {
-            this.putValueArgument(it.index, arg)
-        }
-    }
-}
-
 fun IrExpression.isNullConst() = this is IrConst && this.kind == IrConstKind.Null
 
 fun IrExpression.isTrueConst() = this is IrConst && this.kind == IrConstKind.Boolean && this.value == true
@@ -171,12 +83,12 @@ fun IrExpression.isFalseConst() = this is IrConst && this.kind == IrConstKind.Bo
 
 fun IrExpression.isIntegerConst(value: Int) = this is IrConst && this.kind == IrConstKind.Int && this.value == value
 
-fun IrExpression.coerceToUnit(builtins: IrBuiltIns, typeSystem: IrTypeSystemContext): IrExpression {
-    return coerceToUnitIfNeeded(type, builtins, typeSystem)
+fun IrExpression.coerceToUnit(builtins: IrBuiltIns): IrExpression {
+    return coerceToUnitIfNeeded(type, builtins)
 }
 
-fun IrExpression.coerceToUnitIfNeeded(valueType: IrType, irBuiltIns: IrBuiltIns, typeSystem: IrTypeSystemContext): IrExpression {
-    return if (valueType.isSubtypeOf(irBuiltIns.unitType, typeSystem))
+fun IrExpression.coerceToUnitIfNeeded(valueType: IrType, irBuiltIns: IrBuiltIns): IrExpression {
+    return if (valueType.isUnit() || valueType.isNothing())
         this
     else
         IrTypeOperatorCallImpl(
@@ -188,14 +100,18 @@ fun IrExpression.coerceToUnitIfNeeded(valueType: IrType, irBuiltIns: IrBuiltIns,
         )
 }
 
-fun IrExpression.implicitCastIfNeededTo(type: IrType) =
+private fun IrExpression.castIfNeededTo(type: IrType, operator: IrTypeOperator): IrExpression =
     if (type == this.type || this.type.isNothing())
         this
     else
-        IrTypeOperatorCallImpl(startOffset, endOffset, type, IrTypeOperator.IMPLICIT_CAST, type, this)
+        IrTypeOperatorCallImpl(startOffset, endOffset, type, operator, type, this)
+
+fun IrExpression.implicitCastIfNeededTo(type: IrType): IrExpression = castIfNeededTo(type, IrTypeOperator.IMPLICIT_CAST)
+
+fun IrExpression.reinterpretCastIfNeededTo(type: IrType): IrExpression = castIfNeededTo(type, IrTypeOperator.REINTERPRET_CAST)
 
 fun IrFunctionAccessExpression.usesDefaultArguments(): Boolean =
-    symbol.owner.valueParameters.any { this.getValueArgument(it.index) == null && (!it.isVararg || it.defaultValue != null) }
+    symbol.owner.parameters.any { this.arguments[it.indexInParameters] == null && (!it.isVararg || it.defaultValue != null) }
 
 fun IrValueParameter.createStubDefaultValue(): IrExpressionBody =
     factory.createExpressionBody(
@@ -239,7 +155,7 @@ val IrClass.constructors: Sequence<IrConstructor>
 // This declaration accesses IrDeclarationContainer.declarations, which is marked with this opt-in
 @UnsafeDuringIrConstructionAPI
 val IrClass.defaultConstructor: IrConstructor?
-    get() = constructors.firstOrNull { ctor -> ctor.valueParameters.all { it.defaultValue != null } }
+    get() = constructors.firstOrNull { ctor -> ctor.nonDispatchParameters.all { it.defaultValue != null } }
 
 // This declaration accesses IrDeclarationContainer.declarations, which is marked with this opt-in
 @UnsafeDuringIrConstructionAPI
@@ -276,22 +192,54 @@ val IrClass.invokeFun: IrSimpleFunction?
 val IrDeclarationContainer.properties: Sequence<IrProperty>
     get() = declarations.asSequence().filterIsInstance<IrProperty>()
 
-fun IrFunction.addExplicitParametersTo(parametersList: MutableList<IrValueParameter>) {
-    parametersList.addIfNotNull(dispatchReceiverParameter)
-    parametersList.addAll(valueParameters.take(contextReceiverParametersCount))
-    parametersList.addIfNotNull(extensionReceiverParameter)
-    parametersList.addAll(valueParameters.drop(contextReceiverParametersCount))
-}
-
 private fun Boolean.toInt(): Int = if (this) 1 else 0
 
-val IrFunction.explicitParametersCount: Int
-    get() = (dispatchReceiverParameter != null).toInt() + (extensionReceiverParameter != null).toInt() +
-            valueParameters.size
+data class FunctionParameterShape(
+    val hasDispatchReceiver: Boolean,
+    val hasExtensionReceiver: Boolean,
+    val contextParameterCount: Int,
+    val regularParameterCount: Int,
+)
 
-val IrFunction.explicitParameters: List<IrValueParameter>
-    get() = ArrayList<IrValueParameter>(explicitParametersCount).also {
-        addExplicitParametersTo(it)
+fun IrFunction.getShapeOfParameters(): FunctionParameterShape {
+    var hasDispatchReceiver = false
+    var hasExtensionReceiver = false
+    var contextParameterCount = 0
+    var regularParameterCount = 0
+    for (param in parameters) {
+        when (param.kind) {
+            IrParameterKind.DispatchReceiver -> hasDispatchReceiver = true
+            IrParameterKind.ExtensionReceiver -> hasExtensionReceiver = true
+            IrParameterKind.Context -> contextParameterCount++
+            IrParameterKind.Regular -> regularParameterCount++
+        }
+    }
+
+    return FunctionParameterShape(hasDispatchReceiver, hasExtensionReceiver, contextParameterCount, regularParameterCount)
+}
+
+/**
+ * [IrFunction.parameters], except [IrFunction.dispatchReceiverParameter], if present.
+ */
+val IrFunction.nonDispatchParameters: List<IrValueParameter>
+    get() = parameters.filterTo(ArrayList(parameters.size)) { it.kind != IrParameterKind.DispatchReceiver }
+
+/**
+ * [IrFunctionAccessExpression.arguments], except the argument for the dispatch receiver, the target function has one.
+ */
+@UnsafeDuringIrConstructionAPI
+val IrFunctionAccessExpression.nonDispatchArguments: List<IrExpression?>
+    get() = if (symbol.owner.dispatchReceiverParameter != null) arguments.drop(1) else arguments.toList()
+
+/**
+ * The function that will be called on `KCallable.invoke()`.
+ *
+ * Note: in the future it may be possible that `getterFunction` would be nullable, at which point it won't be that easy.
+ */
+val IrRichCallableReference<*>.invokeFunction: IrSimpleFunction
+    get() = when (this) {
+        is IrRichFunctionReference -> invokeFunction
+        is IrRichPropertyReference -> getterFunction
     }
 
 val IrBody.statements: List<IrStatement>
@@ -329,18 +277,41 @@ val IrClass.isObject get() = kind == ClassKind.OBJECT
 val IrClass.isAnonymousObject get() = isClass && name == SpecialNames.NO_NAME_PROVIDED
 val IrClass.isNonCompanionObject: Boolean get() = isObject && !isCompanion
 
+val IrSymbol.fqNameWhenAvailable: FqName?
+    get() = if (isBound) (owner as IrDeclarationWithName?)?.fqNameWhenAvailable
+    else (signature as? IdSignature.CommonSignature)?.let { FqName("${it.packageFqName}.${it.declarationFqName}") }
+
+val IrClassSymbol.classIdWhenAvailable: ClassId?
+    get() = if (isBound) owner.classId
+    else (signature as? IdSignature.CommonSignature)?.let {
+        ClassId(FqName(it.packageFqName), FqName(it.declarationFqName), isLocal = false)
+    }
+
 val IrDeclarationWithName.fqNameWhenAvailable: FqName?
     get() {
         val sb = StringBuilder()
         return if (computeFqNameString(this, sb)) FqName(sb.toString()) else null
     }
 
-private fun computeFqNameString(declaration: IrDeclarationWithName, result: StringBuilder): Boolean {
-    when (val parent = declaration.parent) {
-        is IrDeclarationWithName -> {
+val IrDeclarationWithName.fqNameWithoutFileClassesWhenAvailable: FqName?
+    get() {
+        val sb = StringBuilder()
+        return if (computeFqNameString(this, sb, this.parentButNotFileClasses)) FqName(sb.toString()) else null
+    }
+
+private fun computeFqNameString(declaration: IrDeclarationWithName, result: StringBuilder): Boolean =
+    computeFqNameString(declaration, result, declaration.parent)
+
+private fun computeFqNameString(
+    declaration: IrDeclarationWithName,
+    result: StringBuilder,
+    parent: IrDeclarationParent,
+): Boolean {
+    when {
+        parent is IrDeclarationWithName -> {
             if (!computeFqNameString(parent, result)) return false
         }
-        is IrPackageFragment -> {
+        parent is IrPackageFragment -> {
             val packageFqName = parent.packageFqName
             if (!packageFqName.isRoot) result.append(packageFqName)
         }
@@ -351,6 +322,17 @@ private fun computeFqNameString(declaration: IrDeclarationWithName, result: Stri
     return true
 }
 
+private val IrDeclaration.parentButNotFileClasses: IrDeclarationParent
+    get() {
+        var current = parent
+
+        while (current is IrClass && current.origin == IrDeclarationOrigin.FILE_CLASS) {
+            current = current.parent
+        }
+
+        return current
+    }
+
 val IrDeclaration.parentAsClass: IrClass
     get() = parent as? IrClass
         ?: error("Parent of this declaration is not a class: ${render()}")
@@ -358,78 +340,44 @@ val IrDeclaration.parentAsClass: IrClass
 fun IrElement.getPackageFragment(): IrPackageFragment? =
     this as? IrPackageFragment ?: (this as? IrDeclaration)?.getPackageFragment()
 
-@Suppress("NO_TAIL_CALLS_FOUND", "NON_TAIL_RECURSIVE_CALL") // K2 warning suppression, TODO: KT-62472
+@Suppress("NO_TAIL_CALLS_FOUND", "NON_TAIL_RECURSIVE_CALL") // Suppressed due to KT-73420
 tailrec fun IrDeclaration.getPackageFragment(): IrPackageFragment {
     val parent = this.parent
     return parent as? IrPackageFragment
         ?: (parent as IrDeclaration).getPackageFragment()
 }
 
-fun IrConstructorCall.isAnnotation(name: FqName) = symbol.owner.parentAsClass.fqNameWhenAvailable == name
+fun IrAnnotation.isAnnotation(classId: ClassId): Boolean = isAnnotationWithEqualFqName(classId.asSingleFqName())
 
-fun IrAnnotationContainer.getAnnotation(name: FqName): IrConstructorCall? =
-    annotations.find { it.isAnnotation(name) }
+// Just delegate to IrAnnotation.isAnnotationWithEqualFqName(FqName) which is capable to correctly handle unbound symbols.
+fun IrAnnotation.isAnnotation(name: FqName): Boolean = isAnnotationWithEqualFqName(name)
 
-fun IrAnnotationContainer.hasAnnotation(name: FqName) =
-    annotations.any {
-        it.symbol.owner.parentAsClass.hasEqualFqName(name)
-    }
+fun IrAnnotationContainer.getAnnotation(name: FqName): IrAnnotation? =
+    annotations.find { it.isAnnotationWithEqualFqName(name) }
 
-fun IrAnnotationContainer.hasAnnotation(classId: ClassId) =
-    annotations.any { it.symbol.owner.parentAsClass.classId == classId }
+// Just delegate to List<IrAnnotation>.hasAnnotation(FqName) which is capable to correctly handle unbound symbols.
+fun IrAnnotationContainer.hasAnnotation(name: FqName): Boolean = annotations.hasAnnotation(name)
+
+// Just delegate to List<IrAnnotation>.hasAnnotation(ClassId) which is capable to correctly handle unbound symbols.
+fun IrAnnotationContainer.hasAnnotation(classId: ClassId): Boolean = annotations.hasAnnotation(classId)
 
 fun IrAnnotationContainer.hasAnnotation(symbol: IrClassSymbol) =
     annotations.any {
-        it.symbol.owner.parentAsClass.symbol == symbol
+        it.classSymbol == symbol
     }
 
-fun IrConstructorCall.getAnnotationStringValue() = (getValueArgument(0) as? IrConst)?.value as String?
-
-fun IrConstructorCall.getAnnotationStringValue(name: String): String {
-    val parameter = symbol.owner.valueParameters.single { it.name.asString() == name }
-    return (getValueArgument(parameter.index) as IrConst).value as String
-}
-
-inline fun <reified T> IrConstructorCall.getAnnotationValueOrNull(name: String): T? =
-    getAnnotationValueOrNullImpl(name) as T?
-
-@PublishedApi
-internal fun IrConstructorCall.getAnnotationValueOrNullImpl(name: String): Any? {
-    val parameter = symbol.owner.valueParameters.atMostOne { it.name.asString() == name }
-    val argument = parameter?.let { getValueArgument(it.index) }
-    return (argument as IrConst?)?.value
-}
-
-inline fun <reified T> IrDeclaration.getAnnotationArgumentValue(fqName: FqName, argumentName: String): T? =
-    getAnnotationArgumentValueImpl(fqName, argumentName) as T?
-
-@PublishedApi
-internal fun IrDeclaration.getAnnotationArgumentValueImpl(fqName: FqName, argumentName: String): Any? {
+inline fun <reified T> IrAnnotationContainer.getAnnotationArgumentValue(fqName: FqName, argumentName: String): T? {
     val annotation = this.annotations.findAnnotation(fqName) ?: return null
-    for (index in 0 until annotation.valueArgumentsCount) {
-        val parameter = annotation.symbol.owner.valueParameters[index]
-        if (parameter.name.asString() == argumentName) {
-            val actual = annotation.getValueArgument(index) as? IrConst
-            return actual?.value
-        }
-    }
-    return null
+    return annotation.getConstArgument(argumentName)
 }
 
 fun IrClass.getAnnotationRetention(): KotlinRetention? {
     val retentionArgument =
-        getAnnotation(StandardNames.FqNames.retention)?.getValueArgument(StandardClassIds.Annotations.ParameterNames.retentionValue)
+        getAnnotation(StandardNames.FqNames.retention)?.argumentMapping[StandardClassIds.Annotations.ParameterNames.retentionValue]
                 as? IrGetEnumValue ?: return null
     val retentionArgumentValue = retentionArgument.symbol.owner
     return KotlinRetention.valueOf(retentionArgumentValue.name.asString())
 }
-
-// To be generalized to IrMemberAccessExpression as soon as properties get symbols.
-fun IrConstructorCall.getValueArgument(name: Name): IrExpression? {
-    val index = symbol.owner.valueParameters.find { it.name == name }?.index ?: return null
-    return getValueArgument(index)
-}
-
 
 val IrConstructor.constructedClassType get() = (parent as IrClass).thisReceiver?.type!!
 
@@ -451,6 +399,11 @@ fun IrDeclaration.hasInterfaceParent() =
 fun IrPossiblyExternalDeclaration.isEffectivelyExternal(): Boolean =
     this.isExternal
 
+fun <T : IrOverridableDeclaration<*>> T.overridesExternal(): Boolean {
+    if (this.isEffectivelyExternal()) return true
+    return overriddenSymbols.any { @Suppress("UNCHECKED_CAST") (it.owner as T).overridesExternal() }
+}
+
 fun IrDeclaration.isEffectivelyExternal(): Boolean =
     this is IrPossiblyExternalDeclaration && this.isExternal
 
@@ -466,10 +419,10 @@ fun IrFunction.isExternalOrInheritedFromExternal(): Boolean {
 inline fun <reified T : IrDeclaration> IrDeclarationContainer.findDeclaration(predicate: (T) -> Boolean): T? =
     declarations.find { it is T && predicate(it) } as? T
 
-fun IrValueParameter.hasDefaultValue(): Boolean = DFS.ifAny(
+fun IrValueParameter.hasDefaultValue(predicate: (IrValueParameter) -> Boolean = { it.defaultValue != null }): Boolean = DFS.ifAny(
     listOf(this),
-    { current -> (current.parent as? IrSimpleFunction)?.overriddenSymbols?.map { it.owner.valueParameters[current.index] } ?: listOf() },
-    { current -> current.defaultValue != null }
+    { current -> (current.parent as? IrSimpleFunction)?.overriddenSymbols?.map { it.owner.parameters[current.indexInParameters] } ?: listOf() },
+    predicate,
 )
 
 @ObsoleteDescriptorBasedAPI
@@ -498,14 +451,10 @@ fun ReferenceSymbolTable.referenceFunction(callable: CallableDescriptor): IrFunc
 
 /**
  * Create new call based on given [call] and [newSymbol]
- * [receiversAsArguments]: optionally convert call with dispatch receiver to static call
- * [argumentsAsDispatchers]: optionally convert static call to call with dispatch receiver
  */
 fun irConstructorCall(
     call: IrFunctionAccessExpression,
-    newSymbol: IrConstructorSymbol,
-    receiversAsArguments: Boolean = false,
-    argumentsAsDispatchers: Boolean = false
+    newSymbol: IrConstructorSymbol
 ): IrConstructorCall =
     call.run {
         IrConstructorCallImpl(
@@ -513,31 +462,23 @@ fun irConstructorCall(
             endOffset = endOffset,
             type = type,
             symbol = newSymbol,
-            typeArgumentsCount = typeArgumentsCount,
+            typeArgumentsCount = typeArguments.size,
             constructorTypeArgumentsCount = 0,
             origin = origin
         ).apply {
-            copyTypeAndValueArgumentsFrom(
-                call,
-                receiversAsArguments,
-                argumentsAsDispatchers
-            )
+            copyTypeAndValueArgumentsFrom(call)
         }
     }
 
 fun irCall(
     call: IrFunctionAccessExpression,
     newFunction: IrSimpleFunction,
-    receiversAsArguments: Boolean = false,
-    argumentsAsReceivers: Boolean = false,
     newSuperQualifierSymbol: IrClassSymbol? = null,
     newReturnType: IrType? = null
 ): IrCall =
     irCall(
         call,
         newFunction.symbol,
-        receiversAsArguments,
-        argumentsAsReceivers,
         newSuperQualifierSymbol,
         newReturnType
     )
@@ -545,8 +486,6 @@ fun irCall(
 fun irCall(
     call: IrFunctionAccessExpression,
     newSymbol: IrSimpleFunctionSymbol,
-    receiversAsArguments: Boolean = false,
-    argumentsAsReceivers: Boolean = false,
     newSuperQualifierSymbol: IrClassSymbol? = null,
     newReturnType: IrType? = null
 ): IrCall =
@@ -556,76 +495,24 @@ fun irCall(
             endOffset,
             newReturnType ?: type,
             newSymbol,
-            typeArgumentsCount,
+            typeArguments.size,
             origin = origin,
             superQualifierSymbol = newSuperQualifierSymbol
         ).apply {
-            copyTypeAndValueArgumentsFrom(
-                call,
-                receiversAsArguments,
-                argumentsAsReceivers
-            )
+            copyTypeAndValueArgumentsFrom(call)
         }
     }
 
-fun IrMemberAccessExpression<IrFunctionSymbol>.copyTypeAndValueArgumentsFrom(
-    src: IrMemberAccessExpression<IrFunctionSymbol>,
-    receiversAsArguments: Boolean = false,
-    argumentsAsReceivers: Boolean = false
-) {
+fun IrMemberAccessExpression<IrFunctionSymbol>.copyTypeAndValueArgumentsFrom(src: IrMemberAccessExpression<IrFunctionSymbol>) {
     copyTypeArgumentsFrom(src)
-    copyValueArgumentsFrom(src, symbol.owner, receiversAsArguments, argumentsAsReceivers)
-}
-
-fun IrMemberAccessExpression<IrFunctionSymbol>.copyValueArgumentsFrom(
-    src: IrMemberAccessExpression<IrFunctionSymbol>,
-    destFunction: IrFunction,
-    receiversAsArguments: Boolean = false,
-    argumentsAsReceivers: Boolean = false
-) {
-    var destValueArgumentIndex = 0
-    var srcValueArgumentIndex = 0
-
-    val srcFunction = src.symbol.owner
-
-    when {
-        receiversAsArguments && srcFunction.dispatchReceiverParameter != null -> {
-            putValueArgument(destValueArgumentIndex++, src.dispatchReceiver)
-        }
-        argumentsAsReceivers && destFunction.dispatchReceiverParameter != null -> {
-            dispatchReceiver = src.getValueArgument(srcValueArgumentIndex++)
-        }
-        else -> {
-            dispatchReceiver = src.dispatchReceiver
-        }
-    }
-
-    while (srcValueArgumentIndex < src.symbol.owner.contextReceiverParametersCount) {
-        putValueArgument(destValueArgumentIndex++, src.getValueArgument(srcValueArgumentIndex++))
-    }
-
-    when {
-        receiversAsArguments && srcFunction.extensionReceiverParameter != null -> {
-            putValueArgument(destValueArgumentIndex++, src.extensionReceiver)
-        }
-        argumentsAsReceivers && destFunction.extensionReceiverParameter != null -> {
-            extensionReceiver = src.getValueArgument(srcValueArgumentIndex++)
-        }
-        else -> {
-            extensionReceiver = src.extensionReceiver
-        }
-    }
-
-    while (srcValueArgumentIndex < src.valueArgumentsCount) {
-        putValueArgument(destValueArgumentIndex++, src.getValueArgument(srcValueArgumentIndex++))
-    }
+    arguments.assignFrom(src.arguments)
 }
 
 val IrDeclaration.fileOrNull: IrFile?
     get() = getPackageFragment() as? IrFile
 
 val IrDeclaration.file: IrFile
-    get() = fileOrNull ?: TODO("Unknown file")
+    get() = fileOrNull!!
 
 val IrDeclaration.parentClassOrNull: IrClass?
     get() = parent.let {
@@ -646,11 +533,14 @@ val IrFunction.allTypeParameters: List<IrTypeParameter>
 fun IrMemberAccessExpression<*>.getTypeSubstitutionMap(irFunction: IrFunction): Map<IrTypeParameterSymbol, IrType> {
     val typeParameters = irFunction.allTypeParameters
 
-    val superQualifierSymbol = (this as? IrCallImpl)?.superQualifierSymbol
+    val superQualifierSymbol = (this as? IrCall)?.superQualifierSymbol
+    val hasDispatchReceiver = (this as? IrCall)?.symbol?.owner?.dispatchReceiverParameter != null
 
-    val receiverType =
-        if (superQualifierSymbol != null) superQualifierSymbol.defaultType as? IrSimpleType
-        else dispatchReceiver?.type as? IrSimpleType
+    val receiverType = when {
+        superQualifierSymbol != null -> superQualifierSymbol.defaultType
+        hasDispatchReceiver -> arguments[0]?.type as? IrSimpleType
+        else -> null
+    }
 
     val dispatchReceiverTypeArguments = receiverType?.arguments ?: emptyList()
 
@@ -664,7 +554,7 @@ fun IrMemberAccessExpression<*>.getTypeSubstitutionMap(irFunction: IrFunction): 
             when (irFunction) {
                 is IrConstructor -> {
                     val constructedClass = irFunction.parentAsClass
-                    if (!constructedClass.isInner && dispatchReceiver != null) {
+                    if (!constructedClass.isInner && arguments[0] != null) {
                         throw AssertionError("Non-inner class constructor reference with dispatch receiver:\n${this.dump()}")
                     }
                     extractTypeParameters(constructedClass.parent as IrClass)
@@ -673,14 +563,14 @@ fun IrMemberAccessExpression<*>.getTypeSubstitutionMap(irFunction: IrFunction): 
                     extractTypeParameters(irFunction.parentClassOrNull!!)
                 }
             }
-        for ((index, typeParam) in parentTypeParameters.withIndex()) {
+        for ([index, typeParam] in parentTypeParameters.withIndex()) {
             dispatchReceiverTypeArguments[index].typeOrNull?.let {
                 result[typeParam.symbol] = it
             }
         }
     }
     return typeParameters.withIndex().associateTo(result) {
-        it.value.symbol to getTypeArgument(it.index)!!
+        it.value.symbol to this.typeArguments[it.index]!!
     }
 }
 
@@ -707,7 +597,7 @@ val IrStatementOrigin?.isLambda: Boolean
     get() = this == IrStatementOrigin.LAMBDA || this == IrStatementOrigin.ANONYMOUS_FUNCTION
 
 val IrFunction.originalFunction: IrFunction
-    get() = (this as? IrAttributeContainer)?.attributeOwnerId as? IrFunction ?: this
+    get() = (this.attributeOwnerId as? IrFunction) ?: this
 
 val IrProperty.originalProperty: IrProperty
     get() = attributeOwnerId as? IrProperty ?: this
@@ -762,6 +652,7 @@ fun IrExpression.shallowCopyOrNull(): IrExpression? =
     }
 
 internal fun IrConst.shallowCopy() = IrConstImpl(
+    constructorIndicator = null,
     startOffset,
     endOffset,
     type,
@@ -775,10 +666,17 @@ fun IrExpression.remapReceiver(oldReceiver: IrValueParameter?, newReceiver: IrVa
     is IrGetValue ->
         IrGetValueImpl(startOffset, endOffset, type, newReceiver?.symbol.takeIf { symbol == oldReceiver?.symbol } ?: symbol, origin)
     is IrCall ->
-        IrCallImpl(startOffset, endOffset, type, symbol, typeArgumentsCount, origin, superQualifierSymbol).also {
-            it.dispatchReceiver = dispatchReceiver?.remapReceiver(oldReceiver, newReceiver)
-            it.extensionReceiver = extensionReceiver?.remapReceiver(oldReceiver, newReceiver)
+        IrCallImpl(startOffset, endOffset, type, symbol, typeArguments.size, origin, superQualifierSymbol).also {
+            for (param in symbol.owner.parameters) {
+                val argument = arguments[param.indexInParameters]
+                it.arguments[param.indexInParameters] =
+                    if (param.kind == IrParameterKind.DispatchReceiver || param.kind == IrParameterKind.ExtensionReceiver) {
+                        argument?.remapReceiver(oldReceiver, newReceiver)
+                    } else argument
+            }
         }
+    is IrTypeOperatorCall ->
+        IrTypeOperatorCallImpl(startOffset, endOffset, type, operator, typeOperand, argument.remapReceiver(oldReceiver, newReceiver))
     else -> shallowCopy()
 }
 
@@ -797,14 +695,7 @@ fun IrGetValue.remapSymbolParent(classRemapper: (IrClass) -> IrClass, functionRe
 
         is IrFunction -> {
             val remappedFunction = functionRemapper(parent)
-            when (parameter) {
-                parent.dispatchReceiverParameter -> remappedFunction.dispatchReceiverParameter!!
-                parent.extensionReceiverParameter -> remappedFunction.extensionReceiverParameter!!
-                else -> {
-                    assert(parent.valueParameters[parameter.index] == parameter)
-                    remappedFunction.valueParameters[parameter.index]
-                }
-            }
+            remappedFunction.parameters[parameter.indexInParameters]
         }
 
         else -> error(parent)
@@ -827,41 +718,6 @@ fun ir2stringWhole(ir: IrElement?): String {
     ir?.accept(DumpIrTreeVisitor(strWriter), "")
     return strWriter.toString()
 }
-
-@Suppress("unused") // Used in rhizomedb
-fun IrClass.addSimpleDelegatingConstructor(
-    superConstructor: IrConstructor,
-    irBuiltIns: IrBuiltIns,
-    isPrimary: Boolean = false,
-    origin: IrDeclarationOrigin? = null
-): IrConstructor =
-    addConstructor {
-        val klass = this@addSimpleDelegatingConstructor
-        this.startOffset = klass.startOffset
-        this.endOffset = klass.endOffset
-        this.origin = origin ?: klass.origin
-        this.visibility = superConstructor.visibility
-        this.isPrimary = isPrimary
-    }.also { constructor ->
-        constructor.valueParameters = superConstructor.valueParameters.memoryOptimizedMapIndexed { index, parameter ->
-            parameter.copyTo(constructor)
-        }
-
-        constructor.body = factory.createBlockBody(
-            startOffset, endOffset,
-            listOf(
-                IrDelegatingConstructorCallImpl(
-                    startOffset, endOffset, irBuiltIns.unitType,
-                    superConstructor.symbol, 0
-                ).apply {
-                    constructor.valueParameters.forEachIndexed { idx, parameter ->
-                        putValueArgument(idx, IrGetValueImpl(startOffset, endOffset, parameter.type, parameter.symbol))
-                    }
-                },
-                IrInstanceInitializerCallImpl(startOffset, endOffset, this.symbol, irBuiltIns.unitType)
-            )
-        )
-    }
 
 val IrCall.isSuspend get() = symbol.owner.isSuspend
 val IrFunctionReference.isSuspend get() = (symbol.owner as? IrSimpleFunction)?.isSuspend == true
@@ -896,24 +752,42 @@ fun IrValueParameter.copyTo(
         irFunction.classIfConstructor,
         remapTypeMap
     ),
-    varargElementType: IrType? = this.varargElementType, // TODO: remapTypeParameters here as well
+    varargElementType: IrType? = this.varargElementType?.remapTypeParameters(
+        (parent as IrTypeParametersContainer).classIfConstructor,
+        irFunction.classIfConstructor,
+        remapTypeMap
+    ),
     defaultValue: IrExpressionBody? = this.defaultValue,
     isCrossinline: Boolean = this.isCrossinline,
     isNoinline: Boolean = this.isNoinline,
-    isAssignable: Boolean = this.isAssignable
+    isAssignable: Boolean = this.isAssignable,
+    kind: IrParameterKind = this.kind,
+    remapDefaultValueSymbolMap: Map<IrValueParameterSymbol, IrValueParameterSymbol> = mapOf(),
 ): IrValueParameter {
     val symbol = IrValueParameterSymbolImpl()
     val defaultValueCopy = defaultValue?.let { originalDefault ->
         factory.createExpressionBody(
             startOffset = originalDefault.startOffset,
             endOffset = originalDefault.endOffset,
-            expression = originalDefault.expression.deepCopyWithSymbols(irFunction),
+            expression = originalDefault.expression.run {
+                val symbolRemapper = object : DeepCopySymbolRemapper() {
+                    val remapTypeSymbolMap = remapTypeMap.map { [key, value] -> key.symbol to value.symbol }.toMap()
+                    override fun getReferencedTypeParameter(symbol: IrTypeParameterSymbol): IrClassifierSymbol =
+                        remapTypeSymbolMap[symbol] ?: super.getReferencedTypeParameter(symbol)
+
+                    override fun getReferencedValueParameter(symbol: IrValueParameterSymbol): IrValueSymbol =
+                        remapDefaultValueSymbolMap[symbol] ?: super.getReferencedValueParameter(symbol)
+                }
+                acceptVoid(symbolRemapper)
+                transform(DeepCopyIrTreeWithSymbols(symbolRemapper), null).patchDeclarationParents(irFunction)
+            },
         )
     }
     return factory.createValueParameter(
         startOffset = startOffset,
         endOffset = endOffset,
         origin = origin,
+        kind = kind,
         name = name,
         type = type,
         isAssignable = isAssignable,
@@ -940,42 +814,35 @@ fun IrTypeParameter.copyToWithoutSuperTypes(
     this.index = index
 }
 
-fun IrFunction.copyReceiverParametersFrom(from: IrFunction, substitutionMap: Map<IrTypeParameterSymbol, IrType>) {
-    dispatchReceiverParameter = from.dispatchReceiverParameter?.run {
-        factory.createValueParameter(
-            startOffset = startOffset,
-            endOffset = endOffset,
-            origin = origin,
-            name = name,
-            type = type.substitute(substitutionMap),
-            isAssignable = isAssignable,
-            symbol = IrValueParameterSymbolImpl(),
-            varargElementType = varargElementType?.substitute(substitutionMap),
-            isCrossinline = isCrossinline,
-            isNoinline = isNoinline,
-            isHidden = isHidden,
-        ).also { parameter ->
-            parameter.parent = this@copyReceiverParametersFrom
-        }
-    }
-    extensionReceiverParameter = from.extensionReceiverParameter?.copyTo(this)
+fun IrFunction.copyParametersFrom(from: IrFunction) {
+    copyParametersFrom(from, makeTypeParameterSubstitutionMap(from, this))
 }
 
-fun IrFunction.copyValueParametersFrom(from: IrFunction, substitutionMap: Map<IrTypeParameterSymbol, IrType>) {
-    copyReceiverParametersFrom(from, substitutionMap)
-    valueParameters = valueParameters memoryOptimizedPlus from.valueParameters.map {
-        it.copyTo(this, type = it.type.substitute(substitutionMap))
+fun IrFunction.copyParametersFrom(from: IrFunction, substitutionMap: Map<IrTypeParameterSymbol, IrType>) {
+    copyParameters(from.parameters, substitutionMap)
+}
+
+fun IrFunction.copyParameters(source: List<IrValueParameter>, substitutionMap: Map<IrTypeParameterSymbol, IrType>) {
+    parameters = parameters memoryOptimizedPlus source.map {
+        it.copyTo(
+            this,
+            type = it.type.substitute(substitutionMap),
+            varargElementType = it.varargElementType?.substitute(substitutionMap),
+        )
     }
 }
 
-fun IrFunction.copyParameterDeclarationsFrom(from: IrFunction) {
+/**
+ * Appends the type and value parameters of [source] to [this], also replacing the return type of this with [returnType], performing
+ * all the necessary substitutions wrt the new type parameters.
+ */
+fun IrFunction.copyFunctionSignatureFrom(source: IrFunction, returnType: IrType = source.returnType): Map<IrTypeParameterSymbol, IrType> {
     assert(typeParameters.isEmpty())
-    copyTypeParametersFrom(from)
-    copyValueParametersFrom(from)
-}
-
-fun IrFunction.copyValueParametersFrom(from: IrFunction) {
-    copyValueParametersFrom(from, makeTypeParameterSubstitutionMap(from, this))
+    copyTypeParametersFrom(source)
+    val substitutionMap = makeTypeParameterSubstitutionMap(source, this)
+    copyParametersFrom(source, substitutionMap)
+    this.returnType = returnType.substitute(substitutionMap)
+    return substitutionMap
 }
 
 fun IrTypeParametersContainer.copyTypeParameters(
@@ -989,11 +856,12 @@ fun IrTypeParametersContainer.copyTypeParameters(
     // Therefore, we first copy the parameters themselves, then set up their supertypes.
     val newTypeParameters = srcTypeParameters.memoryOptimizedMapIndexed { i, sourceParameter ->
         sourceParameter.copyToWithoutSuperTypes(this, index = i + shift, origin = origin ?: sourceParameter.origin).also {
+            it.copyAnnotationsFrom(sourceParameter)
             oldToNewParameterMap[sourceParameter] = it
         }
     }
     typeParameters = typeParameters memoryOptimizedPlus newTypeParameters
-    srcTypeParameters.zip(newTypeParameters).forEach { (srcParameter, dstParameter) ->
+    srcTypeParameters.zip(newTypeParameters).forEach { [srcParameter, dstParameter] ->
         dstParameter.copySuperTypesFrom(srcParameter, oldToNewParameterMap)
     }
     return newTypeParameters
@@ -1014,9 +882,9 @@ private fun IrTypeParameter.copySuperTypesFrom(source: IrTypeParameter, srcToDst
     }
 }
 
-fun IrAnnotationContainer.copyAnnotations(): List<IrConstructorCall> =
-    annotations.memoryOptimizedMap {
-        it.transform(DeepCopyIrTreeWithSymbols(SymbolRemapper.EMPTY), null) as IrConstructorCall
+fun IrAnnotationContainer.copyAnnotations(filter: ((IrAnnotation) -> Boolean)? = null): List<IrAnnotation> =
+    (if (filter == null) annotations else annotations.filter(filter)).memoryOptimizedMap {
+        it.transform(DeepCopyIrTreeWithSymbols(SymbolRemapper.EMPTY), null) as IrAnnotation
     }
 
 fun IrMutableAnnotationContainer.copyAnnotationsFrom(source: IrAnnotationContainer) {
@@ -1040,47 +908,52 @@ fun IrFunction.copyValueParametersToStatic(
     source: IrFunction,
     origin: IrDeclarationOrigin,
     dispatchReceiverType: IrType? = source.dispatchReceiverParameter?.type,
-    numValueParametersToCopy: Int = source.valueParameters.size
+    customTypeParameterMapping: Map<IrTypeParameter, IrTypeParameter>? = null,
 ) {
     val target = this
-    assert(target.valueParameters.isEmpty())
+    assert(target.parameters.isEmpty())
 
-    source.dispatchReceiverParameter?.let { originalDispatchReceiver ->
-        assert(dispatchReceiverType!!.isSubtypeOfClass(originalDispatchReceiver.type.classOrNull!!)) {
-            "Dispatch receiver type ${dispatchReceiverType.render()} is not a subtype of ${originalDispatchReceiver.type.render()}"
+    val parameterMapping = mutableMapOf<IrValueParameterSymbol, IrValueParameterSymbol>()
+    val typeParameterMapping = customTypeParameterMapping ?: source.typeParameters.zip(target.typeParameters).toMap()
+    target.parameters += source.parameters.map { param ->
+        val name = when (param.kind) {
+            IrParameterKind.DispatchReceiver -> Name.identifier("\$this")
+            IrParameterKind.ExtensionReceiver -> Name.identifier("\$receiver")
+            IrParameterKind.Context, IrParameterKind.Regular -> param.name
         }
-        val type = dispatchReceiverType.remapTypeParameters(
-            (originalDispatchReceiver.parent as IrTypeParametersContainer).classIfConstructor,
-            target.classIfConstructor
-        )
+        val origin = when (param.kind) {
+            IrParameterKind.DispatchReceiver, IrParameterKind.ExtensionReceiver -> param.origin
+            IrParameterKind.Context, IrParameterKind.Regular -> origin
+        }
+        val type = if (param.kind == IrParameterKind.DispatchReceiver) {
+            assert(dispatchReceiverType!!.isSubtypeOfClass(param.type.classOrNull!!)) {
+                "Dispatch receiver type ${dispatchReceiverType.render()} is not a subtype of ${param.type.render()}"
+            }
+            dispatchReceiverType
+        } else param.type
 
-        target.valueParameters = target.valueParameters memoryOptimizedPlus originalDispatchReceiver.copyTo(
-            target,
-            origin = originalDispatchReceiver.origin,
-            type = type,
-            name = Name.identifier("\$this")
+        val remappedType = type.remapTypeParameters(
+            (param.parent as IrTypeParametersContainer).classIfConstructor,
+            target.classIfConstructor,
+            typeParameterMapping
         )
-    }
-    source.extensionReceiverParameter?.let { originalExtensionReceiver ->
-        target.valueParameters = target.valueParameters memoryOptimizedPlus originalExtensionReceiver.copyTo(
+        param.copyTo(
             target,
-            origin = originalExtensionReceiver.origin,
-            name = Name.identifier("\$receiver")
-        )
-    }
-
-    for (oldValueParameter in source.valueParameters) {
-        if (oldValueParameter.index >= numValueParametersToCopy) break
-        target.valueParameters = target.valueParameters memoryOptimizedPlus oldValueParameter.copyTo(
-            target,
-            origin = origin
-        )
+            origin = origin,
+            type = remappedType,
+            name = name,
+            kind = IrParameterKind.Regular,
+            remapTypeMap = typeParameterMapping,
+            remapDefaultValueSymbolMap = parameterMapping,
+        ).also {
+            parameterMapping[param.symbol] = it.symbol
+        }
     }
 }
 
 fun IrFunctionAccessExpression.passTypeArgumentsFrom(irFunction: IrTypeParametersContainer, offset: Int = 0) {
     irFunction.typeParameters.forEachIndexed { i, param ->
-        putTypeArgument(i + offset, param.defaultType)
+        typeArguments[i + offset] = param.defaultType
     }
 }
 
@@ -1150,7 +1023,7 @@ fun <T : IrElement> T.setDeclarationsParent(parent: IrDeclarationParent): T {
     return this
 }
 
-object SetDeclarationsParentVisitor : IrElementVisitor<Unit, IrDeclarationParent> {
+object SetDeclarationsParentVisitor : IrVisitor<Unit, IrDeclarationParent>() {
     override fun visitElement(element: IrElement, data: IrDeclarationParent) {
         if (element !is IrDeclarationParent) {
             element.acceptChildren(this, data)
@@ -1165,7 +1038,7 @@ object SetDeclarationsParentVisitor : IrElementVisitor<Unit, IrDeclarationParent
 
 
 val IrFunction.isStatic: Boolean
-    get() = parent is IrClass && dispatchReceiverParameter == null
+    get() = parent is IrClass && dispatchReceiverParameter == null && this.visibility != DescriptorVisibilities.LOCAL
 
 val IrDeclaration.isTopLevel: Boolean
     get() {
@@ -1174,8 +1047,18 @@ val IrDeclaration.isTopLevel: Boolean
         return parentClass?.isFileClass == true && parentClass.parent is IrPackageFragment
     }
 
-fun IrClass.createImplicitParameterDeclarationWithWrappedDescriptor() {
-    thisReceiver = buildReceiverParameter(this, IrDeclarationOrigin.INSTANCE_RECEIVER, symbol.typeWithParameters(typeParameters))
+/**
+ * Detects, whether the declaration is top-level, excluding property accessors and backing fields.
+ * To return `true` for them as well, use `IrDeclaration.isTopLevel` instead.
+ */
+val IrDeclaration.isTopLevelDeclaration get() =
+        parent !is IrDeclaration && !this.isPropertyAccessor && !this.isPropertyField
+
+fun IrClass.createThisReceiverParameter() {
+    thisReceiver = buildReceiverParameter {
+        origin = IrDeclarationOrigin.INSTANCE_RECEIVER
+        type = symbol.typeWithParameters(typeParameters)
+    }
 }
 
 fun IrFactory.createSpecialAnnotationClass(fqn: FqName, parent: IrPackageFragment) =
@@ -1183,7 +1066,7 @@ fun IrFactory.createSpecialAnnotationClass(fqn: FqName, parent: IrPackageFragmen
         kind = ClassKind.ANNOTATION_CLASS
         name = fqn.shortName()
     }.apply {
-        createImplicitParameterDeclarationWithWrappedDescriptor()
+        createThisReceiverParameter()
         this.parent = parent
         addConstructor {
             isPrimary = true
@@ -1193,10 +1076,10 @@ fun IrFactory.createSpecialAnnotationClass(fqn: FqName, parent: IrPackageFragmen
 fun isElseBranch(branch: IrBranch) = branch is IrElseBranch || ((branch.condition as? IrConst)?.value == true)
 
 fun IrFunction.isMethodOfAny(): Boolean =
-    extensionReceiverParameter == null && dispatchReceiverParameter != null &&
+    dispatchReceiverParameter != null &&
             when (name) {
-                OperatorNameConventions.HASH_CODE, OperatorNameConventions.TO_STRING -> valueParameters.isEmpty()
-                OperatorNameConventions.EQUALS -> valueParameters.singleOrNull()?.type?.isNullableAny() == true
+                OperatorNameConventions.HASH_CODE, OperatorNameConventions.TO_STRING -> nonDispatchParameters.isEmpty()
+                OperatorNameConventions.EQUALS -> nonDispatchParameters.singleOrNull()?.type?.isNullableAny() == true
                 else -> false
             }
 
@@ -1210,19 +1093,18 @@ fun IrDeclarationContainer.simpleFunctions() = declarations.flatMap {
     }
 }
 
-
-fun IrClass.createParameterDeclarations() {
-    assert(thisReceiver == null)
-    thisReceiver = buildReceiverParameter(this, IrDeclarationOrigin.INSTANCE_RECEIVER, symbol.typeWithParameters(typeParameters))
-}
-
+@DeprecatedForRemovalCompilerApi(
+    deprecatedSince = CompilerVersionOfApiDeprecation._2_1_20,
+    replaceWith = "org.jetbrains.kotlin.ir.util.createDispatchReceiverParameterWithClassParent",
+)
 fun IrFunction.createDispatchReceiverParameter(origin: IrDeclarationOrigin? = null) {
     assert(dispatchReceiverParameter == null)
 
-    dispatchReceiverParameter = factory.createValueParameter(
+    val new = factory.createValueParameter(
         startOffset = startOffset,
         endOffset = endOffset,
         origin = origin ?: parentAsClass.origin,
+        kind = IrParameterKind.DispatchReceiver,
         name = SpecialNames.THIS,
         type = parentAsClass.defaultType,
         isAssignable = false,
@@ -1234,44 +1116,104 @@ fun IrFunction.createDispatchReceiverParameter(origin: IrDeclarationOrigin? = nu
     ).apply {
         parent = this@createDispatchReceiverParameter
     }
+
+    parameters = listOf(new) + parameters
 }
+
+fun IrFunction.createDispatchReceiverParameterWithClassParent(declarationOrigin: IrDeclarationOrigin? = null): IrValueParameter =
+    buildReceiverParameter {
+        origin = declarationOrigin ?: parentAsClass.origin
+        type = parentAsClass.defaultType
+    }
 
 val IrFunction.allParameters: List<IrValueParameter>
     get() = when (this) {
         is IrConstructor -> {
-            ArrayList<IrValueParameter>(allParametersCount).also {
+            ArrayList<IrValueParameter>(parameters.size + 1).also {
                 it.add(
                     this.constructedClass.thisReceiver
                         ?: error(this.render())
                 )
-                addExplicitParametersTo(it)
+                it.addAll(parameters)
             }
         }
         is IrSimpleFunction -> {
-            explicitParameters
+            parameters
         }
     }
 
-val IrFunction.allParametersCount: Int
-    get() = when (this) {
-        is IrConstructor -> explicitParametersCount + 1
-        is IrSimpleFunction -> explicitParametersCount
+private object LoweringsFakeOverrideBuilderStrategy : FakeOverrideBuilderStrategy.BindToPrivateSymbols() {
+    override fun postProcessGeneratedFakeOverride(fakeOverride: IrOverridableDeclaration<*>, clazz: IrClass) {
     }
 
-private object LoweringsFakeOverrideBuilderStrategy : FakeOverrideBuilderStrategy.BindToPrivateSymbols(
-    friendModules = emptyMap(), // TODO: this is probably not correct. Should be fixed by KT-61384. But it's not important for current usages
-)
+    // TODO(KT-62534) use ModuleDescriptor.shouldSeeInternalsOf when it's fixed
+    override fun shouldSeeInternals(thisModule: ModuleDescriptor, memberModule: ModuleDescriptor): Boolean {
+        val fromModuleName = thisModule.name.asStringStripSpecialMarkers()
+        val toModuleName = memberModule.name.asStringStripSpecialMarkers()
+        return fromModuleName == toModuleName
+    }
+}
 
 fun IrClass.addFakeOverrides(
     typeSystem: IrTypeSystemContext,
-    implementedMembers: List<IrOverridableMember> = emptyList(),
-    ignoredParentSymbols: List<IrSymbol> = emptyList()
+) = addFakeOverrides(typeSystem, emptyMap())
+
+fun IrClass.addFakeOverrides(
+    typeSystem: IrTypeSystemContext,
+    overrideParentDeclarationsList: Map<IrClass, List<IrDeclaration>>,
 ) {
     val fakeOverrides = IrFakeOverrideBuilder(typeSystem, LoweringsFakeOverrideBuilderStrategy, emptyList())
-        .buildFakeOverridesForClassUsingOverriddenSymbols(this, implementedMembers, compatibilityMode = false, ignoredParentSymbols)
+        .buildFakeOverridesForClassUsingOverriddenSymbols(
+            clazz = this,
+            overrideParentDeclarationsList = overrideParentDeclarationsList,
+            compatibilityMode = false,
+        )
     for (fakeOverride in fakeOverrides) {
         addChild(fakeOverride)
     }
+}
+
+/**
+ * Appends the type and value parameters of [source] to [this],
+ * converting dispatch, extension and context receivers into regular parameters,
+ * also replacing the return type of this with [returnType],
+ * performing all the necessary substitutions wrt the new type parameters.
+ */
+fun IrFunction.copyFunctionSignatureAsStaticFrom(
+    source: IrFunction,
+    returnType: IrType = source.returnType,
+    dispatchReceiverType: IrType? = source.dispatchReceiverParameter?.type,
+    typeParametersFromContext: List<IrTypeParameter> = listOf(),
+) {
+    assert(typeParameters.isEmpty())
+    val newTypeParametersFromContext = copyAndRenameConflictingTypeParametersFrom(
+        typeParametersFromContext,
+        source.typeParameters
+    )
+    val newTypeParametersFromFunction = copyTypeParametersFrom(source)
+    val typeParameterMap =
+        (typeParametersFromContext + source.typeParameters)
+            .zip(newTypeParametersFromContext + newTypeParametersFromFunction).toMap()
+
+    fun remap(type: IrType): IrType =
+        type.remapTypeParameters(source, this, typeParameterMap)
+
+    typeParameters.forEach { it.superTypes = it.superTypes.memoryOptimizedMap(::remap) }
+
+    copyValueParametersToStatic(source, origin, dispatchReceiverType, typeParameterMap)
+
+    // TODO(KT-83771): think on moving this logic inside [copyValueParametersToStatic]
+    parameters.forEachIndexed { index, parameter ->
+        val oldParam = source.parameters[index]
+        parameter.origin = when (oldParam.kind) {
+            IrParameterKind.DispatchReceiver -> IrDeclarationOrigin.MOVED_DISPATCH_RECEIVER
+            IrParameterKind.ExtensionReceiver -> IrDeclarationOrigin.MOVED_EXTENSION_RECEIVER
+            IrParameterKind.Context -> IrDeclarationOrigin.MOVED_CONTEXT_RECEIVER
+            IrParameterKind.Regular -> oldParam.origin
+        }
+    }
+
+    this.returnType = remap(returnType)
 }
 
 fun IrFactory.createStaticFunctionWithReceivers(
@@ -1285,7 +1227,6 @@ fun IrFactory.createStaticFunctionWithReceivers(
     isFakeOverride: Boolean = oldFunction.isFakeOverride,
     copyMetadata: Boolean = true,
     typeParametersFromContext: List<IrTypeParameter> = listOf(),
-    remapMultiFieldValueClassStructure: (IrFunction, IrFunction, Map<IrValueParameter, IrValueParameter>?) -> Unit
 ): IrSimpleFunction {
     return createSimpleFunction(
         startOffset = oldFunction.startOffset,
@@ -1307,77 +1248,48 @@ fun IrFactory.createStaticFunctionWithReceivers(
         isFakeOverride = isFakeOverride,
     ).apply {
         parent = irParent
-
-        val newTypeParametersFromContext = copyAndRenameConflictingTypeParametersFrom(
-            typeParametersFromContext,
-            oldFunction.typeParameters
-        )
-        val newTypeParametersFromFunction = copyTypeParametersFrom(oldFunction)
-        val typeParameterMap =
-            (typeParametersFromContext + oldFunction.typeParameters)
-                .zip(newTypeParametersFromContext + newTypeParametersFromFunction).toMap()
-
-        fun remap(type: IrType): IrType =
-            type.remapTypeParameters(oldFunction, this, typeParameterMap)
-
-        typeParameters.forEach { it.superTypes = it.superTypes.memoryOptimizedMap(::remap) }
-
         annotations = oldFunction.annotations
 
-        valueParameters = buildList {
-            addIfNotNull(
-                oldFunction.dispatchReceiverParameter?.copyTo(
-                    this@apply,
-                    name = Name.identifier("\$this"),
-                    type = remap(dispatchReceiverType!!),
-                    origin = IrDeclarationOrigin.MOVED_DISPATCH_RECEIVER
-                )
-            )
-
-            addAll(
-                oldFunction.valueParameters
-                    .asSequence()
-                    .take(oldFunction.contextReceiverParametersCount)
-                    .map {
-                        it.copyTo(
-                            this@apply,
-                            remapTypeMap = typeParameterMap
-                        )
-                    }
-            )
-
-            addIfNotNull(
-                oldFunction.extensionReceiverParameter?.copyTo(
-                    this@apply,
-                    name = Name.identifier("\$receiver"),
-                    origin = IrDeclarationOrigin.MOVED_EXTENSION_RECEIVER,
-                    remapTypeMap = typeParameterMap
-                )
-            )
-
-            addAll(
-                oldFunction.valueParameters
-                    .asSequence()
-                    .drop(oldFunction.contextReceiverParametersCount)
-                    .map {
-                        it.copyTo(
-                            this@apply,
-                            remapTypeMap = typeParameterMap
-                        )
-                    }
-            )
-        }
-
-        remapMultiFieldValueClassStructure(oldFunction, this, null)
+        copyFunctionSignatureAsStaticFrom(oldFunction, returnType, dispatchReceiverType, typeParametersFromContext)
 
         if (copyMetadata) metadata = oldFunction.metadata
 
-        copyAttributes(oldFunction as? IrAttributeContainer)
+        copyAttributes(oldFunction)
     }
 }
 
 fun IrBuilderWithScope.irCastIfNeeded(expression: IrExpression, to: IrType): IrExpression =
     if (expression.type == to || to.isAny() || to.isNullableAny()) expression else irImplicitCast(expression, to)
+
+fun IrType.removeProjectionsToMakeValidSuperType(): IrType {
+    if (this !is IrSimpleType) return this
+    val arguments = arguments.mapIndexed { index, argument ->
+        val typeParameter = (classifier as IrClassSymbol).owner.typeParameters[index]
+        fun erasedUpperBound(): IrSimpleType {
+            val wasNullable = argument.typeOrNull?.isNullable() == true
+            return typeParameter.erasedUpperBound.defaultType.withNullability(wasNullable)
+        }
+
+        // Star projections are not allowed in supertype clause
+        if (argument !is IrTypeProjection) return@mapIndexed erasedUpperBound()
+
+        // `in` and `out` projections are not allowed either
+        if (argument.variance != Variance.INVARIANT) return@mapIndexed erasedUpperBound()
+
+        // In case a lambda parameter's type is inferred by the frontend to an intersection type, in IR
+        // it will be approximated to `Nothing` (because intersection types are not representable in IR at all).
+        // Since function parameters are contravariant, `Nothing` is the only type we can approximate an intersection type to.
+        // We cannot use `Nothing` as a parameter type, though —
+        // semantically it would mean that such a function reference can never be invoked, which is not true.
+        // Some targets like Wasm can break because of this.
+        // That's why we treat such type arguments similarly to type projections.
+        // For a concrete example, see this test: compiler/testData/codegen/box/callableReference/kt49526_sam.kt
+        if (typeParameter.variance == Variance.IN_VARIANCE && argument.type.isNothing()) return@mapIndexed erasedUpperBound()
+
+        argument.type
+    }
+    return classifier.typeWith(arguments)
+}
 
 fun IrContainerExpression.unwrapBlock(): IrExpression = statements.singleOrNull() as? IrExpression ?: this
 
@@ -1390,7 +1302,7 @@ fun IrContainerExpression.unwrapBlock(): IrExpression = statements.singleOrNull(
  * @returns List of newly created, possibly renamed, copies of type parameters
  *     in order of the corresponding parameters in [context].
  */
-private fun IrSimpleFunction.copyAndRenameConflictingTypeParametersFrom(
+private fun IrFunction.copyAndRenameConflictingTypeParametersFrom(
     contextParameters: List<IrTypeParameter>,
     existingParameters: Collection<IrTypeParameter>
 ): List<IrTypeParameter> {
@@ -1420,7 +1332,7 @@ private fun IrSimpleFunction.copyAndRenameConflictingTypeParametersFrom(
 
     val zipped = contextParameters.zip(newParameters)
     val parameterMap = zipped.toMap()
-    for ((oldParameter, newParameter) in zipped) {
+    for ([oldParameter, newParameter] in zipped) {
         newParameter.copySuperTypesFrom(oldParameter, parameterMap)
     }
 
@@ -1472,16 +1384,40 @@ fun IrBuiltIns.getKFunctionType(returnType: IrType, parameterTypes: List<IrType>
 fun IdSignature?.isComposite(): Boolean =
     this is IdSignature.CompositeSignature
 
+/**
+ * Check whether [this] has exact number/presence of parameters, as specified for each parameter kind.
+ *
+ * Additionally, checks whether [parameters] have the types specified in [parameterTypes].
+ * Note: types are compared with [IrType.equals].
+ */
+fun IrFunction.hasShape(
+    dispatchReceiver: Boolean = false,
+    extensionReceiver: Boolean = false,
+    contextParameters: Int = 0,
+    regularParameters: Int = 0,
+    parameterTypes: List<IrType?> = emptyList(),
+): Boolean {
+    val actualShape = getShapeOfParameters()
+    if (actualShape.hasDispatchReceiver != dispatchReceiver) return false
+    if (actualShape.hasExtensionReceiver != extensionReceiver) return false
+    if (actualShape.contextParameterCount != contextParameters) return false
+    if (actualShape.regularParameterCount != regularParameters) return false
+
+    for ([param, expectedType] in parameters zip parameterTypes) {
+        if (expectedType != null && param.type != expectedType) return false
+    }
+
+    return true
+}
+
 fun IrFunction.isToString(): Boolean =
-    name == OperatorNameConventions.TO_STRING && extensionReceiverParameter == null && contextReceiverParametersCount == 0 && valueParameters.isEmpty()
+    name == OperatorNameConventions.TO_STRING && nonDispatchParameters.isEmpty()
 
 fun IrFunction.isHashCode() =
-    name == OperatorNameConventions.HASH_CODE && extensionReceiverParameter == null && contextReceiverParametersCount == 0 && valueParameters.isEmpty()
+    name == OperatorNameConventions.HASH_CODE && nonDispatchParameters.isEmpty()
 
 fun IrFunction.isEquals() =
-    name == OperatorNameConventions.EQUALS &&
-            extensionReceiverParameter == null && contextReceiverParametersCount == 0 &&
-            valueParameters.singleOrNull()?.type?.isNullableAny() == true
+    name == OperatorNameConventions.EQUALS && nonDispatchParameters.singleOrNull()?.type?.isNullableAny() == true
 
 val IrFunction.isValueClassTypedEquals: Boolean
     get() {
@@ -1489,9 +1425,7 @@ val IrFunction.isValueClassTypedEquals: Boolean
         val enclosingClassStartProjection = parentClass.symbol.starProjectedType
         return name == OperatorNameConventions.EQUALS
                 && (returnType.isBoolean() || returnType.isNothing())
-                && valueParameters.size == 1
-                && (valueParameters[0].type == enclosingClassStartProjection)
-                && contextReceiverParametersCount == 0 && extensionReceiverParameter == null
+                && (nonDispatchParameters.getOrNull(0)?.type == enclosingClassStartProjection)
                 && (parentClass.isValue)
     }
 
@@ -1508,7 +1442,7 @@ val Int.previousOffset
             else -> if (this > 0) minus(1) else error("Invalid offset appear")
         }
 
-fun IrAttributeContainer.extractRelatedDeclaration(): IrDeclaration? {
+fun IrElement.extractRelatedDeclaration(): IrDeclaration? {
     return when (this) {
         is IrClass -> this
         is IrFunctionExpression -> function
@@ -1521,35 +1455,32 @@ inline fun <reified Symbol : IrSymbol> IrSymbol.unexpectedSymbolKind(): Nothing 
     throw IllegalArgumentException("Unexpected kind of ${Symbol::class.java.typeName}: $this")
 }
 
-private fun Any?.toIrConstOrNull(irType: IrType, startOffset: Int = SYNTHETIC_OFFSET, endOffset: Int = SYNTHETIC_OFFSET): IrConst? {
-    if (this == null) return IrConstImpl.constNull(startOffset, endOffset, irType)
+inline fun <reified T> convertTo(value: Any): T {
+    val result: Number = when (value) {
+        is Number -> value
+        is Char -> value.code
+        is UByte -> value.toLong()
+        is UShort -> value.toLong()
+        is UInt -> value.toLong()
+        is ULong -> value.toLong()
+        else -> throw IllegalArgumentException("Cannot convert ${value::class.simpleName}")
+    }
 
-    val constType = irType.makeNotNull().removeAnnotations()
-    return when (irType.getPrimitiveType()) {
-        PrimitiveType.BOOLEAN -> IrConstImpl.boolean(startOffset, endOffset, constType, this as Boolean)
-        PrimitiveType.CHAR -> IrConstImpl.char(startOffset, endOffset, constType, this as Char)
-        PrimitiveType.BYTE -> IrConstImpl.byte(startOffset, endOffset, constType, (this as Number).toByte())
-        PrimitiveType.SHORT -> IrConstImpl.short(startOffset, endOffset, constType, (this as Number).toShort())
-        PrimitiveType.INT -> IrConstImpl.int(startOffset, endOffset, constType, (this as Number).toInt())
-        PrimitiveType.FLOAT -> IrConstImpl.float(startOffset, endOffset, constType, (this as Number).toFloat())
-        PrimitiveType.LONG -> IrConstImpl.long(startOffset, endOffset, constType, (this as Number).toLong())
-        PrimitiveType.DOUBLE -> IrConstImpl.double(startOffset, endOffset, constType, (this as Number).toDouble())
-        null -> when (constType.getUnsignedType()) {
-            UnsignedType.UBYTE -> IrConstImpl.byte(startOffset, endOffset, constType, (this as Number).toByte())
-            UnsignedType.USHORT -> IrConstImpl.short(startOffset, endOffset, constType, (this as Number).toShort())
-            UnsignedType.UINT -> IrConstImpl.int(startOffset, endOffset, constType, (this as Number).toInt())
-            UnsignedType.ULONG -> IrConstImpl.long(startOffset, endOffset, constType, (this as Number).toLong())
-            null -> when {
-                constType.isString() -> IrConstImpl.string(startOffset, endOffset, constType, this as String)
-                else -> null
-            }
-        }
+    return when (T::class) {
+        Long::class -> result.toLong() as T
+        Int::class -> result.toInt() as T
+        Short::class -> result.toShort() as T
+        Byte::class -> result.toByte() as T
+        Char::class -> result.toInt().toChar() as T
+        ULong::class -> result.toLong().toULong() as T
+        UInt::class -> result.toInt().toUInt() as T
+        UShort::class -> result.toShort().toUShort() as T
+        UByte::class -> result.toByte().toUByte() as T
+        Float::class -> result.toFloat() as T
+        Double::class -> result.toDouble() as T
+        else -> throw IllegalArgumentException("Unsupported target type: ${T::class.simpleName}")
     }
 }
-
-fun Any?.toIrConst(irType: IrType, startOffset: Int = SYNTHETIC_OFFSET, endOffset: Int = SYNTHETIC_OFFSET): IrConst =
-    toIrConstOrNull(irType, startOffset, endOffset)
-        ?: throw UnsupportedOperationException("Unsupported const element type ${irType.makeNotNull().render()}")
 
 fun IrConstImpl.Companion.defaultValueForType(startOffset: Int, endOffset: Int, type: IrType): IrConstImpl {
     if (type.isMarkedNullable()) return constNull(startOffset, endOffset, type)
@@ -1584,7 +1515,7 @@ fun IrElement.sourceElement(): AbstractKtSourceElement? =
     if (startOffset >= 0) KtOffsetsOnlySourceElement(this.startOffset, this.endOffset)
     else null
 
-fun IrFunction.isTopLevelInPackage(name: String, packageFqName: FqName) =
+fun IrDeclarationWithName.isTopLevelInPackage(name: String, packageFqName: FqName) =
     this.name.asString() == name && parent.kotlinFqName == packageFqName
 
 val IrValueDeclaration.isAssignable: Boolean
@@ -1609,23 +1540,16 @@ fun IrBlockImpl.inlineStatement(statement: IrStatement) {
     }
 }
 
-fun IrConst.copyWithOffsets(startOffset: Int, endOffset: Int) =
-    IrConstImpl(startOffset, endOffset, type, kind, value)
-
-fun IrGetValue.copyWithOffsets(newStartOffset: Int, newEndOffset: Int): IrGetValue =
-    IrGetValueImpl(newStartOffset, newEndOffset, type, symbol, origin)
-
 fun IrModuleFragment.addFile(file: IrFile) {
     files.add(file)
     file.module = this
 }
 
 fun IrFunctionAccessExpression.receiverAndArgs(): List<IrExpression> {
-    return (arrayListOf(this.dispatchReceiver, this.extensionReceiver) +
-            symbol.owner.valueParameters.mapIndexed { i, _ -> getValueArgument(i) }).filterNotNull()
+    return arguments.filterNotNull()
 }
 
-val IrFunction.propertyIfAccessor: IrDeclaration
+val IrFunction.propertyIfAccessor: IrDeclarationWithName
     get() = (this as? IrSimpleFunction)?.correspondingPropertySymbol?.owner ?: this
 
 /**
@@ -1639,3 +1563,107 @@ fun IrDeclaration.isPublishedApi(): Boolean =
                 ?.hasAnnotation(StandardClassIds.Annotations.PublishedApi) ?: false
 
 const val SKIP_BODIES_ERROR_DESCRIPTION = "skipBodies"
+
+/**
+ * A special module fragment used when we don't have a real module, and we don't care about it.
+ * For example, when we need a module in tests, or we want to generate a declaration that is not going to be used from real modules.
+ */
+val IrErrorModuleFragment = IrModuleFragmentImpl(ErrorModuleDescriptor)
+
+// === Junkyard ===
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_1_20, replaceWith = "createThisReceiverParameter()")
+fun IrClass.createImplicitParameterDeclarationWithWrappedDescriptor() =
+    createThisReceiverParameter()
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_1_20, replaceWith = "createThisReceiverParameter()")
+fun IrClass.createParameterDeclarations() =
+    createThisReceiverParameter()
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_1_20, replaceWith = "parameters.size")
+val IrFunction.explicitParametersCount: Int
+    get() = parameters.size
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_1_20, replaceWith = "parameters")
+val IrFunction.explicitParameters: List<IrValueParameter>
+    get() = parameters
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_1_20)
+fun IrFunction.addExplicitParametersTo(parametersList: MutableList<IrValueParameter>) {
+    parametersList.addAll(parameters)
+}
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_1_20, replaceWith = "allParameters.size")
+val IrFunction.allParametersCount: Int
+    get() = when (this) {
+        is IrConstructor -> parameters.size + 1
+        is IrSimpleFunction -> parameters.size
+    }
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_2_0, replaceWith = "arguments.assignFrom(src.arguments)")
+fun IrMemberAccessExpression<IrFunctionSymbol>.copyValueArgumentsFrom(
+    src: IrMemberAccessExpression<IrFunctionSymbol>,
+    destFunction: IrFunction,
+    receiversAsArguments: Boolean = false,
+    argumentsAsReceivers: Boolean = false,
+) {
+    arguments.assignFrom(src.arguments)
+}
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_5_0, message = "Use IrConstImpl.TYPE instead")
+public fun Any?.toIrConstOrNull(irType: IrType, startOffset: Int = SYNTHETIC_OFFSET, endOffset: Int = SYNTHETIC_OFFSET): IrConst? {
+    if (this == null) return IrConstImpl.constNull(startOffset, endOffset, irType)
+
+    val constType = irType.makeNotNull().removeAnnotations()
+    return when (irType.getPrimitiveType()) {
+        PrimitiveType.BOOLEAN -> IrConstImpl.boolean(startOffset, endOffset, constType, this as Boolean)
+        PrimitiveType.CHAR -> IrConstImpl.char(startOffset, endOffset, constType, convertTo(this))
+        PrimitiveType.BYTE -> IrConstImpl.byte(startOffset, endOffset, constType, convertTo(this))
+        PrimitiveType.SHORT -> IrConstImpl.short(startOffset, endOffset, constType, convertTo(this))
+        PrimitiveType.INT -> IrConstImpl.int(startOffset, endOffset, constType, convertTo(this))
+        PrimitiveType.FLOAT -> IrConstImpl.float(startOffset, endOffset, constType, convertTo(this))
+        PrimitiveType.LONG -> IrConstImpl.long(startOffset, endOffset, constType, convertTo(this))
+        PrimitiveType.DOUBLE -> IrConstImpl.double(startOffset, endOffset, constType, convertTo(this))
+        null -> when (constType.getUnsignedType()) {
+            UnsignedType.UBYTE -> IrConstImpl.byte(startOffset, endOffset, constType, convertTo(this))
+            UnsignedType.USHORT -> IrConstImpl.short(startOffset, endOffset, constType, convertTo(this))
+            UnsignedType.UINT -> IrConstImpl.int(startOffset, endOffset, constType, convertTo(this))
+            UnsignedType.ULONG -> IrConstImpl.long(startOffset, endOffset, constType, convertTo(this))
+            null -> when {
+                constType.isString() -> IrConstImpl.string(startOffset, endOffset, constType, this as String)
+                else -> null
+            }
+        }
+    }
+}
+
+@DeprecatedForRemovalCompilerApi(CompilerVersionOfApiDeprecation._2_5_0, message = "Use IrConstImpl.TYPE instead")
+fun Any?.toIrConst(irType: IrType, startOffset: Int = SYNTHETIC_OFFSET, endOffset: Int = SYNTHETIC_OFFSET): IrConst =
+    toIrConstOrNull(irType, startOffset, endOffset)
+        ?: throw UnsupportedOperationException("Unsupported const element type ${irType.makeNotNull().render()}")
+
+
+fun <S : IrBindableSymbol<*, O>, O : IrSymbolOwner> S.getOwnerIfBound(): O? = if (isBound) owner else null
+
+val IrSimpleFunction.isTrivialGetter: Boolean
+    get() {
+        val property = this.correspondingPropertySymbol?.owner ?: return false
+        val backingField = property.backingField ?: return false
+        val body = this.body?.let { it as IrBlockBody } ?: return false
+
+        val stmt = body.statements.singleOrNull() ?: return false
+        val returnStmt = stmt as? IrReturn ?: return false
+        val getFieldStmt = returnStmt.value as? IrGetField ?: return false
+        if (getFieldStmt.symbol !== backingField.symbol) return false
+        val receiver = getFieldStmt.receiver
+
+        if (receiver == null) {
+            require(this.dispatchReceiverParameter == null)
+            return true
+        }
+
+        return (receiver as? IrGetValue)?.symbol?.owner === this.dispatchReceiverParameter
+    }
+
+fun IrSimpleFunction.findOverriddenMethodOfAny() =
+    allOverridden().firstOrNull { it.parentClassOrNull?.isAny() == true }

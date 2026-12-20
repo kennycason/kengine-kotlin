@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class ShortenReferences {
     companion object {
         val DEFAULT = ShortenReferences()
@@ -27,3 +27,6 @@ fun takeReference(block: (String) -> Unit) {}
 fun test() {
     takeReference(ShortenReferences.DEFAULT::process)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, companionObject, functionDeclaration, functionalType,
+integerLiteral, lambdaLiteral, objectDeclaration, propertyDeclaration, stringLiteral */

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -23,9 +23,7 @@ import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.types.*
-import org.jetbrains.kotlin.analysis.utils.errors.requireIsInstance
 import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnostic
-import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnosticWithNullability
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnmatchedTypeArgumentsError
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnresolvedError
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnresolvedSymbolError
@@ -33,6 +31,7 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.types.ConeClassLikeType
 import org.jetbrains.kotlin.fir.types.ConeErrorType
 import org.jetbrains.kotlin.fir.types.renderForDebugging
+import org.jetbrains.kotlin.utils.addToStdlib.requireIsInstance
 
 internal class KaFirClassErrorType(
     override val coneType: ConeClassLikeType,
@@ -52,15 +51,20 @@ internal class KaFirClassErrorType(
             }
         }
 
+    @Deprecated(
+        "Use `isMarkedNullable`, `isNullable` or `hasFlexibleNullability` instead. See KDocs for the migration guide",
+        replaceWith = ReplaceWith("this.isMarkedNullable"),
+        level = DeprecationLevel.HIDDEN,
+    )
+    @Suppress("DEPRECATION_ERROR")
     override val nullability: KaTypeNullability
         get() = withValidityAssertion {
             val coneType = coneType
-            if (coneType is ConeErrorType) {
-                val diagnostic = coneType.diagnostic as? ConeDiagnosticWithNullability
-                    ?: return@withValidityAssertion KaTypeNullability.UNKNOWN
-                KaTypeNullability.create(diagnostic.isNullable)
-            } else {
-                KaTypeNullability.create(coneType.isMarkedNullable)
+            val isNullable = if (coneType is ConeErrorType) coneType.nullable else coneType.isMarkedNullable
+            when (isNullable) {
+                true -> KaTypeNullability.NULLABLE
+                false -> KaTypeNullability.NON_NULLABLE
+                null -> KaTypeNullability.UNKNOWN
             }
         }
 
@@ -105,8 +109,8 @@ private class KaFirClassErrorTypePointer(
     builder: KaSymbolByFirBuilder,
 ) : KaTypePointer<KaClassErrorType> {
     private val coneTypePointer: ConeTypePointer<*> = if (coneType !is ConeErrorType) {
-        val classSymbol = builder.classifierBuilder.buildClassLikeSymbolByLookupTag(coneType.lookupTag)
-        if (classSymbol != null) {
+        val classLikeSymbol = builder.classifierBuilder.buildClassLikeSymbolByLookupTag(coneType.lookupTag)
+        if (classLikeSymbol != null) {
             coneType.createPointer(builder)
         } else {
             val coneErrorType = ConeErrorType(
@@ -114,7 +118,8 @@ private class KaFirClassErrorTypePointer(
                 isUninferredParameter = false,
                 delegatedType = null,
                 typeArguments = coneType.typeArguments,
-                attributes = coneType.attributes
+                attributes = coneType.attributes,
+                nullable = coneType.isMarkedNullable,
             )
             coneErrorType.createPointer(builder)
         }

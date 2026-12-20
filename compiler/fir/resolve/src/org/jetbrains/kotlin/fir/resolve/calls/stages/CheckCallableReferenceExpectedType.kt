@@ -16,48 +16,47 @@ import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.builder.buildNamedArgumentExpression
 import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.calls.*
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.CallInfo
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.CallableReferenceInfo
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.Candidate
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.CheckerSink
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.yieldDiagnostic
-import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeUnsupportedCallableReferenceTarget
 import org.jetbrains.kotlin.fir.resolve.inference.model.ConeArgumentConstraintPosition
 import org.jetbrains.kotlin.fir.scopes.CallableCopyTypeCalculator
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirErrorCallableSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.utils.exceptions.withConeTypeEntry
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.name.StandardClassIds
-import org.jetbrains.kotlin.resolve.calls.inference.runTransaction
+import org.jetbrains.kotlin.resolve.calls.inference.isSubtypeConstraintCompatible
+import org.jetbrains.kotlin.resolve.calls.inference.model.Constraint
 import org.jetbrains.kotlin.types.TypeApproximatorConfiguration
 import org.jetbrains.kotlin.types.expressions.CoercionStrategy
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 
 
 internal object CheckCallableReferenceExpectedType : ResolutionStage() {
-    override suspend fun check(candidate: Candidate, callInfo: CallInfo, sink: CheckerSink, context: ResolutionContext) {
-        val outerCsBuilder = callInfo.outerCSBuilder ?: return
-        val expectedType = callInfo.expectedType
+    context(sink: CheckerSink, context: ResolutionContext)
+    override suspend fun check(candidate: Candidate) {
+        candidate.callInfo as CallableReferenceInfo
+        val expectedType = candidate.callInfo.expectedType
         if (candidate.symbol !is FirCallableSymbol<*>) return
 
-        val resultingReceiverType = when (callInfo.lhs) {
-            is DoubleColonLHS.Type -> callInfo.lhs.type.takeIf {
-                callInfo.explicitReceiver?.unwrapSmartcastExpression() !is FirResolvedQualifier
-            }
-            else -> null
+        val resultingReceiverType = candidate.callInfo.lhsAsType?.type.takeIf {
+            candidate.callInfo.explicitReceiver?.unwrapSmartcastExpression() !is FirResolvedQualifier
         }
 
         val fir: FirCallableDeclaration = candidate.symbol.fir as FirCallableDeclaration
 
-        val isExpectedTypeReflectionType = callInfo.expectedType?.isReflectFunctionType(callInfo.session) == true
-        val (rawResultingType, callableReferenceAdaptation) = buildResultingTypeAndAdaptation(
+        val isExpectedTypeReflectionType = candidate.callInfo.expectedType?.isReflectFunctionType(candidate.callInfo.session) == true
+        val [rawResultingType, callableReferenceAdaptation] = buildResultingTypeAndAdaptation(
             fir,
             resultingReceiverType,
             candidate,
-            context,
             // If the input and output types match the expected type but the expected type is a reflection type, and we need an adaptation,
             // we want to report AdaptedCallableReferenceIsUsedWithReflection but *not* InapplicableCandidate because
             // AdaptedCallableReferenceIsUsedWithReflection has the higher applicability.
@@ -67,10 +66,10 @@ internal object CheckCallableReferenceExpectedType : ResolutionStage() {
             // expected/actual type is a reflection type.
             forceReflectionType = isExpectedTypeReflectionType
         )
-        val resultingType = candidate.substitutor.substituteOrSelf(rawResultingType)
 
         if (callableReferenceAdaptation != null) {
-            if (!context.session.languageVersionSettings.supportsFeature(LanguageFeature.DisableCompatibilityModeForNewInference)) {
+            if (enableCompatibilityModeForNewInference()) {
+                @OptIn(OnlyForDefaultLanguageFeatureDisabled::class) // DisableCompatibilityModeForNewInference
                 sink.reportDiagnostic(LowerPriorityToPreserveCompatibilityDiagnostic)
             }
 
@@ -79,34 +78,23 @@ internal object CheckCallableReferenceExpectedType : ResolutionStage() {
             }
         }
 
+        val resultingType = candidate.substitutor.substituteOrSelf(rawResultingType)
+
         candidate.initializeCallableReferenceAdaptation(
             callableReferenceAdaptation,
             resultingType,
-        ) {
-            addOtherSystem(candidate.system.currentStorage())
+        )
 
-            // Callable references are either arguments to a call or are wrapped in a synthetic call for resolution.
-            val position = ConeArgumentConstraintPosition(callInfo.callSite)
-
-            if (expectedType != null && !resultingType.contains {
-                    it is ConeTypeVariableType && it.typeConstructor !in outerCsBuilder.currentStorage().allTypeVariables
-                }
-            ) {
-                addSubtypeConstraint(resultingType, expectedType, position)
-            }
+        // For error candidates, we don't create a proper CS (with type variables from the containing call candidate).
+        // Thus, for them, we just don't add a subtype constraint, which otherwise might fail
+        // with an exception about a non-existing type variable.
+        if (expectedType != null && candidate.symbol !is FirErrorCallableSymbol<*>) {
+            candidate.system.addSubtypeConstraint(
+                resultingType, expectedType, ConeArgumentConstraintPosition(candidate.callInfo.callSite)
+            )
         }
 
-        var isApplicable = true
-
-        outerCsBuilder.runTransaction {
-            candidate.outerConstraintBuilderEffect!!(this)
-
-            isApplicable = !hasContradiction
-
-            false
-        }
-
-        if (!isApplicable) {
+        if (candidate.system.hasContradiction) {
             sink.yieldDiagnostic(InapplicableCandidate)
         }
     }
@@ -117,22 +105,23 @@ internal object CheckCallableReferenceExpectedType : ResolutionStage() {
  *  iff the adaptation is `null` or [forceReflectionType]` == true`.
  *  Otherwise, it's a non-reflection type ([FunctionTypeKind.nonReflectKind]).
  */
+context(context: ResolutionContext)
 private fun buildResultingTypeAndAdaptation(
     fir: FirCallableDeclaration,
     receiverType: ConeKotlinType?,
     candidate: Candidate,
-    context: ResolutionContext,
     forceReflectionType: Boolean,
 ): Pair<ConeKotlinType, CallableReferenceAdaptation?> {
     val returnTypeRef = context.bodyResolveComponents.returnTypeCalculator.tryCalculateReturnType(fir)
     return when (fir) {
         is FirFunction -> {
             val unboundReferenceTarget = if (receiverType != null) 1 else 0
+            val callInfo = candidate.callInfo as CallableReferenceInfo
             val callableReferenceAdaptation =
                 context.bodyResolveComponents.getCallableReferenceAdaptation(
-                    context.session,
+                    candidate,
                     fir,
-                    candidate.callInfo.expectedType?.lowerBoundIfFlexible(),
+                    callInfo.expectedType?.lowerBoundIfFlexible(),
                     unboundReferenceTarget
                 )
 
@@ -144,7 +133,13 @@ private fun buildResultingTypeAndAdaptation(
             val returnTypeWithoutCoercion = returnTypeRef.coneType
             val returnType = if (callableReferenceAdaptation == null) {
                 returnTypeWithoutCoercion.also {
-                    fir.valueParameters.mapTo(parameters) { it.returnTypeRef.coneType }
+                    fir.valueParameters.mapTo(parameters) {
+                        if ((fir is FirNamedFunction || fir is FirConstructor) && fir.origin != FirDeclarationOrigin.SamConstructor) {
+                            it.returnTypeRef.coneType.withParameterNameAnnotation(it)
+                        } else {
+                            it.returnTypeRef.coneType
+                        }
+                    }
                 }
             } else {
                 parameters += callableReferenceAdaptation.argumentTypes
@@ -158,7 +153,7 @@ private fun buildResultingTypeAndAdaptation(
                 //     - see testData/diagnostics/tests/callableReference/resolve/withVararg.kt
                 // - coercion to unit is still allowed if a candidate return type is not type parameter based
                 //     - see testData/diagnostics/tests/inference/callableReferences/conversionLastStatementInLambda.kt
-                val hasSyntheticOuterCall = candidate.callInfo.hasSyntheticOuterCall
+                val hasSyntheticOuterCall = callInfo.hasSyntheticOuterCall
                 if (callableReferenceAdaptation.coercionStrategy != CoercionStrategy.COERCION_TO_UNIT ||
                     hasSyntheticOuterCall && returnTypeWithoutCoercion.unwrapToSimpleTypeUsingLowerBound() is ConeTypeParameterType
                 ) {
@@ -172,12 +167,11 @@ private fun buildResultingTypeAndAdaptation(
                 ?: fir.specialFunctionTypeKind(context.session)
                 ?: FunctionTypeKind.Function
 
-            return createFunctionType(
+            createFunctionType(
                 if (callableReferenceAdaptation == null || forceReflectionType) baseFunctionTypeKind.reflectKind() else baseFunctionTypeKind.nonReflectKind(),
                 parameters,
                 receiverType = receiverType.takeIf { fir.receiverParameter != null },
                 rawReturnType = returnType,
-                contextReceivers = fir.contextReceivers.map { it.typeRef.coneType }
             ) to callableReferenceAdaptation
         }
         is FirVariable -> {
@@ -197,7 +191,7 @@ private fun buildResultingTypeAndAdaptation(
 }
 
 private fun BodyResolveComponents.getCallableReferenceAdaptation(
-    session: FirSession,
+    candidate: Candidate,
     function: FirFunction,
     expectedType: ConeKotlinType?,
     unboundReceiverCount: Int
@@ -207,19 +201,18 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
     // Do not adapt references against KCallable type as it's impossible to map defaults/vararg to absent parameters of KCallable
     if (expectedType.isKCallableType()) return null
 
-    val (inputTypes, returnExpectedType) = extractInputOutputTypesFromCallableReferenceExpectedType(expectedType, session) ?: return null
+    (val inputTypes, val returnExpectedType = outputType) = extractInputOutputTypesFromCallableReferenceExpectedType(expectedType, session)
+        ?: return null
     val expectedArgumentsCount = inputTypes.size - unboundReceiverCount
     if (expectedArgumentsCount < 0) return null
 
     val fakeArguments = createFakeArgumentsForReference(function, expectedArgumentsCount, inputTypes, unboundReceiverCount)
     val originScope = function.dispatchReceiverType?.scope(
-        useSiteSession = session,
-        scopeSession = scopeSession,
         callableCopyTypeCalculator = CallableCopyTypeCalculator.DoNothing,
         requiredMembersPhase = FirResolvePhase.STATUS,
     )
 
-    val argumentMapping = mapArguments(fakeArguments, function, originScope = originScope, callSiteIsOperatorCall = false)
+    val argumentMapping = mapArguments(fakeArguments, function, originScope = originScope, callSiteIsOperatorCall = false, lookInContextParameters = false)
     if (argumentMapping.diagnostics.anyUnsuccessful) return null
 
     /**
@@ -227,22 +220,22 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
      * fun foo(a: A, b: B = B(), vararg c: C)
      */
     var defaults = 0
-    var varargMappingState = VarargMappingState.UNMAPPED
+    var varargMappingState: VarargMappingState? = null
     val mappedArguments = linkedMapOf<FirValueParameter, ResolvedCallArgument<ConeResolutionAtom>>()
     val mappedVarargElements = linkedMapOf<FirValueParameter, MutableList<ConeResolutionAtom>>()
     val mappedArgumentTypes = arrayOfNulls<ConeKotlinType?>(fakeArguments.size)
 
-    for ((valueParameter, resolvedArgument) in argumentMapping.parameterToCallArgumentMap) {
+    for ([valueParameter, resolvedArgument] in argumentMapping.parameterToCallArgumentMap) {
         for (fakeArgumentAtom in resolvedArgument.arguments) {
             val fakeArgument = fakeArgumentAtom.expression
             val index = fakeArgument.index
-            val substitutedParameter = function.valueParameters.getOrNull(function.indexOf(valueParameter)) ?: continue
 
             val mappedArgument: ConeKotlinType?
-            if (substitutedParameter.isVararg) {
-                val (varargType, newVarargMappingState) = varargParameterTypeByExpectedParameter(
+            if (valueParameter.isVararg) {
+                val [varargType, newVarargMappingState] = varargParameterTypeByExpectedParameter(
+                    candidate,
                     inputTypes[index + unboundReceiverCount],
-                    substitutedParameter,
+                    valueParameter,
                     varargMappingState
                 )
                 varargMappingState = newVarargMappingState
@@ -256,11 +249,9 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
                     VarargMappingState.MAPPED_WITH_PLAIN_ARGS -> {
                         mappedVarargElements.getOrPut(valueParameter) { ArrayList() }.add(fakeArgumentAtom)
                     }
-                    VarargMappingState.UNMAPPED -> {
-                    }
                 }
             } else {
-                mappedArgument = substitutedParameter.returnTypeRef.coneType
+                mappedArgument = valueParameter.returnTypeRef.coneType
                 mappedArguments[valueParameter] = resolvedArgument
             }
 
@@ -273,7 +264,7 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
     }
     if (mappedArgumentTypes.any { it == null }) return null
 
-    for ((valueParameter, varargElements) in mappedVarargElements) {
+    for ([valueParameter, varargElements] in mappedVarargElements) {
         mappedArguments[valueParameter] = ResolvedCallArgument.VarargArgument(varargElements)
     }
 
@@ -288,7 +279,7 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
     val returnTypeRef = function.returnTypeRef
     val coercionStrategy =
         if (returnExpectedType.isUnitOrFlexibleUnit &&
-            returnTypeRef.coneTypeSafe<ConeKotlinType>()?.fullyExpandedType(session)?.isUnit != true
+            returnTypeRef.coneTypeSafe<ConeKotlinType>()?.fullyExpandedType()?.isUnit != true
         )
             CoercionStrategy.COERCION_TO_UNIT
         else
@@ -302,7 +293,11 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
     val expectedTypeFunctionKind = expectedType.functionTypeKind(session)?.takeUnless { it.isBasicFunctionOrKFunction }
     val functionKind = function.specialFunctionTypeKind(session)
 
-    val conversionStrategy = if (expectedTypeFunctionKind != null && functionKind == null) {
+    val conversionStrategy = if (
+        expectedTypeFunctionKind != null &&
+        expectedTypeFunctionKind.supportsConversionFromSimpleFunctionType &&
+        functionKind == null
+    ) {
         CallableReferenceConversionStrategy.CustomConversion(expectedTypeFunctionKind)
     } else {
         CallableReferenceConversionStrategy.NoConversion
@@ -326,42 +321,104 @@ private fun BodyResolveComponents.getCallableReferenceAdaptation(
     )
 }
 
+/**
+ * @returns next parameter type and next VarargMappingState
+ * `null` for the first component means that vararg adaptation is not possible
+ */
+context(_: SessionHolder)
 private fun varargParameterTypeByExpectedParameter(
+    candidate: Candidate,
     expectedParameterType: ConeKotlinType,
-    substitutedParameter: FirValueParameter,
-    varargMappingState: VarargMappingState,
+    parameterOfReferencedFunction: FirValueParameter,
+    varargMappingState: VarargMappingState?, // `null` means calling it for the first time
 ): Pair<ConeKotlinType?, VarargMappingState> {
-    val elementType = substitutedParameter.returnTypeRef.coneType.arrayElementType()
-        ?: errorWithAttachment("Vararg parameter ${substitutedParameter::class.java} does not have vararg type") {
+    val elementType = parameterOfReferencedFunction.returnTypeRef.coneType.arrayElementType()
+        ?: errorWithAttachment("Vararg parameter ${parameterOfReferencedFunction::class.java} does not have vararg type") {
             withConeTypeEntry("expectedParameterType", expectedParameterType)
-            withFirEntry("substitutedParameter", substitutedParameter)
+            withFirEntry("parameterOfReferencedFunction", parameterOfReferencedFunction)
             withEntry("varargMappingState", varargMappingState.toString())
         }
 
     return when (varargMappingState) {
-        VarargMappingState.UNMAPPED -> {
-            if (expectedParameterType.isPotentiallyArray()) {
-                elementType.createOutArrayType() to VarargMappingState.MAPPED_WITH_ARRAY
-            } else {
-                elementType to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
+        null -> {
+            when {
+                expectedParameterType.isArrayOrPrimitiveArray() ||
+                        isApplicableTypeVariableForMappingAsArray(
+                            expectedParameterType,
+                            candidate,
+                            // The declared element type may refer to the referenced function's own type parameters
+                            // so we need to substitute it.
+                            candidate.substitutor.substituteOrSelf(elementType.createOutArrayType()),
+                        ) -> {
+                    elementType.createOutArrayType() to VarargMappingState.MAPPED_WITH_ARRAY
+                }
+                else -> {
+                    elementType to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
+                }
             }
         }
         VarargMappingState.MAPPED_WITH_PLAIN_ARGS -> {
-            if (expectedParameterType.isPotentiallyArray())
-                null to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
-            else
-                elementType to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
+            when {
+                LanguageFeature.RefinedVarargConversionRulesForCallableReferences.isDisabled() -> when {
+                    expectedParameterType.isArrayOrPrimitiveArray() || expectedParameterType is ConeTypeVariableType ->
+                        null to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
+                    else -> elementType to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
+                }
+                else -> elementType to VarargMappingState.MAPPED_WITH_PLAIN_ARGS
+            }
         }
         VarargMappingState.MAPPED_WITH_ARRAY ->
             null to VarargMappingState.MAPPED_WITH_ARRAY
     }
 }
 
-private enum class VarargMappingState {
-    UNMAPPED, MAPPED_WITH_PLAIN_ARGS, MAPPED_WITH_ARRAY
+/**
+ * fun <T> myMap(x: (T) -> Unit)
+ * fun of(vararg args: String)
+ *
+ * and for the call myMap(::of), [candidate] is `::of`, [expectedParameterType] is `Tv` and [arrayType] is `Array<String>`.
+ *
+ * @expectedParameterType is a parameter type of function type we're trying to match our callable reference
+ * @candidate is a callable reference candidate (including the outer call CS)
+ * @arrayType is an element type for the vararg parameter
+ *
+ * @returns true if @expectedParameterType is a type variable and there are no contradicting constraints for using it as an array value for @arrayType
+ *
+ */
+context(_: SessionHolder)
+private fun isApplicableTypeVariableForMappingAsArray(
+    expectedParameterType: ConeKotlinType,
+    candidate: Candidate,
+    arrayType: ConeKotlinType
+): Boolean {
+    if (expectedParameterType !is ConeTypeVariableType) return false
+
+    if (LanguageFeature.RefinedVarargConversionRulesForCallableReferences.isDisabled()) return true
+
+    val variableWithConstraints =
+        candidate.system.notFixedTypeVariables[expectedParameterType.typeConstructor]
+            ?: error("Not found type variable: $expectedParameterType")
+
+    return variableWithConstraints.constraints.all { it.doesNotContradictToArrayArgument(candidate, arrayType) }
 }
 
-private fun FirFunction.indexOf(valueParameter: FirValueParameter): Int = valueParameters.indexOf(valueParameter)
+private fun Constraint.doesNotContradictToArrayArgument(candidate: Candidate, arrayType: ConeKotlinType): Boolean {
+    // if SomeType <: Tv and SomeType (notSubTypeOf) arrayType,
+    // it means that it's not possible to pass `Tv` value as an array.
+    if (kind.impliesLower() && !candidate.system.isSubtypeConstraintCompatible(type, arrayType)) {
+        return false
+    }
+
+    // Here we potentially might check that the upper bound might give an empty intersection with `arrayType`
+    // But it's not an error yet, so we leave the existing behavior.
+    // TODO: Reconsider it with KT-81918
+
+    return true
+}
+
+private enum class VarargMappingState {
+    MAPPED_WITH_PLAIN_ARGS, MAPPED_WITH_ARRAY
+}
 
 private val ConeKotlinType.isBaseTypeForNumberedReferenceTypes: Boolean
     get() {

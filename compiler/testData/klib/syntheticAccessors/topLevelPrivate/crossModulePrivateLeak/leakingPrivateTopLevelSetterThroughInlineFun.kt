@@ -25,6 +25,6 @@ fun box(): String {
     customSetVarA(42)
     customSetVarB(21)
     result += privateSetterVarA
-    if (result != 84) return result.toString()
+    if (result != 42) return result.toString()
     return "OK"
 }

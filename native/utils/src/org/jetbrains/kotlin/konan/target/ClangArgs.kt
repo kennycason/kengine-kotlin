@@ -5,7 +5,7 @@
 
 package org.jetbrains.kotlin.konan.target
 
-import org.jetbrains.kotlin.konan.file.File
+import java.io.File
 
 internal object Android {
     const val API = "21"
@@ -34,7 +34,8 @@ sealed class ClangArgs(
     // TODO: Should be dropped in favor of real MSVC target.
     private val argsForWindowsJni = forJni && target == KonanTarget.MINGW_X64
 
-    private val clangArgsSpecificForKonanSources : List<String>
+    @Deprecated("args for building runtime moved to runtime building code")
+    val clangArgsSpecificForKonanSources: List<String>
         get() {
             val konanOptions = listOfNotNull(
                     target.architecture.name.takeIf { target != KonanTarget.WATCHOS_ARM64 },
@@ -42,6 +43,7 @@ sealed class ClangArgs(
                     target.family.name.takeIf { target.family != Family.MINGW },
                     "WINDOWS".takeIf { target.family == Family.MINGW },
                     "MACOSX".takeIf { target.family == Family.OSX },
+                    "APPLE".takeIf { target.family.isAppleFamily },
 
                     "NO_64BIT_ATOMIC".takeUnless { target.supports64BitAtomics() },
                     "NO_UNALIGNED_ACCESS".takeUnless { target.supportsUnalignedAccess() },
@@ -97,15 +99,24 @@ sealed class ClangArgs(
             else -> configurables.targetTriple.toString()
         }
         add(listOf("-target", targetString))
-        val hasCustomSysroot = configurables is ZephyrConfigurables
-                || configurables is WasmConfigurables
-                || configurables is AndroidConfigurables
+        val hasCustomSysroot = configurables is AndroidConfigurables
                 || argsForWindowsJni
         if (!hasCustomSysroot) {
             when (configurables) {
                 // isysroot and sysroot on darwin are _almost_ synonyms.
                 // The first one parses SDKSettings.json while second one is not.
-                is AppleConfigurables -> add(listOf("-isysroot", absoluteTargetSysRoot))
+                is AppleConfigurables -> {
+                    add(listOf("-isysroot", absoluteTargetSysRoot))
+                    if (targetTriple.isMacabi) {
+                        add(
+                            listOf(
+                                "-L$absoluteTargetSysRoot/System/iOSSupport/usr/lib",
+                                "-L$absoluteTargetToolchain/lib/swift/maccatalyst",
+                                "-F$absoluteTargetSysRoot/System/iOSSupport/System/Library/Frameworks",
+                            )
+                        )
+                    }
+                }
                 else -> add(listOf("--sysroot=$absoluteTargetSysRoot"))
             }
         }
@@ -120,14 +131,6 @@ sealed class ClangArgs(
     private val specificClangArgs: List<String> = when (target) {
         KonanTarget.LINUX_ARM32_HFP -> listOf(
                 "-mfpu=vfp", "-mfloat-abi=hard"
-        )
-
-       KonanTarget.WATCHOS_ARM32 -> listOf(
-                // Force generation of ARM instruction set instead of Thumb-2.
-                // It allows LLVM ARM backend to encode bigger offsets in BL instruction,
-                // thus allowing to generate a slightly bigger binaries.
-                // See KT-37368.
-                "-marm"
         )
 
         KonanTarget.ANDROID_ARM32, KonanTarget.ANDROID_ARM64,
@@ -157,6 +160,7 @@ sealed class ClangArgs(
                     "-mtp=tpidrro_el0",
                     "-ftls-model=local-exec",
                     "-Wno-unused-command-line-argument",
+                    "-Wno-multilib-not-found",
                     "-Wno-missing-field-initializers",
                     "-Wno-unused-but-set-variable",
                     "-isystem", cxxHeaders,
@@ -171,6 +175,9 @@ sealed class ClangArgs(
             val cxxHeaders = "$absoluteTargetSysRoot/include/c++/$gccVersion"
             listOf(
                     "-D_GNU_SOURCE",
+                    "-march=mips2",
+                    "-mabi=o32",
+                    "-mno-abicalls",
                     "-DKONAN_NO_THREADS=1",
                     "-femulated-tls",
                     "-ftls-model=local-exec",
@@ -206,8 +213,21 @@ sealed class ClangArgs(
         else -> emptyArray()
     }
 
+    // Kept for compatibility, remove later.
+    @Deprecated("args for building runtime moved to runtime building code")
+    @Suppress("DEPRECATION")
     val clangArgsForKonanSources =
             clangXXArgs + clangArgsSpecificForKonanSources
+
+    @Deprecated("args for building runtime moved to runtime building code")
+    @Suppress("DEPRECATION")
+    val clangArgsForKonanCxxSources =
+            (clangXXArgs + clangArgsSpecificForKonanSources).asList()
+
+    @Deprecated("args for building runtime moved to runtime building code")
+    @Suppress("DEPRECATION")
+    val clangArgsForKonanCSources =
+            (clangArgs + clangArgsSpecificForKonanSources).asList()
 
     private val libclangSpecificArgs =
             // libclang works not exactly the same way as the clang binary and
@@ -252,14 +272,18 @@ sealed class ClangArgs(
     /**
      * Should be used when compiling library for JNI.
      * For example, it is used for Kotlin/Native's Clang and LLVM libraries.
+     *
+     * Keep in sync with NativePlugin.kt
      */
     class Jni(configurables: Configurables) : ClangArgs(configurables, forJni = true) {
         private val jdkDir by lazy {
-            val home = File.javaHome.absoluteFile
-            if (home.child("include").exists)
-                home.absolutePath
-            else
-                home.parentFile.absolutePath
+            val home = File(System.getProperty("java.home")).canonicalFile
+            val parent = home.parentFile
+            val javaHome = System.getenv("JAVA_HOME")?.let(::File)
+
+            listOfNotNull(home, parent, javaHome)
+                .firstOrNull { it.resolve("include").exists() }?.absolutePath
+                ?: error("JNI headers not found")
         }
 
         val hostCompilerArgsForJni: Array<String> by lazy {

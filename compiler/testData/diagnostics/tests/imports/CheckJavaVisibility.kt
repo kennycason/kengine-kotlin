@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 // FILE: j/JavaPublic.java
 package j;
@@ -75,3 +75,5 @@ import j.JavaProtected.javaPProtected
 import j.JavaPrivate
 import j.JavaPrivate.<!INVISIBLE_REFERENCE!>javaMPrivate<!>
 import j.JavaPrivate.<!INVISIBLE_REFERENCE!>javaPPrivate<!>
+
+/* GENERATED_FIR_TAGS:  */

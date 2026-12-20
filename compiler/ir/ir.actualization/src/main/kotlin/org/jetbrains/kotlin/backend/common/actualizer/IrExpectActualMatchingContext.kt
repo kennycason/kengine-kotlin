@@ -12,17 +12,21 @@ import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.descriptors.annotations.KotlinRetention
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
 import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.ir.util.functions
 import org.jetbrains.kotlin.mpp.*
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.calls.mpp.ExpectActualCollectionArgumentsCompatibilityCheckStrategy
 import org.jetbrains.kotlin.resolve.calls.mpp.ExpectActualMatchingContext
 import org.jetbrains.kotlin.resolve.calls.mpp.ExpectActualMatchingContext.AnnotationCallInfo
@@ -33,6 +37,7 @@ import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.types.TypeCheckerState
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.model.KotlinTypeMarker
+import org.jetbrains.kotlin.types.model.TypeConstructorMarker
 import org.jetbrains.kotlin.types.model.TypeSubstitutorMarker
 import org.jetbrains.kotlin.types.model.TypeSystemContext
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
@@ -46,6 +51,13 @@ internal abstract class IrExpectActualMatchingContext(
     // Default params can't be accurately checked without information about overriddenSymbols of expect classes members
     override val shouldCheckDefaultParams: Boolean
         get() = false
+
+    /**
+     * `expect` optional annotations are getting stripped from the IR,
+     *   so it doesn't make sense to check for them.
+     */
+    override val skipOptionalAnnotationMismatch: Boolean
+        get() = true
 
     private inline fun <R> CallableSymbolMarker.processIr(
         onFunction: (IrFunction) -> R,
@@ -118,13 +130,13 @@ internal abstract class IrExpectActualMatchingContext(
         get() = asIr().isCompanion
     override val RegularClassSymbolMarker.isInner: Boolean
         get() = asIr().isInner
-    override val RegularClassSymbolMarker.isInline: Boolean
+    override val RegularClassSymbolMarker.isInlineOrValue: Boolean
         get() = asIr().isValue
-    override val RegularClassSymbolMarker.isValue: Boolean
-        get() = asIr().isValue
-
     override val RegularClassSymbolMarker.isFun: Boolean
         get() = asIr().isFun
+
+    override val RegularClassSymbolMarker.containingClass: RegularClassSymbolMarker?
+        get() = (asIr().parent as? IrClass)?.symbol
 
     override val ClassLikeSymbolMarker.typeParameters: List<TypeParameterSymbolMarker>
         get() {
@@ -233,11 +245,19 @@ internal abstract class IrExpectActualMatchingContext(
     override val PropertySymbolMarker.setter: FunctionSymbolMarker?
         get() = asIr().setter?.symbol
 
+    override val PropertySymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
+        get() = asIr()
+            .getter
+            ?.parameters
+            ?.filter { it.kind == IrParameterKind.Context }
+            ?.map { it.symbol }
+            ?: emptyList()
+
     override fun createExpectActualTypeParameterSubstitutor(
         expectActualTypeParameters: List<Pair<TypeParameterSymbolMarker, TypeParameterSymbolMarker>>,
         parentSubstitutor: TypeSubstitutorMarker?,
     ): TypeSubstitutorMarker {
-        val typeParametersToArguments = expectActualTypeParameters.associate { (expect, actual) ->
+        val typeParametersToArguments = expectActualTypeParameters.associate { [expect, actual] ->
             (expect as IrTypeParameterSymbol) to (actual as IrTypeParameterSymbol).owner.defaultType
         }
         val substitutor = IrTypeSubstitutor(typeParametersToArguments, allowEmptySubstitution = true)
@@ -278,8 +298,8 @@ internal abstract class IrExpectActualMatchingContext(
 
     override val CallableSymbolMarker.extensionReceiverType: IrType?
         get() = when (this) {
-            is IrFunctionSymbol -> owner.extensionReceiverParameter?.type
-            is IrPropertySymbol -> owner.getter?.extensionReceiverParameter?.type
+            is IrFunctionSymbol -> owner.parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }?.type
+            is IrPropertySymbol -> owner.getter?.parameters?.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }?.type
             else -> null
         }
 
@@ -319,7 +339,14 @@ internal abstract class IrExpectActualMatchingContext(
         }
 
     override val FunctionSymbolMarker.valueParameters: List<ValueParameterSymbolMarker>
-        get() = asIr().valueParameters.map { it.symbol }
+        get() = asIr().parameters
+            .filter { it.kind == IrParameterKind.Regular }
+            .map { it.symbol }
+
+    override val FunctionSymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
+        get() = asIr().parameters
+            .filter { it.kind == IrParameterKind.Context }
+            .map { it.symbol }
 
     override val ValueParameterSymbolMarker.isVararg: Boolean
         get() = asIr().isVararg
@@ -401,7 +428,7 @@ internal abstract class IrExpectActualMatchingContext(
     }
 
     private fun createTypeCheckerState(): TypeCheckerState {
-        return typeContext.newTypeCheckerState(errorTypesEqualToAnything = true, stubTypesEqualToAnything = false)
+        return createIrTypeCheckerState(this)
     }
 
     override fun isSubtypeOf(superType: KotlinTypeMarker, subType: KotlinTypeMarker): Boolean {
@@ -410,6 +437,13 @@ internal abstract class IrExpectActualMatchingContext(
             subType = subType.actualize(),
             superType = superType.actualize()
         )
+    }
+
+    // TODO(KT-76728): potentially slow place
+    override fun TypeConstructorMarker.supertypes(): Collection<KotlinTypeMarker> {
+        return with(typeContext) {
+            supertypes().map { it.actualize() }
+        }
     }
 
     private fun KotlinTypeMarker.actualize(): IrType {
@@ -424,7 +458,7 @@ internal abstract class IrExpectActualMatchingContext(
         }
 
         private fun substituteOrNull(type: IrType): IrType? {
-            if (type !is IrSimpleTypeImpl) return null
+            if (type !is IrSimpleType) return null
             val newClassifier = (type.classifier.owner as? IrClass)?.let { expectToActualClassMap[it.classIdOrFail] }
             val newArguments = ArrayList<IrTypeArgument>(type.arguments.size)
             var argumentsChanged = false
@@ -444,8 +478,7 @@ internal abstract class IrExpectActualMatchingContext(
                 classifier = newClassifier ?: type.classifier,
                 type.nullability,
                 newArguments,
-                type.annotations,
-                type.abbreviation
+                type.annotations
             )
         }
 
@@ -473,25 +506,44 @@ internal abstract class IrExpectActualMatchingContext(
 
     override val CallableSymbolMarker.hasStableParameterNames: Boolean
         get() {
-            var ir = asIr()
-
-            if (ir.isFakeOverride && ir is IrOverridableDeclaration<*>) {
-                ir.resolveFakeOverrideMaybeAbstract()?.let { ir = it }
-            }
-
+            val ir = asIrResolvingFakeOverrides()
             return when (ir.origin) {
                 IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB,
                 IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB,
-                -> false
+                    -> false
                 else -> true
             }
+        }
+
+    private fun CallableSymbolMarker.asIrResolvingFakeOverrides(): IrDeclaration {
+        var ir = asIr()
+        if (ir.isFakeOverride && ir is IrOverridableDeclaration<*>) {
+            ir.resolveFakeOverrideMaybeAbstract()?.let { ir = it }
+        }
+        return ir
+    }
+
+    private val objCAnnotations: List<ClassId> = run {
+        val packageFqName = FqName("kotlinx.cinterop")
+        listOf("ObjCMethod", "ObjCConstructor", "ObjCFactory")
+            .map { ClassId(packageFqName, Name.identifier(it)) }
+    }
+
+    override val CallableSymbolMarker.shouldMatchByParameterNames: Boolean
+        get() {
+            val ir = asIrResolvingFakeOverrides()
+            return ir.origin == IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB && objCAnnotations.any { ir.hasAnnotation(it) }
         }
 
     override val CallableSymbolMarker.isJavaField: Boolean
         get() = this is IrPropertySymbol && owner.isPropertyForJavaField()
 
     override val CallableSymbolMarker.canBeActualizedByJavaField: Boolean
-        get() = this is IrPropertySymbol && callableId == abstractMutableListModCountCallableId
+        get() = (this is IrPropertySymbol && canBeActualizedByJavaField()) || isJavaField
+
+    private fun IrPropertySymbol.canBeActualizedByJavaField(): Boolean {
+        return callableId == abstractMutableListModCountCallableId || owner.overriddenSymbols.any { it.canBeActualizedByJavaField() }
+    }
 
     override fun onMatchedMembers(
         expectSymbol: DeclarationSymbolMarker,
@@ -523,7 +575,7 @@ internal abstract class IrExpectActualMatchingContext(
         expectAnnotation: AnnotationCallInfo, actualAnnotation: AnnotationCallInfo,
         collectionArgumentsCompatibilityCheckStrategy: ExpectActualCollectionArgumentsCompatibilityCheckStrategy,
     ): Boolean {
-        fun AnnotationCallInfo.getIrElement(): IrConstructorCall = (this as AnnotationCallInfoImpl).irElement
+        fun AnnotationCallInfo.getIrElement(): IrAnnotation = (this as AnnotationCallInfoImpl).irElement
 
         return areIrExpressionConstValuesEqual(
             expectAnnotation.getIrElement(),
@@ -536,21 +588,24 @@ internal abstract class IrExpectActualMatchingContext(
         return expectToActualClassMap[classId]?.classId ?: classId
     }
 
-    private inner class AnnotationCallInfoImpl(val irElement: IrConstructorCall) : AnnotationCallInfo {
-        override val annotationSymbol: IrConstructorCall = irElement
+    private inner class AnnotationCallInfoImpl(val irElement: IrAnnotation) : AnnotationCallInfo {
+        override val annotationSymbol: IrAnnotation = irElement
 
         override val classId: ClassId?
-            get() = getAnnotationClass()?.classId
+            get() = getAnnotationClass().classId
 
         override val isRetentionSource: Boolean
-            get() = getAnnotationClass()?.getAnnotationRetention() == KotlinRetention.SOURCE
+            get() = getAnnotationClass().getAnnotationRetention() == KotlinRetention.SOURCE
 
         override val isOptIn: Boolean
-            get() = getAnnotationClass()?.hasAnnotation(OptInNames.REQUIRES_OPT_IN_FQ_NAME) ?: false
+            get() = getAnnotationClass().hasAnnotation(OptInNames.REQUIRES_OPT_IN_FQ_NAME)
 
-        private fun getAnnotationClass(): IrClass? {
-            val annotationClass = irElement.type.getClass() ?: return null
-            return expectToActualClassMap[annotationClass.classId]?.owner ?: annotationClass
+        override val isOptionalExpectation: Boolean
+            get() = getAnnotationClass().hasAnnotation(StandardClassIds.Annotations.OptionalExpectation)
+
+        private fun getAnnotationClass(): IrClass {
+            val annotationClass = irElement.classSymbol.owner
+            return expectToActualClassMap[irElement.classId]?.owner ?: annotationClass
         }
     }
 
@@ -577,6 +632,34 @@ internal abstract class IrExpectActualMatchingContext(
     override val checkEnumEntriesForAnnotationsCompatibility = false
 
     override fun skipCheckingAnnotationsOfActualClassMember(actualMember: DeclarationSymbolMarker): Boolean = error("Should not be called")
+
+    /**
+     * We want to skip checking if the topmost top-level declaration for both symbols came from dependencies
+     */
+    override fun skipCheckingOnExpectActualPair(
+        expectMember: DeclarationSymbolMarker,
+        actualMember: DeclarationSymbolMarker,
+    ): Boolean {
+        val expectContainingClass = expectMember.asIr().topmostParentClassifier()
+        val actualContainingClass = actualMember.asIr().topmostParentClassifier()
+        return expectContainingClass.origin.isExternal && actualContainingClass.origin.isExternal
+    }
+
+    private val IrDeclarationOrigin.isExternal: Boolean
+        get() = when (this) {
+            IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB,
+            IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB -> true
+            else -> false
+        }
+
+    private tailrec fun IrDeclaration.topmostParentClassifier(): IrDeclaration {
+        val parent = parent
+        return when {
+            parent is IrClass || parent is IrTypeAlias -> parent.topmostParentClassifier()
+            this is IrClass || this is IrTypeAlias -> this
+            else -> this
+        }
+    }
 
     override fun findPotentialExpectClassMembersForActual(
         expectClass: RegularClassSymbolMarker,
@@ -607,7 +690,7 @@ internal abstract class IrExpectActualMatchingContext(
         if (expectTypeRef !is IrSimpleType || actualTypeRef !is IrSimpleType) return
         if (expectTypeRef.arguments.size != actualTypeRef.arguments.size) return
 
-        for ((expectArg, actualArg) in expectTypeRef.arguments.zip(actualTypeRef.arguments)) {
+        for ([expectArg, actualArg] in expectTypeRef.arguments.zip(actualTypeRef.arguments)) {
             val expectArgType = expectArg.typeOrNull ?: continue
             val actualArgType = actualArg.typeOrNull ?: continue
             checkAnnotationsOnTypeRefAndArguments(expectContainingSymbol, actualContainingSymbol, expectArgType, actualArgType, checker)

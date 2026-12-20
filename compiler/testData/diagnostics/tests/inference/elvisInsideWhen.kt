@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun <X> select(vararg x: X): X = x[0]
 fun <E> myOut(): Out<E> = TODO()
@@ -17,3 +16,7 @@ fun foo(x: Int, o: Out<String>, oNullable: Out<String>?) {
         else -> myOut<Any?>()
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, comparisonExpression, elvisExpression, equalityExpression, functionDeclaration,
+integerLiteral, interfaceDeclaration, localProperty, nullableType, out, outProjection, propertyDeclaration,
+starProjection, typeParameter, vararg, whenExpression */

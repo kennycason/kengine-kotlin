@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 interface NoC {
   <!ANONYMOUS_INITIALIZER_IN_INTERFACE!>init<!> {
 
@@ -25,3 +25,6 @@ class WithC() {
     val zz = x
   }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, getter, init, integerLiteral, interfaceDeclaration, localProperty,
+primaryConstructor, propertyDeclaration */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-72238
 
 interface Box<F> {
@@ -15,3 +15,6 @@ fun String.foo(result: String?) {
         add("a")
     }
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, funWithExtensionReceiver, functionDeclaration, functionalType,
+interfaceDeclaration, lambdaLiteral, nullableType, stringLiteral, typeParameter, typeWithExtension */

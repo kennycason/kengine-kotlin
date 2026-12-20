@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.descriptors.runtime.components
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.descriptors.impl.EmptyPackageFragmentDescriptor
 import org.jetbrains.kotlin.load.kotlin.DeserializedDescriptorResolver
 import org.jetbrains.kotlin.load.kotlin.findKotlinClass
@@ -13,9 +14,9 @@ import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.resolve.jvm.JvmClassName
 import org.jetbrains.kotlin.resolve.scopes.ChainedMemberScope
 import org.jetbrains.kotlin.resolve.scopes.MemberScope
-import org.jetbrains.kotlin.utils.jvmMetadataVersionOrDefault
 import java.util.concurrent.ConcurrentHashMap
 
+@K1Deprecation
 class PackagePartScopeCache(private val resolver: DeserializedDescriptorResolver, private val kotlinClassFinder: ReflectKotlinClassFinder) {
     private val cache = ConcurrentHashMap<ClassId, MemberScope>()
 
@@ -26,7 +27,7 @@ class PackagePartScopeCache(private val resolver: DeserializedDescriptorResolver
             if (fileClass.classHeader.kind == KotlinClassHeader.Kind.MULTIFILE_CLASS)
                 fileClass.classHeader.multifilePartNames.mapNotNull { partName ->
                     val classId = ClassId.topLevel(JvmClassName.byInternalName(partName).fqNameForTopLevelClassMaybeWithDollars)
-                    kotlinClassFinder.findKotlinClass(classId, resolver.components.configuration.jvmMetadataVersionOrDefault())
+                    kotlinClassFinder.findKotlinClass(classId, resolver.components.configuration.metadataVersion)
                 }
             else listOf(fileClass)
 

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58874
 // WITH_STDLIB
 // FIR_DUMP
@@ -21,3 +21,7 @@ fun main() {
     expectInt(list0[0])
     expectInt(list1[0])
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, inline,
+integerLiteral, lambdaLiteral, localProperty, nullableType, operator, primaryConstructor, propertyDeclaration,
+propertyDelegate, starProjection, typeParameter */

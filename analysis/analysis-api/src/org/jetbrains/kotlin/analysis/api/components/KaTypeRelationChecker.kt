@@ -1,19 +1,20 @@
 /*
- * Copyright 2010-2020 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.api.components
 
-import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
+import org.jetbrains.kotlin.analysis.api.KaContextParameterApi
+import org.jetbrains.kotlin.analysis.api.KaObsoleteComponentApi
+import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.name.ClassId
 
-public interface KaTypeRelationChecker {
-    @Deprecated("Use 'semanticallyEquals()' instead", replaceWith = ReplaceWith("semanticallyEquals(other)"))
-    public fun KaType.isEqualTo(other: KaType): Boolean = semanticallyEquals(other)
-
+@KaSessionComponentImplementationDetail
+@SubclassOptInRequired(KaSessionComponentImplementationDetail::class)
+public interface KaTypeRelationChecker : KaSessionComponent {
     /**
      * Returns whether this [KaType] is semantically equal to [other].
      *
@@ -25,10 +26,6 @@ public interface KaTypeRelationChecker {
         errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
     ): Boolean
 
-    @Deprecated("Use 'semanticallyEquals()' instead.", replaceWith = ReplaceWith("semanticallyEquals(other, errorTypePolicy)"))
-    public fun KaType.isEqualTo(other: KaType, errorTypePolicy: KaSubtypingErrorTypePolicy): Boolean =
-        semanticallyEquals(other, errorTypePolicy)
-
     /**
      * Returns whether this [KaType] is a subtype of [supertype]. The relation is non-strict, i.e. any type `t` is a subtype of itself.
      */
@@ -36,23 +33,6 @@ public interface KaTypeRelationChecker {
         supertype: KaType,
         errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
     ): Boolean
-
-    @Deprecated("Use 'isSubtypeOf' instead.", replaceWith = ReplaceWith("isSubtypeOf(other, errorTypePolicy)"))
-    public fun KaType.isSubTypeOf(
-        superType: KaType,
-        errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
-    ): Boolean = isSubtypeOf(superType, errorTypePolicy)
-
-    @Deprecated(
-        "Use negated 'isSubtypeOf()' instead.",
-        replaceWith = ReplaceWith("!isSubtypeOf(other, errorTypePolicy)")
-    )
-    public fun KaType.isNotSubTypeOf(
-        superType: KaType,
-        errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
-    ): Boolean = withValidityAssertion {
-        return !isSubtypeOf(superType, errorTypePolicy)
-    }
 
     /**
      * Returns whether this [KaType] is a subtype of a class called [classId].
@@ -108,8 +88,11 @@ public interface KaTypeRelationChecker {
 }
 
 /**
+ * **The type has been moved to a new package. Use [org.jetbrains.kotlin.analysis.api.types.KaSubtypingErrorTypePolicy] instead.**
+ *
  * [KaSubtypingErrorTypePolicy] determines the treatment of error types in type equality and subtyping checks.
  */
+@KaObsoleteComponentApi
 public enum class KaSubtypingErrorTypePolicy {
     /**
      * Error types are not considered equal to or subtypes of any other type.
@@ -139,5 +122,141 @@ public enum class KaSubtypingErrorTypePolicy {
     LENIENT,
 }
 
-@Deprecated("Use 'KaSubtypingErrorTypePolicy' instead.", replaceWith = ReplaceWith("KaSubtypingErrorTypePolicy"))
-public typealias KtSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy
+/**
+ * Returns whether this [KaType] is semantically equal to [other].
+ *
+ * Semantic equality stands in contrast to the structural equality implemented by [KaType.equals]. See [KaType] for a detailed
+ * discussion about structural vs. semantic type equality.
+ */
+@Deprecated(
+    message = "Use the 'org.jetbrains.kotlin.analysis.api.types' endpoint instead.",
+    replaceWith = ReplaceWith(
+        "this.semanticallyEquals(other, errorTypePolicy)",
+        "org.jetbrains.kotlin.analysis.api.types.semanticallyEquals",
+    ),
+    level = DeprecationLevel.ERROR,
+)
+@KaContextParameterApi
+context(session: KaSession)
+public fun KaType.semanticallyEquals(
+    other: KaType,
+    errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
+): Boolean {
+    return with(session) {
+        semanticallyEquals(
+            other = other,
+            errorTypePolicy = errorTypePolicy,
+        )
+    }
+}
+
+/**
+ * Returns whether this [KaType] is a subtype of [supertype]. The relation is non-strict, i.e. any type `t` is a subtype of itself.
+ */
+@Deprecated(
+    message = "Use the 'org.jetbrains.kotlin.analysis.api.types' endpoint instead.",
+    replaceWith = ReplaceWith(
+        "this.isSubtypeOf(supertype, errorTypePolicy)",
+        "org.jetbrains.kotlin.analysis.api.types.isSubtypeOf",
+    ),
+    level = DeprecationLevel.ERROR,
+)
+@KaContextParameterApi
+context(session: KaSession)
+public fun KaType.isSubtypeOf(
+    supertype: KaType,
+    errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
+): Boolean {
+    return with(session) {
+        isSubtypeOf(
+            supertype = supertype,
+            errorTypePolicy = errorTypePolicy,
+        )
+    }
+}
+
+/**
+ * Returns whether this [KaType] is a subtype of a class called [classId].
+ *
+ * This function provides a convenient way to check if a class extends a certain base class or interface while disregarding type
+ * arguments. For example, one may check if this [KaType] is a subtype of
+ * [StandardClassIds.Iterable][org.jetbrains.kotlin.name.StandardClassIds.Iterable].
+ *
+ * The [errorTypePolicy] is applied as such: If this [KaType] is an error type, the [LENIENT][KaSubtypingErrorTypePolicy.LENIENT] policy
+ * leads to a trivially `true` result. Errors in type arguments are not considered, as the subclass check is concerned with the applied
+ * class type and not its type arguments.
+ *
+ * This function for [ClassId]s is a convenient dual to other [isSubtypeOf] functions. As such, its result is the same as a call to
+ * [isSubtypeOf] with the following right-hand [KaType]: `a.b.Class<*, *, ...>?` given a class ID `a.b.Class` with all type arguments
+ * instantiated to a star projection.
+ *
+ * This has the following interesting implications:
+ *
+ * - If the [classId] points to or actualizes to a type alias, subclassing is checked for the expanded type, as other [isSubtypeOf]
+ *   implementations also take expansion into account. If the type alias doesn't expand to a
+ *   [KaClassType][org.jetbrains.kotlin.analysis.api.types.KaClassType], [isSubtypeOf] is trivially `false`.
+ * - If the [classId] cannot be resolved, it effectively means that we would have an "unresolved symbol" error [KaType] on the
+ *   right-hand side of [isSubtypeOf]. Hence, with a [LENIENT][KaSubtypingErrorTypePolicy.LENIENT] error type policy, [isSubtypeOf]
+ *   is `true` for all unresolved class IDs.
+ */
+@Deprecated(
+    message = "Use the 'org.jetbrains.kotlin.analysis.api.types' endpoint instead.",
+    replaceWith = ReplaceWith(
+        "this.isSubtypeOf(classId, errorTypePolicy)",
+        "org.jetbrains.kotlin.analysis.api.types.isSubtypeOf",
+    ),
+    level = DeprecationLevel.ERROR,
+)
+@KaContextParameterApi
+context(session: KaSession)
+public fun KaType.isSubtypeOf(
+    classId: ClassId,
+    errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
+): Boolean {
+    return with(session) {
+        isSubtypeOf(
+            classId = classId,
+            errorTypePolicy = errorTypePolicy,
+        )
+    }
+}
+
+/**
+ * Returns whether this [KaType] is a subtype of a class represented by [symbol].
+ *
+ * This function provides a convenient way to check if a class extends a certain base class or interface while disregarding type
+ * arguments.
+ *
+ * The [errorTypePolicy] is applied as such: If this [KaType] is an error type, the [LENIENT][KaSubtypingErrorTypePolicy.LENIENT] policy
+ * leads to a trivially `true` result. Errors in type arguments are not considered, as the subclass check is concerned with the applied
+ * class type and not its type arguments.
+ *
+ * This function for [KaClassLikeSymbol]s is a convenient dual to other [isSubtypeOf] functions. As such, its result is the same as a
+ * call to [isSubtypeOf] with the following right-hand [KaType]: `a.b.Class<*, *, ...>?` given a class called `a.b.Class` with all type
+ * arguments instantiated to a star projection.
+ *
+ * This has the following interesting implication: If the [symbol] points to or actualizes to a type alias, subclassing is checked for
+ * the expanded type, as other [isSubtypeOf] implementations also take expansion into account. If the type alias doesn't expand to a
+ * [KaClassType][org.jetbrains.kotlin.analysis.api.types.KaClassType], [isSubtypeOf] is trivially `false`.
+ */
+@Deprecated(
+    message = "Use the 'org.jetbrains.kotlin.analysis.api.types' endpoint instead.",
+    replaceWith = ReplaceWith(
+        "this.isSubtypeOf(symbol, errorTypePolicy)",
+        "org.jetbrains.kotlin.analysis.api.types.isSubtypeOf",
+    ),
+    level = DeprecationLevel.ERROR,
+)
+@KaContextParameterApi
+context(session: KaSession)
+public fun KaType.isSubtypeOf(
+    symbol: KaClassLikeSymbol,
+    errorTypePolicy: KaSubtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.STRICT,
+): Boolean {
+    return with(session) {
+        isSubtypeOf(
+            symbol = symbol,
+            errorTypePolicy = errorTypePolicy,
+        )
+    }
+}

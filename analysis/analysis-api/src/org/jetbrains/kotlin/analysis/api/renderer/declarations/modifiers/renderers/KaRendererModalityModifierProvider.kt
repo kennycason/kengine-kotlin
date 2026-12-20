@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,10 +7,12 @@ package org.jetbrains.kotlin.analysis.api.renderer.declarations.modifiers.render
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.KaSpi
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.lexer.KtModifierKeywordToken
 import org.jetbrains.kotlin.lexer.KtTokens
 
+@KaSpi
 @KaExperimentalApi
 public interface KaRendererModalityModifierProvider {
     public fun getModalityModifier(analysisSession: KaSession, symbol: KaDeclarationSymbol): KtModifierKeywordToken?
@@ -30,7 +32,7 @@ public interface KaRendererModalityModifierProvider {
     public object WITH_IMPLICIT_MODALITY : KaRendererModalityModifierProvider {
         override fun getModalityModifier(analysisSession: KaSession, symbol: KaDeclarationSymbol): KtModifierKeywordToken? = when (symbol) {
             is KaPropertyAccessorSymbol,
-            is KaValueParameterSymbol,
+            is KaParameterSymbol,
             is KaBackingFieldSymbol,
             is KaScriptSymbol,
             is KaClassInitializerSymbol,
@@ -77,7 +79,3 @@ public interface KaRendererModalityModifierProvider {
         }
     }
 }
-
-@KaExperimentalApi
-@Deprecated("Use 'KaRendererModalityModifierProvider' instead", ReplaceWith("KaRendererModalityModifierProvider"))
-public typealias KtRendererModalityModifierProvider = KaRendererModalityModifierProvider

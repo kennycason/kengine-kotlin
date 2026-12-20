@@ -7,31 +7,43 @@ package org.jetbrains.kotlin.fir.types
 
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.descriptors.Visibility
-import org.jetbrains.kotlin.fakeElement
 import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.SessionHolder
+import org.jetbrains.kotlin.fir.copyWithNewSource
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.isEnumClass
 import org.jetbrains.kotlin.fir.declarations.utils.isExpect
+import org.jetbrains.kotlin.fir.declarations.utils.isInner
 import org.jetbrains.kotlin.fir.declarations.utils.modality
+import org.jetbrains.kotlin.fir.declarations.utils.isReplSnippetDeclaration
 import org.jetbrains.kotlin.fir.declarations.utils.visibility
-import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnosticWithNullability
 import org.jetbrains.kotlin.fir.diagnostics.ConeRecursiveTypeParameterDuringErasureError
+import org.jetbrains.kotlin.fir.expressions.ExplicitTypeArgumentIfMadeFlexibleSyntheticallyTypeAttribute
+import org.jetbrains.kotlin.fir.isEnabled
+import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
-import org.jetbrains.kotlin.fir.resolve.substitution.substitute
 import org.jetbrains.kotlin.fir.resolve.substitution.substitutorByMap
+import org.jetbrains.kotlin.fir.resolve.substitution.wrapProjection
+import org.jetbrains.kotlin.fir.resolve.symbol
 import org.jetbrains.kotlin.fir.resolve.toClassSymbol
+import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.fir.resolve.toSymbol
+import org.jetbrains.kotlin.fir.resolve.typeParameterSymbol
 import org.jetbrains.kotlin.fir.resolvedTypeFromPrototype
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirFileSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirReplSnippetSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirScriptSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.builder.buildErrorTypeRef
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
-import org.jetbrains.kotlin.fir.types.lowerBoundIfFlexible
 import org.jetbrains.kotlin.fir.utils.exceptions.withConeTypeEntry
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.name.StandardClassIds
@@ -42,15 +54,13 @@ import org.jetbrains.kotlin.utils.addToStdlib.applyIf
 import org.jetbrains.kotlin.utils.addToStdlib.butIf
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
-import org.jetbrains.kotlin.fir.types.lowerBoundIfFlexible as coneLowerBoundIfFlexible
-import org.jetbrains.kotlin.fir.types.upperBoundIfFlexible as coneUpperBoundIfFlexible
 
 fun ConeInferenceContext.commonSuperTypeOrNull(types: List<ConeKotlinType>): ConeKotlinType? {
     return when (types.size) {
         0 -> null
         1 -> types.first()
         else -> with(NewCommonSuperTypeCalculator) {
-            commonSuperType(types) as ConeKotlinType
+            commonSuperType(types).asCone()
         }
     }
 }
@@ -70,6 +80,7 @@ private fun ConeTypeContext.makesSenseToBeDefinitelyNotNull(
     type: ConeSimpleKotlinType,
     avoidComprehensiveCheck: Boolean,
 ): Boolean {
+    @Suppress("SuspiciousWhenOverConeKotlinType")
     return when (type) {
         is ConeTypeParameterType -> avoidComprehensiveCheck || type.isNullableType()
         // Actually, this branch should work for type parameters as well, but it breaks some cases. See KT-40114.
@@ -97,7 +108,7 @@ fun ConeDefinitelyNotNullType.Companion.create(
         is ConeDefinitelyNotNullType -> original
         is ConeFlexibleType -> create(original.lowerBound, typeContext, avoidComprehensiveCheck)
         is ConeSimpleKotlinType -> runIf(typeContext.makesSenseToBeDefinitelyNotNull(original, avoidComprehensiveCheck)) {
-            ConeDefinitelyNotNullType(original)
+            ConeDefinitelyNotNullType(original.withNullability(nullable = false, typeContext, preserveAttributes = true))
         }
     }
 }
@@ -129,13 +140,23 @@ fun ConeKotlinType.makeConeTypeDefinitelyNotNullOrNotNull(
     }
 
     if (this is ConeIntersectionType) {
-        return ConeIntersectionType(intersectedTypes.map {
-            it.makeConeTypeDefinitelyNotNullOrNotNull(typeContext, avoidComprehensiveCheck)
-        })
+        return mapTypes { it.makeConeTypeDefinitelyNotNullOrNotNull(typeContext, avoidComprehensiveCheck) }
+            .applyIf(!typeContext.session.languageVersionSettings.supportsFeature(LanguageFeature.FixesForIntersectionTypesIn25)) {
+                withUpperBound(null)
+            }
     }
     return ConeDefinitelyNotNullType.create(this, typeContext, avoidComprehensiveCheck)
         ?: this.withNullability(nullable = false, typeContext, preserveAttributes = preserveAttributes)
 }
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun ConeRigidType.makeConeTypeDefinitelyNotNullOrNotNull(
+    typeContext: ConeTypeContext,
+    avoidComprehensiveCheck: Boolean = false,
+    preserveAttributes: Boolean = false,
+): ConeRigidType = (this as ConeKotlinType).makeConeTypeDefinitelyNotNullOrNotNull(
+    typeContext, avoidComprehensiveCheck, preserveAttributes
+) as ConeRigidType
 
 fun <T : ConeKotlinType> T.withArguments(arguments: Array<out ConeTypeProjection>): T {
     if (this.typeArguments === arguments) {
@@ -152,29 +173,31 @@ fun <T : ConeKotlinType> T.withArguments(arguments: Array<out ConeTypeProjection
     }
 
     @Suppress("UNCHECKED_CAST")
-    return when (val t = this as ConeKotlinType) {
-        is ConeClassLikeTypeImpl -> ConeClassLikeTypeImpl(t.lookupTag, arguments, isMarkedNullable, attributes) as T
-        is ConeDefinitelyNotNullType -> ConeDefinitelyNotNullType(t.original.withArguments(arguments)) as T
-        is ConeRawType -> ConeRawType.create(t.lowerBound.withArguments(arguments), t.upperBound.withArguments(arguments)) as T
+    return when (this) {
+        is ConeClassLikeTypeImpl -> ConeClassLikeTypeImpl(lookupTag, arguments, isMarkedNullable, attributes)
+        is ConeDefinitelyNotNullType -> ConeDefinitelyNotNullType(original.withArguments(arguments))
+        is ConeRawType -> ConeRawType.create(lowerBound.withArguments(arguments), upperBound.withArguments(arguments))
         is ConeDynamicType -> error()
-        is ConeFlexibleType -> ConeFlexibleType(t.lowerBound.withArguments(arguments), t.upperBound.withArguments(arguments)) as T
-        is ConeErrorType -> ConeErrorType(t.diagnostic, t.isUninferredParameter, typeArguments = arguments, attributes = attributes) as T
+        is ConeFlexibleType -> ConeFlexibleType(lowerBound.withArguments(arguments), upperBound.withArguments(arguments), isTrivial)
+        is ConeErrorType -> ConeErrorType(diagnostic, isUninferredParameter, typeArguments = arguments, attributes = attributes, lookupTag = lookupTag)
         is ConeIntersectionType,
+        is ConeUnionType,
         is ConeTypeVariableType,
         is ConeStubType,
         is ConeIntegerLiteralType,
         is ConeCapturedType,
-        is ConeLookupTagBasedType, // ConeLookupTagBasedType is in fact not possible (covered by previous ones)
+        is ConeTypeParameterType,
         -> error()
-    }
+    } as T
 }
 
 inline fun <T : ConeKotlinType> T.withArguments(replacement: (ConeTypeProjection) -> ConeTypeProjection): T {
     val typeArguments = typeArguments
+    if (typeArguments.isEmpty()) return this
     return withArguments(Array(typeArguments.size) { replacement(typeArguments[it]) })
 }
 
-@OptIn(DynamicTypeConstructor::class)
+@OptIn(DynamicTypeConstructor::class, DelicateUnionConstructor::class)
 fun <T : ConeKotlinType> T.withAttributes(attributes: ConeAttributes): T {
     if (this.attributes == attributes) {
         return this
@@ -182,25 +205,27 @@ fun <T : ConeKotlinType> T.withAttributes(attributes: ConeAttributes): T {
 
     @Suppress("UNCHECKED_CAST")
     return when (this) {
-        is ConeErrorType -> ConeErrorType(diagnostic, isUninferredParameter, delegatedType, typeArguments, attributes)
         is ConeClassLikeTypeImpl -> ConeClassLikeTypeImpl(lookupTag, typeArguments, isMarkedNullable, attributes)
+        is ConeErrorType -> ConeErrorType(diagnostic, isUninferredParameter, delegatedType, typeArguments, attributes, nullable, lookupTag)
         is ConeDefinitelyNotNullType -> ConeDefinitelyNotNullType(original.withAttributes(attributes))
-        is ConeTypeParameterTypeImpl -> ConeTypeParameterTypeImpl(lookupTag, isMarkedNullable, attributes)
+        is ConeTypeParameterType -> ConeTypeParameterType(lookupTag, isMarkedNullable, attributes)
         is ConeRawType -> ConeRawType.create(lowerBound.withAttributes(attributes), upperBound.withAttributes(attributes))
         is ConeDynamicType -> ConeDynamicType(lowerBound.withAttributes(attributes), upperBound.withAttributes(attributes))
-        is ConeFlexibleType -> ConeFlexibleType(lowerBound.withAttributes(attributes), upperBound.withAttributes(attributes))
+        is ConeFlexibleType -> ConeFlexibleType(lowerBound.withAttributes(attributes), upperBound.withAttributes(attributes), isTrivial)
         is ConeTypeVariableType -> ConeTypeVariableType(isMarkedNullable, typeConstructor, attributes)
         is ConeCapturedType -> copy(attributes = attributes)
         // TODO: Consider correct application of attributes to ConeIntersectionType
         // Currently, ConeAttributes.union works a bit strange, because it lefts only `other` parts
         is ConeIntersectionType -> this
+        is ConeUnionType -> ConeUnionType(primaryType, richErrorTypes, attributes)
         // Attributes for stub types are not supported, and it's not obvious if it should
         is ConeStubType -> this
         is ConeIntegerLiteralType -> this
-        else -> errorWithAttachment("Not supported: ${this::class}") {
-            withConeTypeEntry("type", this@withAttributes)
-        }
     } as T
+}
+
+fun <T : ConeKotlinType> T.removeAnnotations(): T {
+    return withAttributes(attributes.remove(CustomAnnotationTypeAttribute::class))
 }
 
 /**
@@ -211,6 +236,7 @@ fun <T : ConeKotlinType> T.withAbbreviation(attribute: AbbreviatedTypeAttribute)
     return withAttributes(clearedAttributes.add(attribute))
 }
 
+// TODO(KT-89614) check usages and consider migrating to withNullabilityOfCanBeNull
 fun <T : ConeKotlinType> T.withNullabilityOf(
     otherType: ConeKotlinType,
     typeContext: ConeTypeContext
@@ -220,6 +246,21 @@ fun <T : ConeKotlinType> T.withNullabilityOf(
     return withNullability(otherType.isMarkedNullable, typeContext)
 }
 
+/**
+ * Version of [withNullabilityOf] that uses [canBeNull] instead of [isMarkedNullable].
+ *
+ * If [otherType] is a [ConeTypeParameterType] with nullable bounds, a [ConeCapturedType] with nullable supertypes, etc,
+ * this function would make [this] nullable, whereas [withNullability] would not.
+ */
+fun <T : ConeKotlinType> T.withNullabilityOfCanBeNull(
+    otherType: ConeKotlinType,
+    typeContext: ConeTypeContext
+): T {
+    if (hasFlexibleMarkedNullability && otherType.hasFlexibleMarkedNullability) return this
+
+    return withNullability(otherType.canBeNull(typeContext.session), typeContext)
+}
+
 fun <T : ConeKotlinType> T.withNullability(
     nullable: Boolean,
     typeContext: ConeTypeContext,
@@ -227,7 +268,9 @@ fun <T : ConeKotlinType> T.withNullability(
     preserveAttributes: Boolean = false,
 ): T {
     val theAttributes = attributes.butIf(!preserveAttributes) {
-        val withoutEnhanced = it.remove(CompilerConeAttributes.EnhancedNullability)
+        val withoutEnhanced = it
+            .remove(CompilerConeAttributes.EnhancedNullability)
+            .remove(ExplicitTypeArgumentIfMadeFlexibleSyntheticallyTypeAttribute::class)
         withoutEnhanced.transformTypesWith { t -> t.withNullability(nullable, typeContext) } ?: withoutEnhanced
     }
 
@@ -240,16 +283,21 @@ fun <T : ConeKotlinType> T.withNullability(
 
     @Suppress("UNCHECKED_CAST")
     return when (this) {
-        is ConeErrorType -> this
         is ConeClassLikeTypeImpl -> ConeClassLikeTypeImpl(lookupTag, typeArguments, nullable, theAttributes)
-        is ConeTypeParameterTypeImpl -> ConeTypeParameterTypeImpl(lookupTag, nullable, theAttributes)
+        is ConeErrorType -> ConeErrorType(diagnostic, isUninferredParameter, delegatedType, typeArguments, theAttributes, nullable, lookupTag)
+        is ConeTypeParameterType -> ConeTypeParameterType(lookupTag, nullable, theAttributes)
         is ConeDynamicType -> this
         is ConeFlexibleType -> {
-            coneFlexibleOrSimpleType(
-                typeContext,
-                lowerBound.withNullability(nullable, typeContext, preserveAttributes = preserveAttributes),
-                upperBound.withNullability(nullable, typeContext, preserveAttributes = preserveAttributes)
-            )
+            if (isTrivial) {
+                lowerBound.withNullability(nullable, typeContext, preserveAttributes = preserveAttributes)
+            } else {
+                coneFlexibleOrSimpleType(
+                    typeContext,
+                    lowerBound.withNullability(nullable, typeContext, preserveAttributes = preserveAttributes),
+                    upperBound.withNullability(nullable, typeContext, preserveAttributes = preserveAttributes),
+                    isTrivial = false
+                )
+            }
         }
 
         is ConeTypeVariableType -> ConeTypeVariableType(isMarkedNullable = nullable, typeConstructor, theAttributes)
@@ -264,6 +312,15 @@ fun <T : ConeKotlinType> T.withNullability(
             }
         }
 
+        is ConeUnionType -> {
+            @OptIn(DelicateUnionConstructor::class)
+            ConeUnionType(
+                primaryType.withNullability(nullable, typeContext, preserveAttributes = preserveAttributes),
+                richErrorTypes,
+                attributes
+            )
+        }
+
         is ConeStubTypeForTypeVariableInSubtyping -> ConeStubTypeForTypeVariableInSubtyping(constructor, nullable)
         is ConeDefinitelyNotNullType -> when (nullable) {
             false -> this
@@ -274,25 +331,114 @@ fun <T : ConeKotlinType> T.withNullability(
 
         is ConeIntegerLiteralConstantType -> ConeIntegerLiteralConstantTypeImpl(value, possibleTypes, isUnsigned, nullable)
         is ConeIntegerConstantOperatorType -> ConeIntegerConstantOperatorTypeImpl(isUnsigned, nullable)
-        else -> error("sealed: ${this::class}")
     } as T
+}
+
+/**
+ * Returns a [ConeFlexibleType] with [f] applied to both bounds. If [f] returns `null` for both bounds, `null` is returned.
+ *
+ * @param dropIdentity if `true` and the result of `f(bound)` is equal to the unprocessed bound, it will be treated like `null`.
+ */
+inline fun ConeFlexibleType.mapTypesOrNull(
+    typeContext: ConeTypeContext,
+    dropIdentity: Boolean = false,
+    f: (ConeRigidType) -> ConeKotlinType?,
+): ConeKotlinType? {
+    val mappedLowerBound = f(lowerBound).takeIf { !dropIdentity || it !== lowerBound }
+    if (isTrivial) {
+        when (mappedLowerBound) {
+            null -> return null
+            is ConeRigidType -> return coneFlexibleOrSimpleType(
+                typeContext,
+                mappedLowerBound,
+                mappedLowerBound.withNullability(true, typeContext, preserveAttributes = true),
+                isTrivial = true
+            )
+            is ConeFlexibleType -> {
+                // In cases when the mapped lower bound is flexible and has type attributes,
+                // the upper bound should be mapped independently and recombined
+                // with the mapped lower bound. This is the same as the non-trivial
+                // case, so the code can fall-through.
+                //
+                // This must happen because some type attributes behave differently
+                // based on the nullness of the type being substituted:
+                //     For: T! with {T -> String![forWarning=String]}
+                //     Lower: T  => String![forWarning=String]
+                //     Upper: T? => String?[forWarning=String?]
+                // When recombined, the unique attributes from the lower and upper bounds
+                // must be preserved in the resulting flexible type.
+                // TODO(KT-84193): are there type attributes which do not need to be individually mapped?
+                if (mappedLowerBound.attributes.isEmpty()) {
+                    return mappedLowerBound
+                }
+            }
+        }
+    }
+
+    val mappedUpperBound = f(upperBound).takeIf { !dropIdentity || it !== upperBound }
+    return when {
+        mappedLowerBound == null && mappedUpperBound == null -> null
+        this !is ConeRawType -> coneFlexibleOrSimpleType(
+            typeContext,
+            mappedLowerBound ?: lowerBound,
+            mappedUpperBound ?: upperBound,
+            isTrivial = false
+        )
+        else -> ConeRawType.create(
+            mappedLowerBound?.lowerBoundIfFlexible() ?: this.lowerBound,
+            mappedUpperBound?.upperBoundIfFlexible() ?: this.upperBound
+        )
+    }
+}
+
+
+/**
+ * Returns a [ConeFlexibleType] with [f] applied to both bounds. If [f] returns `null` for both bounds, the original type is returned.
+ *
+ * @param dropIdentity if `true` and the result of `f(bound)` is equal to the unprocessed bound, it will be treated like `null`.
+ */
+inline fun ConeFlexibleType.mapTypesOrSelf(
+    typeContext: ConeTypeContext,
+    dropIdentity: Boolean = false,
+    f: (ConeRigidType) -> ConeKotlinType?,
+): ConeKotlinType {
+    return mapTypesOrNull(typeContext, dropIdentity, f) ?: this
 }
 
 fun coneFlexibleOrSimpleType(
     typeContext: ConeTypeContext,
     lowerBound: ConeKotlinType,
     upperBound: ConeKotlinType,
+    isTrivial: Boolean,
 ): ConeKotlinType {
     return when (lowerBound) {
-        is ConeFlexibleType -> coneFlexibleOrSimpleType(typeContext, lowerBound.lowerBound, upperBound)
+        is ConeFlexibleType -> coneFlexibleOrSimpleType(typeContext, lowerBound.lowerBound, upperBound, isTrivial)
         is ConeRigidType -> when (upperBound) {
-            is ConeFlexibleType -> coneFlexibleOrSimpleType(typeContext, lowerBound, upperBound.upperBound)
-            is ConeRigidType -> when {
-                AbstractStrictEqualityTypeChecker.strictEqualTypes(typeContext, lowerBound, upperBound) -> lowerBound
-                else -> ConeFlexibleType(lowerBound, upperBound)
+            is ConeFlexibleType -> coneFlexibleOrSimpleType(typeContext, lowerBound, upperBound.upperBound, isTrivial)
+            is ConeRigidType -> {
+                val areBoundsEqual = if (isTrivial) {
+                    lowerBound == upperBound
+                } else {
+                    AbstractStrictEqualityTypeChecker.strictEqualTypes(typeContext, lowerBound, upperBound)
+                }
+
+                if (areBoundsEqual) {
+                    lowerBound
+                } else {
+                    ConeFlexibleType(lowerBound, upperBound, isTrivial = isTrivial)
+                }
             }
         }
     }
+}
+
+/**
+ * This method doesn't guarantee that the created flexible type has different bounds.
+ *
+ * It is expected that the caller verifies that the receiver is a not null-marked, not-error type.
+ */
+fun ConeRigidType.toTrivialFlexibleType(typeContext: ConeTypeContext): ConeFlexibleType {
+    return ConeFlexibleType(this, this.withNullability(true, typeContext), isTrivial = true)
 }
 
 fun ConeKotlinType.isExtensionFunctionType(session: FirSession): Boolean {
@@ -325,7 +471,7 @@ fun FirTypeRef.withReplacedReturnType(newType: ConeKotlinType?): FirTypeRef {
     require(this is FirResolvedTypeRef || newType == null)
     if (newType == null) return this
 
-    return resolvedTypeFromPrototype(newType)
+    return resolvedTypeFromPrototype(newType, fallbackSource = null)
 }
 
 fun FirTypeRef.withReplacedConeType(
@@ -344,7 +490,17 @@ fun FirTypeRef.withReplacedConeType(
     return withReplacedSourceAndType(newSource, newType)
 }
 
-internal fun FirResolvedTypeRef.withReplacedSourceAndType(newSource: KtSourceElement?, newType: ConeKotlinType): FirResolvedTypeRef {
+fun FirResolvedTypeRef.withReplacedSourceAndType(newSource: KtSourceElement?, newType: ConeKotlinType): FirResolvedTypeRef {
+    val originalPartiallyResolvedTypeRef = (this as? FirErrorTypeRef)
+        ?.partiallyResolvedTypeRef
+        ?.let { typeRef ->
+            if (newSource != null) {
+                typeRef.copyWithNewSource(newSource)
+            } else {
+                typeRef
+            }
+        }
+
     return when {
         newType is ConeErrorType -> {
             buildErrorTypeRef {
@@ -352,6 +508,9 @@ internal fun FirResolvedTypeRef.withReplacedSourceAndType(newSource: KtSourceEle
                 coneType = newType
                 annotations += this@withReplacedSourceAndType.annotations
                 diagnostic = newType.diagnostic
+                // Replacing the cone type does not change what the user wrote.
+                delegatedTypeRef = this@withReplacedSourceAndType.delegatedTypeRef
+                partiallyResolvedTypeRef = originalPartiallyResolvedTypeRef
             }
         }
         this is FirErrorTypeRef -> {
@@ -361,6 +520,7 @@ internal fun FirResolvedTypeRef.withReplacedSourceAndType(newSource: KtSourceEle
                 annotations += this@withReplacedSourceAndType.annotations
                 diagnostic = this@withReplacedSourceAndType.diagnostic
                 delegatedTypeRef = this@withReplacedSourceAndType.delegatedTypeRef
+                partiallyResolvedTypeRef = originalPartiallyResolvedTypeRef
             }
         }
         else -> {
@@ -374,7 +534,7 @@ internal fun FirResolvedTypeRef.withReplacedSourceAndType(newSource: KtSourceEle
     }
 }
 
-fun shouldApproximateAnonymousTypesOfNonLocalDeclaration(containingCallableVisibility: Visibility?, isInlineFunction: Boolean): Boolean {
+fun shouldApproximateLocalTypesOfNonLocalDeclaration(containingCallableVisibility: Visibility?, isInlineFunction: Boolean): Boolean {
     // Approximate types for non-private (all but package private or private) members.
     // Also private inline functions, as per KT-33917.
     return when (containingCallableVisibility) {
@@ -386,13 +546,15 @@ fun shouldApproximateAnonymousTypesOfNonLocalDeclaration(containingCallableVisib
     }
 }
 
-fun FirDeclaration.visibilityForApproximation(container: FirDeclaration?): Visibility {
+fun FirDeclaration.visibilityForApproximation(container: FirBasedSymbol<*>?): Visibility {
     if (this !is FirMemberDeclaration) return Visibilities.Local
     val containerVisibility =
-        if (container == null || container is FirFile || container is FirScript) Visibilities.Public
-        else (container as? FirRegularClass)?.visibility ?: Visibilities.Local
+        if (container == null || container is FirFileSymbol || container is FirScriptSymbol || container is FirReplSnippetSymbol) Visibilities.Public
+        else (container as? FirRegularClassSymbol)?.visibility ?: Visibilities.Local
     if (containerVisibility == Visibilities.Local) return Visibilities.Local
-    return visibility
+    // in case of REPL snippets we want to approximate local declarations as if they were public, because they may leak to the other
+    // snippets, where the anonymous objects referenced here will not be accessible
+    return if (visibility == Visibilities.Local && isReplSnippetDeclaration == true) Visibilities.Public else visibility
 }
 
 
@@ -420,11 +582,17 @@ fun ConeTypeContext.captureArguments(type: ConeKotlinType, status: CaptureStatus
             null
         }
 
-        ConeCapturedType(status, lowerType, argument, typeConstructor.getParameter(index))
+        ConeCapturedType(
+            constructor = ConeCapturedTypeConstructor(
+                argument, lowerType, status,
+                supertypes = null, // will be initialized below
+                typeConstructor.getParameter(index)
+            )
+        )
     }
 
     val substitution = (0 until argumentsCount).associate { index ->
-        (typeConstructor.getParameter(index) as ConeTypeParameterLookupTag).symbol to (newArguments[index])
+        typeConstructor.getParameter(index).symbol to (newArguments[index])
     }
     val substitutor = substitutorByMap(substitution, session)
 
@@ -435,7 +603,7 @@ fun ConeTypeContext.captureArguments(type: ConeKotlinType, status: CaptureStatus
         if (oldArgument.kind == ProjectionKind.INVARIANT) continue
 
         val parameter = typeConstructor.getParameter(index)
-        (parameter as? ConeTypeParameterLookupTag)?.typeParameterSymbol?.lazyResolveToPhase(FirResolvePhase.TYPES)
+        parameter.typeParameterSymbol.lazyResolveToPhase(FirResolvePhase.TYPES)
         val upperBounds = (0 until parameter.upperBoundCount()).mapTo(mutableSetOf()) { paramIndex ->
             substitutor.safeSubstitute(
                 this as TypeSystemInferenceExtensionContext, parameter.getUpperBound(paramIndex)
@@ -471,7 +639,8 @@ fun ConeTypeContext.captureArguments(type: ConeKotlinType, status: CaptureStatus
     return newArguments
 }
 
-internal fun ConeTypeContext.captureFromExpressionInternal(type: ConeKotlinType): ConeKotlinType? {
+context(c: ConeTypeContext)
+internal fun ConeKotlinType.captureFromExpressionInternal(): ConeKotlinType? {
     /*
      * We capture arguments in the intersection types in specific way:
      *  1) Firstly, we create captured arguments for all type arguments grouped by a type constructor* and a type argument's type.
@@ -486,77 +655,148 @@ internal fun ConeTypeContext.captureFromExpressionInternal(type: ConeKotlinType)
 
     // We reuse `TypeToCapture` for some types, suitability to reuse defines by `isSuitableForType`
     fun findCorrespondingCapturedArgumentsForType(type: ConeKotlinType) =
-        capturedArgumentsByComponents.find { typeToCapture -> typeToCapture.isSuitableForType(type, this) }?.capturedArguments
+        capturedArgumentsByComponents.find { typeToCapture -> typeToCapture.isSuitableForType(type) }?.capturedArguments
 
-    fun replaceArgumentsWithCapturedArgumentsByIntersectionComponents(typeToReplace: ConeRigidType): List<ConeKotlinType>? {
+    fun replaceArgumentsWithCapturedArgumentsByIntersectionComponents(typeToReplace: ConeRigidType): ConeKotlinType? {
         return if (typeToReplace is ConeIntersectionType) {
-            typeToReplace.intersectedTypes.map { componentType ->
+            var wasComponentChanged = false
+            val components = typeToReplace.intersectedTypes.map { componentType ->
                 val capturedArguments = findCorrespondingCapturedArgumentsForType(componentType)
                     ?: return@map componentType
+                wasComponentChanged = true
                 componentType.withArguments(capturedArguments)
-            }.takeUnless { it == typeToReplace.intersectedTypes }
+            }
+
+            val upperBoundForApproximation = typeToReplace.upperBoundForApproximation.takeIf {
+                LanguageFeature.FixesForIntersectionTypesIn25.isEnabled()
+            }
+            val capturedUpperBoundArguments = upperBoundForApproximation?.let(::findCorrespondingCapturedArgumentsForType)
+
+            // If all components and the upper bound are unchanged, return null
+            if (!wasComponentChanged && capturedUpperBoundArguments == null) {
+                return null
+            }
+
+            ConeTypeIntersector.intersectTypes(
+                c,
+                components,
+                capturedUpperBoundArguments?.let(upperBoundForApproximation::withArguments) ?: upperBoundForApproximation
+            ).withNullability(typeToReplace.canBeNull(), c)
         } else {
             val capturedArguments = findCorrespondingCapturedArgumentsForType(typeToReplace)
                 ?: return null
-            listOf(typeToReplace.withArguments(capturedArguments))
+            typeToReplace.withArguments(capturedArguments)
         }
     }
 
-    return when (type) {
-        is ConeCapturedType -> type.substitute { captureFromExpressionInternal(it) }
-        is ConeDefinitelyNotNullType -> captureFromExpressionInternal(type.original)?.makeConeTypeDefinitelyNotNullOrNotNull(this)
+    return when (this) {
+        is ConeCapturedType -> this.captureCapturedType()
+        is ConeDefinitelyNotNullType -> original.captureFromExpressionInternal()?.makeConeTypeDefinitelyNotNullOrNotNull(c)
         is ConeFlexibleType -> {
-            capturedArgumentsByComponents = captureArgumentsForIntersectionType(type) ?: return null
-            // Flexible types can either have projections in both bounds or just the upper bound (raw types and arrays).
-            // Since the scope of flexible types is built from the lower bound, we don't gain any safety from only capturing the
-            // upper bound.
-            // At the same time, capturing of raw(-like) types leads to issues like KT-63982 or breaks tests like
-            // testData/codegen/box/reflection/typeOf/rawTypes_after.kt.
-            // Therefore, we return null if nothing was captured for either bound.
-
-            val lowerIntersectedType =
-                intersectTypes(replaceArgumentsWithCapturedArgumentsByIntersectionComponents(type.lowerBound) ?: return null)
-                    .withNullability(type.lowerBound.canBeNull(session), this)
-            val upperIntersectedType =
-                intersectTypes(replaceArgumentsWithCapturedArgumentsByIntersectionComponents(type.upperBound) ?: return null)
-                    .withNullability(type.upperBound.canBeNull(session), this)
-
-            ConeFlexibleType(lowerIntersectedType.coneLowerBoundIfFlexible(), upperIntersectedType.coneUpperBoundIfFlexible())
+            when (unwrapToSimpleTypeUsingLowerBound()) {
+                is ConeCapturedType -> {
+                    this.mapTypesOrNull(c) { it.captureFromExpressionInternal() }
+                }
+                is ConeLookupTagBasedType, is ConeIntersectionType -> {
+                    capturedArgumentsByComponents = this.captureArgumentsForIntersectionType() ?: return null
+                    // Flexible types can either have projections in both bounds or just the upper bound (raw types and arrays).
+                    // Since the scope of flexible types is built from the lower bound, we don't gain any safety from only capturing the
+                    // upper bound.
+                    // At the same time, capturing of raw(-like) types leads to issues like KT-63982 or breaks tests like
+                    // testData/codegen/box/reflection/typeOf/rawTypes_after.kt.
+                    // Therefore, we return null if nothing was captured for either bound.
+                    mapTypesOrNull(c) {
+                        replaceArgumentsWithCapturedArgumentsByIntersectionComponents(it) ?: return null
+                    }
+                }
+                // None of these types have arguments that could be captured.
+                is ConeIntegerLiteralType,
+                is ConeStubType,
+                is ConeTypeVariableType,
+                is ConeUnionType, // TODO(KT-89099) support captruing for union types
+                    -> null
+            }
         }
         is ConeIntersectionType -> {
-            capturedArgumentsByComponents = captureArgumentsForIntersectionType(type) ?: return null
-            intersectTypes(
-                replaceArgumentsWithCapturedArgumentsByIntersectionComponents(type) ?: return null
-            ).withNullability(type.canBeNull(session)) as ConeKotlinType
+            capturedArgumentsByComponents = this.captureArgumentsForIntersectionType() ?: return null
+            replaceArgumentsWithCapturedArgumentsByIntersectionComponents(this) ?: return null
         }
         is ConeSimpleKotlinType -> {
-            captureFromArgumentsInternal(type, CaptureStatus.FROM_EXPRESSION)
+            c.captureFromArgumentsInternal(this, CaptureStatus.FROM_EXPRESSION)
         }
     }
 }
 
-private fun ConeTypeContext.captureArgumentsForIntersectionType(type: ConeKotlinType): List<CapturedArguments>? {
+/**
+ * To understand why we need to do capturing on captured types, consider the following case:
+ *
+ * ```kt
+ * class Box<T>(val value: T)
+ * interface Foo<T>
+ *
+ * fun test(x: Box<out Foo<*>>) {
+ *     someCall(x.value)
+ * }
+ * ```
+ *
+ * The type of `x.value` is `CapturedType(out Foo<*>)`.
+ * Note that capturing only applies to the top level, i.e., nested projections are not captured.
+ *
+ * When we use the expression with type `CapturedType(out Foo<*>)` as an argument of another call,
+ * it becomes necessary to support capturing of captured types,
+ * otherwise the star projection in `CapturedType(out Foo<*>)` is not properly captured.
+ *
+ * The method is a version of [org.jetbrains.kotlin.fir.resolve.substitution.substitute] specifically for capturing
+ * that doesn't have the issue of KT-64024 where nothing is done when neither [ConeCapturedTypeConstructor.lowerType]
+ * nor [ConeCapturedTypeConstructor.projection] need capturing.
+ */
+context(c: ConeTypeContext)
+private fun ConeCapturedType.captureCapturedType(): ConeCapturedType? {
+    val constructor = constructor
+    val capturedProjection = constructor.projection.type
+        ?.captureFromExpressionInternal()
+        ?.let { wrapProjection(constructor.projection, it) }
+    val capturedSuperTypes = constructor.supertypes?.map { it.captureFromExpressionInternal() ?: it }
+    val capturedLowerType = constructor.lowerType?.let { it.captureFromExpressionInternal() }
+
+    if (capturedProjection == null && capturedLowerType == null && capturedSuperTypes == constructor.supertypes) {
+        return null
+    }
+
+    return copy(
+        constructor = ConeCapturedTypeConstructor(
+            projection = capturedProjection ?: constructor.projection,
+            supertypes = capturedSuperTypes,
+            lowerType = capturedLowerType ?: constructor.lowerType,
+            captureStatus = constructor.captureStatus,
+            typeParameterMarker = constructor.typeParameterMarker
+        ),
+    )
+}
+
+context(c: ConeTypeContext)
+private fun ConeKotlinType.captureArgumentsForIntersectionType(): List<CapturedArguments>? {
     // It's possible to have one of the bounds as non-intersection type
     fun getTypesToCapture(type: ConeKotlinType) =
         if (type is ConeIntersectionType) type.intersectedTypes else listOf(type)
 
     val filteredTypesToCapture =
-        when (type) {
+        when (this) {
             is ConeFlexibleType -> {
-                val typesToCapture = getTypesToCapture(type.lowerBound) + getTypesToCapture(type.upperBound)
+                val typesToCapture = getTypesToCapture(lowerBound) + getTypesToCapture(upperBound)
                 typesToCapture.distinctBy {
-                    (ConeFlexibleTypeBoundsChecker.getBaseBoundFqNameByMutability(it) ?: it.typeConstructor(this)) to it.typeArguments
+                    (ConeFlexibleTypeBoundsChecker.getBaseBoundFqNameByMutability(it) ?: it.typeConstructor()) to it.typeArguments
                 }
             }
 
-            is ConeIntersectionType -> type.intersectedTypes
+            is ConeIntersectionType -> upperBoundForApproximation?.let { intersectedTypes + it } ?: intersectedTypes
             else -> error("Should not be here")
         }
 
     var changed = false
 
     val capturedArgumentsByTypes = filteredTypesToCapture.mapNotNull { typeToCapture ->
-        val capturedArguments = captureArguments(typeToCapture, CaptureStatus.FROM_EXPRESSION)
+        val capturedArguments = c.captureArguments(typeToCapture, CaptureStatus.FROM_EXPRESSION)
             ?: return@mapNotNull null
         changed = true
         CapturedArguments(capturedArguments, originalType = typeToCapture)
@@ -568,14 +808,15 @@ private fun ConeTypeContext.captureArgumentsForIntersectionType(type: ConeKotlin
 }
 
 private class CapturedArguments(val capturedArguments: Array<out ConeTypeProjection>, private val originalType: ConeKotlinType) {
-    fun isSuitableForType(type: ConeKotlinType, context: ConeTypeContext): Boolean {
-        val areArgumentsMatched = type.typeArguments.withIndex().all { (i, typeArgumentsType) ->
+    context(context: ConeTypeContext)
+    fun isSuitableForType(type: ConeKotlinType): Boolean {
+        val areArgumentsMatched = type.typeArguments.withIndex().all { [i, typeArgumentsType] ->
             originalType.typeArguments.size > i && typeArgumentsType == originalType.typeArguments[i]
         }
 
         if (!areArgumentsMatched) return false
 
-        val areConstructorsMatched = originalType.typeConstructor(context) == type.typeConstructor(context)
+        val areConstructorsMatched = originalType.typeConstructor() == type.typeConstructor()
                 || ConeFlexibleTypeBoundsChecker.areTypesMayBeLowerAndUpperBoundsOfSameFlexibleTypeByMutability(originalType, type)
 
         if (!areConstructorsMatched) return false
@@ -588,6 +829,12 @@ fun ConeKotlinType.isSubtypeOf(superType: ConeKotlinType, session: FirSession, e
     AbstractTypeChecker.isSubtypeOf(
         session.typeContext.newTypeCheckerState(errorTypesEqualToAnything, stubTypesEqualToAnything = false),
         this, superType,
+    )
+
+fun ConeKotlinType.equalTypes(otherType: ConeKotlinType, session: FirSession, errorTypesEqualToAnything: Boolean = false): Boolean =
+    AbstractTypeChecker.equalTypes(
+        session.typeContext.newTypeCheckerState(errorTypesEqualToAnything, stubTypesEqualToAnything = false),
+        this, otherType,
     )
 
 fun FirCallableDeclaration.isSubtypeOf(
@@ -618,8 +865,8 @@ private fun ConeKotlinType.hasSubtypesAboveNothingAccordingToK1(session: FirSess
         return true
     }
 
-    classSymbol.typeParameterSymbols.forEachIndexed { idx, typeParameterSymbol ->
-        val typeProjection = expandedType.typeArguments[idx]
+    expandedType.typeArguments.forEachIndexed { idx, typeProjection ->
+        val typeParameterSymbol = classSymbol.typeParameterSymbols[idx]
 
         if (typeProjection.isStarProjection) {
             return true
@@ -669,14 +916,14 @@ fun KotlinTypeMarker.isSubtypeOf(context: TypeCheckerProviderContext, type: Kotl
 fun List<FirTypeParameterSymbol>.eraseToUpperBoundsAssociated(
     session: FirSession,
 ): Map<FirTypeParameterSymbol, ConeKotlinType> {
-    val cache = mutableMapOf<FirTypeParameter, ConeKotlinType>()
+    val cache = hashMapOf<FirTypeParameter, ConeKotlinType>()
     return associateWith {
         it.fir.eraseToUpperBound(session, cache, mode = EraseUpperBoundMode.FOR_EMPTY_INTERSECTION_CHECK)
     }
 }
 
 fun List<FirTypeParameterSymbol>.getProjectionsForRawType(session: FirSession, nullabilities: BooleanArray?): Array<ConeKotlinType> {
-    val cache = mutableMapOf<FirTypeParameter, ConeKotlinType>()
+    val cache = hashMapOf<FirTypeParameter, ConeKotlinType>()
     return Array(size) { index ->
         this[index].getProjectionForRawType(session, cache, nullabilities?.get(index) == true)
     }
@@ -686,7 +933,7 @@ fun FirTypeParameterSymbol.getProjectionForRawType(
     session: FirSession,
     makeNullable: Boolean,
 ): ConeKotlinType {
-    return getProjectionForRawType(session, mutableMapOf(), makeNullable)
+    return getProjectionForRawType(session, hashMapOf(), makeNullable)
 }
 
 private fun FirTypeParameterSymbol.getProjectionForRawType(
@@ -757,7 +1004,7 @@ private fun SimpleTypeMarker.eraseArgumentsDeeply(
             erasedType
         else
             erasedType.toTypeProjection(ProjectionKind.OUT)
-    } as ConeKotlinType
+    }.asCone()
 }
 
 private fun ConeKotlinType.eraseAsUpperBound(
@@ -776,7 +1023,8 @@ private fun ConeKotlinType.eraseAsUpperBound(
             coneFlexibleOrSimpleType(
                 session.typeContext,
                 lowerBound.eraseAsUpperBound(session, cache, mode),
-                upperBound.eraseAsUpperBound(session, cache, mode)
+                upperBound.eraseAsUpperBound(session, cache, mode),
+                isTrivial = false
             )
 
         is ConeTypeParameterType ->
@@ -804,6 +1052,7 @@ fun ConeKotlinType.convertToNonRawVersion(): ConeKotlinType {
         return ConeFlexibleType(
             lowerBound.withAttributes(this.attributes.remove(CompilerConeAttributes.RawType)),
             upperBound,
+            isTrivial = false,
         )
     }
 
@@ -814,26 +1063,36 @@ fun ConeKotlinType.convertToNonRawVersion(): ConeKotlinType {
  * Returns true if this type can be `null`.
  * This function expands typealiases, checks upper bounds of type parameters, the components of intersection types, etc.
  */
-fun ConeKotlinType.canBeNull(session: FirSession): Boolean {
+fun ConeKotlinType.canBeNull(
+    session: FirSession,
+    considerTypeVariableBounds: Boolean = true,
+    visited: MutableSet<ConeKotlinType> = mutableSetOf(),
+): Boolean {
+    if (!visited.add(this)) return false
     return when (this) {
-        is ConeFlexibleType -> upperBound.canBeNull(session)
+        is ConeFlexibleType -> upperBound.canBeNull(session, considerTypeVariableBounds, visited)
         is ConeDefinitelyNotNullType -> false
         is ConeTypeParameterType -> isMarkedNullable || this.lookupTag.typeParameterSymbol.resolvedBounds.all {
-            it.coneType.canBeNull(session)
+            it.coneType.canBeNull(session, considerTypeVariableBounds, visited)
         }
-        is ConeStubType -> {
-            isMarkedNullable ||
-                    (constructor.variable.defaultType.typeConstructor.originalTypeParameter as? ConeTypeParameterLookupTag)?.symbol.let {
-                        it == null || it.allBoundsAreNullableOrUnresolved(session)
-                    }
-        }
-        is ConeIntersectionType -> intersectedTypes.all { it.canBeNull(session) }
-        is ConeCapturedType -> isMarkedNullable || constructor.supertypes?.all { it.canBeNull(session) } == true
-        is ConeErrorType -> diagnostic.let { it !is ConeDiagnosticWithNullability || it.isNullable }
+        is ConeStubType -> isMarkedNullable || constructor.variable.defaultType.canBeNull(session, considerTypeVariableBounds, visited)
+        is ConeIntersectionType -> intersectedTypes.all { it.canBeNull(session, considerTypeVariableBounds, visited) }
+        is ConeUnionType -> primaryType.canBeNull(session, considerTypeVariableBounds, visited)
+        is ConeCapturedType -> isMarkedNullable || constructor.supertypes?.all { it.canBeNull(session, considerTypeVariableBounds, visited) } == true
+        is ConeErrorType -> nullable != false
         is ConeLookupTagBasedType -> isMarkedNullable || fullyExpandedType(session).isMarkedNullable
-        is ConeIntegerLiteralType, is ConeTypeVariableType -> isMarkedNullable
+        is ConeIntegerLiteralType -> isMarkedNullable
+        is ConeTypeVariableType -> isMarkedNullable || considerTypeVariableBounds && (typeConstructor.originalTypeParameter as? ConeTypeParameterLookupTag)?.symbol.let {
+            it == null || it.allBoundsAreNullableOrUnresolved(session)
+        }
     }
 }
+
+context(sessionHolder: SessionHolder)
+fun ConeKotlinType.canBeNull(
+    considerTypeVariableBounds: Boolean = true,
+    visited: MutableSet<ConeKotlinType> = mutableSetOf(),
+): Boolean = canBeNull(sessionHolder.session, considerTypeVariableBounds, visited)
 
 private fun FirTypeParameterSymbol.allBoundsAreNullableOrUnresolved(session: FirSession): Boolean {
     for (bound in fir.bounds) {
@@ -844,10 +1103,13 @@ private fun FirTypeParameterSymbol.allBoundsAreNullableOrUnresolved(session: Fir
     return true
 }
 
-fun FirIntersectionTypeRef.isLeftValidForDefinitelyNotNullable(session: FirSession): Boolean =
-    leftType.coneType.let { it is ConeTypeParameterType && it.canBeNull(session) && !it.isMarkedNullable }
+context(sessionHolder: SessionHolder)
+val FirIntersectionTypeRef.isLeftValidForDefinitelyNotNullable: Boolean
+    get() = leftType.coneType.let { it is ConeTypeParameterType && it.canBeNull() && !it.isMarkedNullable }
 
-val FirIntersectionTypeRef.isRightValidForDefinitelyNotNullable: Boolean get() = rightType.coneType.isAny
+context(sessionHolder: SessionHolder)
+val FirIntersectionTypeRef.isRightValidForDefinitelyNotNullable: Boolean
+    get() = rightType.coneType.fullyExpandedType().isAny
 
 fun ConeKotlinType.isKCallableType(): Boolean {
     return this.classId == StandardClassIds.KCallable
@@ -861,10 +1123,40 @@ val ConeKotlinType.isUnitOrFlexibleUnit: Boolean
         return classId == StandardClassIds.Unit
     }
 
-fun ConeClassLikeLookupTag.isLocalClass(): Boolean {
-    return classId.isLocal
-}
-
 fun ConeClassLikeLookupTag.isAnonymousClass(): Boolean {
     return name == SpecialNames.ANONYMOUS
+}
+
+/**
+ * If `classLikeType` is an inner class,
+ * then this function returns a type representing
+ * only the "outer" part of `classLikeType`:
+ * the part with the outer classes and their
+ * type arguments. Returns `null` otherwise.
+ */
+inline fun outerType(
+    classLikeType: ConeClassLikeType,
+    session: FirSession,
+    outerClass: (FirClassLikeSymbol<*>) -> FirClassLikeSymbol<*>?,
+): ConeClassLikeType? {
+    val fullyExpandedType = classLikeType.fullyExpandedType(session)
+
+    val symbol = fullyExpandedType.lookupTag.toSymbol(session) ?: return null
+
+    if (symbol is FirRegularClassSymbol && !symbol.fir.isInner) return null
+
+    val containingSymbol = outerClass(symbol) ?: return null
+    val currentTypeArgumentsNumber = (symbol as? FirRegularClassSymbol)?.fir?.typeParameters?.count { it is FirTypeParameter } ?: 0
+
+    return containingSymbol.constructType(
+        fullyExpandedType.typeArguments.drop(currentTypeArgumentsNumber).toTypedArray(),
+    )
+}
+
+/**
+ * Returns the FirRegularClass associated with this
+ * or null of something goes wrong.
+ */
+fun FirTypeRef.toRegularClassSymbol(session: FirSession): FirRegularClassSymbol? {
+    return coneType.toRegularClassSymbol(session)
 }

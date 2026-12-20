@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: b.kt
 package b
 
@@ -30,3 +30,5 @@ import a.a
 class A : a()
 
 fun test() = A().getO()
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, javaFunction, javaType, objectDeclaration */

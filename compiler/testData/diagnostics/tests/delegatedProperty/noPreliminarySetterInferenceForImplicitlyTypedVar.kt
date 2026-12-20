@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // WITH_REFLECT
 // ISSUE: KT-59066
@@ -25,3 +25,7 @@ fun main() {
     b = 23
     b.and(4)
 }
+
+/* GENERATED_FIR_TAGS: assignment, funWithExtensionReceiver, functionDeclaration, inProjection, integerLiteral,
+interfaceDeclaration, nullableType, operator, outProjection, propertyDeclaration, propertyDelegate, setter,
+starProjection, stringLiteral, typeConstraint, typeParameter */

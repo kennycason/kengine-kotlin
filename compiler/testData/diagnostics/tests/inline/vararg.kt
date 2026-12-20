@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VARIABLE -NOTHING_TO_INLINE
 
 inline fun inlineFun(s: (p: Int) -> Unit, noinline b: (p: Int) -> Unit) {
@@ -15,3 +15,6 @@ inline fun Function1<Int, Unit>.inlineExt(s: (p: Int) -> Unit, noinline b: (p: I
 inline fun subInline(vararg s: (p: Int) -> Unit) {}
 
 fun subNoInline(vararg s: (p: Int) -> Unit) {}
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, inline, noinline, thisExpression,
+vararg */

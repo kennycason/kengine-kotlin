@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63444
 class A<D : Any>  {
     inner class Ainner<DD : D?> {
@@ -5,6 +6,9 @@ class A<D : Any>  {
     }
 
     fun test(w:Ainner<*>) {
-        w.<!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>innerFun<!>()
+        w.innerFun()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, nullableType, starProjection, typeConstraint,
+typeParameter */

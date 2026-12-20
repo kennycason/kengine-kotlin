@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: pcg/Foo.java
 package pcg;
 
@@ -12,3 +12,5 @@ public class Foo {}
 import pcg.Foo
 
 class Bar() : <!OPT_IN_TO_INHERITANCE_ERROR!>Foo<!>()
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType, primaryConstructor */

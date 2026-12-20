@@ -1,5 +1,7 @@
-// LANGUAGE: +WarningOnMainUnusedParameter
+// RUN_PIPELINE_TILL: CODEGEN
 
-fun main(<!UNUSED_PARAMETER!>args<!>: Array<String>) {
+fun main(args: Array<String>) {
 
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // Issue: KT-30826
 
 interface I1
@@ -17,3 +17,6 @@ fun foo(x: I1?) {
     y = null
     bar()
 }
+
+/* GENERATED_FIR_TAGS: asExpression, assignment, classDeclaration, functionDeclaration, interfaceDeclaration,
+intersectionType, lambdaLiteral, localProperty, nullableType, propertyDeclaration, smartcast */

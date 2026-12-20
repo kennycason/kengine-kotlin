@@ -1,48 +1,38 @@
 description = "Kotlin AllOpen Compiler Plugin"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
     embedded(project(":kotlin-allopen-compiler-plugin.common")) { isTransitive = false }
     embedded(project(":kotlin-allopen-compiler-plugin.cli")) { isTransitive = false }
-    embedded(project(":kotlin-allopen-compiler-plugin.k1")) { isTransitive = false }
     embedded(project(":kotlin-allopen-compiler-plugin.k2")) { isTransitive = false }
 
-    testImplementation(project(":kotlin-allopen-compiler-plugin"))
-    testImplementation(project(":kotlin-allopen-compiler-plugin.common"))
-    testImplementation(project(":kotlin-allopen-compiler-plugin.k1"))
-    testImplementation(project(":kotlin-allopen-compiler-plugin.k2"))
-    testImplementation(project(":kotlin-allopen-compiler-plugin.cli"))
-    testImplementation(project(":compiler:backend"))
-    testImplementation(project(":compiler:cli"))
+    testFixturesImplementation(project(":kotlin-allopen-compiler-plugin"))
+    testFixturesImplementation(project(":kotlin-allopen-compiler-plugin.common"))
+    testFixturesImplementation(project(":kotlin-allopen-compiler-plugin.k2"))
+    testFixturesImplementation(project(":kotlin-allopen-compiler-plugin.cli"))
+    testFixturesImplementation(testFixtures(project(":generators:test-generator")))
 
-    testImplementation(intellijCore())
     testRuntimeOnly(commonDependency("org.codehaus.woodstox:stax2-api"))
     testRuntimeOnly(commonDependency("com.fasterxml:aalto-xml"))
 
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testImplementation(projectTests(":compiler:tests-common-new"))
-    testImplementation(projectTests(":compiler:test-infrastructure"))
-    testImplementation(projectTests(":compiler:test-infrastructure-utils"))
-    testImplementation(project(":compiler:fir:checkers"))
-    testRuntimeOnly(project(":compiler:fir:fir-serialization"))
-
-    testRuntimeOnly(project(":core:descriptors.runtime"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
 }
 
 optInToExperimentalCompilerApi()
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
-    }
+    "testFixtures" { projectDefault() }
 }
 
 publish()
@@ -50,10 +40,16 @@ publish()
 runtimeJar()
 sourcesJar()
 javadocJar()
-testsJar()
 
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    useJUnitPlatform()
+projectTests {
+    testTask(defineJDKEnvVariables = listOf(JdkMajorVersion.JDK_17_0))
+
+    testGenerator("org.jetbrains.kotlin.allopen.TestGeneratorKt", generateTestsInBuildDirectory = true)
+
+    withJvmStdlibAndReflect()
+    withTestJar()
+    withMockJdkAnnotationsJar()
+    withMockJdkRuntime()
+
+    testData(project(":kotlin-allopen-compiler-plugin").isolated, "testData")
 }

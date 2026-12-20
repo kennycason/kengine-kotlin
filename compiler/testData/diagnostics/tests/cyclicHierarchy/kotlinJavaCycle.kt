@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: J.java
 
 class J extends K {
@@ -10,3 +10,5 @@ class J extends K {
 class K : <!CYCLIC_INHERITANCE_HIERARCHY!>J<!>() {
     fun bar() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaType */

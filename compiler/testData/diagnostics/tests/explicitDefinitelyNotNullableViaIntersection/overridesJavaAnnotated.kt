@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +DefinitelyNonNullableTypes +ProhibitUsingNullableTypeParameterAgainstNotNullAnnotated
+// RUN_PIPELINE_TILL: FRONTEND
 
 // FILE: A.java
 import org.jetbrains.annotations.*;
@@ -18,7 +17,7 @@ interface B<T1> : A<T1> {
 }
 
 interface C<T2> : A<T2> {
-    <!NOTHING_TO_OVERRIDE!>override<!> fun foo(x: T2 & Any): T2 & Any
+    override fun foo(x: T2 & Any): T2 & Any
     <!NOTHING_TO_OVERRIDE!>override<!> fun bar(x: T2): T2
 }
 
@@ -41,3 +40,6 @@ interface G<T3 : Any> : A<T3> {
     override fun foo(x: T3): T3
     override fun bar(x: T3): T3
 }
+
+/* GENERATED_FIR_TAGS: dnnType, functionDeclaration, interfaceDeclaration, javaType, nullableType, override,
+typeConstraint, typeParameter */

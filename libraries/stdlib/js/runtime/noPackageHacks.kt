@@ -1,3 +1,5 @@
+import kotlin.internal.UsedFromCompilerGeneratedCode
+
 /*
  * Copyright 2010-2018 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
@@ -6,6 +8,7 @@
 /** Concat regular Array's and TypedArray's into an Array.
  */
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <T> arrayConcat(vararg args: T): T {
     val len = args.size
     val typed = js("Array(len)").unsafeCast<Array<T>>()
@@ -23,6 +26,7 @@ internal fun <T> arrayConcat(vararg args: T): T {
 /** Concat primitive arrays. Main use: prepare vararg arguments.
  */
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <T> primitiveArrayConcat(vararg args: T): T {
     var size_local = 0
     for (i in 0 .. (args.size - 1)) {
@@ -44,6 +48,7 @@ internal fun <T> primitiveArrayConcat(vararg args: T): T {
     return result.unsafeCast<T>()
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun <T> taggedArrayCopy(array: dynamic): T {
     val res = array.slice()
     res.`$type$` = array.`$type$`

@@ -1,17 +1,15 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.resolve.transformers.plugin
 
-import org.jetbrains.kotlin.fir.FirAnnotationContainer
-import org.jetbrains.kotlin.fir.FirElement
-import org.jetbrains.kotlin.fir.FirSession
-import org.jetbrains.kotlin.util.PrivateForInline
-import org.jetbrains.kotlin.fir.SessionConfiguration
+import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase.COMPILER_REQUIRED_ANNOTATIONS
+import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
+import org.jetbrains.kotlin.fir.expressions.FirAnnotationResolvePhase
 import org.jetbrains.kotlin.fir.expressions.FirStatement
 import org.jetbrains.kotlin.fir.extensions.FirExtensionService
 import org.jetbrains.kotlin.fir.extensions.extensionService
@@ -22,16 +20,13 @@ import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProvider
 import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProviderInternals
 import org.jetbrains.kotlin.fir.resolve.providers.impl.FirCachingCompositeSymbolProvider
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
+import org.jetbrains.kotlin.fir.resolve.transformers.*
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.LocalClassesNavigationInfo
-import org.jetbrains.kotlin.fir.resolve.transformers.DesignationState
-import org.jetbrains.kotlin.fir.resolve.transformers.FirAbstractPhaseTransformer
-import org.jetbrains.kotlin.fir.resolve.transformers.FirGlobalResolveProcessor
-import org.jetbrains.kotlin.fir.resolve.transformers.FirImportResolveTransformer
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.fir.visitors.transformSingle
-import org.jetbrains.kotlin.fir.withFileAnalysisExceptionWrapping
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.util.PrivateForInline
 import org.jetbrains.kotlin.utils.exceptions.checkWithAttachment
 
 /**
@@ -39,6 +34,7 @@ import org.jetbrains.kotlin.utils.exceptions.checkWithAttachment
  *
  * - this transformer visits all declarations and tries to resolve each annotation that looks like compiler-required by short name
  *   - if there are any meta-annotations registered by plugins, then each annotation is considered as "potentially compiler-required"
+ *   - the short name introduced by an aliased import (`import kotlin.annotation.Target as MyTarget`) is un-aliased first
  * - transformer resolves:
  *   - annotation types
  *   - annotation call arguments, if annotation classId mentioned in FirAnnotationsPlatformSpecificSupportComponent.requiredAnnotationsWithArguments
@@ -186,6 +182,12 @@ open class CompilerRequiredAnnotationsComputationSession {
         }
     }
 
+    /**
+     * This function will be called as soon as [FirAnnotationResolvePhase.CompilerRequiredAnnotations] is set
+     * and before potential arguments' transformation.
+     */
+    open fun annotationResolved(annotation: FirAnnotationCall) {}
+
     private val declarationsWithAnnotationResolutionInProgress: MutableSet<FirClassLikeDeclaration> = mutableSetOf()
     private val declarationsWithResolvedAnnotations: MutableSet<FirAnnotationContainer> = mutableSetOf()
 
@@ -193,14 +195,20 @@ open class CompilerRequiredAnnotationsComputationSession {
         return klass in declarationsWithAnnotationResolutionInProgress
     }
 
-    fun annotationsAreResolved(declaration: FirAnnotationContainer, treatNonSourceDeclarationsAsResolved: Boolean): Boolean {
+    fun annotationsAreResolved(declaration: FirAnnotationContainer): Boolean {
         if (declaration is FirFile) return false
-        if (treatNonSourceDeclarationsAsResolved && declaration is FirDeclaration && declaration.origin != FirDeclarationOrigin.Source) {
+        if (treatNonSourceDeclarationsAsResolved &&
+            declaration is FirDeclaration &&
+            (declaration.origin != FirDeclarationOrigin.Source &&
+                    declaration.origin != FirDeclarationOrigin.Synthetic.ReplContainerClass)
+        ) {
             return true
         }
 
         return declaration in declarationsWithResolvedAnnotations
     }
+
+    open val treatNonSourceDeclarationsAsResolved: Boolean get() = true
 
     fun recordThatAnnotationResolutionStarted(klass: FirClassLikeDeclaration) {
         val wasNotStartedBefore = declarationsWithAnnotationResolutionInProgress.add(klass)
@@ -216,7 +224,7 @@ open class CompilerRequiredAnnotationsComputationSession {
 
     fun resolveAnnotationsOnAnnotationIfNeeded(symbol: FirRegularClassSymbol, scopeSession: ScopeSession) {
         val regularClass = symbol.fir
-        if (annotationsAreResolved(regularClass, treatNonSourceDeclarationsAsResolved = true)) return
+        if (annotationsAreResolved(regularClass)) return
         if (regularClass.annotations.isEmpty()) return
         resolveAnnotationSymbol(symbol, scopeSession)
     }
@@ -262,8 +270,9 @@ class FirSpecificAnnotationResolveTransformer(
          * It may happen if we visited a top-level class with designated transformer with this class as target of designation
          */
         if (declaration is FirRegularClass) return true
+
         @OptIn(PrivateForInline::class)
-        return !computationSession.annotationsAreResolved(declaration, treatNonSourceDeclarationsAsResolved = true)
+        return !computationSession.annotationsAreResolved(declaration)
     }
 }
 
@@ -285,15 +294,16 @@ fun <F : FirClassLikeDeclaration> F.runCompilerRequiredAnnotationsResolvePhaseFo
     useSiteFile: FirFile,
     containingDeclarations: List<FirDeclaration>,
 ): F {
-    val computationSession = CompilerRequiredAnnotationsComputationSession()
+    @OptIn(FirImplementationDetail::class)
+    val computationSession = session.jumpingPhaseComputationSessionForLocalClassesProvider.compilerRequiredAnnotationPhaseSession()
     val annotationsResolveTransformer = FirSpecificAnnotationForLocalClassesResolveTransformer(
         session,
         scopeSession,
         computationSession,
         containingDeclarations,
-        localClassesNavigationInfo
+        localClassesNavigationInfo,
     )
-    return annotationsResolveTransformer.withFileScopes(useSiteFile) {
+    return annotationsResolveTransformer.withFileScopesAndImports(useSiteFile) {
         this.transformSingle(annotationsResolveTransformer, null)
     }
 }
@@ -303,8 +313,13 @@ private class FirSpecificAnnotationForLocalClassesResolveTransformer(
     scopeSession: ScopeSession,
     computationSession: CompilerRequiredAnnotationsComputationSession,
     containingDeclarations: List<FirDeclaration>,
-    private val localClassesNavigationInfo: LocalClassesNavigationInfo
-) : AbstractFirSpecificAnnotationResolveTransformer(session, scopeSession, computationSession, containingDeclarations) {
+    private val localClassesNavigationInfo: LocalClassesNavigationInfo,
+) : AbstractFirSpecificAnnotationResolveTransformer(
+    session,
+    scopeSession,
+    computationSession,
+    containingDeclarations,
+) {
     override fun shouldTransformDeclaration(declaration: FirDeclaration): Boolean {
         return when (declaration) {
             is FirClassLikeDeclaration -> declaration in localClassesNavigationInfo.parentForClass

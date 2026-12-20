@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65101
 // WITH_STDLIB
 interface Context<C: Context<C>>
@@ -31,7 +32,11 @@ fun test_1() {
 fun test_2() {
     RootA.apply {
         impl {
-            <!UNRESOLVED_REFERENCE!>foo<!>()
+            foo()
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+getter, interfaceDeclaration, lambdaLiteral, objectDeclaration, operator, propertyDeclaration,
+propertyWithExtensionReceiver, typeConstraint, typeParameter, typeWithExtension */

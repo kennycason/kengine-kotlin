@@ -5,43 +5,71 @@
 
 package kotlin.native.internal
 
+import kotlin.internal.UsedFromCompilerGeneratedCode
+import kotlin.internal.throwIrLinkageError
 import kotlin.reflect.KFunction
 import kotlin.reflect.KType
 
-internal class KFunctionDescription(
-        val flags: Int,
-        val arity: Int,
-        val fqName: String,
-        val name: String,
-        val returnType: KType
-)
+@UsedFromCompilerGeneratedCode
+internal sealed class KFunctionDescription {
+    abstract val name: String
 
-internal abstract class KFunctionImpl<out R>(val description: KFunctionDescription): KFunction<R> {
-    final override val returnType get() = description.returnType
-    val flags get() = description.flags
-    val arity get() = description.arity
-    val fqName get() = description.fqName
-    val receiver get() = computeReceiver()
+    class Correct(
+            val flags: Int,
+            val arity: Int,
+            val boundValueCount: Int,
+            val fqName: String,
+            override val name: String,
+            val returnType: KType,
+    ) : KFunctionDescription()
+
+    class LinkageError(
+            override val name: String,
+            val reflectionTargetLinkageError: String,
+    ) : KFunctionDescription()
+}
+
+@UsedFromCompilerGeneratedCode
+internal abstract class KFunctionImpl<out R>(val description: KFunctionDescription) : KFunction<R> {
     final override val name get() = description.name
+    final override val returnType get() = description.checkCorrect().returnType
 
-    open fun computeReceiver(): Any? = null
+    open fun boundValueAt(index: Int): Any? = null
 
     override fun equals(other: Any?): Boolean {
+        val desc = description.checkCorrect()
         if (other !is KFunctionImpl<*>) return false
-        return fqName == other.fqName && receiver == other.receiver
-                && arity == other.arity && flags == other.flags
+        val otherDesc = other.description.checkCorrect()
+        if (desc.fqName != otherDesc.fqName || desc.arity != otherDesc.arity ||
+                desc.flags != otherDesc.flags || desc.boundValueCount != otherDesc.boundValueCount) return false
+
+        repeat(desc.boundValueCount) { index ->
+            if (boundValueAt(index) != other.boundValueAt(index)) return false
+        }
+
+        return true
     }
 
-    private fun evalutePolynom(x: Int, vararg coeffs: Int): Int {
-        var res = 0
-        for (coeff in coeffs)
-            res = res * x + coeff
+    override fun hashCode(): Int {
+        val desc = description.checkCorrect()
+        var res = desc.fqName.hashCode()
+        res = res * 31 + desc.arity
+        res = res * 31 + desc.flags
+
+        repeat(desc.boundValueCount) { index ->
+            res = res * 31 + boundValueAt(index).hashCode()
+        }
         return res
     }
 
-    override fun hashCode() = evalutePolynom(31, fqName.hashCode(), receiver.hashCode(), arity, flags)
-
+    // Although this function uses only the name property (which is unconditionally available), the linkage error is checked for consistency between backends.
     override fun toString(): String {
-        return "${if (name == "<init>") "constructor" else "function " + name}"
+        val nameStrict = description.checkCorrect().name
+        return if (nameStrict == "<init>") "constructor" else "function $nameStrict"
+    }
+
+    protected fun KFunctionDescription.checkCorrect(): KFunctionDescription.Correct = when (this) {
+        is KFunctionDescription.Correct -> this
+        is KFunctionDescription.LinkageError -> throwIrLinkageError(reflectionTargetLinkageError)
     }
 }

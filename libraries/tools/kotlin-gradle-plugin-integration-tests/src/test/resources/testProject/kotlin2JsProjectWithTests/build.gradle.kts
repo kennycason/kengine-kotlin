@@ -1,5 +1,5 @@
 plugins {
-    kotlin("js")
+    kotlin("multiplatform")
 }
 
 repositories {
@@ -7,10 +7,16 @@ repositories {
     mavenCentral()
 }
 
-val kotlin_version: String by extra
+val kotlin_version = extra["kotlin_version"]
 
-dependencies {
-    testImplementation("org.jetbrains.kotlin:kotlin-test-js:$kotlin_version")
+kotlin {
+    sourceSets {
+        jsTest {
+            dependencies {
+                implementation("org.jetbrains.kotlin:kotlin-test:$kotlin_version")
+            }
+        }
+    }
 }
 
 kotlin {

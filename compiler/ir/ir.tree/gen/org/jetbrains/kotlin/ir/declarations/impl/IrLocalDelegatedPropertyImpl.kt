@@ -11,17 +11,18 @@
 package org.jetbrains.kotlin.ir.declarations.impl
 
 import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrImplementationDetail
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrLocalDelegatedPropertySymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.name.Name
 
 class IrLocalDelegatedPropertyImpl @IrImplementationDetail constructor(
-    override val startOffset: Int,
-    override val endOffset: Int,
+    override var startOffset: Int,
+    override var endOffset: Int,
     override var origin: IrDeclarationOrigin,
     override val factory: IrFactory,
     override var name: Name,
@@ -29,7 +30,9 @@ class IrLocalDelegatedPropertyImpl @IrImplementationDetail constructor(
     override var type: IrType,
     override var isVar: Boolean,
 ) : IrLocalDelegatedProperty() {
-    override var annotations: List<IrConstructorCall> = emptyList()
+    override var attributeOwnerId: IrElement = this
+
+    override var annotations: List<IrAnnotation> = emptyList()
 
     override var metadata: MetadataSource? = null
 
@@ -37,7 +40,7 @@ class IrLocalDelegatedPropertyImpl @IrImplementationDetail constructor(
     override val descriptor: VariableDescriptorWithAccessors
         get() = symbol.descriptor
 
-    override lateinit var delegate: IrVariable
+    override var delegate: IrVariable? = null
 
     override lateinit var getter: IrSimpleFunction
 

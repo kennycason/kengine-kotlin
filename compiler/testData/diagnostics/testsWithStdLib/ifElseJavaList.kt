@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Java.java
 
 import java.util.List;
@@ -15,3 +15,5 @@ fun call(): List<Int> {
     // No errors should be here
     return Java.get(if (true) ArrayList<Int>() else listOf(0))
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, integerLiteral, javaFunction */

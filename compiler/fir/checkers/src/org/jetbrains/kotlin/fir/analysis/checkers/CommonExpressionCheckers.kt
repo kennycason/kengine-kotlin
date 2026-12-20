@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,206 +7,214 @@ package org.jetbrains.kotlin.fir.analysis.checkers
 
 import org.jetbrains.kotlin.fir.analysis.checkers.expression.*
 import org.jetbrains.kotlin.fir.analysis.checkers.syntax.*
+import org.jetbrains.kotlin.util.ArrayLiteralResolution
 
 object CommonExpressionCheckers : ExpressionCheckers() {
-    override val annotationCallCheckers: Set<FirAnnotationCallChecker>
-        get() = setOf(
-            FirAnnotationExpressionChecker,
-            FirOptInAnnotationCallChecker,
-        )
+    override val annotationCallCheckers: Set<FirAnnotationCallChecker> = setOf(
+        FirAnnotationExpressionChecker,
+        FirOptInAnnotationCallChecker,
+    )
 
-    override val basicExpressionCheckers: Set<FirBasicExpressionChecker>
-        get() = setOf(
-            FirUnderscoreChecker,
-            FirExpressionAnnotationChecker,
-            FirDeprecationChecker,
-            FirRecursiveProblemChecker,
-            FirOptInUsageAccessChecker,
-            FirPrefixAndSuffixSyntaxChecker,
-        )
+    override val annotationCheckers: Set<FirAnnotationChecker> = setOf(
+        FirDslMarkerUseSiteChecker,
+    )
 
-    override val throwExpressionCheckers: Set<FirThrowExpressionChecker>
-        get() = setOf(
-            FirThrowExpressionTypeChecker,
-        )
+    override val basicExpressionCheckers: Set<FirBasicExpressionChecker> = setOf(
+        FirUnderscoreChecker,
+        FirExpressionAnnotationChecker,
+        FirDeprecationChecker,
+        FirRecursiveProblemChecker,
+        FirOptInUsageAccessChecker,
+        FirPrefixAndSuffixSyntaxChecker,
+        FirAnnotatedBinaryExpressionChecker,
+        FirExpressionWithErrorTypeChecker,
+        FirInlineBodyResolvableExpressionChecker,
+    )
 
-    override val qualifiedAccessExpressionCheckers: Set<FirQualifiedAccessExpressionChecker>
-        get() = setOf(
-            FirCallableReferenceChecker,
-            FirSuperReferenceChecker,
-            FirSuperclassNotAccessibleFromInterfaceChecker,
-            FirAbstractSuperCallChecker,
-            FirQualifiedSupertypeExtendedByOtherSupertypeChecker,
-            FirProjectionsOnNonClassTypeArgumentChecker,
-            FirDataClassCopyUsageWillBecomeInaccessibleChecker,
-            FirIncompatibleProjectionsOnTypeArgumentChecker,
-            FirUpperBoundViolatedExpressionChecker,
-            FirTypeArgumentsNotAllowedExpressionChecker,
-            FirTypeParameterInQualifiedAccessChecker,
-            FirSealedClassConstructorCallChecker,
-            FirUninitializedEnumChecker,
-            FirFunInterfaceConstructorReferenceChecker,
-            FirReifiedChecker,
-            FirSuspendCallChecker,
-            FirLateinitIntrinsicApplicabilityChecker,
-            FirAbstractClassInstantiationChecker,
-            FirInlineBodyQualifiedAccessExpressionChecker,
-            FirIncompatibleClassExpressionChecker,
-            FirMissingDependencyClassChecker,
-            FirMissingDependencySupertypeInQualifiedAccessExpressionsChecker,
-            FirArrayOfNothingQualifierChecker,
-            FirPrivateToThisAccessChecker,
-        )
+    override val throwExpressionCheckers: Set<FirThrowExpressionChecker> = setOf(
+        FirThrowExpressionTypeChecker,
+    )
 
-    override val callCheckers: Set<FirCallChecker>
-        get() = setOf(
-            FirNamedVarargChecker,
-        )
+    override val qualifiedAccessExpressionCheckers: Set<FirQualifiedAccessExpressionChecker> = setOf(
+        FirSuperReferenceChecker,
+        FirSuperclassNotAccessibleFromInterfaceChecker,
+        FirAbstractSuperCallChecker,
+        FirProjectionsOnNonClassTypeArgumentChecker,
+        FirDataClassCopyUsageWillBecomeInaccessibleChecker,
+        FirIncompatibleProjectionsOnTypeArgumentChecker,
+        FirUpperBoundViolatedQualifiedAccessExpressionChecker,
+        FirTypeArgumentsNotAllowedExpressionChecker,
+        FirTypeParameterInQualifiedAccessChecker,
+        FirSealedClassConstructorCallChecker,
+        FirUninitializedEnumChecker,
+        FirReifiedChecker,
+        FirSuspendCallChecker,
+        FirLateinitIntrinsicApplicabilityChecker,
+        FirLargeArityFunctionCallableReferenceChecker,
+        FirAbstractClassInstantiationChecker,
+        FirTypeVariableSurvivesUntilDfaQualifiedAccessExpressionChecker,
+        FirIncompatibleClassExpressionChecker,
+        FirMissingDependencyClassChecker,
+        FirMissingDependencySupertypeInQualifiedAccessExpressionsChecker,
+        FirArrayOfNothingQualifiedChecker,
+        FirPrivateToThisAccessChecker,
+        FirContextParameterInCalledSignatureChecker,
+        FirInlineExposedLessVisibleTypeQualifiedAccessChecker,
+    )
 
-    override val functionCallCheckers: Set<FirFunctionCallChecker>
-        get() = setOf(
-            FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker.FunctionCall,
-            FirConventionFunctionCallChecker,
-            FirDivisionByZeroChecker,
-            FirConstructorCallChecker,
-            FirSpreadOfNullableChecker,
-            FirAssignmentOperatorCallChecker,
-            FirNamedVarargChecker,
-            FirUnderscoredTypeArgumentSyntaxChecker,
-            FirContractNotFirstStatementChecker,
-            FirProtectedConstructorNotInSuperCallChecker,
-            FirOptionalExpectationExpressionChecker
-        )
+    override val callCheckers: Set<FirCallChecker> = setOf(
+        FirNamedVarargChecker,
+    )
 
-    override val propertyAccessExpressionCheckers: Set<FirPropertyAccessExpressionChecker>
-        get() = setOf(
-            FirPropertyAccessTypeArgumentsChecker,
-            FirCustomEnumEntriesMigrationAccessChecker,
-        )
+    override val functionCallCheckers: Set<FirFunctionCallChecker> = setOf(
+        FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker.FunctionCall,
+        FirConventionFunctionCallChecker,
+        FirDivisionByZeroChecker,
+        FirTrimMarginBlankPrefixChecker,
+        FirConstructorCallChecker,
+        FirSpreadOfNullableChecker,
+        FirAssignmentOperatorCallChecker,
+        FirUnderscoredTypeArgumentSyntaxChecker,
+        FirContractNotFirstStatementChecker,
+        FirProtectedConstructorNotInSuperCallChecker,
+        FirOptionalExpectationExpressionChecker,
+        FirParenthesizedLhsSetOperatorChecker,
+        FirCommonAtomicReferenceToPrimitiveCallChecker,
+        FirCommonAtomicArrayToPrimitiveCallChecker,
+        FirGenericQualifierOnConstructorCallChecker,
+        FirVarargWithNonTrivialUpperBoundInferredToNothingChecker,
+        PlatformClassMappedToKotlinConstructorCallChecker,
+        RedundantCallOfConversionMethodChecker,
+        FirImplicitPropertyTypeMakesBehaviorOrderDependantChecker,
+        FirUnsupportedCollectionLiteralWithCollectionLiteralResolutionChecker,
+    )
 
-    override val tryExpressionCheckers: Set<FirTryExpressionChecker>
-        get() = setOf(
-            FirCatchParameterChecker
-        )
+    override val propertyAccessExpressionCheckers: Set<FirPropertyAccessExpressionChecker> = setOf(
+        FirPropertyAccessTypeArgumentsChecker,
+        FirCustomEnumEntriesMigrationAccessChecker,
+    )
 
-    override val variableAssignmentCheckers: Set<FirVariableAssignmentChecker>
-        get() = setOf(
-            FirReassignmentAndInvisibleSetterChecker,
-            FirAssignmentTypeMismatchChecker,
-            FirInlineBodyVariableAssignmentChecker,
-        )
+    override val tryExpressionCheckers: Set<FirTryExpressionChecker> = setOf(
+        FirCatchParameterChecker,
+    )
 
-    override val whenExpressionCheckers: Set<FirWhenExpressionChecker>
-        get() = setOf(
-            FirExhaustiveWhenChecker,
-            FirWhenConditionChecker,
-            FirWhenSubjectChecker,
-            FirCommaInWhenConditionChecker,
-            FirConfusingWhenBranchSyntaxChecker,
-            FirWhenGuardChecker,
-        )
+    override val variableAssignmentCheckers: Set<FirVariableAssignmentChecker> = setOf(
+        FirReassignmentAndInvisibleSetterChecker,
+        FirAssignmentTypeMismatchChecker,
+        FirInlineBodyVariableAssignmentChecker,
+        FirParenthesizedLhsVariableAssignmentChecker,
+    )
 
-    override val loopExpressionCheckers: Set<FirLoopExpressionChecker>
-        get() = setOf(
-            FirLoopConditionChecker,
-            FirForLoopStatementAssignmentChecker
-        )
+    override val whenExpressionCheckers: Set<FirWhenExpressionChecker> = setOf(
+        FirExhaustiveWhenChecker,
+        FirWhenConditionChecker,
+        FirWhenSubjectChecker,
+        FirCommaInWhenConditionChecker,
+        FirConfusingWhenBranchSyntaxChecker,
+        FirWhenGuardChecker,
+        FirWhenReturnTypeChecker,
+    )
 
-    override val loopJumpCheckers: Set<FirLoopJumpChecker>
-        get() = setOf(
-            FirBreakOrContinueJumpsAcrossFunctionBoundaryChecker
-        )
+    override val loopExpressionCheckers: Set<FirLoopExpressionChecker> = setOf(
+        FirLoopConditionChecker,
+        FirForLoopStatementAssignmentChecker,
+    )
 
-    override val booleanOperatorExpressionCheckers: Set<FirBooleanOperatorExpressionChecker>
-        get() = setOf(
-            FirLogicExpressionTypeChecker,
-        )
+    override val loopJumpCheckers: Set<FirLoopJumpChecker> = setOf(
+        FirBreakOrContinueJumpsAcrossFunctionBoundaryChecker
+    )
 
-    override val returnExpressionCheckers: Set<FirReturnExpressionChecker>
-        get() = setOf(
-            FirReturnSyntaxAndLabelChecker,
-            FirFunctionReturnTypeMismatchChecker
-        )
+    override val booleanOperatorExpressionCheckers: Set<FirBooleanOperatorExpressionChecker> = setOf(
+        FirLogicExpressionTypeChecker,
+    )
 
-    override val blockCheckers: Set<FirBlockChecker>
-        get() = setOf(
-            FirForLoopChecker,
-            FirConflictsExpressionChecker,
-            FirSingleNamedFunctionChecker,
-        )
+    override val returnExpressionCheckers: Set<FirReturnExpressionChecker> = setOf(
+        FirReturnSyntaxAndLabelChecker,
+        FirFunctionReturnTypeMismatchChecker,
+    )
 
-    override val checkNotNullCallCheckers: Set<FirCheckNotNullCallChecker>
-        get() = setOf(
-            FirNotNullAssertionChecker,
-        )
+    override val blockCheckers: Set<FirBlockChecker> = setOf(
+        FirForLoopChecker,
+        FirConflictsExpressionChecker,
+        FirSingleNamedFunctionChecker,
+    )
 
-    override val elvisExpressionCheckers: Set<FirElvisExpressionChecker>
-        get() = setOf(
-            FirUselessElvisChecker,
-        )
+    override val checkNotNullCallCheckers: Set<FirCheckNotNullCallChecker> = setOf(
+        FirNotNullAssertionChecker,
+    )
 
-    override val getClassCallCheckers: Set<FirGetClassCallChecker>
-        get() = setOf(
-            FirClassLiteralChecker,
-        )
+    override val elvisExpressionCheckers: Set<FirElvisExpressionChecker> = setOf(
+        FirUselessElvisChecker,
+    )
 
-    override val safeCallExpressionCheckers: Set<FirSafeCallExpressionChecker>
-        get() = setOf(
-            FirUnnecessarySafeCallChecker,
-        )
+    override val getClassCallCheckers: Set<FirGetClassCallChecker> = setOf(
+        FirClassLiteralChecker,
+        FirArrayOfNothingClassLiteralChecker,
+    )
 
-    override val smartCastExpressionCheckers: Set<FirSmartCastExpressionChecker>
-        get() = setOf(
-            FirDeprecatedSmartCastChecker
-        )
+    override val safeCallExpressionCheckers: Set<FirSafeCallExpressionChecker> = setOf(
+        FirUnnecessarySafeCallChecker,
+        FirErrorSafeCallChecker,
+    )
 
-    override val typeOperatorCallCheckers: Set<FirTypeOperatorCallChecker>
-        get() = setOf(
-            FirCastOperatorsChecker,
-        )
+    override val smartCastExpressionCheckers: Set<FirSmartCastExpressionChecker> = setOf(
+        FirDeprecatedSmartCastChecker
+    )
 
-    override val resolvedQualifierCheckers: Set<FirResolvedQualifierChecker>
-        get() = setOf(
-            FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker.ResolvedQualifier,
-            FirStandaloneQualifierChecker,
-            FirPackageOnLhsQualifierChecker,
-            FirOptInUsageQualifierChecker,
-            FirDeprecatedQualifierChecker,
-            FirVisibilityQualifierChecker,
-            FirInlineBodyResolvedQualifierChecker,
-            FirCustomEnumEntriesMigrationQualifierChecker,
-            FirQualifierWithTypeArgumentsChecker,
-        )
+    override val typeOperatorCallCheckers: Set<FirTypeOperatorCallChecker> = setOf(
+        FirCastOperatorsChecker,
+        FirContextSensitiveResolutionAmbiguityCheckerForTypeOperators,
+    )
 
-    override val equalityOperatorCallCheckers: Set<FirEqualityOperatorCallChecker>
-        get() = setOf(
-            FirEqualityCompatibilityChecker,
-        )
+    override val resolvedQualifierCheckers: Set<FirResolvedQualifierChecker> = setOf(
+        FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker.ResolvedQualifier,
+        FirStandaloneQualifierChecker,
+        FirPackageOnLhsQualifierChecker,
+        FirOptInUsageQualifierChecker,
+        FirDeprecatedQualifierChecker,
+        FirVisibilityQualifierChecker,
+        FirInlineBodyResolvedQualifierChecker,
+        FirCustomEnumEntriesMigrationQualifierChecker,
+        FirQualifierWithTypeArgumentsChecker,
+        FirRootIdePackageDeprecatedInCliQualifierChecker,
+        FirTypeVariableSurvivesUntilDfaResolvedQualifierChecker,
+        FirParenthesizedPackageQualifierChecker,
+    )
 
-    override val arrayLiteralCheckers: Set<FirArrayLiteralChecker>
-        get() = setOf(
-            FirUnsupportedArrayLiteralChecker
-        )
+    override val equalityOperatorCallCheckers: Set<FirEqualityOperatorCallChecker> = setOf(
+        FirEqualityCompatibilityChecker,
+        FirContextSensitiveResolutionAmbiguityCheckerForEqualities,
+        ArrayEqualityCanBeReplacedWithContentEquals,
+    )
 
-    override val inaccessibleReceiverCheckers: Set<FirInaccessibleReceiverChecker>
-        get() = setOf(
-            FirReceiverAccessBeforeSuperCallChecker,
-        )
+    override val collectionLiteralCheckers: Set<FirCollectionLiteralChecker> = @OptIn(ArrayLiteralResolution::class) setOf(
+        FirUnsupportedCollectionLiteralWithArrayLiteralResolutionChecker,
+    )
 
-    override val callableReferenceAccessCheckers: Set<FirCallableReferenceAccessChecker>
-        get() = setOf(
-            FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker.CallableReference,
-            FirTypeArgumentsOfQualifierOfCallableReferenceChecker,
-            FirCustomEnumEntriesMigrationReferenceChecker,
-        )
+    override val inaccessibleReceiverCheckers: Set<FirInaccessibleReceiverChecker> = setOf(
+        FirReceiverAccessBeforeSuperCallChecker,
+    )
 
-    override val stringConcatenationCallCheckers: Set<FirStringConcatenationCallChecker>
-        get() = setOf(
-            FirMultiDollarInterpolationCheckerConcatenation,
-        )
+    override val callableReferenceAccessCheckers: Set<FirCallableReferenceAccessChecker> = setOf(
+        FirCallableReferenceChecker,
+        FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker.CallableReference,
+        FirTypeInLhsOfCallableReferenceChecker,
+        FirCustomEnumEntriesMigrationReferenceChecker,
+    )
 
-    override val literalExpressionCheckers: Set<FirLiteralExpressionChecker>
-        get() = setOf(
-            FirMultiDollarInterpolationCheckerLiteral,
-        )
+    override val stringConcatenationCallCheckers: Set<FirStringConcatenationCallChecker> = setOf(
+        FirMultiDollarInterpolationCheckerConcatenation,
+    )
+
+    override val literalExpressionCheckers: Set<FirLiteralExpressionChecker> = setOf(
+        FirMultiDollarInterpolationCheckerLiteral,
+    )
+
+    override val thisReceiverExpressionCheckers: Set<FirThisReceiverExpressionChecker> = setOf(
+        FirInlineExposedLessVisibleThisReceiverChecker
+    )
+
+    override val functionTypeConversionExpressionCheckers: Set<FirFunctionTypeConversionExpressionChecker> = setOf(
+        FirMissingDependencySupertypeInSamConversionChecker,
+    )
 }

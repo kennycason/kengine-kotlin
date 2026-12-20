@@ -5,22 +5,23 @@
 
 package org.jetbrains.kotlin.modules;
 
-import junit.framework.TestCase;
 import org.jetbrains.jps.builders.java.JavaModuleBuildTargetType;
 import org.jetbrains.kotlin.build.JvmSourceRoot;
 import org.jetbrains.kotlin.config.IncrementalCompilation;
 import org.jetbrains.kotlin.jps.build.AbstractKotlinJpsBuildTestCase;
-import org.jetbrains.kotlin.test.KotlinTestUtils;
+import org.jetbrains.kotlin.test.TestDataAssertions;
+import org.junit.jupiter.api.Test;
 
 import java.io.File;
 import java.util.Arrays;
 import java.util.Collections;
 
-public class KotlinModuleXmlGeneratorTest extends TestCase {
+public class KotlinModuleXmlGeneratorTest {
     private static String getTestDataPath() {
         return AbstractKotlinJpsBuildTestCase.Companion.getTEST_DATA_PATH() + "/modules.xml";
     }
 
+    @Test
     public void testBasic() {
         String actual = new KotlinModuleXmlBuilder().addModule(
                 "name",
@@ -36,9 +37,10 @@ public class KotlinModuleXmlGeneratorTest extends TestCase {
                 Collections.emptyList(),
                 IncrementalCompilation.isEnabledForJvm()
         ).asText().toString();
-        KotlinTestUtils.assertEqualsToFile(new File(getTestDataPath() + "/basic.xml"), actual);
+        TestDataAssertions.assertEqualsToFile(new File(getTestDataPath() + "/basic.xml"), actual);
     }
 
+    @Test
     public void testFiltered() {
         String actual = new KotlinModuleXmlBuilder().addModule(
                 "name",
@@ -54,9 +56,10 @@ public class KotlinModuleXmlGeneratorTest extends TestCase {
                 Collections.emptyList(),
                 IncrementalCompilation.isEnabledForJvm()
         ).asText().toString();
-        KotlinTestUtils.assertEqualsToFile(new File(getTestDataPath() + "/filtered.xml"), actual);
+        TestDataAssertions.assertEqualsToFile(new File(getTestDataPath() + "/filtered.xml"), actual);
     }
 
+    @Test
     public void testMultiple() {
         KotlinModuleXmlBuilder builder = new KotlinModuleXmlBuilder();
         builder.addModule(
@@ -88,9 +91,10 @@ public class KotlinModuleXmlGeneratorTest extends TestCase {
                 IncrementalCompilation.isEnabledForJvm()
         );
         String actual = builder.asText().toString();
-        KotlinTestUtils.assertEqualsToFile(new File(getTestDataPath() + "/multiple.xml"), actual);
+        TestDataAssertions.assertEqualsToFile(new File(getTestDataPath() + "/multiple.xml"), actual);
     }
 
+    @Test
     public void testModularJdkRoot() {
         String actual = new KotlinModuleXmlBuilder().addModule(
                 "name",
@@ -106,6 +110,6 @@ public class KotlinModuleXmlGeneratorTest extends TestCase {
                 Collections.emptyList(),
                 IncrementalCompilation.isEnabledForJvm()
         ).asText().toString();
-        KotlinTestUtils.assertEqualsToFile(new File(getTestDataPath() + "/modularJdkRoot.xml"), actual);
+        TestDataAssertions.assertEqualsToFile(new File(getTestDataPath() + "/modularJdkRoot.xml"), actual);
     }
 }

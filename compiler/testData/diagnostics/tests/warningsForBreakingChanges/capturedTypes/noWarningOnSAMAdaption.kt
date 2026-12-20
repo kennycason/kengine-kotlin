@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: TaskProvider.java
 public interface TaskProvider<T extends CharSequence> {
     void configure(Action<? super T> a);
@@ -15,3 +14,6 @@ fun foo(tp: TaskProvider<out CharSequence>) {
         length
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, funInterface, funWithExtensionReceiver, functionDeclaration, inProjection,
+interfaceDeclaration, javaType, lambdaLiteral, nullableType, outProjection, samConversion, typeParameter */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-56520 (case 7, object vs companion member vs static member, one companion in scope)
 // FIR_DUMP
 
@@ -31,4 +32,7 @@ import some.*
 import some2.*
 import some3.*
 
-fun test() = <!UNRESOLVED_REFERENCE!>Some<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>foo<!>
+fun test() = Some.foo
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, nestedClass, objectDeclaration,
+propertyDeclaration, stringLiteral */

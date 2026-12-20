@@ -1,9 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_KT_DUMP
-// IGNORE_BACKEND_K1: JS_IR
-
-// KT-61141: difference in IR for implicit cast
-// IGNORE_BACKEND_K1: NATIVE
+// DUMP_IR_DIFFERENCE: JVM
+//   KT-51868, KT-52428, KT-71897: Indy SAM conversion difference
 interface X
 interface Z
 

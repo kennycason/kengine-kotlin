@@ -17,7 +17,7 @@ echo "Requesting maven-metadata.xml from $snapshotRuntimeRepo"
 snapshotMetadata=$(curl --request GET -L --url "$snapshotRuntimeRepo/runtime/maven-metadata.xml")
 snapshotVersion=$(echo "$snapshotMetadata" | sed -nE "s/^.*<version>(.*)<\/version>.*$/\1/p" )
 
-runtimeMetadataUrl="$snapshotRuntimeRepo/runtime-jvmstubs/$snapshotVersion/maven-metadata.xml"
+runtimeMetadataUrl="$snapshotRuntimeRepo/runtime-desktop/$snapshotVersion/maven-metadata.xml"
 echo "Requesting artifact metadata from $snapshotRuntimeRepo"
 artifactMetadata=$(curl --request GET -L --url "$runtimeMetadataUrl")
 artifactVersion=$(echo "$artifactMetadata" | sed -nE "s/^.*<value>(.*)<\/value>.*/\1/p" | head -n 1)
@@ -26,4 +26,4 @@ currentDir=$(dirname "$0")
 versionFile="$currentDir/compose-runtime-snapshot-versions.toml"
 echo "Writing $artifactVersion and $snapshotId to $versionFile"
 sed -i '' -E "s/snapshot-id = \"[^\"]+\"/snapshot-id = \"$snapshotId\"/" "$versionFile"
-sed -i '' -E "s/snapshot-version = \"[^\"]+\"/snapshot-version = \"$artifactVersion\"/" "$versionFile"
+sed -i '' -E "s/runtime-version = \"[^\"]+\"/runtime-version = \"$artifactVersion\"/" "$versionFile"

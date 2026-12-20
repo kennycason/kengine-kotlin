@@ -45,6 +45,8 @@ internal class FirTypeParameterImpl(
     init {
         symbol.bind(this)
         resolveState = resolvePhase.asResolveState()
+        @Suppress("SENSELESS_COMPARISON")
+        require(source != null || origin != FirDeclarationOrigin.Source) { "${this::class.simpleName} with Source origin was instantiated without a source element." }
     }
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {
@@ -53,8 +55,13 @@ internal class FirTypeParameterImpl(
     }
 
     override fun <D> transformChildren(transformer: FirTransformer<D>, data: D): FirTypeParameterImpl {
-        bounds.transformInplace(transformer, data)
+        transformBounds(transformer, data)
         transformAnnotations(transformer, data)
+        return this
+    }
+
+    override fun <D> transformBounds(transformer: FirTransformer<D>, data: D): FirTypeParameterImpl {
+        bounds.transformInplace(transformer, data)
         return this
     }
 

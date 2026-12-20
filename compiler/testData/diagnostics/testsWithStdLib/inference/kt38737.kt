@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 private const val dateRangeStart: String = "2020-01-01"
 private const val dateRangeEnd: String = "2020-05-01"
 
@@ -12,3 +12,6 @@ fun main() {
     println("2019-12-31".toIconList())
     println(null.toIconList())
 }
+
+/* GENERATED_FIR_TAGS: const, equalityExpression, funWithExtensionReceiver, functionDeclaration, nullableType,
+propertyDeclaration, rangeExpression, smartcast, stringLiteral, whenExpression, whenWithSubject */

@@ -1,9 +1,11 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
     id("gradle-plugin-compiler-dependency-configuration")
+    id("test-inputs-check")
 }
 
 dependencies {
@@ -17,10 +19,11 @@ dependencies {
     compileOnly(jpsModel()) { isTransitive = false }
     compileOnly(jpsModelImpl()) { isTransitive = false }
 
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(intellijCore())
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit4)
+    testImplementation(kotlinTest())
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 sourceSets {
@@ -37,8 +40,7 @@ tasks.withType<KotlinJvmCompile>().configureEach {
     compilerOptions.freeCompilerArgs.add("-Xconsistent-data-class-copy-visibility")
 }
 
-testsJar()
 
-projectTest(parallel = true) {
-    workingDir = rootDir
+projectTests {
+    testTask()
 }

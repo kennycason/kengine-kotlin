@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// JAVAC_EXPECTED_FILE
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: p/G.java
 
 package p;
@@ -48,3 +48,6 @@ abstract class K: C<P>() {
 abstract class AL: java.util.ArrayList<P>() {
 
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, javaType, nullableType,
+typeParameter */

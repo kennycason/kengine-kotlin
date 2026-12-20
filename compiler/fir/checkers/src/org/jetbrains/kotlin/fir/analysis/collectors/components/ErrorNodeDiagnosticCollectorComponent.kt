@@ -9,28 +9,27 @@ import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
+import org.jetbrains.kotlin.diagnostics.PendingDiagnosticReporter
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.checkers.delegatedPropertySourceOrThis
 import org.jetbrains.kotlin.fir.analysis.checkers.getReturnedExpressions
+import org.jetbrains.kotlin.fir.analysis.checkers.isPrimaryConstructor
 import org.jetbrains.kotlin.fir.analysis.diagnostics.toFirDiagnostics
-import org.jetbrains.kotlin.fir.declarations.FirAnonymousFunction
 import org.jetbrains.kotlin.fir.declarations.FirErrorFunction
 import org.jetbrains.kotlin.fir.declarations.FirErrorPrimaryConstructor
 import org.jetbrains.kotlin.fir.declarations.FirErrorProperty
+import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.diagnostics.*
 import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.references.FirErrorNamedReference
-import org.jetbrains.kotlin.fir.references.FirNamedReference
-import org.jetbrains.kotlin.fir.references.FirResolvedErrorReference
-import org.jetbrains.kotlin.fir.references.FirThisReference
+import org.jetbrains.kotlin.fir.references.*
 import org.jetbrains.kotlin.fir.resolve.diagnostics.*
+import org.jetbrains.kotlin.fir.symbols.impl.FirAnonymousFunctionSymbol
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.ConeErrorType
 
 class ErrorNodeDiagnosticCollectorComponent(
     session: FirSession,
-    reporter: DiagnosticReporter,
+    reporter: PendingDiagnosticReporter,
 ) : AbstractDiagnosticCollectorComponent(session, reporter) {
     override fun visitErrorLoop(errorLoop: FirErrorLoop, data: CheckerContext) {
         val source = errorLoop.source
@@ -41,7 +40,11 @@ class ErrorNodeDiagnosticCollectorComponent(
         if (errorTypeRef.isLambdaReturnTypeRefThatDoesntNeedReporting(data)) return
         if (errorTypeRef.hasExpandedTypeAliasDeclarationSiteError()) return
 
-        reportFirDiagnostic(errorTypeRef.diagnostic, errorTypeRef.source, data)
+        reportFirDiagnostic(
+            errorTypeRef.diagnostic, errorTypeRef.source, data,
+            // We provide a value parameter in case errorTypeRef is a type of this parameter
+            valueParameter = data.containingElements.getOrNull(data.containingElements.lastIndex - 1) as? FirValueParameter
+        )
     }
 
     /**
@@ -52,7 +55,7 @@ class ErrorNodeDiagnosticCollectorComponent(
         if (source?.kind != KtFakeSourceElementKind.ImplicitFunctionReturnType) return false
 
         val containingDeclaration = data.containingDeclarations.lastOrNull()
-        if (containingDeclaration !is FirAnonymousFunction || containingDeclaration.returnTypeRef != this) return false
+        if (containingDeclaration !is FirAnonymousFunctionSymbol || containingDeclaration.resolvedReturnTypeRef != this) return false
 
         return containingDeclaration.getReturnedExpressions().any { it.hasDiagnostic(diagnostic) } ||
                 data.callsOrAssignments.any { it is FirExpression && it.hasDiagnostic(diagnostic) }
@@ -64,8 +67,9 @@ class ErrorNodeDiagnosticCollectorComponent(
      * In this case, we don't need to report anything because the error will already be reported on the declaration site.
      */
     private fun FirErrorTypeRef.hasExpandedTypeAliasDeclarationSiteError(): Boolean {
-        if ((coneType as? ConeErrorType)?.diagnostic != this.diagnostic) return false
-        return coneType.abbreviatedType != null
+        val lowerBound = coneType.lowerBoundIfFlexible() as? ConeErrorType ?: return false
+        if (lowerBound.diagnostic != this.diagnostic) return false
+        return lowerBound.abbreviatedType != null
     }
 
     private fun FirExpression.hasDiagnostic(diagnostic: ConeDiagnostic): Boolean {
@@ -93,7 +97,11 @@ class ErrorNodeDiagnosticCollectorComponent(
         processErrorReference(resolvedErrorReference, resolvedErrorReference.diagnostic, data)
     }
 
-    private fun processErrorReference(reference: FirNamedReference, diagnostic: ConeDiagnostic, context: CheckerContext) {
+    override fun visitErrorSuperReference(errorSuperReference: FirErrorSuperReference, data: CheckerContext) {
+        processErrorReference(errorSuperReference, errorSuperReference.diagnostic, data)
+    }
+
+    private fun processErrorReference(reference: FirReference, diagnostic: ConeDiagnostic, context: CheckerContext) {
         var source = reference.source
         val callOrAssignment = context.callsOrAssignments.lastOrNull()?.takeIf {
             // Use the source of the enclosing FirQualifiedAccess if it is exactly the call to the erroneous callee.
@@ -114,13 +122,15 @@ class ErrorNodeDiagnosticCollectorComponent(
             ) return
         }
 
-        source = source?.delegatedPropertySourceOrThis(context)
+        with(context) {
+            source = source?.delegatedPropertySourceOrThis()
+        }
 
         reportFirDiagnostic(diagnostic, source, context, callOrAssignment?.source)
     }
 
     private fun FirExpression?.cannotBeResolved(): Boolean {
-        return when (val diagnostic = (this?.resolvedType as? ConeErrorType)?.diagnostic) {
+        return when (val diagnostic = (this?.resolvedType?.lowerBoundIfFlexible() as? ConeErrorType)?.diagnostic) {
             is ConeUnresolvedNameError, is ConeInstanceAccessBeforeSuperCall, is ConeAmbiguousSuper -> true
             is ConeSimpleDiagnostic -> diagnostic.kind == DiagnosticKind.NotASupertype ||
                     diagnostic.kind == DiagnosticKind.SuperNotAvailable ||
@@ -131,15 +141,16 @@ class ErrorNodeDiagnosticCollectorComponent(
     }
 
     override fun visitErrorExpression(errorExpression: FirErrorExpression, data: CheckerContext) {
-        val source = errorExpression.source
         val diagnostic = errorExpression.diagnostic
-        if (source == null) {
-            // ConeSyntaxDiagnostic and DiagnosticKind.ExpressionExpected with no source (see check above) are typically symptoms of some
-            // syntax error that was already reported during parsing.
-            if (diagnostic is ConeSyntaxDiagnostic) return
-            if (diagnostic is ConeSimpleDiagnostic && diagnostic.kind == DiagnosticKind.ExpressionExpected) return
-        }
-        reportFirDiagnostic(diagnostic, source, data)
+
+        // Syntax errors are reported separately, no need to report them again.
+        if (diagnostic is ConeSyntaxDiagnostic) return
+
+        if (diagnostic == ConeContextParameterWithDefaultValue &&
+            data.containingDeclarations.let { it.elementAtOrNull(it.lastIndex - 1) }.isPrimaryConstructor()
+        ) return
+
+        reportFirDiagnostic(diagnostic, errorExpression.source, data)
     }
 
     override fun visitErrorFunction(errorFunction: FirErrorFunction, data: CheckerContext) {
@@ -153,8 +164,16 @@ class ErrorNodeDiagnosticCollectorComponent(
     }
 
     override fun visitErrorResolvedQualifier(errorResolvedQualifier: FirErrorResolvedQualifier, data: CheckerContext) {
+        // Only report an error on the outermost parent.
+        if (errorResolvedQualifier.explicitParent?.hasErrorOrParentWithError() == true) return
+
         val source = errorResolvedQualifier.source
         reportFirDiagnostic(errorResolvedQualifier.diagnostic, source, data)
+    }
+
+    private fun FirResolvedQualifier.hasErrorOrParentWithError(): Boolean {
+        if (this is FirErrorResolvedQualifier) return true
+        return explicitParent?.hasErrorOrParentWithError() == true
     }
 
     override fun visitErrorPrimaryConstructor(errorPrimaryConstructor: FirErrorPrimaryConstructor, data: CheckerContext) {
@@ -168,43 +187,56 @@ class ErrorNodeDiagnosticCollectorComponent(
         reportFirDiagnostic(diagnostic, source, data)
     }
 
-    override fun visitVarargArgumentsExpression(varargArgumentsExpression: FirVarargArgumentsExpression, data: CheckerContext) {
-        val elementType = varargArgumentsExpression.coneElementTypeOrNull ?: return
-        if (elementType is ConeErrorType) {
-            reportFirDiagnostic(elementType.diagnostic, varargArgumentsExpression.source, data)
-        }
-    }
-
     private fun reportFirDiagnostic(
         diagnostic: ConeDiagnostic,
         source: KtSourceElement?,
         context: CheckerContext,
         callOrAssignmentSource: KtSourceElement? = null,
+        valueParameter: FirValueParameter? = null
     ) {
-        // Will be handled by [FirDestructuringDeclarationChecker]
-        if (source?.elementType == KtNodeTypes.DESTRUCTURING_DECLARATION_ENTRY) {
-            return
-        }
+        reportFirDiagnostic(diagnostic, source, context, session, reporter, callOrAssignmentSource, valueParameter)
+    }
 
-        // Will be handled by [FirDelegatedPropertyChecker]
-        if (source?.kind == KtFakeSourceElementKind.DelegatedPropertyAccessor &&
-            (diagnostic is ConeUnresolvedNameError || diagnostic is ConeAmbiguityError || diagnostic is ConeInapplicableWrongReceiver || diagnostic is ConeInapplicableCandidateError)
+    companion object {
+        internal fun reportFirDiagnostic(
+            diagnostic: ConeDiagnostic,
+            source: KtSourceElement?,
+            context: CheckerContext,
+            session: FirSession = context.session,
+            reporter: DiagnosticReporter,
+            callOrAssignmentSource: KtSourceElement? = null,
+            valueParameter: FirValueParameter? = null,
         ) {
-            return
-        }
+            // Will be handled by [FirDestructuringDeclarationChecker]
+            if (source?.elementType == KtNodeTypes.DESTRUCTURING_DECLARATION_ENTRY && source.kind != KtFakeSourceElementKind.DesugaredNameBasedDestructuring) {
+                return
+            }
 
-        if (source?.kind == KtFakeSourceElementKind.ImplicitConstructor || source?.kind == KtFakeSourceElementKind.DesugaredForLoop) {
-            // See FirForLoopChecker
-            return
-        }
+            // Will be handled by [FirDelegatedPropertyChecker]
+            if (source?.kind is KtFakeSourceElementKind.DelegatedPropertyAccessor &&
+                (diagnostic is ConeUnresolvedNameError || diagnostic is ConeAmbiguityError || diagnostic is ConeInapplicableWrongReceiver || diagnostic is ConeInapplicableCandidateError)
+            ) {
+                return
+            }
 
-        // Prefix inc/dec on array access will have two calls to .get(...), don't report for the second one.
-        if (source?.kind is KtFakeSourceElementKind.DesugaredPrefixSecondGetReference) {
-            return
-        }
+            if (source?.kind == KtFakeSourceElementKind.ImplicitConstructor || source?.kind == KtFakeSourceElementKind.DesugaredForLoop) {
+                // See FirForLoopChecker
+                return
+            }
 
-        for (coneDiagnostic in diagnostic.toFirDiagnostics(session, source, callOrAssignmentSource)) {
-            reporter.report(coneDiagnostic, context)
+            // Prefix inc/dec on array access will have two calls to .get(...), don't report for the second one.
+            if ((source?.kind as? KtFakeSourceElementKind.DesugaredIncrementOrDecrement)?.isSecondGetReference == true) {
+                return
+            }
+
+            // If something is wrong with the `when` subject access, then there's already an error on the `when` subject itself.
+            if (source?.kind is KtFakeSourceElementKind.UnresolvedWhenConditionSubject) {
+                return
+            }
+
+            for (coneDiagnostic in diagnostic.toFirDiagnostics(session, source, callOrAssignmentSource, valueParameter)) {
+                reporter.report(coneDiagnostic, context)
+            }
         }
     }
 }

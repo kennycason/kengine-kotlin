@@ -1,8 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // CHECK_TYPE
-// SKIP_JAVAC
-// NI_EXPECTED_FILE
 // FILE: p/J.java
 
 package p;
@@ -25,3 +23,7 @@ fun test(a: Out<Nothing>, b: Out<MutableList<J>>) {
     v checkType { _<MutableList<J>>() }
     v checkType { <!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>_<!><MutableList<J?>>() }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, interfaceDeclaration, javaFunction, javaType, lambdaLiteral, localProperty, nullableType, out,
+propertyDeclaration, typeParameter, typeWithExtension */

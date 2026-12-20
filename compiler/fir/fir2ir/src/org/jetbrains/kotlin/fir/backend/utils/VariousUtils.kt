@@ -5,21 +5,30 @@
 
 package org.jetbrains.kotlin.fir.backend.utils
 
+import org.jetbrains.kotlin.descriptors.ValueClassBackendAgnosticApi
+import org.jetbrains.kotlin.descriptors.interpretAsInlineClassRepresentationOrNull
 import org.jetbrains.kotlin.fir.FirElement
-import org.jetbrains.kotlin.fir.analysis.checkers.getContainingClassSymbol
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.backend.*
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.utils.isStatic
+import org.jetbrains.kotlin.fir.declarations.utils.isClass
+import org.jetbrains.kotlin.fir.declarations.valueClassRepresentation
 import org.jetbrains.kotlin.fir.expressions.FirComponentCall
 import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
+import org.jetbrains.kotlin.fir.references.symbol
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
+import org.jetbrains.kotlin.fir.resolve.getSuperClassSymbolOrAny
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.substitutorByMap
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.hasContextParameters
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
@@ -31,22 +40,18 @@ import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.impl.IrTypeOperatorCallImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.types.*
-import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
+import org.jetbrains.kotlin.ir.util.isBoxedArray
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.utils.exceptions.rethrowExceptionWithDetails
 import kotlin.collections.set
 
-fun FirRegularClass.getIrSymbolsForSealedSubclasses(c: Fir2IrComponents): List<IrClassSymbol> {
+context(c: Fir2IrComponents)
+fun FirRegularClass.getIrSymbolsForSealedSubclasses(): List<IrClassSymbol> {
     val symbolProvider = c.session.symbolProvider
     return getSealedClassInheritors(c.session).mapNotNull {
-        symbolProvider.getClassLikeSymbolByClassId(it)?.toIrSymbol(c)
+        symbolProvider.getClassLikeSymbolByClassId(it)?.toIrSymbol()
     }.filterIsInstance<IrClassSymbol>()
 }
-
-fun FirCallableDeclaration.contextReceiversForFunctionOrContainingProperty(): List<FirContextReceiver> =
-    if (this is FirPropertyAccessor)
-        this.propertySymbol.fir.contextReceivers
-    else
-        this.contextReceivers
 
 fun List<IrDeclaration>.extractFirDeclarations(): Set<FirDeclaration> {
     return this.mapTo(mutableSetOf()) { ((it as IrMetadataSourceOwner).metadata as FirMetadataSource).fir }
@@ -75,7 +80,8 @@ fun List<IrDeclaration>.extractFirDeclarations(): Set<FirDeclaration> {
  *  The alternative could be to determine outside that we are in scope of setter and pass type origin, but it's
  *    much more complicated and messy
  */
-internal fun FirVariable.irTypeForPotentiallyComponentCall(c: Fir2IrComponents, predefinedType: IrType? = null): IrType {
+context(c: Fir2IrComponents)
+internal fun FirVariable.irTypeForPotentiallyComponentCall(predefinedType: IrType? = null): IrType {
     val initializer = initializer
     val typeRef = when {
         isVal && initializer is FirComponentCall -> initializer.resolvedType
@@ -84,7 +90,7 @@ internal fun FirVariable.irTypeForPotentiallyComponentCall(c: Fir2IrComponents, 
             this.returnTypeRef.coneType
         }
     }
-    return typeRef.toIrType(c)
+    return typeRef.toIrType()
 }
 
 internal val FirValueParameter.varargElementType: ConeKotlinType?
@@ -111,14 +117,15 @@ internal fun implicitCast(original: IrExpression, castType: IrType, typeOperator
     )
 }
 
-internal fun FirQualifiedAccessExpression.buildSubstitutorByCalledCallable(c: Fir2IrComponents): ConeSubstitutor {
+context(c: Fir2IrComponents)
+internal fun FirQualifiedAccessExpression.buildSubstitutorByCalledCallable(): ConeSubstitutor {
     val typeParameters = when (val declaration = calleeReference.toResolvedCallableSymbol()?.fir) {
         is FirFunction -> declaration.typeParameters
         is FirProperty -> declaration.typeParameters
         else -> return ConeSubstitutor.Empty
     }
     val map = mutableMapOf<FirTypeParameterSymbol, ConeKotlinType>()
-    for ((index, typeParameter) in typeParameters.withIndex()) {
+    for ([index, typeParameter] in typeParameters.withIndex()) {
         val typeProjection = typeArguments.getOrNull(index) as? FirTypeProjectionWithVariance ?: continue
         map[typeParameter.symbol] = typeProjection.typeRef.coneType
     }
@@ -157,18 +164,31 @@ fun IrType.getArrayElementType(builtins: Fir2IrBuiltinSymbolsContainer): IrType 
     }
 }
 
-val IrClassSymbol.defaultTypeWithoutArguments: IrSimpleType
-    get() = IrSimpleTypeImpl(
-        classifier = this,
-        nullability = SimpleTypeNullability.DEFINITELY_NOT_NULL,
-        arguments = emptyList(),
-        annotations = emptyList()
-    )
+@OptIn(ValueClassBackendAgnosticApi::class)
+fun FirCallableSymbol<*>.isPotentialInlineClassProperty(session: FirSession): Boolean {
+    if (this !is FirPropertySymbol || dispatchReceiverType == null || receiverParameterSymbol != null || hasContextParameters) return false
+    val containingClass = getContainingClassSymbol() as? FirRegularClassSymbol ?: return false
+    // when we are not sure if the class is full value class or basic value class,
+    // treat it better as potential inline class when not sure
+    val inlineClassRepresentation = containingClass.valueClassRepresentation?.interpretAsInlineClassRepresentationOrNull(
+        treatCompatibleFullValueClassesAsInline = true,
+        hasSuperClass = {
+            val superClassSymbol = containingClass.getSuperClassSymbolOrAny(session)
+            superClassSymbol?.classId != StandardClassIds.Any && superClassSymbol?.isClass == true
+        },
+    ) ?: return false
+    return inlineClassRepresentation.underlyingPropertyName == this.name
+}
 
-val FirCallableSymbol<*>.isInlineClassProperty: Boolean
-    get() {
-        if (this !is FirPropertySymbol || dispatchReceiverType == null || receiverParameter != null || resolvedContextReceivers.isNotEmpty()) return false
-        val containingClass = getContainingClassSymbol() as? FirRegularClassSymbol ?: return false
-        val inlineClassRepresentation = containingClass.fir.inlineClassRepresentation ?: return false
-        return inlineClassRepresentation.underlyingPropertyName == this.name
-    }
+fun FirBasedSymbol<*>.shouldHaveReceiver(session: FirSession): Boolean =
+    !fir.hasAnnotation(StandardClassIds.Annotations.jsNoDispatchReceiver, session)
+
+fun FirQualifiedAccessExpression.isConstructorCallOnTypealiasWithInnerRhs(): Boolean {
+    return (calleeReference.symbol as? FirConstructorSymbol)?.let {
+        it.origin == FirDeclarationOrigin.Synthetic.TypeAliasConstructor && it.receiverParameterSymbol != null
+    } == true
+}
+
+internal fun <T : FirDeclaration, R> filterOutSymbolsFromCache(cache: Map<T, R>, filterOutSymbols: Set<FirBasedSymbol<*>>): Map<T, R> {
+    return cache.filterKeys { !filterOutSymbols.contains(it.symbol) }
+}

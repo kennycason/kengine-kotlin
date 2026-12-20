@@ -1,3 +1,5 @@
+// IGNORE_BACKEND_MULTI_MODULE: ANY
+// ^^^ Cannot split to two modules due to cyclic import
 // FILE: test.kt
 
 fun checkNotEqual(x: Any, y: Any) {

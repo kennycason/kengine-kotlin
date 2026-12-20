@@ -1,14 +1,5 @@
-import org.jetbrains.kotlin.gradle.targets.js.npm.npmProject
-
 plugins {
-    kotlin("js")
-}
-
-dependencies {
-    implementation(kotlin("stdlib-js"))
-    implementation(project(":lib"))
-    implementation(npm(projectDir.resolve("src/main/css")))
-    testImplementation(kotlin("test-js"))
+    kotlin("multiplatform")
 }
 
 abstract class CustomWebpackRule
@@ -21,7 +12,7 @@ constructor(name: String) : org.jetbrains.kotlin.gradle.targets.js.webpack.Kotli
 }
 
 kotlin {
-    target {
+    js {
         browser {
             webpackTask {
                 cssSupport {
@@ -58,26 +49,43 @@ kotlin {
         val mainCompilation = compilations["main"]
         rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin> {
             tasks.register<Exec>("runWebpackResult") {
-                val webpackTask = tasks.named<org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpack>("browserProductionWebpack")
+                val webpackTask = tasks.named<org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpack>("jsBrowserProductionWebpack")
                 dependsOn(webpackTask)
 
                 val workDir = webpackTask.flatMap { it.outputDirectory.asFile }
 
-                val npmProject = mainCompilation.npmProject
+                val nodeJsExecutable = rootProject.the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsEnvSpec>()
+                    .executable
                 val projectName = project.name
                 doFirst {
                     this as Exec
-                    npmProject.useTool(this, "webpack/bin/webpack", args = listOf())
-                    this.args = listOf("./$projectName.js")
+                    this.executable(nodeJsExecutable.get())
+                    this.setArgs(listOf("./$projectName.js"))
                     workingDir(workDir)
                 }
+            }
+        }
+    }
+
+    sourceSets {
+        jsMain {
+            dependencies {
+                implementation(kotlin("stdlib-js"))
+                implementation(project(":lib"))
+                implementation(npm(projectDir.resolve("src/jsMain/css")))
+            }
+        }
+
+        jsTest {
+            dependencies {
+                implementation(kotlin("test-js"))
             }
         }
     }
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>().configureEach {
-    kotlinOptions {
-        moduleKind = "es"
+    compilerOptions {
+        moduleKind.set(org.jetbrains.kotlin.gradle.dsl.JsModuleKind.MODULE_ES)
     }
 }

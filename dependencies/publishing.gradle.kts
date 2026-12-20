@@ -6,7 +6,7 @@ buildscript {
 
 apply(plugin = "maven-publish")
 
-val archives by configurations
+val archives = configurations.getByName("archives")
 
 configure<PublishingExtension> {
     publications {
@@ -18,7 +18,7 @@ configure<PublishingExtension> {
     repositories {
         maven {
             name = "kotlinSpace"
-            url = uri("https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies")
+            url = uri("https://redirector.kotlinlang.org/maven/kotlin-dependencies")
             credentials(org.gradle.api.artifacts.repositories.PasswordCredentials::class)
         }
     }

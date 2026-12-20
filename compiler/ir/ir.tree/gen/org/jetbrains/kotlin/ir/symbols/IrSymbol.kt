@@ -13,7 +13,6 @@ import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.types.IrSimpleType
-import org.jetbrains.kotlin.ir.types.IrTypeAbbreviation
 import org.jetbrains.kotlin.ir.util.IdSignature
 import org.jetbrains.kotlin.mpp.*
 import org.jetbrains.kotlin.types.model.TypeConstructorMarker
@@ -100,7 +99,12 @@ sealed interface IrClassifierSymbol : IrSymbol, TypeConstructorMarker {
  * Generated from: [org.jetbrains.kotlin.ir.generator.IrSymbolTree.classSymbol]
  *
  * @see IrClass.sealedSubclasses
+ * @see IrFunctionWithLateBinding.companionExtensionClass
  * @see IrScript.targetClass
+ * @see IrReplSnippet.stateObject
+ * @see IrReplSnippet.targetClass
+ * @see IrSimpleFunction.companionExtensionClass
+ * @see IrAnnotation.classSymbol
  * @see IrGetObjectValue.symbol
  * @see IrCall.superQualifierSymbol
  * @see IrInstanceInitializerCall.classSymbol
@@ -116,6 +120,13 @@ interface IrClassSymbol : IrClassifierSymbol, IrBindableSymbol<ClassDescriptor, 
  * @see IrScript.earlierScripts
  */
 interface IrScriptSymbol : IrClassifierSymbol, IrBindableSymbol<ScriptDescriptor, IrScript>
+
+/**
+ * A symbol whose [owner] is [IrReplSnippet].
+ *
+ * Generated from: [org.jetbrains.kotlin.ir.generator.IrSymbolTree.replSnippetSymbol]
+ */
+interface IrReplSnippetSymbol : IrBindableSymbol<Nothing, IrReplSnippet>, TypeConstructorMarker
 
 /**
  * A symbol whose [owner] is [IrTypeParameter].
@@ -178,6 +189,7 @@ sealed interface IrReturnTargetSymbol : IrSymbol {
  *
  * @see IrRawFunctionReference.symbol
  * @see IrFunctionReference.symbol
+ * @see IrRichFunctionReference.reflectionTargetSymbol
  */
 sealed interface IrFunctionSymbol : IrReturnTargetSymbol, FunctionSymbolMarker {
     @UnsafeDuringIrConstructionAPI
@@ -190,6 +202,7 @@ sealed interface IrFunctionSymbol : IrReturnTargetSymbol, FunctionSymbolMarker {
  * Generated from: [org.jetbrains.kotlin.ir.generator.IrSymbolTree.constructorSymbol]
  *
  * @see IrConstructorCall.symbol
+ * @see IrAnnotation.symbol
  * @see IrConstantObject.constructor
  * @see IrDelegatingConstructorCall.symbol
  * @see IrEnumConstructorCall.symbol
@@ -206,6 +219,7 @@ interface IrConstructorSymbol : IrFunctionSymbol, IrBindableSymbol<ClassConstruc
  * @see IrPropertyReference.setter
  * @see IrLocalDelegatedPropertyReference.getter
  * @see IrLocalDelegatedPropertyReference.setter
+ * @see IrRichFunctionReference.overriddenFunctionSymbol
  */
 interface IrSimpleFunctionSymbol : IrFunctionSymbol, IrBindableSymbol<FunctionDescriptor, IrSimpleFunction>, SimpleFunctionSymbolMarker
 
@@ -215,6 +229,15 @@ interface IrSimpleFunctionSymbol : IrFunctionSymbol, IrBindableSymbol<FunctionDe
  * Generated from: [org.jetbrains.kotlin.ir.generator.IrSymbolTree.returnableBlockSymbol]
  */
 interface IrReturnableBlockSymbol : IrReturnTargetSymbol, IrBindableSymbol<FunctionDescriptor, IrReturnableBlock>
+
+/**
+ * A symbol whose [owner] is either [IrProperty] or [IrLocalDelegatedProperty].
+ *
+ * Generated from: [org.jetbrains.kotlin.ir.generator.IrSymbolTree.declarationWithAccessorsSymbol]
+ *
+ * @see IrRichPropertyReference.reflectionTargetSymbol
+ */
+sealed interface IrDeclarationWithAccessorsSymbol : IrSymbol
 
 /**
  * A symbol whose [owner] is [IrProperty].
@@ -228,7 +251,7 @@ interface IrReturnableBlockSymbol : IrReturnTargetSymbol, IrBindableSymbol<Funct
  * @see IrSimpleFunction.correspondingPropertySymbol
  * @see IrPropertyReference.symbol
  */
-interface IrPropertySymbol : IrBindableSymbol<PropertyDescriptor, IrProperty>, PropertySymbolMarker
+interface IrPropertySymbol : IrBindableSymbol<PropertyDescriptor, IrProperty>, IrDeclarationWithAccessorsSymbol, PropertySymbolMarker
 
 /**
  * A symbol whose [owner] is [IrLocalDelegatedProperty].
@@ -237,13 +260,11 @@ interface IrPropertySymbol : IrBindableSymbol<PropertyDescriptor, IrProperty>, P
  *
  * @see IrLocalDelegatedPropertyReference.symbol
  */
-interface IrLocalDelegatedPropertySymbol : IrBindableSymbol<VariableDescriptorWithAccessors, IrLocalDelegatedProperty>
+interface IrLocalDelegatedPropertySymbol : IrDeclarationWithAccessorsSymbol, IrBindableSymbol<VariableDescriptorWithAccessors, IrLocalDelegatedProperty>
 
 /**
  * A symbol whose [owner] is [IrTypeAlias].
  *
  * Generated from: [org.jetbrains.kotlin.ir.generator.IrSymbolTree.typeAliasSymbol]
- *
- * @see IrTypeAbbreviation.typeAlias
  */
 interface IrTypeAliasSymbol : IrBindableSymbol<TypeAliasDescriptor, IrTypeAlias>, TypeAliasSymbolMarker

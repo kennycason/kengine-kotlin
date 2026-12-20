@@ -6,18 +6,16 @@
 package org.jetbrains.kotlin.backend.jvm
 
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.jvm.ir.copyCorrespondingPropertyFrom
-import org.jetbrains.kotlin.backend.jvm.ir.createJvmIrBuilder
-import org.jetbrains.kotlin.backend.jvm.ir.isJvmInterface
-import org.jetbrains.kotlin.backend.jvm.ir.replaceThisByStaticReference
+import org.jetbrains.kotlin.backend.jvm.ir.*
 import org.jetbrains.kotlin.builtins.CompanionObjectMapping
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.builtins.isMappedIntrinsicCompanionObjectClassId
-import org.jetbrains.kotlin.config.LanguageFeature
-import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.config.JvmDefaultMode
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.deserialization.PLATFORM_DEPENDENT_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.ir.declarations.*
@@ -26,20 +24,24 @@ import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.load.java.JvmAbi
+import org.jetbrains.kotlin.load.java.JvmAnnotationNames
+import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_DEFAULT_WITHOUT_COMPATIBILITY_FQ_NAME
+import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_DEFAULT_WITH_COMPATIBILITY_FQ_NAME
 import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.resolve.deprecation.DeprecationResolver
 import org.jetbrains.kotlin.utils.addToStdlib.getOrSetIfNull
 
-private var IrEnumEntry.declaringField: IrField? by irAttribute(followAttributeOwner = false)
-private var IrProperty.staticBackingFields: IrField? by irAttribute(followAttributeOwner = false)
-private var IrSimpleFunction.staticCompanionDeclarations: Pair<IrSimpleFunction, IrSimpleFunction>? by irAttribute(followAttributeOwner = false)
+private var IrEnumEntry.declaringField: IrField? by irAttribute(copyByDefault = false)
+private var IrProperty.staticBackingFields: IrField? by irAttribute(copyByDefault = false)
+private var IrSimpleFunction.staticCompanionDeclarations: Pair<IrSimpleFunction, IrSimpleFunction>? by irAttribute(copyByDefault = false)
 
-private var IrSimpleFunction.defaultImplsMethod: IrSimpleFunction? by irAttribute(followAttributeOwner = false)
-private var IrClass.defaultImplsClass: IrClass? by irAttribute(followAttributeOwner = false)
-private var IrSimpleFunction.defaultImplsRedirection: IrSimpleFunction? by irAttribute(followAttributeOwner = false)
-private var IrSimpleFunction.originalFunctionForDefaultImpl: IrSimpleFunction? by irAttribute(followAttributeOwner = false)
+private var IrSimpleFunction.defaultImplsMethod: IrSimpleFunction? by irAttribute(copyByDefault = false)
+private var IrClass.defaultImplsClass: IrClass? by irAttribute(copyByDefault = false)
+private var IrSimpleFunction.classFakeOverrideReplacement: ClassFakeOverrideReplacement? by irAttribute(copyByDefault = false)
+var IrSimpleFunction.originalFunctionForDefaultImpl: IrSimpleFunction? by irAttribute(copyByDefault = false)
 
-private var IrClass.repeatedAnnotationSyntheticContainer: IrClass? by irAttribute(followAttributeOwner = false)
+private var IrClass.syntheticClassInitTrigger: IrSimpleFunction? by irAttribute(copyByDefault = false)
+
+private var IrClass.repeatedAnnotationSyntheticContainer: IrClass? by irAttribute(copyByDefault = false)
 
 class JvmCachedDeclarations(
     private val context: JvmBackendContext,
@@ -82,19 +84,16 @@ class JvmCachedDeclarations(
                 val hasJvmField = oldField.hasAnnotation(JvmAbi.JVM_FIELD_ANNOTATION_FQ_NAME)
                 val shouldMoveFields = oldParent.isCompanion && (!oldParent.parentAsClass.isJvmInterface || hasJvmField)
                 if (shouldMoveFields) {
-                   parent = oldParent.parentAsClass
-                   val isPrivate = DescriptorVisibilities.isPrivate(oldField.visibility)
-                   val parentIsPrivate = DescriptorVisibilities.isPrivate(oldParent.visibility)
-                   annotations = if (parentIsPrivate && !isPrivate) {
-                       context.createJvmIrBuilder(this.symbol).run {
-                           filterOutAnnotations(
-                               DeprecationResolver.JAVA_DEPRECATED,
-                               oldField.annotations
-                           ) + irCall(irSymbols.javaLangDeprecatedConstructorWithDeprecatedFlag)
-                       }
-                   } else {
-                       oldField.annotations
-                   }
+                    parent = oldParent.parentAsClass
+                    val isPrivate = DescriptorVisibilities.isPrivate(oldField.visibility)
+                    val parentIsPrivate = DescriptorVisibilities.isPrivate(oldParent.visibility)
+                    if (parentIsPrivate && !isPrivate) {
+                        with(context.createJvmIrBuilder(this.symbol)) {
+                            copyAnnotationsAndAddJavaLangDeprecated(oldField)
+                        }
+                    } else {
+                        annotations = oldField.annotations
+                    }
                 } else {
                     parent = oldParent
                     annotations = oldField.annotations
@@ -116,14 +115,13 @@ class JvmCachedDeclarations(
                 val staticExternal = context.irFactory.buildFun {
                     updateFrom(jvmStaticFunction)
                     name = jvmStaticFunction.name
-                    returnType = jvmStaticFunction.returnType
                 }.apply {
                     parent = companion.parent
                     copyAttributes(jvmStaticFunction)
                     copyAnnotationsFrom(jvmStaticFunction)
                     copyCorrespondingPropertyFrom(jvmStaticFunction)
-                    copyParameterDeclarationsFrom(jvmStaticFunction)
-                    dispatchReceiverParameter = null
+                    copyFunctionSignatureFrom(jvmStaticFunction)
+                    parameters = nonDispatchParameters
                     metadata = jvmStaticFunction.metadata
                 }
                 staticExternal to companion.makeProxy(staticExternal, isStatic = false)
@@ -164,21 +162,24 @@ class JvmCachedDeclarations(
             copyAttributes(target)
             copyTypeParametersFrom(target)
             copyAnnotationsFrom(target)
+            parameters = target.nonDispatchParameters.map { it.copyTo(this) }
             if (!isStatic) {
-                dispatchReceiverParameter = thisReceiver?.copyTo(this, type = defaultType)
+                parameters = listOfNotNull(
+                    thisReceiver?.copyTo(this, type = defaultType, kind = IrParameterKind.DispatchReceiver)
+                ) + parameters
             }
-            extensionReceiverParameter = target.extensionReceiverParameter?.copyTo(this)
-            valueParameters = target.valueParameters.map { it.copyTo(this) }
 
             body = context.createIrBuilder(symbol).run {
                 irExprBody(irCall(target).apply {
                     passTypeArgumentsFrom(this@proxy)
+
+                    var dstIndex = 0
                     if (target.dispatchReceiverParameter != null) {
-                        dispatchReceiver = irGetField(null, getFieldForObjectInstance(target.parentAsClass))
+                        arguments[dstIndex++] = irGetField(null, getFieldForObjectInstance(target.parentAsClass))
                     }
-                    extensionReceiverParameter?.let { extensionReceiver = irGet(it) }
-                    for ((i, valueParameter) in valueParameters.withIndex()) {
-                        putValueArgument(i, irGet(valueParameter))
+                    for (param in parameters) {
+                        if (param.kind == IrParameterKind.DispatchReceiver) continue
+                        arguments[dstIndex++] = irGet(param)
                     }
                 })
             }
@@ -221,15 +222,12 @@ class JvmCachedDeclarations(
                 visibility = defaultImplsVisibility,
                 isFakeOverride = false,
                 typeParametersFromContext = parent.typeParameters,
-                remapMultiFieldValueClassStructure = context::remapMultiFieldValueClassStructure
             ).also {
                 it.copyCorrespondingPropertyFrom(interfaceFun)
 
                 if (forCompatibilityMode && !interfaceFun.resolveFakeOverrideOrFail().origin.isSynthetic) {
-                    context.createJvmIrBuilder(it.symbol).run {
-                        it.annotations = it.annotations
-                            .filterNot { it.symbol.owner.constructedClass.hasEqualFqName(DeprecationResolver.JAVA_DEPRECATED) }
-                            .plus(irCall(irSymbols.javaLangDeprecatedConstructorWithDeprecatedFlag))
+                    with(context.createJvmIrBuilder(it.symbol)) {
+                        it.addJavaLangDeprecatedAnnotation()
                     }
                 }
 
@@ -238,9 +236,6 @@ class JvmCachedDeclarations(
         }
     }
 
-    fun getOriginalFunctionForDefaultImpl(defaultImplFun: IrSimpleFunction): IrSimpleFunction? =
-        defaultImplFun.originalFunctionForDefaultImpl
-
     fun getDefaultImplsClass(interfaceClass: IrClass): IrClass =
         interfaceClass::defaultImplsClass.getOrSetIfNull {
             context.irFactory.buildClass {
@@ -248,43 +243,84 @@ class JvmCachedDeclarations(
                 endOffset = interfaceClass.endOffset
                 origin = JvmLoweredDeclarationOrigin.DEFAULT_IMPLS
                 name = Name.identifier(JvmAbi.DEFAULT_IMPLS_CLASS_NAME)
+                // The DefaultImpls class shall have visibility at least of the original interface, but
+                // it also should not be protected or internal as a nested class of an interface. So,
+                // the safest option is to make it public.
+                visibility = DescriptorVisibilities.PUBLIC
             }.apply {
                 parent = interfaceClass
-                createImplicitParameterDeclarationWithWrappedDescriptor()
+                createThisReceiverParameter()
             }
         }
 
-    fun getDefaultImplsRedirection(fakeOverride: IrSimpleFunction): IrSimpleFunction =
-        fakeOverride::defaultImplsRedirection.getOrSetIfNull {
-            assert(fakeOverride.isFakeOverride)
-            val irClass = fakeOverride.parentAsClass
-            val redirectFunction = context.irFactory.buildFun {
-                origin = JvmLoweredDeclarationOrigin.SUPER_INTERFACE_METHOD_BRIDGE
-                name = fakeOverride.name
-                visibility = fakeOverride.visibility
-                modality = fakeOverride.modality
-                returnType = fakeOverride.returnType
-                isInline = fakeOverride.isInline
-                isExternal = false
-                isTailrec = false
-                isSuspend = fakeOverride.isSuspend
-                isOperator = fakeOverride.isOperator
-                isInfix = fakeOverride.isInfix
-                isExpect = false
-                isFakeOverride = false
+    fun getSyntheticClassInitTrigger(irClass: IrClass): IrSimpleFunction =
+        irClass::syntheticClassInitTrigger.getOrSetIfNull {
+            context.irFactory.buildFun {
+                origin = JvmLoweredDeclarationOrigin.INTERFACE_PRIVATE_FIELDS_CLASS
+                name = Name.identifier("init")
+                returnType = context.irBuiltIns.unitType
             }.apply {
                 parent = irClass
-                overriddenSymbols = fakeOverride.overriddenSymbols
-                copyParameterDeclarationsFrom(fakeOverride)
-                // The fake override's dispatch receiver has the same type as the real declaration's,
-                // i.e. some superclass of the current class. This is not good for accessibility checks.
-                dispatchReceiverParameter?.type = irClass.defaultType
-                annotations = fakeOverride.annotations
-                copyCorrespondingPropertyFrom(fakeOverride)
+                body = irClass.factory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET)
             }
-            context.remapMultiFieldValueClassStructure(fakeOverride, redirectFunction, parametersMappingOrNull = null)
-            redirectFunction
         }
+
+    fun getClassFakeOverrideReplacement(fakeOverride: IrSimpleFunction): ClassFakeOverrideReplacement =
+        if (!fakeOverride.isFakeOverride || fakeOverride.parentAsClass.isJvmInterface) {
+            ClassFakeOverrideReplacement.None
+        } else fakeOverride::classFakeOverrideReplacement.getOrSetIfNull {
+            computeClassFakeOverrideReplacement(fakeOverride) ?: ClassFakeOverrideReplacement.None
+        }
+
+    private fun computeClassFakeOverrideReplacement(fakeOverride: IrSimpleFunction): ClassFakeOverrideReplacement? {
+        val implementation = fakeOverride.findInterfaceImplementation(context.config.jvmDefaultMode, allowJvmDefault = true) ?: return null
+        val newFunction = context.irFactory.createDefaultImplsRedirection(fakeOverride)
+        val superFunction = firstSuperMethodFromKotlin(newFunction, implementation).owner
+
+        findDefaultImplsRedirection(implementation, newFunction, superFunction)?.let { return it }
+        if (needsJvmDefaultCompatibilityBridge(fakeOverride)) {
+            return ClassFakeOverrideReplacement.DefaultCompatibilityBridge(newFunction, superFunction)
+        }
+        return null
+    }
+
+    private fun findDefaultImplsRedirection(
+        implementation: IrSimpleFunction, newFunction: IrSimpleFunction, superFunction: IrSimpleFunction,
+    ): ClassFakeOverrideReplacement.DefaultImplsRedirection? {
+        val callee =
+            if (implementation.origin == IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB ||
+                implementation.origin == IrDeclarationOrigin.FUNCTION_FOR_DEFAULT_PARAMETER ||
+                implementation.hasAnnotation(PLATFORM_DEPENDENT_ANNOTATION_FQ_NAME)
+            ) {
+                return null
+            } else if (implementation.isDefinitelyNotDefaultImplsMethod(context.config.jvmDefaultMode, implementation)) {
+                val klass = newFunction.parentAsClass
+                when (context.config.jvmDefaultMode) {
+                    JvmDefaultMode.NO_COMPATIBILITY if !klass.hasAnnotation(JVM_DEFAULT_WITH_COMPATIBILITY_FQ_NAME) -> return null
+                    JvmDefaultMode.ENABLE if klass.hasAnnotation(JVM_DEFAULT_WITHOUT_COMPATIBILITY_FQ_NAME) -> return null
+                    else -> superFunction
+                }
+            } else {
+                getDefaultImplsFunction(superFunction)
+            }
+
+        return ClassFakeOverrideReplacement.DefaultImplsRedirection(newFunction, superFunction, callee)
+    }
+
+    // Generating the default compatibility bridge is only necessary if there's a risk that some other method will be called at runtime
+    // by JVM when resolving the call to method from this class. This is only possible when this class has a superclass, where this method
+    // is present as a bridge to DefaultImpls of some other interface.
+    private fun needsJvmDefaultCompatibilityBridge(declaration: IrSimpleFunction): Boolean {
+        var current: IrSimpleFunction? = declaration.overriddenSymbols.singleOrNull { it.owner.parentAsClass.isClass }?.owner
+        while (current != null) {
+            if (current.modality == Modality.ABSTRACT) return false
+
+            if (current.findInterfaceImplementation(context.config.jvmDefaultMode) != null) return true
+
+            current = current.overriddenSymbols.singleOrNull { it.owner.parentAsClass.isClass }?.owner
+        }
+        return false
+    }
 
     fun getRepeatedAnnotationSyntheticContainer(annotationClass: IrClass): IrClass =
         annotationClass::repeatedAnnotationSyntheticContainer.getOrSetIfNull {
@@ -292,7 +328,7 @@ class JvmCachedDeclarations(
                 kind = ClassKind.ANNOTATION_CLASS
                 name = Name.identifier(JvmAbi.REPEATABLE_ANNOTATION_CONTAINER_NAME)
             }.apply {
-                createImplicitParameterDeclarationWithWrappedDescriptor()
+                createThisReceiverParameter()
                 parent = annotationClass
                 superTypes = listOf(context.irBuiltIns.annotationType)
             }
@@ -322,33 +358,28 @@ class JvmCachedDeclarations(
             containerClass.annotations = annotationClass.annotations
                 .filter {
                     it.isAnnotationWithEqualFqName(StandardNames.FqNames.retention) ||
-                            it.isAnnotationWithEqualFqName(StandardNames.FqNames.target)
+                            it.isAnnotationWithEqualFqName(StandardNames.FqNames.target) ||
+                            it.isAnnotationWithEqualFqName(JvmAnnotationNames.INHERITED_ANNOTATION)
                 }
                 .map { it.deepCopyWithSymbols(containerClass) } +
-                    context.createJvmIrBuilder(containerClass.symbol).irCall(context.ir.symbols.repeatableContainer.constructors.single())
+                    context.createJvmIrBuilder(containerClass.symbol).irAnnotation(context.symbols.repeatableContainer.constructors.single())
 
             containerClass
         }
 }
 
-private var IrClass.fieldForObjectInstance: IrField? by irAttribute(followAttributeOwner = false)
-private var IrClass.interfaceCompanionFieldForObjectInstance: IrField? by irAttribute(followAttributeOwner = false)
+private var IrClass.fieldForObjectInstance: IrField? by irAttribute(copyByDefault = false)
+private var IrClass.interfaceCompanionFieldForObjectInstance: IrField? by irAttribute(copyByDefault = false)
 
 /*
     This class keeps track of singleton fields for instances of object classes.
  */
-class CachedFieldsForObjectInstances(
-    private val irFactory: IrFactory,
-    private val languageVersionSettings: LanguageVersionSettings,
-) {
+class CachedFieldsForObjectInstances(private val irFactory: IrFactory) {
     fun getFieldForObjectInstance(singleton: IrClass): IrField =
         singleton::fieldForObjectInstance.getOrSetIfNull {
             val originalVisibility = singleton.visibility
             val isNotMappedCompanion = singleton.isCompanion && !singleton.isMappedIntrinsicCompanionObject()
-            val useProperVisibilityForCompanion =
-                languageVersionSettings.supportsFeature(LanguageFeature.ProperVisibilityForCompanionObjectInstanceField)
-                        && singleton.isCompanion
-                        && !singleton.parentAsClass.isInterface
+            val useProperVisibilityForCompanion = singleton.isCompanion && !singleton.parentAsClass.isInterface
             irFactory.buildField {
                 name = if (isNotMappedCompanion) singleton.name else Name.identifier(JvmAbi.INSTANCE_FIELD)
                 type = singleton.defaultType

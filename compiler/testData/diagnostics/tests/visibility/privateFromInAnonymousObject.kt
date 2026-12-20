@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 
 class Base {
@@ -18,3 +18,6 @@ class Base {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, init, localProperty,
+nestedClass, propertyDeclaration */

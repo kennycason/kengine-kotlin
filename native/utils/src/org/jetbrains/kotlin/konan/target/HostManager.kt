@@ -60,12 +60,10 @@ open class HostManager() {
     )
 
     private val appleTargets = setOf(
-        MACOS_X64,
         MACOS_ARM64,
         IOS_ARM64,
         IOS_X64,
         IOS_SIMULATOR_ARM64,
-        WATCHOS_ARM32,
         WATCHOS_ARM64,
         WATCHOS_X64,
         WATCHOS_SIMULATOR_ARM64,
@@ -86,7 +84,6 @@ open class HostManager() {
     val enabledByHost: Map<KonanTarget, Set<KonanTarget>> = mapOf(
         LINUX_X64 to commonTargets + n64Targets,
         MINGW_X64 to commonTargets,
-        MACOS_X64 to commonTargets + appleTargets + switchTargets + n64Targets,
         MACOS_ARM64 to commonTargets + appleTargets + switchTargets + n64Targets
     )
 
@@ -118,8 +115,14 @@ open class HostManager() {
 
         @JvmStatic
         fun platformName(): String {
-            val hostOs = hostOs()
-            val arch = hostArch()
+            val hostOs = runCatching {
+                HostManager.hostOs()
+            }.getOrDefault(System.getProperty("os.name", "unknown_os"))
+
+            val arch = runCatching {
+                HostManager.hostArch()
+            }.getOrDefault(System.getProperty("os.arch", "unknown_arch"))
+
             return when (hostOs) {
                 "osx" -> "macos-$arch"
                 else -> "$hostOs-$arch"
@@ -128,7 +131,6 @@ open class HostManager() {
 
         val jniHostPlatformIncludeDir: String
             get() = when (host) {
-                MACOS_X64,
                 MACOS_ARM64 -> "darwin"
                 LINUX_X64 -> "linux"
                 MINGW_X64 -> "win32"
@@ -153,24 +155,28 @@ open class HostManager() {
             }
 
         private val hostMapping: Map<Pair<String, String>, KonanTarget> = mapOf(
-            Pair("osx", "x86_64") to MACOS_X64,
             Pair("osx", "aarch64") to MACOS_ARM64,
             Pair("linux", "x86_64") to LINUX_X64,
             Pair("windows", "x86_64") to MINGW_X64
         )
 
-        val host: KonanTarget = determineHost(hostOs(), hostArchOrNull())
+        @JvmStatic
+        val host: KonanTarget get() = determineHost(hostOs(), hostArchOrNull())
+
+        /** Returns [KonanTarget] representing current host
+         *  or `null` if current host is unknown for Kotlin Native */
+        val hostOrNull: KonanTarget?
+            get() = try {
+                host
+            } catch (_: TargetSupportException) {
+                null
+            }
 
         private fun determineHost(os: String, arch: String?): KonanTarget {
             hostMapping[os to arch]?.let {
                 return it
             }
-            // https://youtrack.jetbrains.com/issue/KT-48566.
-            // Workaround for unsupported host architectures.
-            // It is obviously incorrect, but makes Gradle plugin work.
-            hostMapping.entries.firstOrNull { (host, _) -> host.first == os }?.let {
-                return it.value
-            }
+
             throw TargetSupportException("Unknown host target: $os $arch")
         }
 
@@ -178,9 +184,17 @@ open class HostManager() {
         val defaultJvmArgs = listOf("-XX:TieredStopAtLevel=1", "-ea", "-Dfile.encoding=UTF-8")
         val regularJvmArgs = defaultJvmArgs + "-Xmx3G"
 
-        val hostIsMac = (host.family == Family.OSX)
-        val hostIsLinux = (host.family == Family.LINUX)
-        val hostIsMingw = (host.family == Family.MINGW)
+        @JvmStatic
+        val hostIsSupported: Boolean get() = hostOrNull != null
+
+        @JvmStatic
+        val hostIsMac get() = hostOrNull?.family == Family.OSX
+
+        @JvmStatic
+        val hostIsLinux get() = hostOrNull?.family == Family.LINUX
+
+        @JvmStatic
+        val hostIsMingw get() = hostOrNull?.family == Family.MINGW
 
         @JvmStatic
         val hostName: String
@@ -188,11 +202,10 @@ open class HostManager() {
 
         private val targetAliasResolutions = mapOf(
             "linux" to "linux_x64",
-            "macbook" to "macos_x64",
-            "macos" to "macos_x64",
-            "imac" to "macos_x64",
+            "macbook" to "macos_arm64",
+            "macos" to "macos_arm64",
+            "imac" to "macos_arm64",
             "raspberrypi" to "linux_arm32_hfp",
-            "iphone32" to "ios_arm32",
             "iphone" to "ios_arm64",
             "ipad" to "ios_arm64",
             "ios" to "ios_arm64",

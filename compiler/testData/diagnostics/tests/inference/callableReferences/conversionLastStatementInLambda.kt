@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-55729, KT-55931, KT-55936
 
 fun main(b: Boolean) {
@@ -14,16 +14,16 @@ fun main(b: Boolean) {
 
     callWithLambda {
         // Doesn't work in K1, but does in K2 (see KT-55931)
-        if (b) <!TYPE_MISMATCH!>{
-            <!TYPE_MISMATCH!>::<!TYPE_MISMATCH!>test1<!><!>
-        }<!> else <!TYPE_MISMATCH!>{
-            <!TYPE_MISMATCH!>::<!TYPE_MISMATCH!>test2<!><!>
-        }<!>
+        if (b) {
+            ::test1
+        } else {
+            ::test2
+        }
     }
 
     callWithLambda {
         // Doesn't work in K1, but does in K2
-        (<!TYPE_MISMATCH, TYPE_MISMATCH!>::<!TYPE_MISMATCH!>test1<!><!>)
+        (::test1)
     }
 }
 
@@ -31,3 +31,6 @@ fun test1(): String = ""
 fun test2(): String = ""
 
 fun callWithLambda(action: () -> () -> Unit) {}
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType, ifExpression, lambdaLiteral,
+stringLiteral */

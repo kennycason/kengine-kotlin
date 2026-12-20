@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-70194
 // RENDER_DIAGNOSTICS_FULL_TEXT
 
@@ -18,5 +19,8 @@ object O1 : A, B
 object O2 : A, B
 
 fun test() {
-    val a: Int = <!TYPE_MISMATCH!>Flexier.<!TYPE_MISMATCH!>flexify(if (true) O1 else O2)<!><!>
+    val a: Int = Flexier.<!INITIALIZER_TYPE_MISMATCH!>flexify<!>(if (true) O1 else O2)
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, interfaceDeclaration, intersectionType,
+javaFunction, localProperty, objectDeclaration, propertyDeclaration */

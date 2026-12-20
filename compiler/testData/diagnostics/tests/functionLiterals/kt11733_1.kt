@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 // FILE: Predicate.java
@@ -15,3 +15,6 @@ fun main() {
         true
     })
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, infix, javaType,
+lambdaLiteral, nullableType, typeParameter, typeWithExtension */

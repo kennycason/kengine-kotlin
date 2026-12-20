@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: J.java
 
 import org.jetbrains.annotations.*;
@@ -17,3 +17,5 @@ public class J {
 class A : List<String> by J.staticNN
 class B : List<String> by <!TYPE_MISMATCH!>J.staticN<!>
 class C : List<String> by J.staticJ
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, inheritanceDelegation, javaProperty, nullableType */

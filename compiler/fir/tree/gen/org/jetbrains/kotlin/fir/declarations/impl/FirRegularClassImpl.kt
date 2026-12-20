@@ -12,6 +12,7 @@ package org.jetbrains.kotlin.fir.declarations.impl
 
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.descriptors.ClassKind
+import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirImplementationDetail
 import org.jetbrains.kotlin.fir.FirModuleData
 import org.jetbrains.kotlin.fir.MutableOrEmptyList
@@ -27,7 +28,7 @@ import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.fir.visitors.transformInplace
 import org.jetbrains.kotlin.name.Name
 
-@OptIn(FirImplementationDetail::class, ResolveStateAccess::class)
+@OptIn(FirImplementationDetail::class, ResolveStateAccess::class, DirectDeclarationsAccess::class)
 internal class FirRegularClassImpl(
     override val source: KtSourceElement?,
     resolvePhase: FirResolvePhase,
@@ -37,16 +38,20 @@ internal class FirRegularClassImpl(
     override val typeParameters: MutableList<FirTypeParameterRef>,
     override var status: FirDeclarationStatus,
     override var deprecationsProvider: DeprecationsProvider,
+    override val scopeProvider: FirScopeProvider,
     override val classKind: ClassKind,
+    @property:DirectDeclarationsAccess
     override val declarations: MutableList<FirDeclaration>,
     override var annotations: MutableOrEmptyList<FirAnnotation>,
-    override val scopeProvider: FirScopeProvider,
+    override var staticControlFlowGraphReference: FirControlFlowGraphReference?,
     override val name: Name,
     override val symbol: FirRegularClassSymbol,
     override var companionObjectSymbol: FirRegularClassSymbol?,
     override val superTypeRefs: MutableList<FirTypeRef>,
-    override var contextReceivers: MutableOrEmptyList<FirContextReceiver>,
+    override var contextParameters: MutableOrEmptyList<FirValueParameter>,
 ) : FirRegularClass() {
+    override val isLocal: Boolean
+        get() = status.visibility == Visibilities.Local
     override var controlFlowGraphReference: FirControlFlowGraphReference? = null
     override val hasLazyNestedClassifiers: Boolean
         get() = false
@@ -54,6 +59,8 @@ internal class FirRegularClassImpl(
     init {
         symbol.bind(this)
         resolveState = resolvePhase.asResolveState()
+        @Suppress("SENSELESS_COMPARISON")
+        require(source != null || origin != FirDeclarationOrigin.Source) { "${this::class.simpleName} with Source origin was instantiated without a source element." }
     }
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {
@@ -62,8 +69,9 @@ internal class FirRegularClassImpl(
         controlFlowGraphReference?.accept(visitor, data)
         declarations.forEach { it.accept(visitor, data) }
         annotations.forEach { it.accept(visitor, data) }
+        staticControlFlowGraphReference?.accept(visitor, data)
         superTypeRefs.forEach { it.accept(visitor, data) }
-        contextReceivers.forEach { it.accept(visitor, data) }
+        contextParameters.forEach { it.accept(visitor, data) }
     }
 
     override fun <D> transformChildren(transformer: FirTransformer<D>, data: D): FirRegularClassImpl {
@@ -72,8 +80,9 @@ internal class FirRegularClassImpl(
         controlFlowGraphReference = controlFlowGraphReference?.transform(transformer, data)
         transformDeclarations(transformer, data)
         transformAnnotations(transformer, data)
+        staticControlFlowGraphReference = staticControlFlowGraphReference?.transform(transformer, data)
         transformSuperTypeRefs(transformer, data)
-        contextReceivers.transformInplace(transformer, data)
+        transformContextParameters(transformer, data)
         return this
     }
 
@@ -102,6 +111,11 @@ internal class FirRegularClassImpl(
         return this
     }
 
+    override fun <D> transformContextParameters(transformer: FirTransformer<D>, data: D): FirRegularClassImpl {
+        contextParameters.transformInplace(transformer, data)
+        return this
+    }
+
     override fun replaceStatus(newStatus: FirDeclarationStatus) {
         status = newStatus
     }
@@ -114,8 +128,18 @@ internal class FirRegularClassImpl(
         controlFlowGraphReference = newControlFlowGraphReference
     }
 
+    override fun replaceDeclarations(newDeclarations: List<FirDeclaration>) {
+        if (declarations === newDeclarations) return
+        declarations.clear()
+        declarations.addAll(newDeclarations)
+    }
+
     override fun replaceAnnotations(newAnnotations: List<FirAnnotation>) {
         annotations = newAnnotations.toMutableOrEmpty()
+    }
+
+    override fun replaceStaticControlFlowGraphReference(newStaticControlFlowGraphReference: FirControlFlowGraphReference?) {
+        staticControlFlowGraphReference = newStaticControlFlowGraphReference
     }
 
     override fun replaceCompanionObjectSymbol(newCompanionObjectSymbol: FirRegularClassSymbol?) {

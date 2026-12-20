@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,39 +11,32 @@ import org.jetbrains.kotlin.analysis.low.level.api.fir.lazy.resolve.FirLazyBodie
 import org.jetbrains.kotlin.analysis.low.level.api.fir.lazy.resolve.NonLocalAnnotationVisitor
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.llFirSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkAnnotationsAreResolved
-import org.jetbrains.kotlin.fir.*
+import org.jetbrains.kotlin.fir.FirAnnotationContainer
+import org.jetbrains.kotlin.fir.FirElementWithResolveState
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.canHaveDeferredReturnTypeCalculation
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.expressions.builder.buildArgumentList
+import org.jetbrains.kotlin.fir.expressions.FirAnnotation
+import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
+import org.jetbrains.kotlin.fir.expressions.FirEmptyArgumentList
 import org.jetbrains.kotlin.fir.expressions.impl.FirResolvedArgumentList
-import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
-import org.jetbrains.kotlin.fir.references.isError
 import org.jetbrains.kotlin.fir.resolve.ResolutionMode
 import org.jetbrains.kotlin.fir.resolve.transformers.plugin.FirAnnotationArgumentsTransformer
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
-import org.jetbrains.kotlin.fir.types.FirTypeProjection
 import org.jetbrains.kotlin.fir.visitors.transformSingle
 
 internal object LLFirAnnotationArgumentsLazyResolver : LLFirLazyResolver(FirResolvePhase.ANNOTATION_ARGUMENTS) {
     override fun createTargetResolver(target: LLFirResolveTarget): LLFirTargetResolver = LLFirAnnotationArgumentsTargetResolver(target)
 
     override fun phaseSpecificCheckIsResolved(target: FirElementWithResolveState) {
-        if (target !is FirAnnotationContainer) return
-        checkAnnotationsAreResolved(target)
+        if (target is FirAnnotationContainer) {
+            checkAnnotationsAreResolved(target)
+        }
 
         when (target) {
-            is FirCallableDeclaration -> {
-                checkAnnotationsAreResolved(target, target.returnTypeRef)
-                val receiverParameter = target.receiverParameter
-                if (receiverParameter != null) {
-                    checkAnnotationsAreResolved(receiverParameter)
-                    checkAnnotationsAreResolved(target, receiverParameter.typeRef)
-                }
-
-                checkAnnotationsAreResolved(target.contextReceivers, target)
-            }
-
+            is FirCallableDeclaration -> checkAnnotationsAreResolved(target, target.returnTypeRef)
+            is FirReceiverParameter -> checkAnnotationsAreResolved(target, target.typeRef)
             is FirTypeParameter -> {
                 for (bound in target.bounds) {
                     checkAnnotationsAreResolved(target, bound)
@@ -54,13 +47,6 @@ internal object LLFirAnnotationArgumentsLazyResolver : LLFirLazyResolver(FirReso
                 for (typeRef in target.superTypeRefs) {
                     checkAnnotationsAreResolved(target, typeRef)
                 }
-
-                checkAnnotationsAreResolved(target.contextReceivers, target)
-            }
-
-            is FirScript -> for (receiver in target.receivers) {
-                checkAnnotationsAreResolved(receiver)
-                checkAnnotationsAreResolved(target, receiver.typeRef)
             }
 
             is FirTypeAlias -> checkAnnotationsAreResolved(target, target.expandedTypeRef)
@@ -147,13 +133,12 @@ private class LLFirAnnotationArgumentsTargetResolver(resolveTarget: LLFirResolve
 
     override fun doLazyResolveUnderLock(target: FirElementWithResolveState) {
         // There is no sense to resolve such declarations as they do not have their own annotations
-        if (target is FirCallableDeclaration && target.isCopyCreatedInScope) return
+        if (target is FirCallableDeclaration && target.canHaveDeferredReturnTypeCalculation) return
 
         resolveWithKeeper(
             target,
             target.llFirSession,
             AnnotationArgumentsStateKeepers.DECLARATION,
-            prepareTarget = FirLazyBodiesCalculator::calculateAnnotations,
         ) {
             transformAnnotations(target)
         }
@@ -171,90 +156,87 @@ private class LLFirAnnotationArgumentsTargetResolver(resolveTarget: LLFirResolve
 
     @Deprecated("Should never be called directly, only for override purposes, please use withRegularClass", level = DeprecationLevel.ERROR)
     override fun withContainingRegularClass(firClass: FirRegularClass, action: () -> Unit) {
-        transformer.declarationsTransformer.withRegularClass(firClass) {
+        transformer.declarationsTransformer.forRegularClassBody(firClass) {
             action()
             firClass
         }
     }
 
     private fun transformAnnotations(target: FirElementWithResolveState) {
-        when {
-            target is FirRegularClass -> {
+        when (target) {
+            is FirRegularClass -> {
                 val declarationTransformer = transformer.declarationsTransformer
                 declarationTransformer.context.withClassHeader(target) {
                     target.transformAnnotations(declarationTransformer, ResolutionMode.ContextIndependent)
                     target.transformTypeParameters(declarationTransformer, ResolutionMode.ContextIndependent)
                     target.transformSuperTypeRefs(declarationTransformer, ResolutionMode.ContextIndependent)
+                    target.contextParameters.forEach { it.transformSingle(declarationTransformer, ResolutionMode.ContextIndependent) }
                 }
             }
 
-            target is FirScript -> target.transformAnnotations(transformer.declarationsTransformer, ResolutionMode.ContextIndependent)
-            target is FirFile -> transformer.declarationsTransformer.withFile(target) {
+            is FirScript, is FirReplSnippet -> {
                 target.transformAnnotations(transformer.declarationsTransformer, ResolutionMode.ContextIndependent)
             }
 
-            target.isRegularDeclarationWithAnnotation -> target.transformSingle(transformer, ResolutionMode.ContextIndependent)
-            target is FirCodeFragment -> {}
+            is FirFile -> transformer.declarationsTransformer.withFile(target) {
+                target.transformAnnotations(transformer.declarationsTransformer, ResolutionMode.ContextIndependent)
+            }
+
+            is FirCallableDeclaration, is FirAnonymousInitializer, is FirDanglingModifierList, is FirTypeAlias -> {
+                target.transformSingle(transformer, ResolutionMode.ContextIndependent)
+            }
+
+            is FirCodeFragment -> {}
             else -> throwUnexpectedFirElementError(target)
         }
     }
 }
 
-internal val FirElementWithResolveState.isRegularDeclarationWithAnnotation: Boolean
-    get() = when (this) {
-        is FirCallableDeclaration,
-        is FirAnonymousInitializer,
-        is FirDanglingModifierList,
-        is FirTypeAlias,
-        -> true
-        else -> false
-    }
-
 internal object AnnotationArgumentsStateKeepers {
-    private val ANNOTATION: StateKeeper<FirAnnotation, FirSession> = stateKeeper { _, session ->
-        add(ANNOTATION_BASE, session)
-        add(FirAnnotation::argumentMapping, FirAnnotation::replaceArgumentMapping)
-        add(FirAnnotation::typeArgumentsCopied, FirAnnotation::replaceTypeArguments)
+    private val ANNOTATION: StateKeeper<FirAnnotation, FirSession> = stateKeeper { builder, _, session ->
+        builder.add(ANNOTATION_BASE, session)
+        builder.add(FirAnnotation::argumentMapping, FirAnnotation::replaceArgumentMapping)
+        builder.add(FirAnnotation::typeArguments, FirAnnotation::replaceTypeArguments) { typeArguments ->
+            // To avoid modification of the original list
+            if (typeArguments.isEmpty()) typeArguments else ArrayList(typeArguments)
+        }
     }
 
-    private val ANNOTATION_BASE: StateKeeper<FirAnnotation, FirSession> = stateKeeper { annotation, session ->
+    private val ANNOTATION_BASE: StateKeeper<FirAnnotation, FirSession> = stateKeeper { builder, annotation, session ->
         if (annotation is FirAnnotationCall) {
-            entity(annotation, ANNOTATION_CALL, session)
+            builder.entity(annotation, ANNOTATION_CALL, session)
         }
     }
 
-    private val ANNOTATION_CALL: StateKeeper<FirAnnotationCall, FirSession> = stateKeeper { annotationCall, session ->
-        add(FirAnnotationCall::calleeReference, FirAnnotationCall::replaceCalleeReference)
-
-        val argumentList = annotationCall.argumentList
-        if (argumentList !is FirResolvedArgumentList && argumentList !is FirEmptyArgumentList) {
-            add(FirAnnotationCall::argumentList, FirAnnotationCall::replaceArgumentList) { oldList ->
-                val newArguments = FirLazyBodiesCalculator.createArgumentsForAnnotation(annotationCall, session).arguments
-                buildArgumentList {
-                    source = oldList.source
-                    for ((index, argument) in oldList.arguments.withIndex()) {
-                        val replacement = when {
-                            argument is FirPropertyAccessExpression && argument.calleeReference.let { it.isError() || it is FirResolvedNamedReference } -> argument
-                            else -> newArguments[index]
-                        }
-
-                        arguments.add(replacement)
-                    }
-                }
-            }
-        }
+    private val ANNOTATION_CALL: StateKeeper<FirAnnotationCall, FirSession> = stateKeeper { builder, _, _ ->
+        builder.add(FirAnnotationCall::calleeReference, FirAnnotationCall::replaceCalleeReference)
+        builder.add(FirAnnotationCall::argumentList, FirAnnotationCall::replaceArgumentList)
     }
 
-    val DECLARATION: StateKeeper<FirElementWithResolveState, FirSession> = stateKeeper { target, session ->
+    val DECLARATION: StateKeeper<FirElementWithResolveState, FirSession> = stateKeeper { builder, target, session ->
+        val annotationCalls = hashSetOf<FirAnnotationCall>()
+
         val visitor = object : NonLocalAnnotationVisitor<Unit>() {
             override fun processAnnotation(annotation: FirAnnotation, data: Unit) {
-                entity(annotation, ANNOTATION, session)
+                builder.entity(annotation, ANNOTATION, session)
+
+                if (annotation is FirAnnotationCall) {
+                    annotationCalls += annotation
+                }
             }
         }
 
         target.accept(visitor, Unit)
+
+        // Argument calculation has to be done after the state keeper finished to properly handle possible exception from the argument calculation
+        builder.postProcess {
+            for (annotationCall in annotationCalls) {
+                val oldList = annotationCall.argumentList
+                if (oldList is FirResolvedArgumentList || oldList is FirEmptyArgumentList) continue
+
+                val newArgumentList = FirLazyBodiesCalculator.createArgumentsForAnnotation(annotationCall, session)
+                annotationCall.replaceArgumentList(newArgumentList)
+            }
+        }
     }
 }
-
-private val FirAnnotation.typeArgumentsCopied: List<FirTypeProjection>
-    get() = if (typeArguments.isEmpty()) emptyList() else ArrayList(typeArguments)

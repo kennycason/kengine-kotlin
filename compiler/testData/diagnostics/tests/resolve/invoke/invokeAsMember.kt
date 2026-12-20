@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Foo {
     operator fun invoke() {}
 }
@@ -59,3 +59,6 @@ fun test(d: D, c: C) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, interfaceDeclaration, lambdaLiteral, operator,
+propertyDeclaration, propertyWithExtensionReceiver */

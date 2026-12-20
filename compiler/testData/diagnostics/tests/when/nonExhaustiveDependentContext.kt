@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 fun bar(a: String): String {
     return when {
         a.length == 1 -> {
@@ -12,3 +11,5 @@ fun bar(a: String): String {
         else -> ""
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, integerLiteral, stringLiteral, whenExpression */

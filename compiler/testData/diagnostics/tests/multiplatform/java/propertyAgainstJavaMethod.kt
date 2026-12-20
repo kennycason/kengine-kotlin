@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect class Foo {
@@ -20,3 +20,6 @@ public class JavaFoo implements I {
         return 0;
     }
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, interfaceDeclaration, javaType, propertyDeclaration,
+typeAliasDeclaration */

@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57092
 
 interface InterfaceWithDefault {
@@ -19,3 +18,5 @@ class InheritsAll :
     ClassWithDefault(),
     SubInterfaceWithoutDefault,
     InterfaceWithDefault
+
+/* GENERATED_FIR_TAGS: classDeclaration, getter, integerLiteral, interfaceDeclaration, override, propertyDeclaration */

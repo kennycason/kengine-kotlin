@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.resolve.checkers
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.diagnostics.Errors
@@ -18,17 +19,11 @@ import org.jetbrains.kotlin.resolve.source.KotlinSourceElement
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
+@K1Deprecation
 object ActualClassifierMustHasTheSameMembersAsNonFinalExpectClassifierChecker : DeclarationChecker {
     override fun check(declaration: KtDeclaration, descriptor: DeclarationDescriptor, context: DeclarationCheckerContext) {
         if (!context.languageVersionSettings.supportsFeature(LanguageFeature.MultiplatformRestrictions)) return
-        val (actual, expect) = matchActualWithNonFinalExpect(declaration, descriptor, context) ?: return
-
-        // The explicit casts won't be necessary when we start compiling kotlin with K2. K1 doesn't build CFG properly
-        @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-        declaration as KtClassLikeDeclaration
-        @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-        descriptor as ClassifierDescriptorWithTypeParameters
-
+        val [actual, expect] = matchActualWithNonFinalExpect(declaration, descriptor, context) ?: return
         checkExpectActualScopeDiff(expect, actual, context, declaration, descriptor)
     }
 }
@@ -76,11 +71,6 @@ internal fun matchActualWithNonFinalExpect(
 
     // Common supertype of KtTypeAlias and KtClassOrObject is KtClassLikeDeclaration.
     // Common supertype of TypeAliasDescriptor and ClassDescriptor is ClassifierDescriptorWithTypeParameters.
-    // The explicit casts won't be necessary when we start compiling kotlin with K2.
-    @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-    declaration as KtClassLikeDeclaration
-    @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-    descriptor as ClassifierDescriptorWithTypeParameters
 
     if (!descriptor.isActual) return null
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -48,7 +48,6 @@ public expect class Regex {
      * @sample samples.text.Regexps.matchAt
      */
     @SinceKotlin("1.7")
-    @WasExperimental(ExperimentalStdlibApi::class)
     public fun matchAt(input: CharSequence, index: Int): MatchResult?
 
     /**
@@ -85,6 +84,8 @@ public expect class Regex {
      * @param replacement the expression to replace found matches with
      * @return the result of replacing each occurrence of this regular expression in [input] with the result of evaluating the [replacement] expression
      * @throws RuntimeException if [replacement] expression is malformed, or capturing group with specified `name` or `index` does not exist
+     *
+     * @sample samples.text.Regexps.replaceWithExpression
      */
     public fun replace(input: CharSequence, replacement: String): String
 
@@ -113,6 +114,8 @@ public expect class Regex {
      * @param replacement the expression to replace the found match with
      * @return the result of replacing the first occurrence of this regular expression in [input] with the result of evaluating the [replacement] expression
      * @throws RuntimeException if [replacement] expression is malformed, or capturing group with specified `name` or `index` does not exist
+     *
+     * @sample samples.text.Regexps.replaceFirstWithExpression
      */
     public fun replaceFirst(input: CharSequence, replacement: String): String
 
@@ -138,20 +141,37 @@ public expect class Regex {
     /**
      * Splits the [input] CharSequence to a list of strings around matches of this regular expression.
      *
+     * The last element of the resulting list corresponds to an [input] subsequence starting right
+     * after the last match (or at the beginning of [input] char sequence if there were no matches)
+     * and ending at the end of [input]. That implies that if [input] does not contain subsequences
+     * matching [this] regular expression, the resulting list will contain a single element
+     * corresponding to the whole [input] sequence.
+     * It also implies that for char sequences ending with a [this] regular expression match,
+     * the resulting list will end with an empty string.
+     *
      * @param limit Non-negative value specifying the maximum number of substrings the string can be split to.
      * Zero by default means no limit is set.
+     *
+     * @sample samples.text.Regexps.split
      */
     public fun split(input: CharSequence, limit: Int = 0): List<String>
 
     /**
      * Splits the [input] CharSequence to a sequence of strings around matches of this regular expression.
      *
+     * The last element of the resulting sequence corresponds to an [input] subsequence starting right
+     * after the last match (or at the beginning of [input] char sequence if there were no matches)
+     * and ending at the end of [input]. That implies that if [input] does not contain subsequences
+     * matching [this] regular expression, the resulting sequence will contain a single element
+     * corresponding to the whole [input] sequence.
+     * It also implies that for char sequences ending with a [this] regular expression match,
+     * the resulting sequence will end with an empty string.
+     *
      * @param limit Non-negative value specifying the maximum number of substrings the string can be split to.
      * Zero by default means no limit is set.
      * @sample samples.text.Regexps.splitToSequence
      */
     @SinceKotlin("1.6")
-    @WasExperimental(ExperimentalStdlibApi::class)
     public fun splitToSequence(input: CharSequence, limit: Int = 0): Sequence<String>
 
     public companion object {
@@ -291,6 +311,7 @@ public expect fun String.toCharArray(startIndex: Int = 0, endIndex: Int = this.l
  *  or when that index is out of the [destination] array indices range.
  */
 @SinceKotlin("2.0")
+@IgnorableReturnValue
 public expect fun String.toCharArray(
     destination: CharArray,
     destinationOffset: Int = 0,
@@ -328,6 +349,8 @@ public expect fun ByteArray.decodeToString(
  * Encodes this string to an array of bytes in UTF-8 encoding.
  *
  * Any malformed char sequence is replaced by the replacement byte sequence.
+ *
+ * @sample samples.text.Strings.encodeToByteArray
  */
 @SinceKotlin("1.4")
 public expect fun String.encodeToByteArray(): ByteArray
@@ -342,6 +365,8 @@ public expect fun String.encodeToByteArray(): ByteArray
  * @throws IndexOutOfBoundsException if [startIndex] is less than zero or [endIndex] is greater than the length of this string.
  * @throws IllegalArgumentException if [startIndex] is greater than [endIndex].
  * @throws CharacterCodingException if this string contains malformed char sequence and [throwOnInvalidSequence] is true.
+ *
+ * @sample samples.text.Strings.encodeToByteArray
  */
 @SinceKotlin("1.4")
 public expect fun String.encodeToByteArray(
@@ -354,8 +379,28 @@ public expect fun String.encodeToByteArray(
 internal expect fun String.nativeIndexOf(str: String, fromIndex: Int): Int
 internal expect fun String.nativeLastIndexOf(str: String, fromIndex: Int): Int
 
-
+/**
+ * Returns a substring of this string that starts at the specified [startIndex] and continues to the end of the string.
+ *
+ * @param startIndex the start index (inclusive).
+ *
+ * @throws IndexOutOfBoundsException when [startIndex] is negative or exceeds the length if the string.
+ *
+ * @sample samples.text.Strings.substringFromStartIndex
+ */
 public expect fun String.substring(startIndex: Int): String
+
+/**
+ * Returns the substring of this string starting at the [startIndex] and ending right before the [endIndex].
+ *
+ * @param startIndex the start index (inclusive).
+ * @param endIndex the end index (exclusive).
+ *
+ * @throws IndexOutOfBoundsException when [startIndex] is negative, [endIndex] exceeds the length if the string, or
+ *  if [startIndex] is greater than [endIndex].
+ *
+ * @sample samples.text.Strings.substringByStartAndEndIndices
+ */
 public expect fun String.substring(startIndex: Int, endIndex: Int): String
 
 /**
@@ -411,8 +456,41 @@ public expect fun String?.equals(other: String?, ignoreCase: Boolean = false): B
 public expect fun String.compareTo(other: String, ignoreCase: Boolean = false): Int
 
 
+/**
+ * Returns `true` if this string starts with the specified prefix.
+ *
+ * @param prefix the prefix from which this string should start with.
+ * @param ignoreCase the flag indicating if the string characters should be compared with the [prefix] characters
+ *  in a case-insensitive manner; by default, comparison is case-sensitive.
+ *
+ * @sample samples.text.Strings.startsWithPrefixCaseSensitive
+ * @sample samples.text.Strings.startsWithPrefixCaseInsensitive
+ */
 public expect fun String.startsWith(prefix: String, ignoreCase: Boolean = false): Boolean
+
+/**
+ * Returns `true` if a substring of this string starting at the specified offset [startIndex] starts with the specified prefix.
+ *
+ * @param prefix the prefix from which this string's substring beginning at [startIndex] should start with.
+ * @param startIndex the start index (inclusive).
+ * @param ignoreCase the flag indicating if the string characters should be compared with the [prefix] characters
+ *  in a case-insensitive manner; by default, comparison is case-sensitive.
+ *
+ * @sample samples.text.Strings.startsWithPrefixAtPositionCaseSensitive
+ * @sample samples.text.Strings.startsWithPrefixAtPositionCaseInsensitive
+ */
 public expect fun String.startsWith(prefix: String, startIndex: Int, ignoreCase: Boolean = false): Boolean
+
+/**
+ * Returns `true` if this string ends with the specified suffix.
+ *
+ * @param suffix the suffix with which this string should end with.
+ * @param ignoreCase the flag indicating if the string characters should be compared with the [suffix] characters
+ *  in a case-insensitive manner; by default, comparison is case-sensitive.
+ *
+ * @sample samples.text.Strings.endsWithSuffixCaseSensitive
+ * @sample samples.text.Strings.endsWithSuffixCaseInsensitive
+ */
 public expect fun String.endsWith(suffix: String, ignoreCase: Boolean = false): Boolean
 
 // From stringsCode.kt
@@ -470,8 +548,14 @@ public expect val String.Companion.CASE_INSENSITIVE_ORDER: Comparator<String>
 public expect fun String?.toBoolean(): Boolean
 
 /**
- * Parses the string as a signed [Byte] number and returns the result.
- * @throws NumberFormatException if the string is not a valid representation of a number.
+ * Parses the string to a [Byte] number.
+ *
+ * The string must consist of an optional leading `+` or `-` sign and decimal digits (`0-9`),
+ * and fit the valid [Byte] value range (within `Byte.MIN_VALUE..Byte.MAX_VALUE`),
+ * otherwise a [NumberFormatException] will be thrown.
+ *
+ * @throws NumberFormatException if the string is not a valid representation of a [Byte].
+ * @sample samples.text.Numbers.toByte
  */
 public expect fun String.toByte(): Byte
 
@@ -482,10 +566,15 @@ public expect fun String.toByte(): Byte
  */
 public expect fun String.toByte(radix: Int): Byte
 
-
 /**
- * Parses the string as a [Short] number and returns the result.
- * @throws NumberFormatException if the string is not a valid representation of a number.
+ * Parses the string to a [Short] number.
+ *
+ * The string must consist of an optional leading `+` or `-` sign and decimal digits (`0-9`),
+ * and fit the valid [Short] value range (within `Short.MIN_VALUE..Short.MAX_VALUE`),
+ * otherwise a [NumberFormatException] will be thrown.
+ *
+ * @throws NumberFormatException if the string is not a valid representation of a [Short].
+ * @sample samples.text.Numbers.toShort
  */
 public expect fun String.toShort(): Short
 
@@ -497,8 +586,14 @@ public expect fun String.toShort(): Short
 public expect fun String.toShort(radix: Int): Short
 
 /**
- * Parses the string as an [Int] number and returns the result.
- * @throws NumberFormatException if the string is not a valid representation of a number.
+ * Parses the string to an [Int] number.
+ *
+ * The string must consist of an optional leading `+` or `-` sign and decimal digits (`0-9`),
+ * and fit the valid [Int] value range (within `Int.MIN_VALUE..Int.MAX_VALUE`),
+ * otherwise a [NumberFormatException] will be thrown.
+ *
+ * @throws NumberFormatException if the string is not a valid representation of an [Int].
+ * @sample samples.text.Numbers.toInt
  */
 public expect fun String.toInt(): Int
 
@@ -510,8 +605,14 @@ public expect fun String.toInt(): Int
 public expect fun String.toInt(radix: Int): Int
 
 /**
- * Parses the string as a [Long] number and returns the result.
- * @throws NumberFormatException if the string is not a valid representation of a number.
+ * Parses the string to a [Long] number.
+ *
+ * The string must consist of an optional leading `+` or `-` sign and decimal digits (`0-9`),
+ * and fit the valid [Long] value range (within `Long.MIN_VALUE..Long.MAX_VALUE`),
+ * otherwise a [NumberFormatException] will be thrown.
+ *
+ * @throws NumberFormatException if the string is not a valid representation of a [Long].
+ * @sample samples.text.Numbers.toLong
  */
 public expect fun String.toLong(): Long
 
@@ -579,6 +680,7 @@ public expect fun Int.toString(radix: Int): String
 public expect fun Long.toString(radix: Int): String
 
 @PublishedApi
+@IgnorableReturnValue
 internal expect fun checkRadix(radix: Int): Int
 
 internal expect fun digitOf(char: Char, radix: Int): Int

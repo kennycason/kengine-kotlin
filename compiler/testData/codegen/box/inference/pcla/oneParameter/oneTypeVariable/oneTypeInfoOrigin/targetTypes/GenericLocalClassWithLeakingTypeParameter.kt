@@ -1,9 +1,5 @@
-// IGNORE_BACKEND: JVM
-/* ^ code compiled by legacy JVM backend fails in run-time with
- * NoSuchMethodError: GenericLocalClassWithLeakingTypeParameterKt$testYield$1$buildee$1$Local: method <init>()V not found
- */
-
 // ISSUE: KT-60855
+// DISABLE_IR_TYPE_PARAMETER_SCOPE_CHECKS: ANY
 /* ATTENTION:
  * this test monitors an unfixed compiler bug;
  * if the behavior of the test changes, please consult with the linked YT ticket

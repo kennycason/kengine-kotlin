@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface A {
     fun foo() {}
 }
@@ -11,3 +11,6 @@ class C(a: A): B(a), A {
 fun b(c: C) {
     c.foo();
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inheritanceDelegation, interfaceDeclaration,
+primaryConstructor */

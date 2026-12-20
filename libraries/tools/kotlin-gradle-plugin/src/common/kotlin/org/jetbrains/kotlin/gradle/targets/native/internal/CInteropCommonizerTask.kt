@@ -7,7 +7,6 @@ package org.jetbrains.kotlin.gradle.targets.native.internal
 
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileCollection
-import org.gradle.api.file.ProjectLayout
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
@@ -16,8 +15,8 @@ import org.gradle.api.provider.ProviderFactory
 import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.*
 import org.jetbrains.kotlin.build.report.metrics.BuildMetricsReporter
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.build.report.metrics.BuildPerformanceMetric
+import org.jetbrains.kotlin.build.report.metrics.BuildTimeMetric
 import org.jetbrains.kotlin.commonizer.*
 import org.jetbrains.kotlin.compilerRunner.*
 import org.jetbrains.kotlin.internal.compilerRunner.native.KotlinNativeToolRunner
@@ -26,16 +25,23 @@ import org.jetbrains.kotlin.gradle.dsl.multiplatformExtensionOrNull
 import org.jetbrains.kotlin.gradle.internal.UsesClassLoadersCachingBuildService
 import org.jetbrains.kotlin.gradle.internal.properties.nativeProperties
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.sources.DefaultKotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.sources.withDependsOnClosure
 import org.jetbrains.kotlin.gradle.report.GradleBuildMetricsReporter
 import org.jetbrains.kotlin.gradle.targets.native.internal.CInteropCommonizerTask.CInteropCommonizerDependencies
 import org.jetbrains.kotlin.gradle.targets.native.internal.CInteropCommonizerTask.CInteropGist
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.KotlinNativeFromToolchainProvider
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.KotlinNativeProvider
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.NoopKotlinNativeProvider
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.UsesKotlinNativeBundleBuildService
 import org.jetbrains.kotlin.gradle.tasks.CInteropProcess
 import org.jetbrains.kotlin.gradle.utils.*
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import java.io.File
 import javax.inject.Inject
+import kotlin.collections.map
+import kotlin.collections.toSet
 
 private typealias GroupedCommonizerDependencies = Map<CInteropCommonizerGroup, List<CInteropCommonizerDependencies>>
 
@@ -44,10 +50,10 @@ private typealias GroupedCommonizerDependencies = Map<CInteropCommonizerGroup, L
 internal abstract class CInteropCommonizerTask
 @Inject constructor(
     private val objectFactory: ObjectFactory,
-    private val projectLayout: ProjectLayout,
     providerFactory: ProviderFactory,
 ) : AbstractCInteropCommonizerTask(),
-    UsesClassLoadersCachingBuildService {
+    UsesClassLoadersCachingBuildService,
+    UsesKotlinNativeBundleBuildService {
 
     internal class CInteropGist(
         @get:Input val identifier: CInteropIdentifier,
@@ -93,11 +99,26 @@ internal abstract class CInteropCommonizerTask
 
     }
 
-    override val outputDirectory: File get() = projectLayout.buildDirectory.get().asFile.resolve("classes/kotlin/commonizer")
+    @get:Nested
+    internal val kotlinNativeProvider: Property<KotlinNativeProvider> =
+
+        //set in [CommonizerTasks.kt]
+        project.objects.propertyWithConvention<KotlinNativeProvider>(
+            project.multiplatformExtensionOrNull?.targets?.toSet()?.let { targets ->
+                KotlinNativeFromToolchainProvider(
+                    project,
+                    targets.filterIsInstance<KotlinNativeTarget>().map
+                    { it.konanTarget }.toSet(),
+                    kotlinNativeBundleBuildService,
+                    true
+                )
+            } ?: NoopKotlinNativeProvider(project)
+
+        )
 
     @get:Internal
-    internal val metrics: Provider<BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>> = objectFactory
-        .property<BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>>(GradleBuildMetricsReporter())
+    internal val metrics: Provider<BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>> = objectFactory
+        .property<BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>>(GradleBuildMetricsReporter())
         .chainedDisallowChanges()
 
     @get:Classpath
@@ -167,7 +188,13 @@ internal abstract class CInteropCommonizerTask
                 }
 
                 CInteropCommonizerDependencies(
-                    target, project.files(externalDependencyFiles, project.getNativeDistributionDependencies(target))
+                    target,
+                    project.files(
+                        externalDependencyFiles,
+                        project.getNativeDistributionDependenciesWithNativeDownloadTask(
+                            target,
+                        )
+                    )
                 )
             }
         }
@@ -195,6 +222,7 @@ internal abstract class CInteropCommonizerTask
     @TaskAction
     protected fun commonizeCInteropLibraries() {
         val metricReporter = metrics.get()
+
         addBuildMetricsForTaskAction(metricsReporter = metricReporter, languageVersion = null) {
             allInteropGroups.getOrThrow().forEach(::commonize)
         }

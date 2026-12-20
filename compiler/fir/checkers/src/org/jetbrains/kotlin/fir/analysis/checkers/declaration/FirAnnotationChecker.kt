@@ -8,62 +8,62 @@ package org.jetbrains.kotlin.fir.analysis.checkers.declaration
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtRealSourceElementKind
 import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.*
 import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.KtDiagnosticFactory1
+import org.jetbrains.kotlin.diagnostics.Severity
 import org.jetbrains.kotlin.diagnostics.hasValOrVar
 import org.jetbrains.kotlin.diagnostics.reportOn
-import org.jetbrains.kotlin.fir.FirAnnotationContainer
+import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.analysis.checkers.*
+import org.jetbrains.kotlin.fir.analysis.checkers.checkRepeatedAnnotation
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
+import org.jetbrains.kotlin.fir.analysis.checkers.expression.FirOptInUsageBaseChecker
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.utils.fromPrimaryConstructor
-import org.jetbrains.kotlin.fir.declarations.utils.hasBackingField
+import org.jetbrains.kotlin.fir.declarations.utils.hasAnnotatableBackingField
+import org.jetbrains.kotlin.fir.declarations.utils.isLateInit
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
-import org.jetbrains.kotlin.fir.languageVersionSettings
-import org.jetbrains.kotlin.fir.packageFqName
 import org.jetbrains.kotlin.fir.resolve.forEachExpandedType
 import org.jetbrains.kotlin.fir.resolve.fqName
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
 import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.resolve.AnnotationTargetListForDeprecation
+import org.jetbrains.kotlin.resolve.AnnotationTargetLists
+import org.jetbrains.kotlin.resolve.checkers.OptInNames.OPT_IN_CLASS_ID
 import org.jetbrains.kotlin.utils.keysToMap
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
+@OptIn(AnnotationTargetListForDeprecation::class)
 object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) {
     private val deprecatedClassId = FqName("kotlin.Deprecated")
     private val deprecatedSinceKotlinClassId = FqName("kotlin.DeprecatedSinceKotlin")
 
-    override fun check(
-        declaration: FirDeclaration,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirDeclaration) {
         if (declaration is FirDanglingModifierList) {
             return
         }
 
-        checkAnnotationContainer(declaration, context, reporter)
-
-        if (declaration is FirCallableDeclaration) {
-            declaration.receiverParameter?.let {
-                checkAnnotationContainer(it, context, reporter)
-            }
-        }
+        checkAnnotationContainer(declaration)
     }
 
-    private fun checkAnnotationContainer(
-        declaration: FirAnnotationContainer,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkAnnotationContainer(declaration: FirAnnotationContainer) {
         var deprecated: FirAnnotation? = null
         var deprecatedSinceKotlin: FirAnnotation? = null
 
+        val annotationsWithIncorrectTarget = mutableSetOf<FirAnnotation>()
         for (annotation in declaration.annotations) {
             val fqName = annotation.fqName(context.session) ?: continue
             if (fqName == deprecatedClassId) {
@@ -72,94 +72,40 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
                 deprecatedSinceKotlin = annotation
             }
 
-            checkAnnotationTarget(declaration, annotation, context, reporter)
-        }
-
-        if (declaration is FirCallableDeclaration) {
-            val receiverParameter = declaration.receiverParameter
-            if (receiverParameter != null) {
-                for (receiverAnnotation in receiverParameter.annotations) {
-                    reportIfMfvc(context, reporter, receiverAnnotation, "receivers", receiverParameter.typeRef.coneType)
-                }
+            if (checkAnnotationTarget(declaration, annotation)) {
+                annotationsWithIncorrectTarget += annotation
             }
         }
 
         if (deprecatedSinceKotlin != null) {
-            checkDeprecatedCalls(deprecatedSinceKotlin, deprecated, context, reporter)
+            checkDeprecatedCalls(deprecatedSinceKotlin, deprecated)
         }
 
-        checkDeclaredRepeatedAnnotations(declaration, context, reporter)
+        val annotations = declaration.annotations - annotationsWithIncorrectTarget
+        checkRepeatedAnnotation(annotations, annotations.keysToMap { it.source }, defaultSource = null)
 
         if (declaration is FirCallableDeclaration) {
             if (declaration is FirProperty) {
-                checkRepeatedAnnotationsInProperty(declaration, context, reporter)
+                checkRepeatedAnnotationsInProperty(declaration)
+            }
+            if (declaration is FirValueParameter) {
+                checkPossibleMigrationToPropertyOrField(declaration)
             }
 
             if (declaration.source?.kind is KtRealSourceElementKind && declaration.returnTypeRef.source?.kind is KtRealSourceElementKind) {
-                checkAllRepeatedAnnotations(declaration.returnTypeRef, context, reporter)
+                checkAllRepeatedAnnotations(declaration.returnTypeRef)
             }
         } else if (declaration is FirTypeAlias) {
-            checkAllRepeatedAnnotations(declaration.expandedTypeRef, context, reporter)
+            checkAllRepeatedAnnotations(declaration.expandedTypeRef)
         }
     }
 
-    private fun reportIfMfvc(
-        context: CheckerContext,
-        reporter: DiagnosticReporter,
-        annotation: FirAnnotation,
-        hint: String,
-        type: ConeKotlinType,
-    ) {
-        if (type.needsMultiFieldValueClassFlattening(context.session)) {
-            reporter.reportOn(annotation.source, FirErrors.ANNOTATION_ON_ILLEGAL_MULTI_FIELD_VALUE_CLASS_TYPED_TARGET, hint, context)
-        }
-    }
-
-    private fun checkMultiFieldValueClassAnnotationRestrictions(
-        declaration: FirAnnotationContainer,
-        annotation: FirAnnotation,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
-        fun FirPropertyAccessor.hasNoReceivers() = contextReceivers.isEmpty() && receiverParameter?.typeRef == null &&
-                propertySymbol.resolvedReceiverTypeRef == null && propertySymbol.resolvedContextReceivers.isEmpty()
-
-        val (hint, type) = when (annotation.useSiteTarget) {
-            FIELD -> "fields" to ((declaration as? FirBackingField)?.returnTypeRef ?: return)
-            PROPERTY_DELEGATE_FIELD -> "delegate fields" to ((declaration as? FirBackingField)?.propertySymbol?.delegate?.resolvedType
-                ?: return)
-            RECEIVER -> "receivers" to ((declaration as? FirCallableDeclaration)?.receiverParameter?.typeRef ?: return)
-            FILE, PROPERTY, PROPERTY_GETTER, PROPERTY_SETTER, CONSTRUCTOR_PARAMETER, SETTER_PARAMETER, null -> when {
-                declaration is FirProperty && !declaration.isLocal -> {
-                    val allowedAnnotationTargets = annotation.getAllowedAnnotationTargets(context.session)
-                    when {
-                        declaration.fromPrimaryConstructor == true && allowedAnnotationTargets.contains(KotlinTarget.VALUE_PARAMETER) -> return // handled in FirValueParameter case
-                        allowedAnnotationTargets.contains(KotlinTarget.PROPERTY) -> return
-                        allowedAnnotationTargets.contains(KotlinTarget.FIELD) -> "fields" to declaration.returnTypeRef
-                        else -> return
-                    }
-                }
-                declaration is FirField -> "fields" to declaration.returnTypeRef
-                declaration is FirValueParameter -> "parameters" to declaration.returnTypeRef
-                declaration is FirVariable -> "variables" to declaration.returnTypeRef
-                declaration is FirPropertyAccessor && declaration.isGetter && declaration.hasNoReceivers() ->
-                    "getters" to declaration.returnTypeRef
-
-                else -> return
-            }
-        }
-        reportIfMfvc(context, reporter, annotation, hint, type as? ConeKotlinType ?: (type as FirTypeRef).coneType)
-    }
-
-    private fun checkAnnotationTarget(
-        declaration: FirAnnotationContainer,
-        annotation: FirAnnotation,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkAnnotationTarget(declaration: FirAnnotationContainer, annotation: FirAnnotation): Boolean {
         val actualTargets = getActualTargetList(declaration)
         val applicableTargets = annotation.getAllowedAnnotationTargets(context.session)
         val useSiteTarget = annotation.useSiteTarget
+        var incorrectTarget = false
 
         fun check(targets: List<KotlinTarget>) = targets.any {
             it in applicableTargets && (useSiteTarget == null || KotlinTarget.USE_SITE_MAPPING[useSiteTarget] == it)
@@ -173,56 +119,63 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
         }
 
         if (useSiteTarget != null) {
-            checkAnnotationUseSiteTarget(declaration, annotation, useSiteTarget, applicableTargets, context, reporter)
+            incorrectTarget = checkAnnotationUseSiteTarget(declaration, annotation, useSiteTarget, applicableTargets)
         }
 
         if (check(actualTargets.defaultTargets) || check(actualTargets.canBeSubstituted) || checkWithUseSiteTargets()) {
-            if (context.languageVersionSettings.supportsFeature(LanguageFeature.ValueClasses)) {
-                checkMultiFieldValueClassAnnotationRestrictions(declaration, annotation, context, reporter)
-            }
-            return
+            return incorrectTarget
         }
 
         val targetDescription = actualTargets.defaultTargets.firstOrNull()?.description ?: "unidentified target"
-        if (useSiteTarget != null) {
+        if (declaration is FirBackingField && actualTargets === AnnotationTargetLists.T_MEMBER_PROPERTY_IN_ANNOTATION &&
+            LanguageFeature.ForbidFieldAnnotationsOnAnnotationParameters.isDisabled()
+        ) {
             reporter.reportOn(
                 annotation.source,
-                FirErrors.WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET,
+                FirErrors.WRONG_ANNOTATION_TARGET_WARNING,
                 targetDescription,
-                useSiteTarget.renderName,
                 applicableTargets,
-                context
             )
+        } else if (useSiteTarget != null) {
+            if (useSiteTarget != ALL) {
+                // We report specific diagnostics for ALL use-site target
+                reporter.reportOn(
+                    annotation.source,
+                    FirErrors.WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET,
+                    targetDescription,
+                    useSiteTarget.renderName,
+                    applicableTargets,
+                )
+                incorrectTarget = true
+            }
         } else {
             reporter.reportOn(
                 annotation.source,
                 FirErrors.WRONG_ANNOTATION_TARGET,
                 targetDescription,
                 applicableTargets,
-                context
             )
+            incorrectTarget = true
         }
+        return incorrectTarget
     }
 
+    context(context: CheckerContext, reporter: DiagnosticReporter)
     private fun checkAnnotationUseSiteTarget(
         annotated: FirAnnotationContainer,
         annotation: FirAnnotation,
         target: AnnotationUseSiteTarget,
         applicableTargets: Set<KotlinTarget>,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
-        if (annotation.source?.kind == KtFakeSourceElementKind.FromUseSiteTarget) return
-        when (target) {
+    ): Boolean {
+        if (annotation.source?.kind == KtFakeSourceElementKind.FromUseSiteTarget) return false
+        return when (target) {
             PROPERTY,
             PROPERTY_GETTER -> {
                 checkPropertyGetter(
                     annotated,
                     annotation,
                     target,
-                    context,
-                    reporter,
-                    when (context.session.languageVersionSettings.supportsFeature(LanguageFeature.ProhibitUseSiteGetTargetAnnotations)) {
+                    when (LanguageFeature.ProhibitUseSiteGetTargetAnnotations.isEnabled()) {
                         true -> FirErrors.INAPPLICABLE_TARGET_ON_PROPERTY
                         false -> FirErrors.INAPPLICABLE_TARGET_ON_PROPERTY_WARNING
                     }
@@ -231,42 +184,54 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
             FIELD -> {
                 if (annotated is FirBackingField) {
                     val propertySymbol = annotated.propertySymbol
-                    if (propertySymbol.delegateFieldSymbol != null && !propertySymbol.hasBackingField) {
-                        reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_TARGET_PROPERTY_HAS_NO_BACKING_FIELD, context)
+                    if (propertySymbol.delegateFieldSymbol != null && !propertySymbol.hasAnnotatableBackingField) {
+                        reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_TARGET_PROPERTY_HAS_NO_BACKING_FIELD)
+                        return true
                     }
                 }
+                false
             }
             PROPERTY_DELEGATE_FIELD -> {
                 if (annotated is FirBackingField && annotated.propertySymbol.delegateFieldSymbol == null) {
-                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_TARGET_PROPERTY_HAS_NO_DELEGATE, context)
-                }
+                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_TARGET_PROPERTY_HAS_NO_DELEGATE)
+                    true
+                } else false
             }
             PROPERTY_SETTER,
-            SETTER_PARAMETER -> {
-                if (!checkPropertyGetter(annotated, annotation, target, context, reporter, FirErrors.INAPPLICABLE_TARGET_ON_PROPERTY) &&
-                    !annotated.isVar
-                ) {
-                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_TARGET_PROPERTY_IMMUTABLE, target.renderName, context)
+            SETTER_PARAMETER -> when {
+                checkPropertyGetter(annotated, annotation, target, FirErrors.INAPPLICABLE_TARGET_ON_PROPERTY) -> {
+                    true
                 }
+                !annotated.isVar && !annotated.isLateInit -> {
+                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_TARGET_PROPERTY_IMMUTABLE, target.renderName)
+                    true
+                }
+                else -> false
             }
             CONSTRUCTOR_PARAMETER -> when {
                 annotated is FirValueParameter -> {
                     val container = context.containingDeclarations.lastOrNull()
-                    if (container is FirConstructor && container.isPrimary) {
+                    if (container.isPrimaryConstructor()) {
                         if (annotated.source?.hasValOrVar() != true) {
-                            reporter.reportOn(annotation.source, FirErrors.REDUNDANT_ANNOTATION_TARGET, target.renderName, context)
+                            reporter.reportOn(annotation.source, FirErrors.REDUNDANT_ANNOTATION_TARGET, target.renderName)
                         }
+                        false
                     } else {
-                        reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_PARAM_TARGET, context)
+                        reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_PARAM_TARGET)
+                        true
                     }
                 }
-                else -> reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_PARAM_TARGET, context)
+                else -> {
+                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_PARAM_TARGET)
+                    true
+                }
             }
             FILE -> {
                 // NB: report once?
                 if (annotated !is FirFile) {
-                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_FILE_TARGET, context)
-                }
+                    reporter.reportOn(annotation.source, FirErrors.INAPPLICABLE_FILE_TARGET)
+                    true
+                } else false
             }
             RECEIVER -> {
                 // NB: report once?
@@ -277,46 +242,106 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
                     "declaration",
                     target.renderName,
                     applicableTargets,
-                    context
                 )
+                true
+            }
+            ALL -> {
+                if (LanguageFeature.AnnotationAllUseSiteTarget.isEnabled()) {
+                    when (annotated) {
+                        is FirValueParameter -> {
+                            if (annotated.correspondingProperty == null) {
+                                reporter.reportOn(
+                                    annotation.source,
+                                    FirErrors.INAPPLICABLE_ALL_TARGET,
+                                    if (annotated.containingDeclarationSymbol is FirConstructorSymbol) {
+                                        "constructor parameters without corresponding property (consider adding val/var)"
+                                    } else {
+                                        "value parameters, only properties are allowed"
+                                    },
+                                )
+                                return true
+                            }
+                            false
+                        }
+                        is FirProperty -> when {
+                            annotated.symbol is FirLocalPropertySymbol -> {
+                                reporter.reportOn(
+                                    annotation.source,
+                                    FirErrors.INAPPLICABLE_ALL_TARGET,
+                                    "local properties, only member or top-level properties are allowed",
+                                )
+                                true
+                            }
+                            annotated.delegate != null -> {
+                                reporter.reportOn(
+                                    annotation.source,
+                                    FirErrors.INAPPLICABLE_ALL_TARGET,
+                                    "delegated properties",
+                                )
+                                true
+                            }
+                            KotlinTarget.PROPERTY !in applicableTargets -> {
+                                reporter.reportOn(
+                                    annotation.source,
+                                    FirErrors.WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET,
+                                    "property",
+                                    target.renderName,
+                                    applicableTargets,
+                                )
+                                true
+                            }
+                            else -> false
+                        }
+                        else -> {
+                            reporter.reportOn(
+                                annotation.source,
+                                FirErrors.INAPPLICABLE_ALL_TARGET,
+                                "elements other than properties",
+                            )
+                            true
+                        }
+                    }
+                } else if (annotated !is FirValueParameter || annotated.correspondingProperty == null) {
+                    // Condition is needed to avoid error duplication
+                    reporter.reportOn(
+                        annotation.source,
+                        FirErrors.UNSUPPORTED_FEATURE,
+                        LanguageFeature.AnnotationAllUseSiteTarget to context.languageVersionSettings,
+                    )
+                    true
+                } else false
             }
         }
     }
 
     @OptIn(ExperimentalContracts::class)
+    context(context: CheckerContext, reporter: DiagnosticReporter)
     private fun checkPropertyGetter(
         annotated: FirAnnotationContainer,
         annotation: FirAnnotation,
         target: AnnotationUseSiteTarget,
-        context: CheckerContext,
-        reporter: DiagnosticReporter,
         diagnostic: KtDiagnosticFactory1<String>
     ): Boolean {
         contract {
             returns(false) implies (annotated is FirProperty)
         }
-        val isReport = annotated !is FirProperty || annotated.isLocal
-        if (isReport) reporter.reportOn(annotation.source, diagnostic, target.renderName, context)
-        return isReport
+        val isReport = annotated !is FirProperty || annotated.symbol is FirLocalPropertySymbol
+        if (isReport) reporter.reportOn(annotation.source, diagnostic, target.renderName)
+        return isReport && diagnostic.severity == Severity.ERROR
     }
 
-    private fun checkDeprecatedCalls(
-        deprecatedSinceKotlin: FirAnnotation,
-        deprecated: FirAnnotation?,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
-        val closestFirFile = context.containingFile
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkDeprecatedCalls(deprecatedSinceKotlin: FirAnnotation, deprecated: FirAnnotation?) {
+        val closestFirFile = context.containingFileSymbol
         if (closestFirFile != null && !closestFirFile.packageFqName.startsWith(StandardClassIds.BASE_KOTLIN_PACKAGE.shortName())) {
             reporter.reportOn(
                 deprecatedSinceKotlin.source,
                 FirErrors.DEPRECATED_SINCE_KOTLIN_OUTSIDE_KOTLIN_SUBPACKAGE,
-                context
             )
         }
 
         if (deprecated == null) {
-            reporter.reportOn(deprecatedSinceKotlin.source, FirErrors.DEPRECATED_SINCE_KOTLIN_WITHOUT_DEPRECATED, context)
+            reporter.reportOn(deprecatedSinceKotlin.source, FirErrors.DEPRECATED_SINCE_KOTLIN_WITHOUT_DEPRECATED)
         } else {
             val argumentMapping = deprecated.argumentMapping.mapping
             for (name in argumentMapping.keys) {
@@ -324,7 +349,6 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
                     reporter.reportOn(
                         deprecatedSinceKotlin.source,
                         FirErrors.DEPRECATED_SINCE_KOTLIN_WITH_DEPRECATED_LEVEL,
-                        context
                     )
                     break
                 }
@@ -332,36 +356,18 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
         }
     }
 
-    private fun checkDeclaredRepeatedAnnotations(
-        annotationContainer: FirAnnotationContainer,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
-        val annotationSources = annotationContainer.annotations.keysToMap { it.source }
-        checkRepeatedAnnotation(
-            annotationContainer, annotationContainer.annotations, context, reporter,
-            annotationSources, defaultSource = null,
-        )
-    }
-
-    private fun checkAllRepeatedAnnotations(
-        typeRef: FirTypeRef,
-        context: CheckerContext,
-        reporter: DiagnosticReporter,
-    ) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkAllRepeatedAnnotations(typeRef: FirTypeRef) {
         val annotationSources = typeRef.annotations.keysToMap { it.source }
         val useSiteSource = typeRef.source
 
         typeRef.coneType.forEachExpandedType(context.session) { type ->
-            checkRepeatedAnnotation(null, type.customAnnotations, context, reporter, annotationSources, useSiteSource)
+            checkRepeatedAnnotation(type.typeAnnotations, annotationSources, useSiteSource)
         }
     }
 
-    private fun checkRepeatedAnnotationsInProperty(
-        property: FirProperty,
-        context: CheckerContext,
-        reporter: DiagnosticReporter
-    ) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkRepeatedAnnotationsInProperty(property: FirProperty) {
         fun FirAnnotationContainer?.getAnnotationTypes(): List<ConeKotlinType> {
             return this?.annotations?.map { it.annotationTypeRef.coneType } ?: listOf()
         }
@@ -372,19 +378,76 @@ object FirAnnotationChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) 
             SETTER_PARAMETER to property.setter?.valueParameters?.single().getAnnotationTypes()
         )
 
-        val isError = context.session.languageVersionSettings.supportsFeature(LanguageFeature.ProhibitRepeatedUseSiteTargetAnnotations)
-
         for (annotation in property.annotations) {
-            val useSiteTarget = annotation.useSiteTarget ?: property.getDefaultUseSiteTarget(annotation, context)
+            val useSiteTarget = annotation.useSiteTarget ?: property.getDefaultUseSiteTarget(annotation)
             val existingAnnotations = propertyAnnotations[useSiteTarget] ?: continue
 
             if (annotation.annotationTypeRef.coneType in existingAnnotations && !annotation.isRepeatable(context.session)) {
-                val factory = if (isError) FirErrors.REPEATED_ANNOTATION else FirErrors.REPEATED_ANNOTATION_WARNING
                 if (annotation.source?.kind !is KtFakeSourceElementKind) {
-                    reporter.reportOn(annotation.source, factory, context)
+                    reporter.reportOn(annotation.source, FirErrors.REPEATED_ANNOTATION)
                 }
             }
         }
     }
-}
 
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun checkPossibleMigrationToPropertyOrField(parameter: FirValueParameter) {
+        val session = context.session
+        if (LanguageFeature.AnnotationDefaultTargetMigrationWarning.isDisabled() ||
+            // With this feature ON, the migration warning isn't needed
+            LanguageFeature.PropertyParamAnnotationDefaultTargetMode.isEnabled()
+        ) return
+        val correspondingProperty = parameter.correspondingProperty ?: return
+
+        for (annotation in parameter.annotations) {
+            if (annotation.useSiteTarget != null) continue
+            if (!annotation.requiresMigrationToPropertyOrFieldWarning(session)) continue
+            val allowedTargets = annotation.useSiteTargetsFromMetaAnnotation(session)
+            val propertyAllowed = PROPERTY in allowedTargets
+            val fieldAllowed = FIELD in allowedTargets
+            if (propertyAllowed || fieldAllowed) {
+                if (propertyAllowed) {
+                    reporter.reportOn(
+                        annotation.source, FirErrors.ANNOTATION_WILL_BE_APPLIED_ALSO_TO_PROPERTY_OR_FIELD, PROPERTY.renderName
+                    )
+                } else if (correspondingProperty.backingField != null) {
+                    val containingClass = context.containingDeclarations.getOrNull(context.containingDeclarations.size - 2) as? FirClassSymbol<*>
+                    if (containingClass?.classKind != ClassKind.ANNOTATION_CLASS) {
+                        reporter.reportOn(
+                            annotation.source, FirErrors.ANNOTATION_WILL_BE_APPLIED_ALSO_TO_PROPERTY_OR_FIELD, FIELD.renderName
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun FirAnnotation.requiresMigrationToPropertyOrFieldWarning(session: FirSession): Boolean {
+        val symbol = toAnnotationClassLikeSymbol(session)
+        val classId = symbol?.classId
+        if (classId in STANDARD_ANNOTATION_IDS_WITHOUT_NECESSARY_MIGRATION) return false
+        with(FirOptInUsageBaseChecker) {
+            // To avoid additional warning together with existing OPT_IN_MARKER_ON_WRONG_TARGET
+            if (symbol?.isExperimentalMarker(session) == true) return false
+        }
+        return true
+    }
+
+    private val JAVA_LANG_PACKAGE = FqName("java.lang")
+
+    private val STANDARD_ANNOTATION_IDS_WITHOUT_NECESSARY_MIGRATION: Set<ClassId> = hashSetOf(
+        OPT_IN_CLASS_ID,
+        StandardClassIds.Annotations.Deprecated,
+        StandardClassIds.Annotations.DeprecatedSinceKotlin,
+        StandardClassIds.Annotations.Suppress,
+        // Java stuff
+        ClassId(JAVA_LANG_PACKAGE, Name.identifier("Deprecated")),
+        ClassId(JAVA_LANG_PACKAGE, Name.identifier("SuppressWarnings")),
+        // Below are the annotations we in principle want to ignore,
+        // but looks like they can never arise here so they are commented
+        // Allowed on ANNOTATION_CLASS only
+        // REQUIRED_OPT_IN_CLASS_ID,
+        // Allowed on CLASS only
+        // SUBCLASS_OPT_IN_REQUIRED_CLASS_ID,
+    )
+}

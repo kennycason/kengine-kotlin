@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 
 package test.abc
@@ -12,3 +12,5 @@ fun f() {}
 
 @test.abc.E
 fun g() {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classReference, functionDeclaration */

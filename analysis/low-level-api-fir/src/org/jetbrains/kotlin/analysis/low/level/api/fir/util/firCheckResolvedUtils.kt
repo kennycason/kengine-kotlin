@@ -11,7 +11,7 @@ import org.jetbrains.kotlin.analysis.low.level.api.fir.lazy.resolve.NonLocalAnno
 import org.jetbrains.kotlin.fir.FirAnnotationContainer
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirElementWithResolveState
-import org.jetbrains.kotlin.fir.contracts.FirLegacyRawContractDescription
+import org.jetbrains.kotlin.fir.contracts.FirErrorContractDescription
 import org.jetbrains.kotlin.fir.contracts.FirResolvedContractDescription
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.isExpect
@@ -20,7 +20,10 @@ import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
 import org.jetbrains.kotlin.fir.expressions.FirResolvable
 import org.jetbrains.kotlin.fir.expressions.UnresolvedExpressionTypeAccess
 import org.jetbrains.kotlin.fir.expressions.impl.FirResolvedArgumentList
-import org.jetbrains.kotlin.fir.references.*
+import org.jetbrains.kotlin.fir.references.FirErrorNamedReference
+import org.jetbrains.kotlin.fir.references.FirNamedReference
+import org.jetbrains.kotlin.fir.references.FirReference
+import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirAbstractBodyResolveTransformerDispatcher
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.types.*
@@ -162,42 +165,11 @@ internal fun checkReturnTypeRefIsResolved(declaration: FirCallableDeclaration, a
     checkTypeRefIsResolved(declaration.returnTypeRef, typeRefName = "return type", declaration, acceptImplicitTypeRef)
 }
 
-internal fun checkReceiverTypeRefIsResolved(declaration: FirCallableDeclaration, acceptImplicitTypeRef: Boolean = false) {
-    val receiverTypeRef = declaration.receiverParameter?.typeRef ?: return
-    checkTypeRefIsResolved(receiverTypeRef, typeRefName = "receiver type", declaration, acceptImplicitTypeRef)
-}
-
-internal fun checkContextReceiverTypeRefIsResolved(declaration: FirCallableDeclaration, acceptImplicitTypeRef: Boolean = false) {
-    checkContextReceiverTypeRefIsResolved(declaration.contextReceivers, declaration, acceptImplicitTypeRef)
-}
-
-internal fun checkContextReceiverTypeRefIsResolved(declaration: FirRegularClass, acceptImplicitTypeRef: Boolean = false) {
-    checkContextReceiverTypeRefIsResolved(declaration.contextReceivers, declaration, acceptImplicitTypeRef)
-}
-
-internal fun checkImplicitReceiverTypeRefIsResolved(declaration: FirScript, acceptImplicitTypeRef: Boolean = false) {
-    for (implicitReceiver in declaration.receivers) {
-        val receiverTypeRef = implicitReceiver.typeRef
-        checkTypeRefIsResolved(receiverTypeRef, typeRefName = "implicit receiver type", declaration, acceptImplicitTypeRef)
-    }
-}
-
-private fun checkContextReceiverTypeRefIsResolved(
-    contextReceivers: List<FirContextReceiver>,
-    owner: FirDeclaration,
-    acceptImplicitTypeRef: Boolean,
-) {
-    for (contextReceiver in contextReceivers) {
-        val receiverTypeRef = contextReceiver.typeRef
-        checkTypeRefIsResolved(receiverTypeRef, typeRefName = "context receiver type", owner, acceptImplicitTypeRef)
-    }
-}
-
 internal fun checkContractDescriptionIsResolved(declaration: FirContractDescriptionOwner) {
     val contractDescription = declaration.contractDescription ?: return
     checkWithAttachment(
         condition = contractDescription is FirResolvedContractDescription ||
-                contractDescription is FirLegacyRawContractDescription /* TODO: should be dropped after KT-60310 */,
+                contractDescription is FirErrorContractDescription,
         message = { "Expected ${FirResolvedContractDescription::class.simpleName} but ${contractDescription::class.simpleName} found for ${declaration::class.simpleName}" }
     ) {
         withFirEntry("declaration", declaration)
@@ -221,12 +193,6 @@ internal fun checkAnnotationsAreResolved(owner: FirAnnotationContainer, typeRef:
     }
 
     typeRef.accept(AnnotationChecker, owner)
-}
-
-internal fun checkAnnotationsAreResolved(contextReceivers: List<FirContextReceiver>, owner: FirDeclaration) {
-    for (contextReceiver in contextReceivers) {
-        checkAnnotationsAreResolved(owner, contextReceiver.typeRef)
-    }
 }
 
 internal fun FirAbstractBodyResolveTransformerDispatcher.checkAnnotationCallIsResolved(
@@ -275,5 +241,62 @@ internal fun checkAnnotationIsResolved(annotation: FirAnnotation, annotationCont
             withFirEntry("firAnnotation", annotation)
             withFirEntry("firArgument", argument)
         }
+    }
+}
+
+/**
+ * Checks whether the given [target] is resolved at the [requestedPhase].
+ * If resolution is already complete, a [LLReadyPhaseEvent] is sent.
+ *
+ * @param target The declaration being analyzed.
+ * @param containingDeclarations The list of declarations enclosing [target] starting from the [FirFile], if available.
+ * @param requestedPhase The phase the declaration is being analyzed to.
+ *
+ * [containingDeclarations] are passed as an optimization.
+ * If the argument value is `null`, the list will be computed before the [LLReadyPhaseEvent] submission.
+ *
+ * @return `true` if the [target] is resolved at the [requestedPhase], `false` otherwise.
+ */
+internal fun checkAnalysisReadiness(
+    target: FirElementWithResolveState,
+    containingDeclarations: List<FirDeclaration>?,
+    requestedPhase: FirResolvePhase,
+    currentPhase: FirResolvePhase = target.resolvePhase
+): Boolean {
+    if (currentPhase >= requestedPhase) {
+        if (shouldRecordReadyPhaseEvent(requestedPhase)) {
+            if (containingDeclarations != null) {
+                LLFlightRecorder.readyPhase(target, containingDeclarations, requestedPhase)
+            } else {
+                LLFlightRecorder.readyPhase(target, requestedPhase)
+            }
+        }
+        return true
+    }
+
+    return false
+}
+
+private fun shouldRecordReadyPhaseEvent(requestedPhase: FirResolvePhase): Boolean {
+    return when (requestedPhase) {
+        FirResolvePhase.RAW_FIR -> false
+
+        FirResolvePhase.IMPORTS -> {
+            /**
+             * Technically, we should record here [LLFlightRecorder.readyPhase] events here. However, imports for files are requested
+             * too often. Moreover, import resolution is quite fast, so we won't be able to get any useful information from these events.
+             */
+            false
+        }
+
+        FirResolvePhase.SEALED_CLASS_INHERITORS -> {
+            /**
+             * The phase is no-op in LL FIR.
+             * @see [org.jetbrains.kotlin.analysis.low.level.api.fir.providers.LLSealedInheritorsProvider]
+             */
+            false
+        }
+
+        else -> true
     }
 }

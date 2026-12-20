@@ -1,16 +1,18 @@
-import org.jetbrains.kotlin.ideaExt.idea
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("generated-sources")
+    id("require-explicit-types")
 }
 
 dependencies {
+    implementation(project(":compiler:container"))
     api(project(":compiler:frontend.common"))
     api(project(":core:compiler.common"))
     api(project(":compiler:fir:cones"))
 
-    if (kotlinBuildProperties.isInIdeaSync) {
+    if (kotlinBuildProperties.isInIdeaSync.get()) {
         compileOnly(project("tree-generator")) // Provided, so that IDEA can recognize references to this module in KDoc.
     }
 
@@ -18,42 +20,22 @@ dependencies {
     compileOnly(intellijCore())
 }
 
-val generatorClasspath by configurations.creating
-
-dependencies {
-    generatorClasspath(project("tree-generator"))
-}
-
-val generationRoot = projectDir.resolve("gen")
-
-val generateTree by tasks.registering(NoDebugJavaExec::class) {
-
-    val generatorRoot = "$projectDir/tree-generator/src/"
-
-    val generatorConfigurationFiles = fileTree(generatorRoot) {
-        include("**/*.kt")
-    }
-
-    inputs.files(generatorConfigurationFiles)
-    outputs.dirs(generationRoot)
-
-    args(generationRoot)
-    workingDir = rootDir
-    classpath = generatorClasspath
-    mainClass.set("org.jetbrains.kotlin.fir.tree.generator.MainKt")
-    systemProperties["line.separator"] = "\n"
-}
-
 sourceSets {
-    "main" {
-        projectDefault()
-        java.srcDir(generateTree)
-    }
+    "main" { projectDefault() }
 }
 
-if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-    apply(plugin = "idea")
-    idea {
-        this.module.generatedSourceDirs.add(generationRoot)
-    }
+kotlin {
+    compilerOptions.optIn.addAll(
+        listOf(
+            "org.jetbrains.kotlin.fir.symbols.SymbolInternals",
+            "org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess",
+            "org.jetbrains.kotlin.types.model.K2Only",
+        )
+    )
 }
+
+generatedSourcesTask(
+    taskName = "generateTree",
+    generatorProject = ":compiler:fir:tree:tree-generator",
+    generatorMainClass = "org.jetbrains.kotlin.fir.tree.generator.MainKt",
+)

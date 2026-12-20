@@ -5,16 +5,19 @@
 
 package org.jetbrains.kotlin.resolve.calls.inference
 
+import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.resolve.calls.inference.components.extractProjectionsForAllCapturedTypes
 import org.jetbrains.kotlin.resolve.calls.inference.model.ConstraintStorage
 import org.jetbrains.kotlin.resolve.calls.inference.model.NewConstraintSystemImpl
+import org.jetbrains.kotlin.types.EmptyIntersectionTypeKind
 import org.jetbrains.kotlin.types.model.*
 
 fun ConstraintStorage.buildCurrentSubstitutor(
     context: TypeSystemInferenceExtensionContext,
     additionalBindings: Map<TypeConstructorMarker, KotlinTypeMarker>
 ): TypeSubstitutorMarker {
-    return context.typeSubstitutorByTypeConstructor(fixedTypeVariables.entries.associate { it.key to it.value } + additionalBindings)
+    return context.typeSubstitutorByTypeConstructor(fixedTypeVariables + additionalBindings)
 }
 
 fun ConstraintStorage.buildAbstractResultingSubstitutor(
@@ -23,21 +26,18 @@ fun ConstraintStorage.buildAbstractResultingSubstitutor(
 ): TypeSubstitutorMarker = with(context) {
     if (allTypeVariables.isEmpty()) return createEmptySubstitutor()
 
-    val currentSubstitutorMap = fixedTypeVariables.entries.associate {
-        it.key to it.value
-    }
     val uninferredSubstitutorMap = if (transformTypeVariablesToErrorTypes) {
-        notFixedTypeVariables.entries.associate { (freshTypeConstructor, typeVariable) ->
+        notFixedTypeVariables.entries.associate { [freshTypeConstructor, typeVariable] ->
             freshTypeConstructor to context.createUninferredType(
                 (typeVariable.typeVariable).freshTypeConstructor()
             )
         }
     } else {
-        notFixedTypeVariables.entries.associate { (freshTypeConstructor, typeVariable) ->
+        notFixedTypeVariables.entries.associate { [freshTypeConstructor, typeVariable] ->
             freshTypeConstructor to typeVariable.typeVariable.defaultType(this)
         }
     }
-    return context.typeSubstitutorByTypeConstructor(currentSubstitutorMap + uninferredSubstitutorMap)
+    return context.typeSubstitutorByTypeConstructor(fixedTypeVariables + uninferredSubstitutorMap)
 }
 
 fun ConstraintStorage.buildNotFixedVariablesToNonSubtypableTypesSubstitutor(
@@ -48,27 +48,36 @@ fun ConstraintStorage.buildNotFixedVariablesToNonSubtypableTypesSubstitutor(
     )
 }
 
-fun TypeSystemInferenceExtensionContext.hasRecursiveTypeParametersWithGivenSelfType(selfTypeConstructor: TypeConstructorMarker): Boolean =
-    selfTypeConstructor.getParameters().any { it.hasRecursiveBounds(selfTypeConstructor) } ||
-            isK2 && selfTypeConstructor is CapturedTypeConstructorMarker && selfTypeConstructor.supertypes().any { hasRecursiveTypeParametersWithGivenSelfType(it.typeConstructor()) }
+context(c: TypeSystemInferenceExtensionContext)
+fun TypeConstructorMarker.hasRecursiveTypeParametersWithGivenSelfType(): Boolean {
+    if (getParameters().any { it.hasRecursiveBounds(this) }) return true
+    if (!c.isK2) return false
 
-fun TypeSystemInferenceExtensionContext.isRecursiveTypeParameter(typeConstructor: TypeConstructorMarker) =
-    typeConstructor.getTypeParameterClassifier()?.hasRecursiveBounds() == true
+    if (this is CapturedTypeConstructorMarker || this.isIntersection()) {
+        return supertypes().any {
+            it.typeConstructor().hasRecursiveTypeParametersWithGivenSelfType()
+        }
+    }
 
-fun TypeSystemInferenceExtensionContext.extractTypeForGivenRecursiveTypeParameter(
-    type: KotlinTypeMarker,
-    typeParameter: TypeParameterMarker
-): KotlinTypeMarker? {
-    for (argument in type.getArguments()) {
+    return false
+}
+
+context(c: TypeSystemInferenceExtensionContext)
+fun TypeConstructorMarker.isRecursiveTypeParameter() =
+    getTypeParameterClassifier()?.hasRecursiveBounds() == true
+
+context(context: TypeSystemInferenceExtensionContext)
+fun KotlinTypeMarker.extractTypeForGivenRecursiveTypeParameter(typeParameter: TypeParameterMarker): KotlinTypeMarker? {
+    for (argument in getArguments()) {
         val argumentType = argument.getType() ?: continue
         val typeConstructor = argumentType.typeConstructor()
         if (typeConstructor is TypeVariableTypeConstructorMarker
             && typeConstructor.typeParameter == typeParameter
-            && typeConstructor.typeParameter?.hasRecursiveBounds(type.typeConstructor()) == true
+            && typeConstructor.typeParameter?.hasRecursiveBounds(typeConstructor()) == true
         ) {
-            return type
+            return this
         }
-        extractTypeForGivenRecursiveTypeParameter(argumentType, typeParameter)?.let { return it }
+        argumentType.extractTypeForGivenRecursiveTypeParameter(typeParameter)?.let { return it }
     }
 
     return null
@@ -83,21 +92,20 @@ fun NewConstraintSystemImpl.registerTypeVariableIfNotPresent(
     }
 }
 
-fun TypeSystemInferenceExtensionContext.extractAllContainingTypeVariables(type: KotlinTypeMarker): Set<TypeConstructorMarker> = buildSet {
-    extractAllContainingTypeVariablesNoCaptureTypeProcessing(type, this)
+context(c: TypeSystemInferenceExtensionContext)
+fun KotlinTypeMarker.extractAllContainingTypeVariables(): Set<TypeConstructorMarker> = buildSet {
+    extractAllContainingTypeVariablesNoCaptureTypeProcessing(this)
 
-    val typeProjections = extractProjectionsForAllCapturedTypes(type)
+    val typeProjections = extractProjectionsForAllCapturedTypes()
 
     typeProjections.forEach { typeProjectionsType ->
-        extractAllContainingTypeVariablesNoCaptureTypeProcessing(typeProjectionsType, this)
+        typeProjectionsType.extractAllContainingTypeVariablesNoCaptureTypeProcessing(this)
     }
 }
 
-private fun TypeSystemInferenceExtensionContext.extractAllContainingTypeVariablesNoCaptureTypeProcessing(
-    type: KotlinTypeMarker,
-    result: MutableSet<TypeConstructorMarker>
-) {
-    type.contains { nestedType ->
+context(context: TypeSystemInferenceExtensionContext)
+private fun KotlinTypeMarker.extractAllContainingTypeVariablesNoCaptureTypeProcessing(result: MutableSet<TypeConstructorMarker>) {
+    contains { nestedType ->
         nestedType.typeConstructor().unwrapStubTypeVariableConstructor().let { nestedTypeConstructor ->
             if (nestedTypeConstructor.isTypeVariable()) {
                 result.add(nestedTypeConstructor)
@@ -105,4 +113,8 @@ private fun TypeSystemInferenceExtensionContext.extractAllContainingTypeVariable
         }
         false
     }
+}
+
+fun EmptyIntersectionTypeKind.isError(settings: LanguageVersionSettings): Boolean {
+    return isDefinitelyEmpty && settings.supportsFeature(LanguageFeature.ForbidInferringTypeVariablesIntoEmptyIntersection)
 }

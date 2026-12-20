@@ -4,17 +4,15 @@
  */
 
 /* Associate compilations are not yet supported by the IDE. KT-34102 */
-@file:Suppress("invisible_reference", "invisible_member", "FunctionName", "DuplicatedCode")
+@file:Suppress("invisible_reference", "invisible_member", "DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.unitTests
 
-import com.android.build.gradle.BaseExtension
+import com.android.build.api.dsl.ApplicationExtension
 import org.gradle.api.JavaVersion
 import org.gradle.api.internal.project.ProjectInternal
-import org.gradle.api.plugins.ExtraPropertiesExtension
 import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.dsl.KotlinJsProjectExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.internal.properties.nativeProperties
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
@@ -28,8 +26,8 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTargetWithHostTests
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
-import org.jetbrains.kotlin.gradle.tooling.BuildKotlinToolingMetadataTask
 import org.jetbrains.kotlin.gradle.tooling.buildKotlinToolingMetadataTask
+import org.jetbrains.kotlin.gradle.util.configureDefaults
 import org.jetbrains.kotlin.konan.target.KonanTarget
 import org.jetbrains.kotlin.library.KotlinAbiVersion
 import org.jetbrains.kotlin.tooling.KotlinToolingMetadata
@@ -43,11 +41,6 @@ class BuildKotlinToolingMetadataTest {
 
     private val project = ProjectBuilder.builder().build() as ProjectInternal
     private val multiplatformExtension get() = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
-    private val jsExtension get() = project.extensions.getByType(KotlinJsProjectExtension::class.java)
-
-    init {
-        project.extensions.getByType(ExtraPropertiesExtension::class.java).set("kotlin.mpp.enableKotlinToolingMetadataArtifact", "true")
-    }
 
     @Test
     fun `multiplatform empty setup`() {
@@ -73,10 +66,11 @@ class BuildKotlinToolingMetadataTest {
         project.plugins.apply("com.android.application")
         project.plugins.apply("kotlin-multiplatform")
 
-        val android = project.extensions.getByType(BaseExtension::class.java)
+        val android = project.extensions.getByType(ApplicationExtension::class.java)
         val kotlin = multiplatformExtension
 
-        android.compileSdkVersion(28)
+        android.configureDefaults()
+        @Suppress("DEPRECATION")
         kotlin.androidTarget()
         kotlin.jvm()
         kotlin.js {
@@ -118,12 +112,13 @@ class BuildKotlinToolingMetadataTest {
     fun `multiplatform Android target with different source and target compatibility`() {
         project.plugins.apply("kotlin-multiplatform")
         project.plugins.apply("com.android.application")
-        val android = project.extensions.getByType(BaseExtension::class.java)
+        val android = project.extensions.getByType(ApplicationExtension::class.java)
         val kotlin = multiplatformExtension
-        android.compileSdkVersion(28)
+        android.configureDefaults()
+        @Suppress("DEPRECATION")
         kotlin.androidTarget()
-        android.compileOptions.setSourceCompatibility(JavaVersion.VERSION_1_6)
-        android.compileOptions.setTargetCompatibility(JavaVersion.VERSION_1_8)
+        android.compileOptions.sourceCompatibility(JavaVersion.VERSION_1_6)
+        android.compileOptions.targetCompatibility(JavaVersion.VERSION_1_8)
         project.evaluate()
 
         val androidTargetMetadata = getKotlinToolingMetadata()
@@ -164,20 +159,6 @@ class BuildKotlinToolingMetadataTest {
     }
 
     @Test
-    fun js() {
-        project.plugins.apply("org.jetbrains.kotlin.js")
-        val kotlin = jsExtension
-        kotlin.js { nodejs() }
-
-        val metadata = getKotlinToolingMetadata()
-        assertEquals(org.jetbrains.kotlin.gradle.plugin.KotlinJsPluginWrapper::class.java.canonicalName, metadata.buildPlugin)
-
-        val jsTarget = metadata.projectTargets.single { it.platformType == js.name }
-        assertEquals(true, jsTarget.extras.js?.isNodejsConfigured)
-        assertEquals(false, jsTarget.extras.js?.isBrowserConfigured)
-    }
-
-    @Test
     fun jvm() {
         project.plugins.apply("org.jetbrains.kotlin.jvm")
         val metadata = getKotlinToolingMetadata()
@@ -210,7 +191,6 @@ class BuildKotlinToolingMetadataTest {
     }
 
     private fun getKotlinToolingMetadata(): KotlinToolingMetadata {
-        val task = project.buildKotlinToolingMetadataTask?.get() ?: error("No ${BuildKotlinToolingMetadataTask.defaultTaskName} task")
-        return task.kotlinToolingMetadata
+        return project.buildKotlinToolingMetadataTask.get().kotlinToolingMetadata
     }
 }

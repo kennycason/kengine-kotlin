@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +VariableDeclarationInWhenSubject
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 
 fun foo(s1: Int, s2: Int) = s1 + s2
@@ -48,3 +47,8 @@ fun test6(x: Inv<out String?>) {
         is String -> x.data.length // should be ok
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, capturedType, checkNotNullCall, classDeclaration, dnnType, elvisExpression,
+equalityExpression, functionDeclaration, integerLiteral, intersectionType, isExpression, lambdaLiteral, localProperty,
+nullableType, outProjection, primaryConstructor, propertyDeclaration, safeCall, smartcast, stringLiteral, typeParameter,
+whenExpression, whenWithSubject */

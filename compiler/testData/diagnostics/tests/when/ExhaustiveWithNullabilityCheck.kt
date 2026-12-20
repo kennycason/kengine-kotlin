@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (POSITIVE)
  *
@@ -11,7 +12,7 @@
 enum class X { A, B }
 fun foo(arg: X?): Int {
     if (arg != null) {
-        return when (<!DEBUG_INFO_SMARTCAST!>arg<!>) {
+        return when (arg) {
             X.A -> 1
             X.B -> 2
             // else or null branch should not be required here!
@@ -21,3 +22,6 @@ fun foo(arg: X?): Int {
         return 0
     }
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+nullableType, smartcast, whenExpression, whenWithSubject */

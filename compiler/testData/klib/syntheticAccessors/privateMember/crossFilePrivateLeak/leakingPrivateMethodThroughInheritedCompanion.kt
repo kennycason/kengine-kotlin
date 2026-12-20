@@ -4,6 +4,8 @@
 //     - `translateCall(IrCall, ...): JsExpression` processes `super.x()` call and attempts to
 //       obtain a dispatch receiver, which is missing for top level declaration.
 
+// IGNORE_BACKEND: JVM
+
 // FILE: A.kt
 open class Parent {
     private fun x() = "OK"

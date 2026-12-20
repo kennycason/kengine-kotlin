@@ -5,20 +5,25 @@
 package org.jetbrains.kotlin.gradle.plugin.mpp.internal
 
 import org.gradle.api.Project
-import org.gradle.api.artifacts.Configuration
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
 import org.gradle.api.attributes.Usage
 import org.gradle.api.file.FileCollection
 import org.jetbrains.kotlin.gradle.dsl.awaitMetadataTarget
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinProjectSetupAction
-import org.jetbrains.kotlin.gradle.plugin.PSM_RESOLVABLE_CONFIGURATION_NAME
 import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
 import org.jetbrains.kotlin.gradle.plugin.launch
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
-import org.jetbrains.kotlin.gradle.plugin.mpp.configureMetadataDependenciesAttribute
+import org.jetbrains.kotlin.gradle.plugin.mpp.MULTIPLATFORM_PROJECT_METADATA_JSON_FILE_NAME
+import org.jetbrains.kotlin.gradle.plugin.mpp.archive.KarLayout
 import org.jetbrains.kotlin.gradle.plugin.mpp.resolvableMetadataConfiguration
+import org.jetbrains.kotlin.gradle.plugin.mpp.uklibs.consumption.uklibViewAttribute
+import org.jetbrains.kotlin.gradle.plugin.mpp.uklibs.consumption.uklibViewAttributeMetadataCompilationOutputs
+import org.jetbrains.kotlin.gradle.plugin.mpp.uklibs.publication.KmpPublicationStrategy
 import org.jetbrains.kotlin.gradle.plugin.sources.InternalKotlinSourceSet
-import org.jetbrains.kotlin.gradle.plugin.sources.disambiguateName
+import org.jetbrains.kotlin.gradle.plugin.sources.internal
+import org.jetbrains.kotlin.gradle.plugin.sources.isSharedSourceSet
 import org.jetbrains.kotlin.gradle.plugin.usageByName
 import org.jetbrains.kotlin.gradle.targets.metadata.locateOrRegisterGenerateProjectStructureMetadataTask
 import org.jetbrains.kotlin.gradle.utils.*
@@ -40,46 +45,76 @@ internal fun Project.setupProjectStructureMetadataOutgoingArtifacts() {
         val metadataTarget = project.multiplatformExtension.awaitMetadataTarget()
         val apiElements = project.configurations.getByName(metadataTarget.apiElementsConfigurationName)
 
-        apiElements.outgoing.variants.maybeCreate("projectStructureMetadata").apply {
-            artifact(generateProjectStructureMetadata.map { task -> task.resultFile }) {
-                it.classifier = "psm-metadata"
-            }
-            setAttribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_PSM_METADATA))
+        apiElements.outgoing.variants.maybeCreate("kotlinProjectStructureMetadata").apply {
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_PSM_METADATA))
+            registerArtifact(
+                artifactProvider = generateProjectStructureMetadata.map { task -> task.resultFile },
+                classifier = "psm-metadata",
+                type = KotlinUsages.KOTLIN_PSM_METADATA,
+            )
         }
     }
 }
 
-internal val InternalKotlinSourceSet.projectStructureMetadataResolvableConfiguration: Configuration? by extrasStoredProperty {
-    if (project.kotlinPropertiesProvider.kotlinKmpProjectIsolationEnabled) {
-        project.configurations.maybeCreateResolvable(projectStructureMetadataConfigurationName) {
-            copyDependenciesLazy(project, resolvableMetadataConfiguration)
-            configurePsmResolvableAttributes(project)
+internal fun InternalKotlinSourceSet.projectStructureMetadataResolvedConfiguration(): LazyResolvedConfigurationWithArtifacts {
+    return LazyResolvedConfigurationWithArtifacts(resolvableMetadataConfiguration) { attributes ->
+        attributes.attribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_PSM_METADATA))
+        attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, KotlinUsages.KOTLIN_PSM_METADATA)
+        attributes.attribute(KarLayout.Attributes.state, KarLayout.Attributes.State.PSM_EXTRACTED)
+    }
+}
+
+internal suspend fun Project.interprojectUklibManifestView(): FileCollection? {
+    when (project.kotlinPropertiesProvider.kmpPublicationStrategy) {
+        KmpPublicationStrategy.StandardKMPPublication -> return null
+        KmpPublicationStrategy.UklibPublicationInASingleComponentWithKMPPublication -> {}
+    }
+    val files = objects.fileCollection()
+    project.multiplatformExtension.awaitSourceSets().forEach {
+        if (!it.internal.isSharedSourceSet()) return@forEach
+        files.from(it.internal.interprojectUklibManifestView())
+    }
+    return files
+}
+
+internal fun InternalKotlinSourceSet.interprojectUklibManifestView(): FileCollection {
+    return resolvableMetadataConfiguration.incoming.artifactView { view ->
+        view.componentFilter { it is ProjectComponentIdentifier }
+        view.isLenient = true
+    }.files
+}
+
+internal fun InternalKotlinSourceSet.interprojectUklibMetadataCompilationOutputView(): FileCollection {
+    return resolvableMetadataConfiguration.incoming.artifactView { view ->
+        view.componentFilter { it is ProjectComponentIdentifier }
+        view.isLenient = true
+        view.attributes {
+            it.attribute(uklibViewAttribute, uklibViewAttributeMetadataCompilationOutputs)
         }
-    } else {
-        null
+    }.files
+}
+
+internal suspend fun Project.psmArtifactsForAllDependenciesFromSharedSourceSets(): List<FileCollection> {
+    return multiplatformExtension.sourceSets.mapNotNull { sourceSet ->
+        if (!sourceSet.internal.isSharedSourceSet()) return@mapNotNull null
+        sourceSet.internal.projectStructureMetadataResolvedConfiguration().files
     }
 }
-
-internal fun resolvableMetadataConfigurationForEachSourSet(project: Project): List<FileCollection> {
-    return project.multiplatformExtension.sourceSets.mapNotNull { sourceSet ->
-        if (sourceSet is InternalKotlinSourceSet) {
-            sourceSet.projectStructureMetadataResolvableConfiguration?.lenientArtifactsView?.artifactFiles
-        } else null
-    }
-}
-
-private fun Configuration.configurePsmResolvableAttributes(project: Project) {
-    this.configureMetadataDependenciesAttribute(project)
-    setAttribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_PSM_METADATA))
-}
-
-private val InternalKotlinSourceSet.projectStructureMetadataConfigurationName: String
-    get() = disambiguateName(lowerCamelCaseName(PSM_RESOLVABLE_CONFIGURATION_NAME))
-
 
 private fun setupTransformActionFromJarToPsm(project: Project) {
-    project.dependencies.registerTransform(ProjectStructureMetadataTransformAction::class.java) { transform ->
-        transform.from.setAttribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_METADATA))
-        transform.to.setAttribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_PSM_METADATA))
+    project.dependencies.registerTransformForArtifactType(
+        ProjectStructureMetadataTransformAction::class.java,
+        fromArtifactType = ArtifactTypeDefinition.JAR_TYPE,
+        toArtifactType = KotlinUsages.KOTLIN_PSM_METADATA
+    ) { transform ->
+        transform.parameters { params ->
+            params.psmPath.set("META-INF/$MULTIPLATFORM_PROJECT_METADATA_JSON_FILE_NAME")
+        }
+        transform.from.apply {
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_METADATA))
+        }
+        transform.to.apply {
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_PSM_METADATA))
+        }
     }
 }

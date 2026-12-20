@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +FunctionalInterfaceConversion
+// RUN_PIPELINE_TILL: FRONTEND
 
 fun interface Good {
     fun invoke()
@@ -103,3 +102,5 @@ interface BaseWithDefaultValue {
 
 <!FUN_INTERFACE_ABSTRACT_METHOD_WITH_DEFAULT_VALUE!>fun<!> interface DeriveDefault : BaseWithDefaultValue
 
+/* GENERATED_FIR_TAGS: classDeclaration, funInterface, functionDeclaration, getter, integerLiteral, interfaceDeclaration,
+localClass, nestedClass, nullableType, propertyDeclaration, stringLiteral, suspend, typeParameter */

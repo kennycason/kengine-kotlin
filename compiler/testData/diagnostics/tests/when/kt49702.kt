@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 sealed class A {
     class B:A()
     class<!SYNTAX!><!> :A()
@@ -7,3 +7,5 @@ sealed class A {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nestedClass, sealed, whenExpression, whenWithSubject */

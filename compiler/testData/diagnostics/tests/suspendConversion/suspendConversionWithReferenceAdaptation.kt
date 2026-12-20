@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendConversion
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun unitCoercion(f: suspend () -> Unit) {}
@@ -20,3 +19,6 @@ fun test() {
     varargs(::baz)
     unitCoercionAndDefaults(::all)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType, integerLiteral, stringLiteral, suspend,
+vararg */

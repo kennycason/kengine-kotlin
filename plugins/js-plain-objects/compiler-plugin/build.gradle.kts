@@ -5,11 +5,15 @@ import org.jetbrains.kotlin.gradle.targets.js.KotlinJsCompilerAttribute
 description = "JavaScript Plain Objects Compiler Plugin"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("d8-configuration")
+    id("test-inputs-check")
 }
 
-val jsoIrRuntimeForTests by configurations.creating {
+val jsoIrRuntimeForTests = configurations.create("jsoIrRuntimeForTests") {
     attributes {
         attribute(KotlinPlatformType.attribute, KotlinPlatformType.js)
         attribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
@@ -23,46 +27,34 @@ dependencies {
     embedded(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.backend")) { isTransitive = false }
     embedded(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.cli")) { isTransitive = false }
 
-    testApi(project(":compiler:backend"))
-    testApi(project(":compiler:cli"))
-    testApi(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.cli"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":js:js.tests")))
 
-    testApi(projectTests(":compiler:test-infrastructure"))
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
-    testApi(projectTests(":compiler:tests-compiler-utils"))
-    testApi(projectTests(":compiler:tests-common-new"))
+    testFixturesImplementation(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.cli"))
+    testFixturesImplementation(testFixtures(project(":generators:test-generator")))
 
-    testImplementation(projectTests(":js:js.tests"))
-    testImplementation(projectTests(":generators:test-generator"))
-
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(libs.junit.jupiter.api)
+    testImplementation(platform(libs.junit.bom))
     testRuntimeOnly(libs.junit.jupiter.engine)
 
-    if (!project.kotlinBuildProperties.isInJpsBuildIdeaSync) {
-        jsoIrRuntimeForTests(project(":plugins:js-plain-objects:runtime")) { isTransitive = false }
+    jsoIrRuntimeForTests(project(":plugins:js-plain-objects:runtime")) { isTransitive = false }
 
-        embedded(project(":plugins:js-plain-objects:runtime")) {
-            attributes {
-                attribute(KotlinPlatformType.attribute, KotlinPlatformType.js)
-                attribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
-                attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_RUNTIME))
-            }
-            isTransitive = false
+    embedded(project(":plugins:js-plain-objects:runtime")) {
+        attributes {
+            attribute(KotlinPlatformType.attribute, KotlinPlatformType.js)
+            attribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_RUNTIME))
         }
+        isTransitive = false
     }
-
-    testRuntimeOnly(project(":core:descriptors.runtime"))
 }
 
 optInToExperimentalCompilerApi()
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
-    }
+    "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
 publish {
@@ -72,21 +64,17 @@ publish {
 runtimeJar()
 sourcesJar()
 javadocJar()
-testsJar()
 
-projectTest(parallel = true, jUnitMode = JUnitMode.JUnit5) {
-    useJUnitPlatform()
-    useJsIrBoxTests(version = version, buildDir = layout.buildDirectory)
-
-    workingDir = rootDir
-
-    dependsOn(jsoIrRuntimeForTests)
-
-    val localJsPlainObjectsIrRuntimePath: FileCollection = jsoIrRuntimeForTests
-
-    doFirst {
-        systemProperty("jso.runtime.path", localJsPlainObjectsIrRuntimePath.asPath)
+projectTests {
+    testTask {
+        useJsIrBoxTests(buildDir = layout.buildDirectory)
+        addClasspathProperty(jsoIrRuntimeForTests, "jso.runtime.path")
     }
-}
 
-val generateTests by generator("org.jetbrains.kotlinx.jspo.TestGeneratorKt")
+    testGenerator("org.jetbrains.kotlinx.jspo.TestGeneratorKt", generateTestsInBuildDirectory = true)
+
+    withJsRuntime()
+
+    testData(project(":js:js.translator").isolated, "testData/_commonFiles")
+    testData(project(":plugins:js-plain-objects:compiler-plugin").isolated, "testData")
+}

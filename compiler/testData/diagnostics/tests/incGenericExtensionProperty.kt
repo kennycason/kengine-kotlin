@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-70835
 // FIR_DUMP
 
@@ -15,3 +15,6 @@ abstract class A : Context {
         intVar.value++
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, incrementDecrementExpression,
+interfaceDeclaration, nullableType, propertyDeclaration, propertyWithExtensionReceiver, typeParameter */

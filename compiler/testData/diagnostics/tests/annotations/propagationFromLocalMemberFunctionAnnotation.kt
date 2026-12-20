@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 @Target(AnnotationTarget.TYPE)
 annotation class Anno(val str: String)
 
@@ -10,3 +10,6 @@ fun foo() {
         fun baz() = bar()
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, const, functionDeclaration, localClass, nullableType,
+primaryConstructor, propertyDeclaration, stringLiteral */

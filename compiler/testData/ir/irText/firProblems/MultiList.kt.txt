@@ -33,7 +33,7 @@ data class Some<T : Any?> {
     when {
       other !is Some<T> -> return false
     }
-    val tmp_0: Some<T> = other as Some<T>
+    val tmp_0: Some<T> = other /*as Some<T> */
     when {
       EQEQ(arg0 = <this>.#value, arg1 = tmp_0.#value).not() -> return false
     }
@@ -55,7 +55,7 @@ data class Some<T : Any?> {
 
 open class SomeList<T : Any?> : ArrayList<Some<T>>, MyList<T> {
   constructor() /* primary */ {
-    super/*ArrayList*/<@FlexibleNullability Some<T>?>()
+    super/*ArrayList*/<Some<T>>()
     /* <init>() */
 
   }
@@ -64,4 +64,3 @@ open class SomeList<T : Any?> : ArrayList<Some<T>>, MyList<T> {
 
 interface MyList<T : Any?> : List<Some<T>> {
 }
-

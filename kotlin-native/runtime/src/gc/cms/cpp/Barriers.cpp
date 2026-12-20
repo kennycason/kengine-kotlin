@@ -10,8 +10,8 @@
 
 #include "GCImpl.hpp"
 #include "Memory.h"
-#include "ThreadData.hpp"
-#include "ThreadRegistry.hpp"
+#include "mm/ThreadData.hpp"
+#include "mm/ThreadRegistry.hpp"
 
 using namespace kotlin;
 
@@ -38,7 +38,7 @@ const char* toString(BarriersPhase barriersPhase) {
 }
 
 std::atomic barriersPhase = BarriersPhase::kDisabled;
-std::atomic<int64_t> markingEpoch = 0;
+std::atomic<uint64_t> markingEpoch = 0;
 
 BarriersPhase currentPhase() noexcept {
     return barriersPhase.load(std::memory_order_acquire);
@@ -66,7 +66,7 @@ void switchPhase(BarriersPhase from, BarriersPhase to) noexcept {
 }
 
 auto& markDispatcher() noexcept {
-    return mm::GlobalData::Instance().gc().impl().gc().mark();
+    return mm::GlobalData::Instance().gc().impl().mark_;
 }
 
 inline constexpr auto kTagBarriers = logging::Tag::kBarriers;
@@ -103,12 +103,12 @@ PERFORMANCE_INLINE void gc::barriers::BarriersThreadData::onAllocation(ObjHeader
     }
 }
 
-void gc::barriers::enableBarriers(int64_t epoch) noexcept {
+void gc::barriers::enableBarriers(uint64_t epoch) noexcept {
     auto mutators = mm::ThreadRegistry::Instance().LockForIter();
     markingEpoch.store(epoch, std::memory_order_relaxed);
     switchPhase(BarriersPhase::kDisabled, BarriersPhase::kMarkClosure);
     for (auto& mutator : mutators) {
-        mutator.gc().impl().gc().barriers().startMarkingNewObjects(GCHandle::getByEpoch(epoch));
+        mutator.gc().impl().barriers_.startMarkingNewObjects(GCHandle::getByEpoch(epoch));
     }
 }
 
@@ -120,7 +120,7 @@ void gc::barriers::disableBarriers() noexcept {
     auto mutators = mm::ThreadRegistry::Instance().LockForIter();
     switchPhase(BarriersPhase::kWeakProcessing, BarriersPhase::kDisabled);
     for (auto& mutator : mutators) {
-        mutator.gc().impl().gc().barriers().stopMarkingNewObjects();
+        mutator.gc().impl().barriers_.stopMarkingNewObjects();
     }
 }
 
@@ -143,7 +143,7 @@ NO_INLINE void beforeHeapRefUpdateSlowPath(mm::DirectRefAccessor ref, ObjHeader*
 
         // TODO perhaps it would be better to pass the thread data from outside
         auto& threadData = *mm::ThreadRegistry::Instance().CurrentThreadData();
-        auto& markQueue = *threadData.gc().impl().gc().mark().markQueue();
+        auto& markQueue = *threadData.gc().impl().mark_.markQueue();
         gc::mark::ConcurrentMark::MarkTraits::tryEnqueue(markQueue, prev);
         // No need to add the marked object in statistics here.
         // Objects will be counted on dequeue.
@@ -160,7 +160,7 @@ PERFORMANCE_INLINE void gc::barriers::beforeHeapRefUpdate(mm::DirectRefAccessor 
     }
 }
 
-PERFORMANCE_INLINE gc::barriers::SpecialRefReleaseGuard::Impl::Impl(mm::DirectRefAccessor ref) noexcept {
+PERFORMANCE_INLINE gc::barriers::ExternalRCRefReleaseGuard::Impl::Impl(mm::DirectRefAccessor ref) noexcept {
     // Can be called with any possible thread state: kotlin, native, unattached thread.
     // This guard synchronizes with the `ConcurrentMark` via the ThreadRegistry lock.
     // It must be done before the barriers phase check.
@@ -186,7 +186,7 @@ namespace {
 NO_INLINE void weakRefReadInMarkSlowPath(ObjHeader* weakReferee) noexcept {
     assertPhase(BarriersPhase::kMarkClosure);
     auto& threadData = *mm::ThreadRegistry::Instance().CurrentThreadData();
-    auto& markQueue = *threadData.gc().impl().gc().mark().markQueue();
+    auto& markQueue = *threadData.gc().impl().mark_.markQueue();
     gc::mark::ConcurrentMark::MarkTraits::tryEnqueue(markQueue, weakReferee);
 }
 

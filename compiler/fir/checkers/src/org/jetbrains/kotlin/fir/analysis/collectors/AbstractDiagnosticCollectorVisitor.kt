@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2022 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,25 +7,31 @@ package org.jetbrains.kotlin.fir.analysis.collectors
 
 import org.jetbrains.kotlin.fir.FirAnnotationContainer
 import org.jetbrains.kotlin.fir.FirElement
-import org.jetbrains.kotlin.util.PrivateForInline
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContextForProvider
+import org.jetbrains.kotlin.fir.analysis.checkers.declaration.FirDestructuringDeclarationChecker
 import org.jetbrains.kotlin.fir.analysis.checkers.declaration.createInlineFunctionBodyContext
+import org.jetbrains.kotlin.fir.analysis.checkers.expression.createInlinableParameterContext
 import org.jetbrains.kotlin.fir.analysis.checkers.extra.createLambdaBodyContext
 import org.jetbrains.kotlin.fir.contracts.FirContractDescription
+import org.jetbrains.kotlin.fir.contracts.FirLazyContractDescription
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.builder.buildReceiverParameter
 import org.jetbrains.kotlin.fir.declarations.utils.correspondingValueParameterFromPrimaryConstructor
 import org.jetbrains.kotlin.fir.declarations.utils.isInline
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.impl.FirContractCallBlock
-import org.jetbrains.kotlin.fir.resolve.defaultType
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
-import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
-import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
+import org.jetbrains.kotlin.fir.symbols.impl.FirFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.types.ConeErrorType
+import org.jetbrains.kotlin.fir.types.FirErrorTypeRef
+import org.jetbrains.kotlin.fir.types.FirResolvedTypeRef
+import org.jetbrains.kotlin.fir.types.FirTypeRef
+import org.jetbrains.kotlin.fir.types.impl.FirImplicitBuiltinTypeRef
+import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.fir.visitors.FirDefaultVisitor
 import org.jetbrains.kotlin.fir.whileAnalysing
-import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.util.PrivateForInline
+import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 
 abstract class AbstractDiagnosticCollectorVisitor(
     @set:PrivateForInline var context: CheckerContextForProvider,
@@ -77,19 +83,15 @@ abstract class AbstractDiagnosticCollectorVisitor(
         visitJump(continueExpression)
     }
 
-    private fun visitClassAndChildren(klass: FirClass, type: ConeClassLikeType) {
-        val receiverParameter = buildReceiverParameter {
-            typeRef = buildResolvedTypeRef {
-                this.coneType = type
-            }
+    override fun visitReplSnippet(replSnippet: FirReplSnippet, data: Nothing?) {
+        withAnnotationContainer(replSnippet) {
+            visitWithDeclaration(replSnippet)
         }
-
-        visitWithDeclarationAndReceiver(klass, (klass as? FirRegularClass)?.name, receiverParameter)
     }
 
     override fun visitRegularClass(regularClass: FirRegularClass, data: Nothing?) {
         withAnnotationContainer(regularClass) {
-            visitClassAndChildren(regularClass, regularClass.defaultType())
+            visitWithDeclaration(regularClass)
         }
     }
 
@@ -99,24 +101,19 @@ abstract class AbstractDiagnosticCollectorVisitor(
 
     override fun visitAnonymousObject(anonymousObject: FirAnonymousObject, data: Nothing?) {
         withAnnotationContainer(anonymousObject) {
-            visitClassAndChildren(anonymousObject, anonymousObject.defaultType())
+            visitWithDeclaration(anonymousObject)
         }
     }
 
     override fun visitScript(script: FirScript, data: Nothing?) {
         withAnnotationContainer(script) {
-            checkElement(script)
-            withDeclaration(script) {
-                visitNestedElements(script)
-            }
+            visitWithDeclaration(script)
         }
     }
 
-    override fun visitSimpleFunction(simpleFunction: FirSimpleFunction, data: Nothing?) {
-        withAnnotationContainer(simpleFunction) {
-            withInlineFunctionBodyIfApplicable(simpleFunction, simpleFunction.isInline) {
-                visitWithDeclarationAndReceiver(simpleFunction, simpleFunction.name, simpleFunction.receiverParameter)
-            }
+    override fun visitNamedFunction(namedFunction: FirNamedFunction, data: Nothing?) {
+        withAnnotationContainer(namedFunction) {
+            visitWithFunction(namedFunction, namedFunction.isInline)
         }
     }
 
@@ -137,21 +134,22 @@ abstract class AbstractDiagnosticCollectorVisitor(
     override fun visitAnonymousFunction(anonymousFunction: FirAnonymousFunction, data: Nothing?) {
         withAnnotationContainer(anonymousFunction) {
             withLambdaBodyIfApplicable(anonymousFunction) {
-                val labelName = anonymousFunction.label?.name?.let { Name.identifier(it) }
-                visitWithDeclarationAndReceiver(
-                    anonymousFunction,
-                    labelName,
-                    anonymousFunction.receiverParameter
-                )
+                visitWithDeclaration(anonymousFunction)
             }
         }
     }
 
     override fun visitProperty(property: FirProperty, data: Nothing?) {
-        withPotentialPropertyFromPrimaryConstructor(property) {
+        withAdditionalSuppresses(property) {
             withAnnotationContainer(property) {
                 visitWithDeclaration(property)
             }
+        }
+    }
+
+    override fun visitErrorProperty(errorProperty: FirErrorProperty, data: Nothing?) {
+        withAnnotationContainer(errorProperty) {
+            visitWithDeclaration(errorProperty)
         }
     }
 
@@ -162,17 +160,15 @@ abstract class AbstractDiagnosticCollectorVisitor(
     }
 
     override fun visitPropertyAccessor(propertyAccessor: FirPropertyAccessor, data: Nothing?) {
-        val property = context.containingDeclarations.last() as FirProperty
+        val property = context.containingDeclarations.last() as FirPropertySymbol
         withAnnotationContainer(propertyAccessor) {
-            withInlineFunctionBodyIfApplicable(propertyAccessor, propertyAccessor.isInline || property.isInline) {
-                visitWithDeclarationAndReceiver(propertyAccessor, property.name, property.receiverParameter)
-            }
+            visitWithFunction(propertyAccessor, propertyAccessor.isInline || property.isInline)
         }
     }
 
     override fun visitReceiverParameter(receiverParameter: FirReceiverParameter, data: Nothing?) {
         withAnnotationContainer(receiverParameter) {
-            visitNestedElements(receiverParameter)
+            visitWithDeclaration(receiverParameter)
         }
     }
 
@@ -210,6 +206,28 @@ abstract class AbstractDiagnosticCollectorVisitor(
         }
     }
 
+    override fun visitLazyBlock(lazyBlock: FirLazyBlock, data: Nothing?) {
+        suppressOrThrowError(lazyBlock)
+        super.visitLazyBlock(lazyBlock, data)
+    }
+
+    override fun visitLazyExpression(lazyExpression: FirLazyExpression, data: Nothing?) {
+        suppressOrThrowError(lazyExpression)
+        super.visitLazyExpression(lazyExpression, data)
+    }
+
+    override fun visitLazyContractDescription(lazyContractDescription: FirLazyContractDescription, data: Nothing?) {
+        suppressOrThrowError(lazyContractDescription)
+        super.visitLazyContractDescription(lazyContractDescription, data)
+    }
+
+    private fun suppressOrThrowError(element: FirElement) {
+        if (System.getProperty("kotlin.suppress.lazy.expression.access").toBoolean()) return
+        errorWithAttachment("${element::class.simpleName} should be calculated before accessing") {
+            withFirEntry("firElement", element)
+        }
+    }
+
     override fun visitContractDescription(contractDescription: FirContractDescription, data: Nothing?) {
         suppressInlineFunctionBodyContext {
             visitElement(contractDescription, data)
@@ -238,6 +256,8 @@ abstract class AbstractDiagnosticCollectorVisitor(
             visitTypeRef(resolvedTypeRef, data)
         }
         if (resolvedTypeRef.source?.kind?.shouldSkipErrorTypeReporting == true) return
+        // As implicit built-in type refs never have sources
+        if (resolvedTypeRef is FirImplicitBuiltinTypeRef) return
 
         // Even though we don't visit the children of the resolvedTypeRef we still add it as an annotation container
         // and take care not to add the corresponding delegatedTypeRef. This is so that diagnostics will have access to
@@ -264,7 +284,9 @@ abstract class AbstractDiagnosticCollectorVisitor(
     }
 
     override fun visitAnnotationCall(annotationCall: FirAnnotationCall, data: Nothing?) {
-        visitWithCallOrAssignment(annotationCall)
+        suppressInlineFunctionBodyContext {
+            visitWithCallOrAssignment(annotationCall)
+        }
     }
 
     override fun visitVariableAssignment(variableAssignment: FirVariableAssignment, data: Nothing?) {
@@ -277,6 +299,12 @@ abstract class AbstractDiagnosticCollectorVisitor(
 
     override fun visitGetClassCall(getClassCall: FirGetClassCall, data: Nothing?) {
         visitWithGetClassCall(getClassCall)
+    }
+
+    override fun visitDanglingModifierList(danglingModifierList: FirDanglingModifierList, data: Nothing?) {
+        withAnnotationContainer(danglingModifierList) {
+            visitWithDeclaration(danglingModifierList)
+        }
     }
 
     protected inline fun visitWithDeclaration(
@@ -301,34 +329,41 @@ abstract class AbstractDiagnosticCollectorVisitor(
         }
     }
 
-    private fun visitWithDeclarationAndReceiver(declaration: FirDeclaration, labelName: Name?, receiverParameter: FirReceiverParameter?) {
-        visitWithDeclaration(declaration) {
-            withLabelAndReceiverType(
-                labelName,
-                declaration,
-                receiverParameter?.typeRef?.coneType
-            ) {
-                visitNestedElements(declaration)
-            }
+    /**
+     * The inline contexts are built from the [function]'s signature, so requesting them for a declaration which is not going to be
+     * visited resolves that declaration for nothing (KT-88889).
+     *
+     * @see shouldVisitDeclaration
+     */
+    private fun visitWithFunction(function: FirFunction, isInline: Boolean) {
+        if (!shouldVisitDeclaration(function)) return
+
+        withInlineFunctionBodyIfApplicable(function.symbol, isInline) {
+            visitWithDeclaration(function)
         }
     }
 
     @OptIn(PrivateForInline::class)
-    private inline fun <T> withInlineFunctionBodyIfApplicable(function: FirFunction, isInline: Boolean, block: () -> T): T {
+    private inline fun <T> withInlineFunctionBodyIfApplicable(function: FirFunctionSymbol<*>, isInline: Boolean, block: () -> T): T {
+        val oldBodyContext = context.inlineFunctionBodyContext
+        val oldInlinableParameterContext = context.inlinableParameterContext
         return try {
             if (isInline) {
-                context = context.setInlineFunctionBodyContext(createInlineFunctionBodyContext(function, context.session))
+                val bodyContext = createInlineFunctionBodyContext(function, context.session, oldBodyContext)
+                val parameterContext = createInlinableParameterContext(function, context.session)
+                context = context.setInlineFunctionBodyContext(bodyContext).setInlinableParameterContext(parameterContext)
             }
             block()
         } finally {
             if (isInline) {
-                context = context.unsetInlineFunctionBodyContext()
+                context = context.setInlinableParameterContext(oldInlinableParameterContext).setInlineFunctionBodyContext(oldBodyContext)
             }
         }
     }
 
     @OptIn(PrivateForInline::class)
     private inline fun <T> withLambdaBodyIfApplicable(function: FirAnonymousFunction, block: () -> T): T {
+        val oldContext = context.lambdaBodyContext
         return try {
             if (function.isLambda) {
                 context = context.setLambdaBodyContext(createLambdaBodyContext(function, context))
@@ -336,7 +371,7 @@ abstract class AbstractDiagnosticCollectorVisitor(
             block()
         } finally {
             if (function.isLambda) {
-                context = context.unsetLambdaBodyContext()
+                context = context.setLambdaBodyContext(oldContext)
             }
         }
     }
@@ -423,29 +458,6 @@ abstract class AbstractDiagnosticCollectorVisitor(
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <R> withLabelAndReceiverType(
-        labelName: Name?,
-        owner: FirDeclaration,
-        type: ConeKotlinType?,
-        block: () -> R
-    ): R {
-        val (implicitReceiverValue, implicitCompanionValues) = context.sessionHolder.collectImplicitReceivers(type, owner)
-        val existingContext = context
-        implicitCompanionValues.forEach { value ->
-            context = context.addImplicitReceiver(null, value)
-        }
-        implicitReceiverValue?.let {
-            context = context.addImplicitReceiver(labelName, it)
-        }
-        try {
-            return block()
-        } finally {
-            context = existingContext
-        }
-    }
-
-
-    @OptIn(PrivateForInline::class)
     inline fun <R> withAnnotationContainer(annotationContainer: FirAnnotationContainer, block: () -> R): R {
         return withElement(annotationContainer) {
             val existingContext = context
@@ -465,14 +477,17 @@ abstract class AbstractDiagnosticCollectorVisitor(
         }
     }
 
-    @OptIn(PrivateForInline::class)
-    inline fun <R> withPotentialPropertyFromPrimaryConstructor(property: FirProperty, block: () -> R): R {
+    @OptIn(PrivateForInline::class, SymbolInternals::class)
+    inline fun <R> withAdditionalSuppresses(property: FirProperty, block: () -> R): R {
         val existingContext = context
         property.correspondingValueParameterFromPrimaryConstructor?.let {
-            it.lazyResolveToPhase(FirResolvePhase.ANNOTATION_ARGUMENTS)
-            @OptIn(SymbolInternals::class)
             addSuppressedDiagnosticsToContext(it.fir)
         }
+
+        FirDestructuringDeclarationChecker.getDestructuringVariableIfEntry(property)?.let {
+            addSuppressedDiagnosticsToContext(it.fir)
+        }
+
         return try {
             block()
         } finally {
@@ -483,7 +498,7 @@ abstract class AbstractDiagnosticCollectorVisitor(
     @OptIn(PrivateForInline::class)
     private inline fun <R> suppressInlineFunctionBodyContext(block: () -> R): R {
         val oldInlineFunctionBodyContext = context.inlineFunctionBodyContext?.also {
-            context = context.unsetInlineFunctionBodyContext()
+            context = context.setInlineFunctionBodyContext(null)
         }
         return try {
             block()

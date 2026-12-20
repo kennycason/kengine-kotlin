@@ -38,14 +38,12 @@ public actual external fun Float.isInfinite(): Boolean
 /**
  * Returns `true` if the argument is a finite floating-point value; returns `false` otherwise (for `NaN` and infinity arguments).
  */
-@GCUnsafeCall("Kotlin_Double_isFinite")
-public actual external fun Double.isFinite(): Boolean
+public actual fun Double.isFinite(): Boolean = (toRawBits() and 0x7fffffff_ffffffffL) < 0x7ff00000_00000000L
 
 /**
  * Returns `true` if the argument is a finite floating-point value; returns `false` otherwise (for `NaN` and infinity arguments).
  */
-@GCUnsafeCall("Kotlin_Float_isFinite")
-public actual external fun Float.isFinite(): Boolean
+public actual fun Float.isFinite(): Boolean = (toRawBits() and 0x7fffffff) < 0x7f800000
 
 /**
  * Returns a bit representation of the specified floating-point value as [Long]
@@ -167,7 +165,6 @@ public actual fun Int.takeLowestOneBit(): Int =
  * `number.rotateLeft(n) == number.rotateLeft(n % 32)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 public actual fun Int.rotateLeft(bitCount: Int): Int =
         shl(bitCount) or ushr(32 - bitCount)
 
@@ -183,7 +180,6 @@ public actual fun Int.rotateLeft(bitCount: Int): Int =
  * `number.rotateRight(n) == number.rotateRight(n % 32)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 public actual fun Int.rotateRight(bitCount: Int): Int =
         shl(32 - bitCount) or ushr(bitCount)
 
@@ -250,7 +246,6 @@ public actual fun Long.takeLowestOneBit(): Long =
  * `number.rotateLeft(n) == number.rotateLeft(n % 64)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 public actual fun Long.rotateLeft(bitCount: Int): Long =
         shl(bitCount) or ushr(64 - bitCount)
 
@@ -265,7 +260,6 @@ public actual fun Long.rotateLeft(bitCount: Int): Long =
  * `number.rotateRight(n) == number.rotateRight(n % 64)`
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
 public actual inline fun Long.rotateRight(bitCount: Int): Long =
         shl(64 - bitCount) or ushr(bitCount)

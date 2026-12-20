@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FULL_JDK
 // ISSUE: KT-47542
 
@@ -26,3 +26,5 @@ public class PlaceholderException extends RuntimeException implements Placeholde
 class KotlinTestSuccess : PlaceholderException("OK") {}
 
 <!ABSTRACT_CLASS_MEMBER_NOT_IMPLEMENTED!>class KotlinTestFailure<!> : ExceptionWithAbstractMessage("FAIL") {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType, stringLiteral */

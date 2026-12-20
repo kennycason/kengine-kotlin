@@ -13,14 +13,20 @@ import org.gradle.api.provider.Provider
 import org.gradle.api.provider.ProviderFactory
 import org.gradle.api.tasks.TaskProvider
 import org.jetbrains.kotlin.compilerRunner.CompilerSystemPropertiesService
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode
+import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 import org.jetbrains.kotlin.gradle.dsl.topLevelExtension
-import org.jetbrains.kotlin.gradle.plugin.*
+import org.jetbrains.kotlin.gradle.plugin.AbstractKotlinMultiplatformPluginWrapper
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilationInfo
 import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
+import org.jetbrains.kotlin.gradle.plugin.getTestedVariantData
 import org.jetbrains.kotlin.gradle.plugin.internal.BuildIdService
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinMetadataTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.internal
+import org.jetbrains.kotlin.gradle.plugin.tcs
 import org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompile
 import org.jetbrains.kotlin.gradle.tasks.KOTLIN_BUILD_DIR_NAME
 
@@ -33,11 +39,11 @@ import org.jetbrains.kotlin.gradle.tasks.KOTLIN_BUILD_DIR_NAME
 internal abstract class AbstractKotlinCompileConfig<TASK : AbstractKotlinCompile<*>>(
     project: Project,
     val explicitApiMode: Provider<ExplicitApiMode>,
+    val returnValueCheckerMode: Provider<ReturnValueCheckerMode>
 ) : TaskConfigAction<TASK>(project) {
 
     init {
         val compilerSystemPropertiesService = CompilerSystemPropertiesService.registerIfAbsent(project)
-        val buildFinishedListenerService = BuildFinishedListenerService.registerIfAbsent(project)
         val buildIdService = BuildIdService.registerIfAbsent(project)
         configureTask { task ->
             val propertiesProvider = project.kotlinPropertiesProvider
@@ -56,7 +62,7 @@ internal abstract class AbstractKotlinCompileConfig<TASK : AbstractKotlinCompile
 
             propertiesProvider.kotlinDaemonJvmArgs?.let { kotlinDaemonJvmArgs ->
                 task.kotlinDaemonJvmArguments.set(providers.provider {
-                    kotlinDaemonJvmArgs.split("\\s+".toRegex())
+                    splitKotlinDaemonArgs(kotlinDaemonJvmArgs)
                 })
             }
             task.compilerExecutionStrategy.convention(propertiesProvider.kotlinCompilerExecutionStrategy).finalizeValueOnRead()
@@ -64,44 +70,37 @@ internal abstract class AbstractKotlinCompileConfig<TASK : AbstractKotlinCompile
             task.suppressKotlinOptionsFreeArgsModificationWarning
                 .convention(propertiesProvider.kotlinOptionsSuppressFreeArgsModificationWarning)
                 .finalizeValueOnRead()
-
-            task.preciseCompilationResultsBackup
-                .convention(propertiesProvider.preciseCompilationResultsBackup)
+            // those are covered by precise outputs backups and in-memory IC caches
+            task.taskOutputsBackupExcludes.add(task.destinationDirectory.asFile)
+            task.taskOutputsBackupExcludes.add(task.taskBuildLocalStateDirectory.asFile)
+            task.taskOutputsBackupExcludes.add(task.taskBuildCacheableOutputDirectory.asFile)
+            task.enableMonotonousIncrementalCompileSetExpansion
+                .convention(propertiesProvider.enableMonotonousIncrementalCompileSetExpansion)
                 .finalizeValueOnRead()
-            task.taskOutputsBackupExcludes.addAll(task.preciseCompilationResultsBackup.map {
-                if (it) listOf(task.destinationDirectory.get().asFile, task.taskBuildLocalStateDirectory.get().asFile) else emptyList()
-            })
-            task.keepIncrementalCompilationCachesInMemory
-                .convention(task.preciseCompilationResultsBackup.map { it && propertiesProvider.keepIncrementalCompilationCachesInMemory })
-                .finalizeValueOnRead()
-            task.taskOutputsBackupExcludes.addAll(task.keepIncrementalCompilationCachesInMemory.map {
-                if (it) listOf(task.taskBuildCacheableOutputDirectory.get().asFile) else emptyList()
-            })
-            task.enableUnsafeIncrementalCompilationForMultiplatform
-                .convention(propertiesProvider.enableUnsafeOptimizationsForMultiplatform)
-                .finalizeValueOnRead()
-            task.buildFinishedListenerService.value(buildFinishedListenerService).disallowChanges()
             task.buildIdService.value(buildIdService).disallowChanges()
 
             task.incremental = false
             task.useModuleDetection.convention(false)
-            task.runViaBuildToolsApi.convention(propertiesProvider.runKotlinCompilerViaBuildToolsApi).finalizeValueOnRead()
+            task.runViaBuildToolsApi.convention(true).finalizeValueOnRead()
+            task.generateCompilerRefIndex.convention(propertiesProvider.generateCompilerRefIndex).finalizeValueOnRead()
 
             task.explicitApiMode
                 .value(explicitApiMode)
                 .finalizeValueOnRead()
+            task.returnValueCheckerMode
+                .convention(returnValueCheckerMode)
+                .finalizeValueOnRead()
+            task.separateKmpCompilation.convention(propertiesProvider.separateKmpCompilation)
         }
     }
 
     private fun getKotlinBuildDir(task: TASK): Provider<Directory> =
         task.project.layout.buildDirectory.dir("$KOTLIN_BUILD_DIR_NAME/${task.name}")
 
-    protected fun getClasspathSnapshotDir(task: TASK): Provider<Directory> =
-        getKotlinBuildDir(task).map { it.dir("classpath-snapshot") }
-
     constructor(compilationInfo: KotlinCompilationInfo) : this(
         compilationInfo.project,
         compilationInfo.explicitApiMode(),
+        compilationInfo.returnValueCheckerMode(),
     ) {
         configureTask { task ->
             task.friendPaths.from({ compilationInfo.friendPaths })
@@ -118,8 +117,7 @@ internal abstract class AbstractKotlinCompileConfig<TASK : AbstractKotlinCompile
             task.multiPlatformEnabled.value(
                 providers.provider {
                     compilationInfo.project.plugins.any {
-                        it is KotlinPlatformPluginBase ||
-                                it is AbstractKotlinMultiplatformPluginWrapper
+                        it is AbstractKotlinMultiplatformPluginWrapper
                     }
                 }
             )
@@ -127,22 +125,41 @@ internal abstract class AbstractKotlinCompileConfig<TASK : AbstractKotlinCompile
     }
 }
 
+internal fun splitKotlinDaemonArgs(args: String) = args.split("\\s+".toRegex())
+
 private fun KotlinCompilationInfo.explicitApiMode(): Provider<ExplicitApiMode> = project.providers.provider {
     // Plugin explicitly does not configure 'explicitApi' mode for test sources
     // compilation, as test sources are not published
     val compilation = tcs.compilation
     val isCommonCompilation = compilation.target is KotlinMetadataTarget
 
-    val androidCompilation = tcs.compilation as? KotlinJvmAndroidCompilation
-    val isMainAndroidCompilation = androidCompilation?.let {
-        getTestedVariantData(it.androidVariant) == null
-    } == true
-
-    if (isMain || isCommonCompilation || isMainAndroidCompilation) {
+    if (isMain || isCommonCompilation || compilation.isMainAndroidCompilation()) {
         project.topLevelExtension.explicitApi
     } else {
         ExplicitApiMode.Disabled
     }
+}
+
+@OptIn(ExperimentalKotlinGradlePluginApi::class)
+private fun KotlinCompilationInfo.returnValueCheckerMode(): Provider<ReturnValueCheckerMode> {
+    val compilation = tcs.compilation
+    val isCommonCompilation = compilation.target is KotlinMetadataTarget
+
+    val extension = project.topLevelExtension
+    // Shared/intermediate metadata compilations are production code and must use the production mode.
+    return if (isMain || isCommonCompilation || compilation.isMainAndroidCompilation()) {
+        extension.returnValueCheckerMode
+    } else {
+        // The test-specific mode is used only when it was explicitly configured,
+        // otherwise the production mode is used.
+        extension.returnValueCheckerModeForTests.orElse(extension.returnValueCheckerMode)
+    }
+}
+
+private fun KotlinCompilation<*>.isMainAndroidCompilation(): Boolean {
+    val androidCompilation = this as? KotlinJvmAndroidCompilation ?: return false
+    @Suppress("DEPRECATION") val variant = androidCompilation.androidVariant ?: return false
+    return getTestedVariantData(variant) == null
 }
 
 internal abstract class TaskConfigAction<TASK : Task>(protected val project: Project) {

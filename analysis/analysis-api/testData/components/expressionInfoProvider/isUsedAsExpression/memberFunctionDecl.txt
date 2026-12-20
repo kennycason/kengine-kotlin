@@ -1,5 +1,6 @@
-expression: FUN
+expression: FUNCTION
 text: fun test(): Int {
         return 45 * K
     }
 isUsedAsExpression: false
+isUsedAsResultOfLambda: false

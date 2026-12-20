@@ -6,24 +6,28 @@
 package org.jetbrains.kotlin.fir.resolve.calls.candidate
 
 import org.jetbrains.kotlin.KtFakeSourceElementKind
-import org.jetbrains.kotlin.fakeElement
+import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.declarations.FirAnonymousFunction
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
 import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.expressions.builder.buildPropertyAccessExpressionCopy
 import org.jetbrains.kotlin.fir.expressions.builder.buildThisReceiverExpressionCopy
 import org.jetbrains.kotlin.fir.expressions.impl.FirExpressionStub
+import org.jetbrains.kotlin.fir.renderer.FirRenderer
 import org.jetbrains.kotlin.fir.resolve.FirSamResolver
 import org.jetbrains.kotlin.fir.resolve.calls.*
+import org.jetbrains.kotlin.fir.resolve.calls.stages.CheckContextArguments
+import org.jetbrains.kotlin.fir.resolve.calls.stages.MapArguments
 import org.jetbrains.kotlin.fir.resolve.calls.stages.TypeArgumentMapping
 import org.jetbrains.kotlin.fir.resolve.inference.InferenceComponents
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.BodyResolveContext
 import org.jetbrains.kotlin.fir.scopes.FirScope
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.types.ConeClassLikeType
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.ConeTypeVariable
-import org.jetbrains.kotlin.resolve.calls.inference.ConstraintSystemOperation
 import org.jetbrains.kotlin.resolve.calls.inference.model.ConstraintStorage
 import org.jetbrains.kotlin.resolve.calls.inference.model.ConstraintSystemError
 import org.jetbrains.kotlin.resolve.calls.inference.model.NewConstraintSystemImpl
@@ -38,9 +42,7 @@ class Candidate(
     // - in some cases with static entities, no matter is a use-site receiver explicit or not
     // OR we may have here a kind of ImplicitReceiverValue (non-statics only)
     override var dispatchReceiver: ConeResolutionAtom?,
-    // In most cases, it contains zero or single element
-    // More than one, only in case of context receiver group
-    val givenExtensionReceiverOptions: List<ConeResolutionAtom>,
+    val givenExtensionReceiver: ConeResolutionAtom?,
     override val explicitReceiverKind: ExplicitReceiverKind,
     private val constraintSystemFactory: InferenceComponents.ConstraintSystemFactory,
     private val baseSystem: ConstraintStorage,
@@ -64,10 +66,10 @@ class Candidate(
 
     // ---------------------------------------- Constraint system ----------------------------------------
 
-    val usedOuterCs: Boolean get() = system.usesOuterCs
+    override val usedOuterCs: Boolean get() = system.usesOuterCs
 
     private var systemInitialized: Boolean = false
-    val system: NewConstraintSystemImpl by lazy(LazyThreadSafetyMode.NONE) {
+    override val system: NewConstraintSystemImpl by lazy(LazyThreadSafetyMode.NONE) {
         val system = constraintSystemFactory.createConstraintSystem()
 
         val baseCSFromInferenceSession =
@@ -86,7 +88,9 @@ class Candidate(
     }
 
     override val errors: List<ConstraintSystemError>
-        get() = system.errors
+        // In delegate inference, errors are collected into a separate `parentConstraintSystem` and are
+        // then written into the `candidate.diagnostics`, not the original CS.
+        get() = system.errors + diagnostics.filterIsInstance<InferenceError>().map { it.constraintError }
 
     /**
      * Substitutor from declared type parameters to type variables created for that candidate
@@ -110,38 +114,75 @@ class Candidate(
 
     var resultingTypeForCallableReference: ConeKotlinType? = null
         private set
-    var outerConstraintBuilderEffect: (ConstraintSystemOperation.() -> Unit)? = null
-        private set
-
-    val usesSamConversion: Boolean get() = functionTypesOfSamConversions != null
-    val usesSamConversionOrSamConstructor: Boolean get() = usesSamConversion || symbol.origin == FirDeclarationOrigin.SamConstructor
 
     internal var callableReferenceAdaptation: CallableReferenceAdaptation? = null
         private set
 
     internal fun initializeCallableReferenceAdaptation(
         callableReferenceAdaptation: CallableReferenceAdaptation?,
-        resultingTypeForCallableReference: ConeKotlinType,
-        outerConstraintBuilderEffect: ConstraintSystemOperation.() -> Unit
+        resultingTypeForCallableReference: ConeKotlinType
     ) {
         require(this.callableReferenceAdaptation == null) { "callableReferenceAdaptation already initialized" }
         this.callableReferenceAdaptation = callableReferenceAdaptation
         this.resultingTypeForCallableReference = resultingTypeForCallableReference
-        this.outerConstraintBuilderEffect = outerConstraintBuilderEffect
-        usesFunctionConversion = callableReferenceAdaptation?.suspendConversionStrategy is CallableReferenceConversionStrategy.CustomConversion
         if (callableReferenceAdaptation != null) {
             numDefaults = callableReferenceAdaptation.defaults
         }
     }
 
-    var usesFunctionConversion: Boolean = false
-    var functionTypesOfSamConversions: HashMap<FirExpression, FirSamResolver.SamConversionInfo>? = null
+    data class FunctionConversionDescription(
+        val isFromSimpleToCustom: Boolean,
+        val isForUnitCoercion: Boolean,
+        val expectedType: ConeKotlinType,
+        val originalArgumentAsFunctionType: ConeClassLikeType,
+    ) {
+        fun toKind(): FirFunctionConversionKind.BetweenFunctionTypes =
+            FirFunctionConversionKind.BetweenFunctionTypes(isFromSimpleToCustom, isForUnitCoercion, originalArgumentAsFunctionType)
+    }
+
+    /**
+     * Expressions in this set are arguments of the call that have function kind conversion applied (e.g., suspend conversion).
+     */
+    var argumentsWithFunctionKindConversion: MutableMap<FirExpression, FunctionConversionDescription>? = null
         private set
 
-    fun initializeFunctionTypesOfSamConversions(types: HashMap<FirExpression, FirSamResolver.SamConversionInfo>) {
-        require(functionTypesOfSamConversions == null) { "functionTypesOfSamConversions already initialized" }
-        functionTypesOfSamConversions = types
+    fun addFunctionKindConversionOfArgument(element: FirExpression, kind: FunctionConversionDescription) {
+        val map = argumentsWithFunctionKindConversion ?: HashMap<FirExpression, FunctionConversionDescription>()
+            .also { argumentsWithFunctionKindConversion = it }
+        map[element] = kind
     }
+
+    var samConversionInfosOfArguments: HashMap<FirExpression, FirSamResolver.SamConversionInfo>? = null
+        private set
+
+    fun setSamConversionOfArgument(expression: FirExpression, conversionInfo: FirSamResolver.SamConversionInfo) {
+        val map = samConversionInfosOfArguments
+            ?: hashMapOf<FirExpression, FirSamResolver.SamConversionInfo>().also { samConversionInfosOfArguments = it }
+        map[expression] = conversionInfo
+    }
+
+    var argumentsWithNumericClassConversion: MutableMap<FirExpression, ConeKotlinType>? = null
+        private set
+
+    fun markUseOfNumericClassConversion(expression: FirExpression, expectedType: ConeKotlinType) {
+        val map = argumentsWithNumericClassConversion ?: HashMap<FirExpression, ConeKotlinType>()
+            .also { argumentsWithNumericClassConversion = it }
+        map[expression] = expectedType
+    }
+
+    // Computed getters
+
+    val usesSamConversion: Boolean
+        get() = samConversionInfosOfArguments != null
+
+    val usesSamConversionOrSamConstructor: Boolean
+        get() = usesSamConversion || symbol.origin == FirDeclarationOrigin.SamConstructor
+
+    val usesFunctionKindConversion: Boolean
+        get() = argumentsWithFunctionKindConversion != null || callableReferenceAdaptation?.hasFunctionKindConversion() == true
+
+    val usesNumericClassConversion: Boolean
+        get() = argumentsWithNumericClassConversion != null
 
     // ---------------------------------------- Argument mapping ----------------------------------------
 
@@ -154,6 +195,8 @@ class Candidate(
         get() = _argumentMapping != null
     override val argumentMapping: LinkedHashMap<ConeResolutionAtom, FirValueParameter>
         get() = _argumentMapping ?: error("Argument mapping is not initialized yet")
+
+    var usesCoercionToUnitInLambda: Boolean = false
 
     fun initializeArgumentMapping(
         arguments: List<ConeResolutionAtom>,
@@ -169,6 +212,33 @@ class Candidate(
         _argumentMapping = argumentMapping
     }
 
+    /**
+     * The arguments of a contextual implicit `invoke` candidate contain stub expressions for the implicitly passed
+     * context arguments between the [MapArguments] and [CheckContextArguments] stages.
+     *
+     * These expressions are always the first in the [arguments] list.
+     *
+     * This function replaces these stub arguments with the given [newArgumentPrefix] and updates the [argumentMapping] accordingly.
+     */
+    @UpdatingCandidateInvariants
+    fun replaceArgumentPrefix(newArgumentPrefix: List<ConeResolutionAtom>) {
+        val remainingArguments = arguments.subList(newArgumentPrefix.size, arguments.size)
+
+        val newArgumentMapping = LinkedHashMap<ConeResolutionAtom, FirValueParameter>()
+        for ([oldArgument, newArgument] in arguments.zip(newArgumentPrefix)) {
+            newArgumentMapping[newArgument] = argumentMapping.getValue(oldArgument)
+        }
+
+        for (argument in remainingArguments) {
+            argumentMapping[argument]?.let { newArgumentMapping[argument] = it }
+        }
+
+        val newArguments = newArgumentPrefix + remainingArguments
+
+        _arguments = newArguments
+        _argumentMapping = newArgumentMapping
+    }
+
     var numDefaults: Int = 0
 
     // ---------------------------------------- Type argument mapping ----------------------------------------
@@ -177,12 +247,39 @@ class Candidate(
 
     // ---------------------------------------- Postponed atoms ----------------------------------------
 
-    private val _postponedAtoms: MutableList<ConePostponedResolvedAtom> = mutableListOf()
-    val postponedAtoms: List<ConePostponedResolvedAtom> get() = _postponedAtoms
+    val postponedAtoms: List<ConePostponedResolvedAtom>
+        field = mutableListOf()
 
     fun addPostponedAtom(atom: ConePostponedResolvedAtom) {
-        _postponedAtoms += atom
+        postponedAtoms += atom
     }
+
+    // ------------------------ Context-sensitively resolved arguments ------------------------------------
+
+    private var _updatedArguments: MutableMap<FirElement, FirExpression>? =
+        null
+
+    private fun setUpdatedArgument(old: FirExpression, new: FirExpression) {
+        if (_updatedArguments == null) {
+            _updatedArguments = mutableMapOf()
+        }
+
+        val existingValue = _updatedArguments!!.put(old, new)
+        check(existingValue == null) {
+            "We shouldn't put the value for $old twice"
+        }
+    }
+
+    fun setUpdatedArgumentFromContextSensitiveResolution(old: FirExpression, new: FirExpression) {
+        setUpdatedArgument(old, new)
+    }
+
+    fun setUpdatedCollectionLiteral(old: FirCollectionLiteral, new: FirExpression) {
+        setUpdatedArgument(old, new)
+    }
+
+    val argumentReplacements: Map<FirElement, FirExpression>?
+        get() = _updatedArguments
 
     // ---------------------------------------- PCLA-related parts ----------------------------------------
 
@@ -201,12 +298,11 @@ class Candidate(
     override val applicability: CandidateApplicability
         get() = lowestApplicability
 
-    private val _diagnostics: MutableList<ResolutionDiagnostic> = mutableListOf()
     override val diagnostics: List<ResolutionDiagnostic>
-        get() = _diagnostics
+        field = mutableListOf()
 
     fun addDiagnostic(diagnostic: ResolutionDiagnostic) {
-        _diagnostics += diagnostic
+        diagnostics += diagnostic
         if (diagnostic.applicability < lowestApplicability) {
             lowestApplicability = diagnostic.applicability
         }
@@ -223,14 +319,20 @@ class Candidate(
      * as it contains conditions that rely on subtle differences between the implementation of this property and
      * [org.jetbrains.kotlin.resolve.calls.tower.isSuccess].
      */
-    val isSuccessful: Boolean
+    override val isSuccessful: Boolean
         get() = diagnostics.allSuccessful && (!systemInitialized || !system.hasContradiction)
 
     // ---------------------------------------- Receivers ----------------------------------------
 
-    override var chosenExtensionReceiver: ConeResolutionAtom? = givenExtensionReceiverOptions.singleOrNull()
+    override var chosenExtensionReceiver: ConeResolutionAtom? = givenExtensionReceiver
 
-    override var contextReceiverArguments: List<ConeResolutionAtom>? = null
+    override var contextArguments: List<ConeResolutionAtom>? = null
+
+    /**
+     * In case `f: context(C..) (V) -> ..`, `f(e..)`, context values are still being introduced as a prefix of
+     * regular arguments for `invoke` function.
+     */
+    var expectedContextParameterCountForInvoke: Int? = null
 
     // FirExpressionStub can be located here in case of callable reference resolution
     fun dispatchReceiverExpression(): FirExpression? {
@@ -242,8 +344,8 @@ class Candidate(
         return chosenExtensionReceiver?.expression?.takeIf { it !is FirExpressionStub }
     }
 
-    fun contextReceiverArguments(): List<FirExpression> {
-        return contextReceiverArguments?.map { it.expression } ?: emptyList()
+    fun contextArguments(): List<FirExpression> {
+        return contextArguments?.map { it.expression.unwrapArgument() } ?: emptyList()
     }
 
     private var sourcesWereUpdated = false
@@ -256,21 +358,26 @@ class Candidate(
 
         dispatchReceiver = dispatchReceiver?.tryToSetSourceForImplicitReceiver()
         chosenExtensionReceiver = chosenExtensionReceiver?.tryToSetSourceForImplicitReceiver()
-        contextReceiverArguments = contextReceiverArguments?.map { it.tryToSetSourceForImplicitReceiver() }
+        contextArguments = contextArguments?.map { it.tryToSetSourceForImplicitReceiver() }
     }
 
     private fun ConeResolutionAtom.tryToSetSourceForImplicitReceiver(): ConeResolutionAtom {
         if (this !is ConeSimpleLeafResolutionAtom) return this
 
         fun FirExpression.tryToSetSourceForImplicitReceiver(): FirExpression? {
-            return when {
-                this is FirSmartCastExpression -> {
+            return when (this) {
+                is FirSmartCastExpression -> {
                     val newOriginal = this.originalExpression.tryToSetSourceForImplicitReceiver() ?: return null
                     this.apply { replaceOriginalExpression(newOriginal) }
                 }
-                this is FirThisReceiverExpression && isImplicit -> {
+                is FirThisReceiverExpression if isImplicit -> {
                     buildThisReceiverExpressionCopy(this) {
                         source = callInfo.callSite.source?.fakeElement(KtFakeSourceElementKind.ImplicitReceiver)
+                    }
+                }
+                is FirPropertyAccessExpression if source?.kind == KtFakeSourceElementKind.ImplicitContextParameterArgument -> {
+                    buildPropertyAccessExpressionCopy(this) {
+                        source = callInfo.callSite.source?.fakeElement(KtFakeSourceElementKind.ImplicitContextParameterArgument)
                     }
                 }
                 else -> null
@@ -279,6 +386,14 @@ class Candidate(
 
         val newExpression = this.expression.tryToSetSourceForImplicitReceiver() ?: return this
         return ConeSimpleLeafResolutionAtom(newExpression, allowUnresolvedExpression = false)
+    }
+
+    // This thing is mostly for a common fast-path optimization and should not affect the semantics once it's set to `true`
+    var wasExpectedTypeAddedAsEqualityForSyntheticCall: Boolean = false
+        private set
+
+    fun markWasExpectedTypeAddedAsEqualityForSyntheticCall() {
+        wasExpectedTypeAddedAsEqualityForSyntheticCall = true
     }
 
     // ---------------------------------------- Backing field ----------------------------------------
@@ -318,9 +433,6 @@ class Candidate(
     override fun toString(): String {
         val okOrFail = if (isSuccessful) "OK" else "FAIL"
         val step = "$passedStages/${callInfo.callKind.resolutionSequence.size}"
-        return "$okOrFail($step): $symbol"
+        return "$okOrFail($step): ${FirRenderer.forReadability().renderElementAsString(symbol.fir)}"
     }
 }
-
-val Candidate.fullyAnalyzed: Boolean
-    get() = passedStages == callInfo.callKind.resolutionSequence.size

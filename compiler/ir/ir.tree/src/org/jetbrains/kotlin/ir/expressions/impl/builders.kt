@@ -182,21 +182,6 @@ fun IrConstantPrimitiveImpl(
     type = value.type,
 )
 
-fun <T> IrConstImpl(
-    startOffset: Int,
-    endOffset: Int,
-    type: IrType,
-    kind: IrConstKind,
-    value: T,
-) = IrConstImpl(
-    constructorIndicator = null,
-    startOffset = startOffset,
-    endOffset = endOffset,
-    type = type,
-    kind = kind,
-    value = value,
-)
-
 fun IrContinueImpl(
     startOffset: Int,
     endOffset: Int,
@@ -316,6 +301,52 @@ fun IrFunctionExpressionImpl(
     origin = origin,
 )
 
+fun IrRichFunctionReferenceImpl(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    reflectionTargetSymbol: IrFunctionSymbol?,
+    overriddenFunctionSymbol: IrSimpleFunctionSymbol,
+    invokeFunction: IrSimpleFunction,
+    origin: IrStatementOrigin? = null,
+    hasUnitConversion: Boolean = false,
+    hasSuspendConversion: Boolean = false,
+    hasVarargConversion: Boolean = false,
+    isRestrictedSuspension: Boolean = false,
+) = IrRichFunctionReferenceImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    reflectionTargetSymbol = reflectionTargetSymbol,
+    overriddenFunctionSymbol = overriddenFunctionSymbol,
+    invokeFunction = invokeFunction,
+    origin = origin,
+    hasUnitConversion = hasUnitConversion,
+    hasSuspendConversion = hasSuspendConversion,
+    hasVarargConversion = hasVarargConversion,
+    isRestrictedSuspension = isRestrictedSuspension,
+)
+
+fun IrRichPropertyReferenceImpl(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    reflectionTargetSymbol: IrDeclarationWithAccessorsSymbol?,
+    getterFunction: IrSimpleFunction,
+    setterFunction: IrSimpleFunction?,
+    origin: IrStatementOrigin? = null
+) = IrRichPropertyReferenceImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    reflectionTargetSymbol = reflectionTargetSymbol,
+    getterFunction = getterFunction,
+    setterFunction = setterFunction,
+    origin = origin
+)
+
 fun IrGetClassImpl(
     startOffset: Int,
     endOffset: Int,
@@ -425,16 +456,20 @@ fun IrInlinedFunctionBlockImpl(
     startOffset: Int,
     endOffset: Int,
     type: IrType,
-    inlineFunctionSymbol: IrFunctionSymbol?,
-    fileEntry: IrFileEntry,
+    inlinedFunctionSymbol: IrFunctionSymbol?,
+    inlinedFunctionStartOffset: Int,
+    inlinedFunctionEndOffset: Int,
+    inlinedFunctionFileEntry: IrFileEntry,
     origin: IrStatementOrigin? = null,
 ) = IrInlinedFunctionBlockImpl(
     constructorIndicator = null,
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
-    inlineFunctionSymbol = inlineFunctionSymbol,
-    fileEntry = fileEntry,
+    inlinedFunctionSymbol = inlinedFunctionSymbol,
+    inlinedFunctionStartOffset = inlinedFunctionStartOffset,
+    inlinedFunctionEndOffset = inlinedFunctionEndOffset,
+    inlinedFunctionFileEntry = inlinedFunctionFileEntry,
     origin = origin,
 )
 
@@ -442,8 +477,10 @@ fun IrInlinedFunctionBlockImpl(
     startOffset: Int,
     endOffset: Int,
     type: IrType,
-    inlineFunctionSymbol: IrFunctionSymbol?,
-    fileEntry: IrFileEntry,
+    inlinedFunctionSymbol: IrFunctionSymbol?,
+    inlinedFunctionStartOffset: Int,
+    inlinedFunctionEndOffset: Int,
+    inlinedFunctionFileEntry: IrFileEntry,
     origin: IrStatementOrigin?,
     statements: List<IrStatement>,
 ) = IrInlinedFunctionBlockImpl(
@@ -451,8 +488,10 @@ fun IrInlinedFunctionBlockImpl(
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
-    inlineFunctionSymbol = inlineFunctionSymbol,
-    fileEntry = fileEntry,
+    inlinedFunctionSymbol = inlinedFunctionSymbol,
+    inlinedFunctionStartOffset = inlinedFunctionStartOffset,
+    inlinedFunctionEndOffset = inlinedFunctionEndOffset,
+    inlinedFunctionFileEntry = inlinedFunctionFileEntry,
     origin = origin,
 ).apply {
     this.statements.addAll(statements)
@@ -812,11 +851,12 @@ fun IrCallImpl(
     endOffset = endOffset,
     type = type,
     symbol = symbol,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(symbol.getRealOwner().valueParameters.size),
     origin = origin,
     superQualifierSymbol = superQualifierSymbol,
-)
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Prefer [IrCallImpl], unless [symbol] may be unbound.
@@ -839,11 +879,65 @@ fun IrCallImplWithShape(
     endOffset = endOffset,
     type = type,
     symbol = symbol,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(valueArgumentsCount),
+    origin = origin,
+    superQualifierSymbol = superQualifierSymbol,
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = contextParameterCount,
+        regularParameterCount = valueArgumentsCount - contextParameterCount
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
+
+/**
+ * Does not initialize arguments (in neither new and old API).
+ * Only to be used in specific cases, like where both the [symbol] may be unbound, and the information about callee's shape is missing.
+ */
+fun IrCallImplRaw(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrSimpleFunctionSymbol,
+    origin: IrStatementOrigin?,
+    superQualifierSymbol: IrClassSymbol?,
+): IrCallImpl = IrCallImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
     origin = origin,
     superQualifierSymbol = superQualifierSymbol,
 )
+
+/**
+ * Note: This functions requires [symbol] to be bound.
+ * If it may be not, use [IrAnnotationImplWithShape].
+ */
+fun IrAnnotationImpl(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrConstructorSymbol,
+    typeArgumentsCount: Int,
+    constructorTypeArgumentsCount: Int,
+    origin: IrStatementOrigin? = null,
+    source: SourceElement = SourceElement.NO_SOURCE,
+): IrAnnotationImpl = IrAnnotationImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    origin = origin,
+    constructorTypeArgumentsCount = constructorTypeArgumentsCount,
+    source = source,
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Note: This functions requires [symbol] to be bound.
@@ -865,11 +959,44 @@ fun IrConstructorCallImpl(
     type = type,
     symbol = symbol,
     origin = origin,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(symbol.getRealOwner().valueParameters.size),
     constructorTypeArgumentsCount = constructorTypeArgumentsCount,
     source = source,
-)
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
+
+fun IrAnnotationImplWithShape(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrConstructorSymbol,
+    typeArgumentsCount: Int,
+    constructorTypeArgumentsCount: Int,
+    valueArgumentsCount: Int,
+    contextParameterCount: Int,
+    hasDispatchReceiver: Boolean,
+    hasExtensionReceiver: Boolean,
+    origin: IrStatementOrigin? = null,
+    source: SourceElement = SourceElement.NO_SOURCE,
+): IrAnnotationImpl = IrAnnotationImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    origin = origin,
+    constructorTypeArgumentsCount = constructorTypeArgumentsCount,
+    source = source,
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = contextParameterCount,
+        regularParameterCount = valueArgumentsCount - contextParameterCount
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Prefer [IrConstructorCallImpl], unless [symbol] may be unbound.
@@ -894,8 +1021,56 @@ fun IrConstructorCallImplWithShape(
     type = type,
     symbol = symbol,
     origin = origin,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(valueArgumentsCount),
+    constructorTypeArgumentsCount = constructorTypeArgumentsCount,
+    source = source,
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = contextParameterCount,
+        regularParameterCount = valueArgumentsCount - contextParameterCount
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
+
+fun IrAnnotationImplRaw(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrConstructorSymbol,
+    constructorTypeArgumentsCount: Int,
+    origin: IrStatementOrigin?,
+    source: SourceElement,
+): IrAnnotationImpl = IrAnnotationImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    origin = origin,
+    constructorTypeArgumentsCount = constructorTypeArgumentsCount,
+    source = source,
+)
+
+/**
+ * Does not initialize arguments (in neither new and old API).
+ * Only to be used in specific cases, like where both the [symbol] may be unbound, and the information about callee's shape is missing.
+ */
+fun IrConstructorCallImplRaw(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrConstructorSymbol,
+    constructorTypeArgumentsCount: Int,
+    origin: IrStatementOrigin?,
+    source: SourceElement,
+): IrConstructorCallImpl = IrConstructorCallImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    origin = origin,
     constructorTypeArgumentsCount = constructorTypeArgumentsCount,
     source = source,
 )
@@ -910,16 +1085,18 @@ fun IrDelegatingConstructorCallImpl(
     type: IrType,
     symbol: IrConstructorSymbol,
     typeArgumentsCount: Int,
+    origin: IrStatementOrigin? = null,
 ): IrDelegatingConstructorCallImpl = IrDelegatingConstructorCallImpl(
     constructorIndicator = null,
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
     symbol = symbol,
-    origin = null,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(symbol.getRealOwner().valueParameters.size),
-)
+    origin = origin,
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Prefer [IrDelegatingConstructorCallImpl], unless [symbol] may be unbound.
@@ -934,15 +1111,41 @@ fun IrDelegatingConstructorCallImplWithShape(
     contextParameterCount: Int,
     hasDispatchReceiver: Boolean,
     hasExtensionReceiver: Boolean,
+    origin: IrStatementOrigin? = null,
 ): IrDelegatingConstructorCallImpl = IrDelegatingConstructorCallImpl(
     constructorIndicator = null,
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
     symbol = symbol,
-    origin = null,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(valueArgumentsCount),
+    origin = origin,
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = contextParameterCount,
+        regularParameterCount = valueArgumentsCount - contextParameterCount
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
+
+/**
+ * Does not initialize arguments (in neither new and old API).
+ * Only to be used in specific cases, like where both the [symbol] may be unbound, and the information about callee's shape is missing.
+ */
+fun IrDelegatingConstructorCallImplRaw(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrConstructorSymbol,
+    origin: IrStatementOrigin?,
+): IrDelegatingConstructorCallImpl = IrDelegatingConstructorCallImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    origin = origin,
 )
 
 /**
@@ -955,16 +1158,18 @@ fun IrEnumConstructorCallImpl(
     type: IrType,
     symbol: IrConstructorSymbol,
     typeArgumentsCount: Int,
+    origin: IrStatementOrigin? = null,
 ): IrEnumConstructorCallImpl = IrEnumConstructorCallImpl(
     constructorIndicator = null,
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
     symbol = symbol,
-    origin = null,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(symbol.getRealOwner().valueParameters.size),
-)
+    origin = origin,
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Prefer [IrEnumConstructorCallImpl], unless [symbol] may be unbound.
@@ -979,15 +1184,41 @@ fun IrEnumConstructorCallImplWithShape(
     contextParameterCount: Int,
     hasDispatchReceiver: Boolean,
     hasExtensionReceiver: Boolean,
+    origin: IrStatementOrigin? = null,
 ): IrEnumConstructorCallImpl = IrEnumConstructorCallImpl(
     constructorIndicator = null,
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
     symbol = symbol,
-    origin = null,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(valueArgumentsCount),
+    origin = origin,
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = contextParameterCount,
+        regularParameterCount = valueArgumentsCount - contextParameterCount
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
+
+/**
+ * Does not initialize arguments (in neither new and old API).
+ * Only to be used in specific cases, like where both the [symbol] may be unbound, and the information about callee's shape is missing.
+ */
+fun IrEnumConstructorCallImplRaw(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrConstructorSymbol,
+    origin: IrStatementOrigin?,
+): IrEnumConstructorCallImpl = IrEnumConstructorCallImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    origin = origin,
 )
 
 
@@ -1008,12 +1239,13 @@ fun IrFunctionReferenceImpl(
     startOffset = startOffset,
     endOffset = endOffset,
     type = type,
-    symbol = symbol,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(symbol.getRealOwner().valueParameters.size),
-    reflectionTarget = reflectionTarget,
     origin = origin,
-)
+    symbol = symbol,
+    reflectionTarget = reflectionTarget,
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Prefer [IrFunctionReferenceImpl], unless [symbol] may be unbound.
@@ -1038,8 +1270,35 @@ fun IrFunctionReferenceImplWithShape(
     origin = origin,
     symbol = symbol,
     reflectionTarget = reflectionTarget,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(valueArgumentsCount),
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = contextParameterCount,
+        regularParameterCount = valueArgumentsCount - contextParameterCount
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
+
+/**
+ * Does not initialize arguments (in neither new and old API).
+ * Only to be used in specific cases, like where both the [symbol] may be unbound, and the information about callee's shape is missing.
+ */
+fun IrFunctionReferenceImplRaw(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    symbol: IrFunctionSymbol,
+    reflectionTarget: IrFunctionSymbol?,
+    origin: IrStatementOrigin?,
+): IrFunctionReferenceImpl = IrFunctionReferenceImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    origin = origin,
+    symbol = symbol,
+    reflectionTarget = reflectionTarget,
 )
 
 fun IrLocalDelegatedPropertyReferenceImpl(
@@ -1061,9 +1320,14 @@ fun IrLocalDelegatedPropertyReferenceImpl(
     getter = getter,
     setter = setter,
     origin = origin,
-    typeArguments = initializeTypeArguments(0),
-    valueArguments = initializeParameterArguments(0),
-)
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = false,
+        hasExtensionReceiver = false,
+        contextParameterCount = 0,
+        regularParameterCount = 0,
+    )
+}
 
 /**
  * Note: This functions requires [symbol] to be bound.
@@ -1089,9 +1353,10 @@ fun IrPropertyReferenceImpl(
     getter = getter,
     setter = setter,
     origin = origin,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(0),
-)
+).apply {
+    initializeTargetShapeFromSymbol()
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
 /**
  * Prefer [IrPropertyReferenceImpl], unless [symbol] may be unbound.
@@ -1118,32 +1383,40 @@ fun IrPropertyReferenceImplWithShape(
     getter = getter,
     setter = setter,
     origin = origin,
-    typeArguments = initializeTypeArguments(typeArgumentsCount),
-    valueArguments = initializeParameterArguments(0),
-)
+).apply {
+    initializeTargetShapeExplicitly(
+        hasDispatchReceiver = hasDispatchReceiver,
+        hasExtensionReceiver = hasExtensionReceiver,
+        contextParameterCount = 0,
+        regularParameterCount = 0,
+    )
+    initializeEmptyTypeArguments(typeArgumentsCount)
+}
 
-
-@ObsoleteDescriptorBasedAPI
-fun IrCallImpl.Companion.fromSymbolDescriptor(
+/**
+ * Does not initialize arguments (in neither new and old API).
+ * Only to be used in specific cases, like where both the [symbol] may be unbound, and the information about callee's shape is missing.
+ */
+fun IrPropertyReferenceImplRaw(
     startOffset: Int,
     endOffset: Int,
     type: IrType,
-    symbol: IrSimpleFunctionSymbol,
-    origin: IrStatementOrigin? = null,
-    superQualifierSymbol: IrClassSymbol? = null,
-): IrCallImpl {
-    val descriptor = symbol.descriptor
-    return IrCallImplWithShape(
-        startOffset, endOffset, type, symbol,
-        typeArgumentsCount = descriptor.typeParametersCount,
-        valueArgumentsCount = descriptor.valueParameters.size + symbol.descriptor.contextReceiverParameters.size,
-        contextParameterCount = descriptor.contextReceiverParameters.size,
-        hasDispatchReceiver = descriptor.dispatchReceiverParameter != null,
-        hasExtensionReceiver = descriptor.extensionReceiverParameter != null,
-        origin = origin,
-        superQualifierSymbol = superQualifierSymbol,
-    )
-}
+    symbol: IrPropertySymbol,
+    field: IrFieldSymbol?,
+    getter: IrSimpleFunctionSymbol?,
+    setter: IrSimpleFunctionSymbol?,
+    origin: IrStatementOrigin?,
+): IrPropertyReferenceImpl = IrPropertyReferenceImpl(
+    constructorIndicator = null,
+    startOffset = startOffset,
+    endOffset = endOffset,
+    type = type,
+    symbol = symbol,
+    field = field,
+    getter = getter,
+    setter = setter,
+    origin = origin,
+)
 
 fun IrCallImpl.Companion.fromSymbolOwner(
     startOffset: Int,
@@ -1169,29 +1442,24 @@ fun IrCallImpl.Companion.fromSymbolOwner(
         superQualifierSymbol = null
     )
 
-
-@ObsoleteDescriptorBasedAPI
-fun IrConstructorCallImpl.Companion.fromSymbolDescriptor(
+fun IrAnnotationImpl.Companion.fromSymbolOwner(
     startOffset: Int,
     endOffset: Int,
     type: IrType,
     constructorSymbol: IrConstructorSymbol,
+    classTypeParametersCount: Int,
     origin: IrStatementOrigin? = null,
-): IrConstructorCallImpl {
-    val constructorDescriptor = constructorSymbol.descriptor
-    val classTypeParametersCount = constructorDescriptor.constructedClass.original.declaredTypeParameters.size
-    val totalTypeParametersCount = constructorDescriptor.typeParameters.size
-    val valueParametersCount = constructorDescriptor.valueParameters.size + constructorDescriptor.contextReceiverParameters.size
-    return IrConstructorCallImplWithShape(
+): IrAnnotationImpl {
+    val constructor = constructorSymbol.owner
+    val constructorTypeParametersCount = constructor.typeParameters.size
+    val totalTypeParametersCount = classTypeParametersCount + constructorTypeParametersCount
+
+    return IrAnnotationImpl(
         startOffset, endOffset,
         type,
         constructorSymbol,
-        typeArgumentsCount = totalTypeParametersCount,
-        constructorTypeArgumentsCount = totalTypeParametersCount - classTypeParametersCount,
-        valueArgumentsCount = valueParametersCount,
-        contextParameterCount = constructorDescriptor.contextReceiverParameters.size,
-        hasDispatchReceiver = constructorDescriptor.dispatchReceiverParameter != null,
-        hasExtensionReceiver = constructorDescriptor.extensionReceiverParameter != null,
+        totalTypeParametersCount,
+        constructorTypeParametersCount,
         origin = origin,
     )
 }
@@ -1218,6 +1486,18 @@ fun IrConstructorCallImpl.Companion.fromSymbolOwner(
     )
 }
 
+fun IrAnnotationImpl.Companion.fromSymbolOwner(
+    startOffset: Int,
+    endOffset: Int,
+    type: IrType,
+    constructorSymbol: IrConstructorSymbol,
+    origin: IrStatementOrigin? = null,
+): IrAnnotationImpl {
+    val constructedClass = constructorSymbol.owner.parentAsClass
+    val classTypeParametersCount = constructedClass.typeParameters.size
+    return fromSymbolOwner(startOffset, endOffset, type, constructorSymbol, classTypeParametersCount, origin)
+}
+
 fun IrConstructorCallImpl.Companion.fromSymbolOwner(
     startOffset: Int,
     endOffset: Int,
@@ -1230,6 +1510,16 @@ fun IrConstructorCallImpl.Companion.fromSymbolOwner(
     return fromSymbolOwner(startOffset, endOffset, type, constructorSymbol, classTypeParametersCount, origin)
 }
 
+fun IrAnnotationImpl.Companion.fromSymbolOwner(
+    type: IrType,
+    constructorSymbol: IrConstructorSymbol,
+    origin: IrStatementOrigin? = null,
+): IrAnnotationImpl =
+    fromSymbolOwner(
+        UNDEFINED_OFFSET, UNDEFINED_OFFSET, type, constructorSymbol, constructorSymbol.owner.parentAsClass.typeParameters.size,
+        origin
+    )
+
 fun IrConstructorCallImpl.Companion.fromSymbolOwner(
     type: IrType,
     constructorSymbol: IrConstructorSymbol,
@@ -1241,44 +1531,6 @@ fun IrConstructorCallImpl.Companion.fromSymbolOwner(
     )
 
 
-@ObsoleteDescriptorBasedAPI
-fun IrEnumConstructorCallImpl.Companion.fromSymbolDescriptor(
-    startOffset: Int,
-    endOffset: Int,
-    type: IrType,
-    symbol: IrConstructorSymbol,
-    typeArgumentsCount: Int,
-): IrEnumConstructorCallImpl {
-    val descriptor = symbol.descriptor
-    return IrEnumConstructorCallImplWithShape(
-        startOffset, endOffset, type, symbol,
-        typeArgumentsCount = typeArgumentsCount,
-        valueArgumentsCount = descriptor.valueParameters.size + descriptor.contextReceiverParameters.size,
-        contextParameterCount = descriptor.contextReceiverParameters.size,
-        hasDispatchReceiver = descriptor.dispatchReceiverParameter != null,
-        hasExtensionReceiver = descriptor.extensionReceiverParameter != null,
-    )
-}
-
-
-@ObsoleteDescriptorBasedAPI
-fun IrDelegatingConstructorCallImpl.Companion.fromSymbolDescriptor(
-    startOffset: Int,
-    endOffset: Int,
-    type: IrType,
-    symbol: IrConstructorSymbol,
-): IrDelegatingConstructorCallImpl {
-    val descriptor = symbol.descriptor
-    return IrDelegatingConstructorCallImplWithShape(
-        startOffset, endOffset, type, symbol,
-        typeArgumentsCount = descriptor.typeParametersCount,
-        valueArgumentsCount = descriptor.valueParameters.size + symbol.descriptor.contextReceiverParameters.size,
-        contextParameterCount = descriptor.contextReceiverParameters.size,
-        hasDispatchReceiver = descriptor.dispatchReceiverParameter != null,
-        hasExtensionReceiver = descriptor.extensionReceiverParameter != null,
-    )
-}
-
 @UnsafeDuringIrConstructionAPI
 fun IrDelegatingConstructorCallImpl.Companion.fromSymbolOwner(
     startOffset: Int,
@@ -1289,30 +1541,6 @@ fun IrDelegatingConstructorCallImpl.Companion.fromSymbolOwner(
 ): IrDelegatingConstructorCallImpl =
     IrDelegatingConstructorCallImpl(startOffset, endOffset, type, symbol, typeArgumentsCount)
 
-
-@ObsoleteDescriptorBasedAPI
-fun IrFunctionReferenceImpl.Companion.fromSymbolDescriptor(
-    startOffset: Int,
-    endOffset: Int,
-    type: IrType,
-    symbol: IrFunctionSymbol,
-    reflectionTarget: IrFunctionSymbol?,
-    origin: IrStatementOrigin? = null,
-): IrFunctionReferenceImpl {
-    val descriptor = symbol.descriptor
-    return IrFunctionReferenceImplWithShape(
-        startOffset = startOffset, endOffset = endOffset,
-        type = type,
-        symbol = symbol,
-        typeArgumentsCount = descriptor.typeParametersCount,
-        valueArgumentsCount = descriptor.valueParameters.size + descriptor.contextReceiverParameters.size,
-        contextParameterCount = descriptor.contextReceiverParameters.size,
-        hasDispatchReceiver = descriptor.dispatchReceiverParameter != null,
-        hasExtensionReceiver = descriptor.extensionReceiverParameter != null,
-        reflectionTarget = reflectionTarget,
-        origin = origin
-    )
-}
 
 fun IrFunctionReferenceImpl.Companion.fromSymbolOwner(
     startOffset: Int,

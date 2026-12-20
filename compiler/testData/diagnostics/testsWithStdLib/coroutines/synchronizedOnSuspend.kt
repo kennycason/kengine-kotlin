@@ -1,6 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
+// LANGUAGE: -ParseLambdaWithSuspendModifier
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// SKIP_TXT
 
 <!SYNCHRONIZED_ON_SUSPEND_ERROR!>@Synchronized<!>
 suspend fun foo(f: () -> Unit): Unit = f()
@@ -23,3 +23,6 @@ fun test() {
     val d = suspend <!SYNCHRONIZED_ON_SUSPEND_ERROR!>@Synchronized<!> {}
     val e = <!WRONG_ANNOTATION_TARGET!>@Synchronized<!> suspend {}
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, getter, lambdaLiteral, localFunction, localProperty,
+propertyDeclaration, suspend */

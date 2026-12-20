@@ -1,69 +1,73 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
-    id("compiler-tests-convention")
+    id("test-inputs-check")
+    id("java-test-fixtures")
 }
 
 dependencies {
-    testApi(projectTests(":compiler"))
+    testFixturesImplementation(testFixtures(project(":compiler:tests-common")))
+    testImplementation(testFixtures(project(":compiler:tests-common")))
 
-    testImplementation(projectTests(":compiler:test-infrastructure"))
-    testImplementation(projectTests(":compiler:tests-common-new"))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure")))
 
-    testApi(commonDependency("com.google.code.gson:gson"))
-    testApi(intellijJDom())
+    testFixturesImplementation(commonDependency("com.google.code.gson:gson"))
+    testFixturesImplementation(intellijJDom())
 
     api(libs.jsoup)
 
-    testRuntimeOnly(project(":core:descriptors.runtime"))
     testRuntimeOnly(toolsJar())
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.junit.jupiter.params)
-    runtimeOnly(libs.junit.vintage.engine)
-    testImplementation(libs.junit4)
 }
 
 sourceSets {
     "main" { }
+    "testFixtures" { projectDefault() }
     "test" { projectDefault() }
 }
 
-testsJar()
+val generateFeatureInteractionSpecTestData by generator(
+    "org.jetbrains.kotlin.spec.utils.tasks.GenerateFeatureInteractionSpecTestDataKt",
+    testSourceSet,
+    registerInAggregateGenerateSources = false
+)
 
-compilerTests {
-    testData("testData")
-    withScriptRuntime()
+val printSpecTestsStatistic by generator(
+    "org.jetbrains.kotlin.spec.utils.tasks.PrintSpecTestsStatisticKt",
+    testSourceSet,
+    registerInAggregateGenerateSources = false
+)
+
+projectTests {
+    testData(isolated, "testData")
+    testData(project(":compiler").isolated, "testData")
+
+    withJvmStdlibAndReflect()
     withTestJar()
-}
+    withMockJdkAnnotationsJar()
+    withMockJdkRuntime()
+    withStdlibCommon()
 
-projectTest(parallel = true) {
-    workingDir = rootDir
-    useJUnitPlatform()
-    inputs.file(File(rootDir, "tests/mute-common.csv")).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(File(rootDir, "compiler/cli/cli-common/resources/META-INF/extensions/compiler.xml"))
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(File(rootDir, "compiler/testData/mockJDK/jre/lib/rt.jar")).withNormalizer(ClasspathNormalizer::class)
-}
-
-val generateSpecTests by generator("org.jetbrains.kotlin.spec.utils.tasks.GenerateSpecTestsKt")
-
-val generateFeatureInteractionSpecTestData by generator("org.jetbrains.kotlin.spec.utils.tasks.GenerateFeatureInteractionSpecTestDataKt")
-
-val printSpecTestsStatistic by generator("org.jetbrains.kotlin.spec.utils.tasks.PrintSpecTestsStatisticKt")
-
-val specConsistencyTests by task<Test> {
-    workingDir = rootDir
-    filter {
-        includeTestsMatching("org.jetbrains.kotlin.spec.consistency.SpecTestsConsistencyTest")
+    testTask {
+        filter {
+            excludeTestsMatching("org.jetbrains.kotlin.spec.consistency.SpecTestsConsistencyTest")
+        }
     }
-    useJUnitPlatform()
-    inputs.dir(layout.projectDirectory.dir("testData")).withPathSensitivity(PathSensitivity.RELATIVE)
-}
 
-tasks.named<Test>("test") {
-    filter {
-        excludeTestsMatching("org.jetbrains.kotlin.spec.consistency.SpecTestsConsistencyTest")
+    testTask(taskName = "specConsistencyTests", skipInLocalBuild = false) {
+        filter {
+            includeTestsMatching("org.jetbrains.kotlin.spec.consistency.SpecTestsConsistencyTest")
+        }
     }
+
+    testGenerator(
+        "org.jetbrains.kotlin.spec.utils.tasks.GenerateSpecTestsKt",
+        taskName = "generateSpecTests",
+        excludeFromAggregateGeneratorTask = true,
+    )
 }

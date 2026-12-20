@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun <T> materialize(): T = TODO()
 
 fun a(): Unit = run {
@@ -33,3 +33,5 @@ fun e(): Unit = run outer@{
         return@outer materialize()
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, lambdaLiteral, nullableType, stringLiteral, typeParameter */

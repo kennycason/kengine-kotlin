@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T> {
     fun yield(t: T): Boolean = true
     fun get(): T = TODO()
@@ -18,7 +19,7 @@ fun main() {
         // R <: S
         // R <: String
         // R = String
-        yield(foo(materialize()) { it.<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE, DEBUG_INFO_UNRESOLVED_WITH_TARGET, UNRESOLVED_REFERENCE!>length<!>.<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>toString<!>() })
+        yield(foo(materialize()) { it.length.toString() })
     }
 
     generate {
@@ -27,6 +28,9 @@ fun main() {
         // S <: R
         // => String <: R
         // R = CST(S, String) = String
-        foo(<!TYPE_MISMATCH, TYPE_MISMATCH!>get()<!>) { it.<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE, DEBUG_INFO_UNRESOLVED_WITH_TARGET, UNRESOLVED_REFERENCE!>length<!>.<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>toString<!>() }
+        foo(get()) { it.length.toString() }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType, stringLiteral,
+suspend, typeParameter, typeWithExtension */

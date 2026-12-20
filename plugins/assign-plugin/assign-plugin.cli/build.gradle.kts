@@ -1,13 +1,13 @@
 description = "Kotlin Assignment Compiler Plugin (CLI)"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
     api(project(":kotlin-assignment-compiler-plugin.common"))
-    api(project(":kotlin-assignment-compiler-plugin.k1"))
     api(project(":kotlin-assignment-compiler-plugin.k2"))
     compileOnly(project(":compiler:cli"))
     compileOnly(project(":compiler:util"))

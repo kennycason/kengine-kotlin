@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests
 
 import org.gradle.api.NamedDomainObjectContainer
@@ -80,11 +78,11 @@ class KotlinMetadataTargetCompilationsTest {
         }
     }
 
-    private fun NamedDomainObjectContainer<KotlinCompilation<*>>.assertExists(name: String) {
+    private fun NamedDomainObjectContainer<KotlinCompilation<Any>>.assertExists(name: String) {
         if (name !in names) fail("Missing '$name' compilation")
     }
 
-    private fun NamedDomainObjectContainer<KotlinCompilation<*>>.assertExistsNot(name: String) {
+    private fun NamedDomainObjectContainer<KotlinCompilation<Any>>.assertExistsNot(name: String) {
         if (name in names) fail("Unexpected '$name' compilation")
     }
 }

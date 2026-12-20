@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 
 abstract class Foo
@@ -14,3 +14,6 @@ fun box(): String {
     object : Foo() {}.contains(1)
     return "OK"
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, callableReference, classDeclaration, funWithExtensionReceiver,
+functionDeclaration, integerLiteral, objectDeclaration, stringLiteral, thisExpression, vararg */

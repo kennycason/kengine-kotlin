@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-56448
 // FILE: SomeJavaClass.java
@@ -37,7 +37,12 @@ internal fun updateVotesForDuplicates(issue: XdIssue) {
     }
     val newDup = getNullableIssue()
 
-    if (oldDup != null && !<!DEBUG_INFO_SMARTCAST!>oldDup<!>.isRemoved) {
-        toRecount.add(<!DEBUG_INFO_SMARTCAST!>oldDup<!>.duplicatesRootSearch())
+    if (oldDup != null && !oldDup.isRemoved) {
+        toRecount.add(oldDup.duplicatesRootSearch())
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, assignment, checkNotNullCall, classDeclaration, equalityExpression, flexibleType,
+funWithExtensionReceiver, functionDeclaration, ifExpression, integerLiteral, interfaceDeclaration, javaFunction,
+localProperty, nullableType, propertyDeclaration, smartcast, starProjection, thisExpression, tryExpression,
+typeConstraint, typeParameter, unnamedLocalVariable */

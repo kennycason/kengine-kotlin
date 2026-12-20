@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +KotlinFunInterfaceConstructorReference
+// RUN_PIPELINE_TILL: FRONTEND
 
 fun interface Foo {
     fun run()
@@ -11,3 +10,6 @@ val z = ::<!JAVA_SAM_INTERFACE_CONSTRUCTOR_REFERENCE!>Runnable<!>
 val w = id(::Foo)
 
 fun <T> id(t: T): T = t
+
+/* GENERATED_FIR_TAGS: callableReference, funInterface, functionDeclaration, interfaceDeclaration, lambdaLiteral,
+nullableType, propertyDeclaration, typeParameter */

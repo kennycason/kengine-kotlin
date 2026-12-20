@@ -29,11 +29,13 @@ import org.jetbrains.kotlin.gradle.internal.Kapt3GradleSubplugin
 import org.jetbrains.kotlin.gradle.internal.Kapt3GradleSubplugin.Companion.getKaptGeneratedClassesDirectory
 import org.jetbrains.kotlin.gradle.internal.checkAndroidAnnotationProcessorDependencyUsage
 import org.jetbrains.kotlin.gradle.logging.kotlinDebug
-import org.jetbrains.kotlin.gradle.plugin.android.AndroidGradleWrapper
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinAndroidTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilationFactory
 import org.jetbrains.kotlin.gradle.plugin.mpp.addSourceSet
+import org.jetbrains.kotlin.gradle.plugin.mpp.legacyApiConfigurationName
+import org.jetbrains.kotlin.gradle.plugin.mpp.legacyImplementationConfigurationName
+import org.jetbrains.kotlin.gradle.plugin.mpp.legacyRuntimeOnlyConfigurationName
 import org.jetbrains.kotlin.gradle.plugin.sources.android.KotlinAndroidSourceSets.applyKotlinAndroidSourceSetLayout
 import org.jetbrains.kotlin.gradle.plugin.sources.android.findKotlinSourceSet
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
@@ -42,7 +44,6 @@ import org.jetbrains.kotlin.gradle.tasks.configuration.KaptGenerateStubsConfig
 import org.jetbrains.kotlin.gradle.tasks.configuration.KotlinCompileConfig
 import org.jetbrains.kotlin.gradle.testing.internal.kotlinTestRegistry
 import org.jetbrains.kotlin.gradle.tooling.includeKotlinToolingMetadataInApk
-import org.jetbrains.kotlin.gradle.utils.whenEvaluated
 import org.jetbrains.kotlin.gradle.utils.*
 import java.io.File
 import java.io.ObjectInputStream
@@ -60,13 +61,15 @@ internal class AndroidProjectHandler(
 
         applyKotlinAndroidSourceSetLayout(kotlinAndroidTarget)
 
-        val plugin = androidPluginIds
+        androidPluginIds
             .asSequence()
             .mapNotNull { project.plugins.findPlugin(it) as? BasePlugin }
             .firstOrNull()
-            ?: throw InvalidPluginException("'kotlin-android' expects one of the Android Gradle " +
-                                                    "plugins to be applied to the project:\n\t" +
-                                                    androidPluginIds.joinToString("\n\t") { "* $it" })
+            ?: throw InvalidPluginException(
+                "'kotlin-android' expects one of the Android Gradle " +
+                        "plugins to be applied to the project:\n\t" +
+                        androidPluginIds.joinToString("\n\t") { "* $it" }
+            )
 
         project.forAllAndroidVariants { variant ->
             val compilationFactory = KotlinJvmAndroidCompilationFactory(kotlinAndroidTarget, variant)
@@ -88,7 +91,7 @@ internal class AndroidProjectHandler(
         project.whenEvaluated {
             forAllAndroidVariants { variant ->
                 val compilation = kotlinAndroidTarget.compilations.getByName(getVariantName(variant))
-                postprocessVariant(variant, compilation, project, ext, plugin)
+                postprocessVariant(variant, compilation, project, ext)
 
                 val subpluginEnvironment = SubpluginEnvironment.loadSubplugins(project)
                 subpluginEnvironment.addSubpluginOptions(project, compilation)
@@ -205,11 +208,12 @@ internal class AndroidProjectHandler(
         }
 
         // Register the source only after the task is created, because the task is required for that:
-        @Suppress("DEPRECATION")
+        @Suppress("DEPRECATION_ERROR")
         compilation.addSourceSet(defaultSourceSet)
 
-        compilation.androidVariant.forEachKotlinSourceSet(project) { kotlinSourceSet ->
-            @Suppress("DEPRECATION")
+        @Suppress("DEPRECATION")
+        compilation.androidVariant?.forEachKotlinSourceSet(project) { kotlinSourceSet ->
+            @Suppress("DEPRECATION_ERROR")
             compilation.addSourceSet(kotlinSourceSet)
         }
     }
@@ -219,7 +223,6 @@ internal class AndroidProjectHandler(
         compilation: KotlinJvmAndroidCompilation,
         project: Project,
         androidExt: BaseExtension,
-        androidPlugin: BasePlugin
     ) {
 
         getTestedVariantData(variantData)?.let { testedVariant ->
@@ -236,13 +239,12 @@ internal class AndroidProjectHandler(
                 task.dependsOn(sources)
             }
         }
-        wireKotlinTasks(project, compilation, androidPlugin, androidExt, variantData, javaTask, kotlinTask)
+        wireKotlinTasks(project, compilation, androidExt, variantData, javaTask, kotlinTask)
     }
 
     private fun wireKotlinTasks(
         project: Project,
         compilation: KotlinJvmAndroidCompilation,
-        androidPlugin: BasePlugin,
         androidExt: BaseExtension,
         @Suppress("TYPEALIAS_EXPANSION_DEPRECATION") variantData: DeprecatedAndroidBaseVariant,
         javaTask: TaskProvider<out AbstractCompile>,
@@ -262,8 +264,8 @@ internal class AndroidProjectHandler(
         val preJavaClasspathKey = variantData.registerPreJavacGeneratedBytecode(preJavaKotlinOutput)
         kotlinTask.configure { kotlinTaskInstance ->
             kotlinTaskInstance.libraries
+                .from({ androidExt.bootClasspath })
                 .from(variantData.getCompileClasspath(preJavaClasspathKey))
-                .from({ AndroidGradleWrapper.getRuntimeJars(androidPlugin, androidExt) })
 
             kotlinTaskInstance.javaOutputDir.set(javaTask.flatMap { it.destinationDirectory })
         }
@@ -271,8 +273,8 @@ internal class AndroidProjectHandler(
         KaptGenerateStubsConfig.configureLibraries(
             project,
             kotlinTask,
+            { androidExt.bootClasspath },
             variantData.getCompileClasspath(preJavaClasspathKey),
-            { AndroidGradleWrapper.getRuntimeJars(androidPlugin, androidExt) }
         )
         KaptGenerateStubsConfig.wireJavaAndKotlinOutputs(
             project,
@@ -335,7 +337,7 @@ internal class AndroidProjectHandler(
 
         val buildTypeAttrValue = project.objects.named<BuildTypeAttr>(variant.buildType.name)
         listOf(compilation.compileDependencyConfigurationName, compilation.runtimeDependencyConfigurationName).forEach {
-            project.configurations.findByName(it)?.attributes?.setAttribute(
+            project.configurations.findByName(it)?.attributes?.attribute(
                 Attribute.of(BuildTypeAttr::class.java),
                 buildTypeAttrValue
             )
@@ -348,17 +350,17 @@ internal class AndroidProjectHandler(
 
         // KT-29476, the Android *Elements configurations need Kotlin MPP dependencies:
         if (project.configurations.findByName(apiElementsConfigurationName) != null) {
-            project.addExtendsFromRelation(apiElementsConfigurationName, compilation.apiConfigurationName)
+            project.addExtendsFromRelation(apiElementsConfigurationName, compilation.legacyApiConfigurationName)
         }
         if (project.configurations.findByName(runtimeElementsConfigurationName) != null) {
-            project.addExtendsFromRelation(runtimeElementsConfigurationName, compilation.implementationConfigurationName)
-            project.addExtendsFromRelation(runtimeElementsConfigurationName, compilation.runtimeOnlyConfigurationName)
+            project.addExtendsFromRelation(runtimeElementsConfigurationName, compilation.legacyImplementationConfigurationName)
+            project.addExtendsFromRelation(runtimeElementsConfigurationName, compilation.legacyRuntimeOnlyConfigurationName)
         }
 
         listOf(apiElementsConfigurationName, runtimeElementsConfigurationName).forEach { outputConfigurationName ->
             project.configurations.findByName(outputConfigurationName)?.let { configuration ->
                 configuration.usesPlatformOf(compilation.target)
-                configuration.attributes.setAttribute(Category.CATEGORY_ATTRIBUTE, project.categoryByName(Category.LIBRARY))
+                configuration.attributes.attribute(Category.CATEGORY_ATTRIBUTE, project.categoryByName(Category.LIBRARY))
             }
         }
     }

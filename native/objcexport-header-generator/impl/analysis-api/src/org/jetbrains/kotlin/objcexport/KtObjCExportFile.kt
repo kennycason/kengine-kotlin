@@ -7,11 +7,11 @@ package org.jetbrains.kotlin.objcexport
 
 import com.intellij.openapi.util.io.FileUtil
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.klib.reader.*
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaLibraryModule
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.native.analysis.api.*
 import org.jetbrains.kotlin.objcexport.analysisApiUtils.getAllVisibleInObjClassifiers
 import org.jetbrains.kotlin.psi.KtFile
 
@@ -32,6 +32,7 @@ data class KtResolvedObjCExportFile(
     val packageFqName: FqName,
     val classifierSymbols: List<KaClassSymbol>,
     val callableSymbols: List<KaCallableSymbol>,
+    val file: KtFile? = null,
 )
 
 /* Factory functions */
@@ -51,9 +52,9 @@ fun KaLibraryModule.readKtObjCExportFiles(): List<KtObjCExportFile> {
 
 internal fun createKtObjCExportFiles(addresses: Iterable<KlibDeclarationAddress>): List<KtObjCExportFile> {
     val addressesByPackageName = addresses.groupBy { it.packageFqName }
-    return addressesByPackageName.flatMap { (packageName, addresses) ->
+    return addressesByPackageName.flatMap { [packageName, addresses] ->
         val addressesByFile = addresses.groupBy { it.sourceFileName }
-        addressesByFile.mapNotNull { (fileName, addresses) ->
+        addressesByFile.mapNotNull { [fileName, addresses] ->
             fileName ?: return@mapNotNull null
             KtKlibObjCExportFile(FileUtil.getNameWithoutExtension(fileName), packageName, addresses.toSet())
         }
@@ -91,7 +92,8 @@ private class KtPsiObjCExportFile(
             fileName = fileName,
             packageFqName = packageFqName,
             classifierSymbols = getAllVisibleInObjClassifiers(symbol),
-            callableSymbols = symbol.fileScope.callables.toList()
+            callableSymbols = symbol.fileScope.callables.toList(),
+            file = file,
         )
     }
 }

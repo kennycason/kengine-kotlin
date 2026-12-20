@@ -1,17 +1,17 @@
-// TARGET_BACKEND: JVM_IR
-// IGNORE_BACKEND_K1: JVM_IR JVM
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-66436
 
 // MODULE: common
 // FILE: common.kt
 package pkg
 
-expect open class <!NO_ACTUAL_FOR_EXPECT!>Foo<!> {
+expect open class Foo {
     protected fun foo()
 }
 
 fun common(foo: Foo) {
-    foo.<!INVISIBLE_MEMBER!>foo<!>()
+    foo.<!INVISIBLE_REFERENCE!>foo<!>()
 }
 
 // MODULE: jvm()()(common)
@@ -25,8 +25,11 @@ public class FooImpl {
 // FILE: jvm.kt
 package pkg
 
-actual typealias <!NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS!>Foo<!> = FooImpl
+actual typealias Foo = FooImpl
 
 fun jvm(foo: Foo) {
     foo.foo()
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, javaFunction, javaType,
+typeAliasDeclaration */

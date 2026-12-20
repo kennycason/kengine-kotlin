@@ -5,39 +5,38 @@
 
 package org.jetbrains.kotlin.backend.jvm.lower.indy
 
-import org.jetbrains.kotlin.backend.common.lower.VariableRemapper
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
-import org.jetbrains.kotlin.backend.jvm.ir.erasedUpperBound
-import org.jetbrains.kotlin.backend.jvm.ir.findSuperDeclaration
-import org.jetbrains.kotlin.backend.jvm.ir.getSingleAbstractMethod
+import org.jetbrains.kotlin.backend.jvm.ir.getInlineClassUnderlyingType
+import org.jetbrains.kotlin.backend.jvm.ir.getJvmAnnotationRetention
 import org.jetbrains.kotlin.backend.jvm.ir.isCompiledToJvmDefault
-import org.jetbrains.kotlin.backend.jvm.lower.findInterfaceImplementation
-import org.jetbrains.kotlin.backend.jvm.needsMfvcFlattening
+import org.jetbrains.kotlin.backend.jvm.ir.isInlineClass
+import org.jetbrains.kotlin.backend.jvm.ir.isInlineClassType
 import org.jetbrains.kotlin.builtins.functions.BuiltInFunctionArity
+import org.jetbrains.kotlin.codegen.AsmUtil
 import org.jetbrains.kotlin.config.LanguageFeature
-import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
-import org.jetbrains.kotlin.ir.builders.declarations.buildValueParameter
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
-import org.jetbrains.kotlin.ir.expressions.IrGetValue
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
+import org.jetbrains.kotlin.ir.expressions.*
+import org.jetbrains.kotlin.ir.expressions.impl.IrTypeOperatorCallImpl
 import org.jetbrains.kotlin.ir.overrides.buildFakeOverrideMember
+import org.jetbrains.kotlin.ir.symbols.IrValueParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.util.parents
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.util.isNullable
+import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
-import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.load.java.JvmAnnotationNames
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_SERIALIZABLE_LAMBDA_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.types.Variance
-import org.jetbrains.kotlin.utils.addIfNotNull
+import org.jetbrains.org.objectweb.asm.Type
+import java.lang.annotation.RetentionPolicy
 
 internal sealed class MetafactoryArgumentsResult {
     abstract val isSuccess: Boolean
@@ -74,15 +73,14 @@ internal sealed class MetafactoryArgumentsResult {
 internal class LambdaMetafactoryArguments(
     val samMethod: IrSimpleFunction,
     val fakeInstanceMethod: IrSimpleFunction,
-    val implMethodReference: IrFunctionReference,
     val extraOverriddenMethods: List<IrSimpleFunction>,
-    val shouldBeSerializable: Boolean
+    val shouldBeSerializable: Boolean,
 ) : MetafactoryArgumentsResult.Success()
 
 
 internal class LambdaMetafactoryArgumentsBuilder(
     private val context: JvmBackendContext,
-    private val crossinlineLambdas: Set<IrSimpleFunction>
+    private val crossinlineLambdas: Set<IrSimpleFunction>,
 ) {
     private val isJavaSamConversionWithEqualsHashCode =
         context.config.languageVersionSettings.supportsFeature(LanguageFeature.JavaSamConversionEqualsHashCode)
@@ -91,11 +89,11 @@ internal class LambdaMetafactoryArgumentsBuilder(
      * @see java.lang.invoke.LambdaMetafactory
      */
     fun getLambdaMetafactoryArguments(
-        reference: IrFunctionReference,
-        samType: IrType,
+        reference: IrRichFunctionReference,
         plainLambda: Boolean,
-        forceSerializability: Boolean
+        forceSerializability: Boolean,
     ): MetafactoryArgumentsResult {
+        val samType = reference.type
         val samClass = samType.getClass()
             ?: throw AssertionError("SAM type is not a class: ${samType.render()}")
 
@@ -103,7 +101,6 @@ internal class LambdaMetafactoryArgumentsBuilder(
         var abiHazard = false
         var inliningHazard = false
         var shouldBeSerializable = false
-        var functionHazard = false
 
         // Can't use JDK LambdaMetafactory for function references by default (because of 'equals').
         // TODO special mode that would generate indy everywhere?
@@ -115,8 +112,7 @@ internal class LambdaMetafactoryArgumentsBuilder(
             shouldBeSerializable = true
         }
 
-        val samMethod = samClass.getSingleAbstractMethod()
-            ?: throw AssertionError("SAM class has no single abstract method: ${samClass.render()}")
+        val samMethod = reference.overriddenFunctionSymbol.owner
 
         // Can't use JDK LambdaMetafactory for fun interface with suspend fun.
         if (samMethod.isSuspend) {
@@ -128,63 +124,27 @@ internal class LambdaMetafactoryArgumentsBuilder(
             abiHazard = true
         }
 
-        val implFun = reference.symbol.owner
+        val implFun = reference.invokeFunction
 
-        if (implFun.typeParameters.any { it.isReified }) {
-            functionHazard = true
-        }
-
-        // Don't generate references to intrinsic functions as invokedynamic (no such method exists at run-time).
-        if (context.getIntrinsic(implFun.symbol) != null) {
-            functionHazard = true
-        }
-
-        // Can't use invokedynamic if the referenced function has to be inlined for correct semantics.
-        // Also in some cases like `private inline fun` we'd need accessors, which `SyntheticAccessorLowering`
-        // won't generate under the assumption that the inline function will be inlined. Plus if the function
-        // is in a different module we should probably copy it anyway (and regenerate all objects in it).
-        if (implFun.isInline) {
-            functionHazard = true
-        }
-
-        if (isConstructorRequiringAccessor(implFun)) {
-            // Kotlin generates constructor accessors differently from Java.
-            functionHazard = true
-        }
-
-        // It's possible to reference through a child class a method declared in a package-private base Java class.
-        // In this case the corresponding method might be inaccessible in the context where it's referenced (see KT-48954).
-        // For now, just prohibit referencing methods from package-private Java classes through indy (without precise accessibility check).
-        if (implFun is IrSimpleFunction) {
-            val baseFun = findSuperDeclaration(implFun, false, context.config.jvmDefaultMode)
-            val baseFunClass = baseFun.parent as? IrClass
-            if (baseFunClass != null && baseFunClass.visibility == JavaDescriptorVisibilities.PACKAGE_VISIBILITY) {
-                functionHazard = true
-            }
-        }
-
-        val implFunParent = implFun.parent
-        if (implFunParent is IrClass && implFunParent.origin == IrDeclarationOrigin.JVM_MULTIFILE_CLASS) {
-            // LambdaMetafactory treats multifile class part members as non-accessible,
-            // even if the member is referenced via facade,
-            // because corresponding part class is non-accessible
-            functionHazard = true
-        }
-
+        // Previously instances of lambdas retained annotations:
         // Can't use JDK LambdaMetafactory for annotated lambdas.
         // JDK LambdaMetafactory doesn't copy annotations from implementation method to an instance method in a
         // corresponding synthetic class, which doesn't look like a binary compatible change.
-        // TODO relaxed mode?
-        if (reference.origin.isLambda && implFun.annotations.isNotEmpty()) {
+        // If 'indyAllowAnnotatedLambdas' is set to true, we can lift this restriction and use indy
+        if (!context.config.indyAllowAnnotatedLambdas && reference.origin.isLambda && implFun.annotations.any { annotation ->
+                annotation.classSymbol.owner.getJvmAnnotationRetention() == RetentionPolicy.RUNTIME
+            }) {
             abiHazard = true
         }
 
+        if (implFun.annotations.hasAnnotation(JVM_SERIALIZABLE_LAMBDA_ANNOTATION_FQ_NAME)) {
+            // Lambdas annotated with @kotlin.jvm.JvmSerializableLambda are expected to generate their own class
+            semanticsHazard = true
+        }
+
         // Don't use JDK LambdaMetafactory for big arity lambdas.
-        if (plainLambda) {
-            var parametersCount = implFun.valueParameters.size
-            if (implFun.extensionReceiverParameter != null) ++parametersCount
-            if (parametersCount >= BuiltInFunctionArity.BIG_ARITY)
-                abiHazard = true
+        if (plainLambda && implFun.parameters.size - reference.boundValues.size >= BuiltInFunctionArity.BIG_ARITY) {
+            abiHazard = true
         }
 
         // Can't use indy-based SAM conversion inside inline fun (Ok in inline lambda).
@@ -205,23 +165,13 @@ internal class LambdaMetafactoryArgumentsBuilder(
             semanticsHazard -> return MetafactoryArgumentsResult.Failure.LambdaMetafactorySemanticsHazard
             abiHazard -> return MetafactoryArgumentsResult.Failure.LambdaMetafactoryAbiHazard
             inliningHazard -> return MetafactoryArgumentsResult.Failure.InliningHazard
-            functionHazard -> return MetafactoryArgumentsResult.Failure.FunctionHazard
         }
 
         // Do the hard work of matching Kotlin functional interface hierarchy against LambdaMetafactory constraints.
         // Briefly: sometimes we have to force boxing on the primitive and inline class values, sometimes we have to keep them unboxed.
         // If this results in conflicting requirements, we can't use INVOKEDYNAMIC with LambdaMetafactory for creating a closure.
-        return getLambdaMetafactoryArgsOrNullInner(reference, samMethod, samType, implFun, shouldBeSerializable)
+        return getLambdaMetafactoryArgsOrNullInner(reference, shouldBeSerializable)
             ?: MetafactoryArgumentsResult.Failure.FunctionHazard
-    }
-
-    private fun isConstructorRequiringAccessor(implFun: IrFunction): Boolean {
-        if (implFun !is IrConstructor) return false
-        // We don't do exact accessibility check here:
-        // constructor will be called by a class generated by LambdaMetafactory at runtime.
-        val visibility = implFun.visibility
-        return visibility == DescriptorVisibilities.PROTECTED ||
-                DescriptorVisibilities.isPrivate(visibility)
     }
 
     private val javaIoSerializableFqn =
@@ -233,36 +183,31 @@ internal class LambdaMetafactoryArgumentsBuilder(
     private fun IrClass.requiresDelegationToDefaultImpls(): Boolean {
         val functionsAndAccessors = functions + properties.mapNotNull { it.getter } + properties.mapNotNull { it.setter }
         for (irMemberFun in functionsAndAccessors) {
-            if (irMemberFun.modality == Modality.ABSTRACT)
+            if (irMemberFun.modality == Modality.ABSTRACT || irMemberFun.isMethodOfAny())
                 continue
-            val irImplFun =
-                if (irMemberFun.isFakeOverride)
-                    irMemberFun.findInterfaceImplementation(context.config.jvmDefaultMode)
-                        ?: continue
-                else
-                    irMemberFun
+            val irImplFun = irMemberFun.resolveFakeOverride() ?: irMemberFun
             if (irImplFun.origin == IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB)
                 continue
-            if (!irImplFun.isCompiledToJvmDefault(context.config.jvmDefaultMode))
+            if (irImplFun.hasInterfaceParent() && !irImplFun.isCompiledToJvmDefault(context.config.jvmDefaultMode))
                 return true
         }
         return false
     }
 
     private fun getLambdaMetafactoryArgsOrNullInner(
-        reference: IrFunctionReference,
-        samMethod: IrSimpleFunction,
-        samType: IrType,
-        implFun: IrFunction,
-        shouldBeSerializable: Boolean
+        reference: IrRichFunctionReference,
+        shouldBeSerializable: Boolean,
     ): LambdaMetafactoryArguments? {
+        val implFun = reference.invokeFunction
+        val samMethod = reference.overriddenFunctionSymbol.owner
+        val samType = reference.type
         val nonFakeOverriddenFuns = samMethod.allOverridden().filterNot { it.isFakeOverride }
         val relevantOverriddenFuns = if (samMethod.isFakeOverride) nonFakeOverriddenFuns else nonFakeOverriddenFuns + samMethod
 
         // Create a fake instance method as if it was defined in a class implementing SAM interface
         // (such class would be eventually created by LambdaMetafactory at run-time).
         val fakeClass = context.irFactory.buildClass { name = Name.special("<fake>") }
-        fakeClass.parent = context.ir.symbols.kotlinJvmInternalInvokeDynamicPackage
+        fakeClass.parent = context.symbols.kotlinJvmInternalInvokeDynamicPackage
         val fakeInstanceMethod = buildFakeOverrideMember(samType, samMethod, fakeClass) as IrSimpleFunction
         (fakeInstanceMethod as IrFunctionWithLateBinding).acquireSymbol(IrSimpleFunctionSymbolImpl())
         fakeInstanceMethod.overriddenSymbols = listOf(samMethod.symbol)
@@ -332,47 +277,46 @@ internal class LambdaMetafactoryArgumentsBuilder(
 
         adaptFakeInstanceMethodSignature(fakeInstanceMethod, signatureAdaptationConstraints)
         if (implFun.isAdaptable()) {
-            adaptLambdaSignature(implFun as IrSimpleFunction, fakeInstanceMethod, signatureAdaptationConstraints)
+            if (!adaptLambdaSignature(implFun, fakeInstanceMethod, signatureAdaptationConstraints, reference.boundValues.size))
+                return null
         } else if (
             !checkMethodSignatureCompliance(implFun, fakeInstanceMethod, signatureAdaptationConstraints, reference)
         ) {
             return null
         }
 
-        val newReference =
-            if (implFun.origin == IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA || implFun.isAnonymousFunction)
-                remapExtensionLambda(implFun as IrSimpleFunction, reference)
-            else
-                reference
+        if (implFun.origin == IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA || implFun.isAnonymousFunction) {
+            adjustLambdaFunction(implFun)
+        }
 
         if (samMethod.isFakeOverride && nonFakeOverriddenFuns.size == 1) {
             return LambdaMetafactoryArguments(
                 nonFakeOverriddenFuns.single(),
                 fakeInstanceMethod,
-                newReference,
                 listOf(),
                 shouldBeSerializable
             )
         }
-        return LambdaMetafactoryArguments(samMethod, fakeInstanceMethod, newReference, nonFakeOverriddenFuns, shouldBeSerializable)
+        return LambdaMetafactoryArguments(samMethod, fakeInstanceMethod, nonFakeOverriddenFuns, shouldBeSerializable)
     }
 
     private fun checkMethodSignatureCompliance(
         implFun: IrFunction,
         fakeInstanceMethod: IrSimpleFunction,
         constraints: SignatureAdaptationConstraints,
-        reference: IrFunctionReference
+        reference: IrRichFunctionReference,
     ): Boolean {
-        val implParameters = collectValueParameters(
-            implFun,
-            withDispatchReceiver = reference.dispatchReceiver == null,
-            withExtensionReceiver = reference.extensionReceiver == null
-        )
-        val methodParameters = collectValueParameters(fakeInstanceMethod)
+        val implParameters = implFun.parameters.drop(reference.boundValues.size)
+
+        val methodParameters = fakeInstanceMethod.nonDispatchParameters
         validateMethodParameters(implParameters, methodParameters, implFun, fakeInstanceMethod)
-        for ((implParameter, methodParameter) in implParameters.zip(methodParameters)) {
-            val constraint = constraints.valueParameters[methodParameter]
+        for ([implParameter, methodParameter] in implParameters.zip(methodParameters)) {
+            val constraint = constraints.parameters[methodParameter]
             if (!checkTypeCompliesWithConstraint(implParameter.type, constraint))
+                return false
+            // A non-adaptable function's signature cannot be changed, so the instantiated method parameter must
+            // already be adaptable to it by LambdaMetafactory's own rules.
+            if (!isJdkAdaptableParameter(instantiatedType = methodParameter.type, implType = implParameter.type))
                 return false
         }
         if (!checkTypeCompliesWithConstraint(implFun.returnType, constraints.returnType))
@@ -395,27 +339,54 @@ internal class LambdaMetafactoryArgumentsBuilder(
         when (origin) {
             IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA,
             JvmLoweredDeclarationOrigin.PROXY_FUN_FOR_METAFACTORY,
-            JvmLoweredDeclarationOrigin.SYNTHETIC_PROXY_FUN_FOR_METAFACTORY -> true
+            JvmLoweredDeclarationOrigin.SYNTHETIC_PROXY_FUN_FOR_METAFACTORY,
+                -> true
             IrDeclarationOrigin.LOCAL_FUNCTION -> isAnonymousFunction
             else -> false
         }
 
+    /**
+     * Adapt an implementation function's signature to the instantiated method type derived from [fakeInstanceMethod].
+     * Returns false without mutating the function if no correct adaptation exists.
+     *
+     * Since the SAM conversion argument selection no longer requires the invoke function's signature to match the
+     * SAM's function type exactly (an implicit cast to the approximated SAM function type is dropped for SAM types
+     * with `in` projections, see JvmUpgradeCallableReferences.getSamConversionArgument and KT-57995), the
+     * implementation function's parameter types can now be strictly narrower than the instantiated method's ones
+     * (e.g. a `(String) -> Unit` lambda converted to `Consumer<in String>`, approximated to `Consumer<Any?>`).
+     * LambdaMetafactory rejects such an implementation method, so its parameters are widened to the instantiated
+     * types, keeping the original type at each use site with a cast.
+     */
     private fun adaptLambdaSignature(
         implFun: IrSimpleFunction,
         fakeInstanceMethod: IrSimpleFunction,
-        constraints: SignatureAdaptationConstraints
-    ) {
-        if (!implFun.isAdaptable()) {
-            throw AssertionError("Function origin should be adaptable: ${implFun.dump()}")
+        constraints: SignatureAdaptationConstraints,
+        capturedParametersCount: Int,
+    ): Boolean {
+        val implParameters = implFun.nonDispatchParameters.drop(capturedParametersCount)
+        val methodParameters = fakeInstanceMethod.nonDispatchParameters
+        validateMethodParameters(implParameters, methodParameters, implFun, fakeInstanceMethod)
+        val parametersWithWrites by lazy(LazyThreadSafetyMode.NONE) { collectParametersWithWrites(implFun) }
+
+        // Validate every parameter before changing any of them. This method is called once as a feasibility probe
+        // and again when the invokedynamic call is emitted, so failed adaptation must not leave partial changes.
+        for ([implParameter, methodParameter] in implParameters.zip(methodParameters)) {
+            val makeNullable = constraints.parameters[methodParameter].requiresImplLambdaBoxing()
+            val implType = if (makeNullable) implParameter.type.makeNullable() else implParameter.type
+            if (!isJdkAdaptableParameter(instantiatedType = methodParameter.type, implType = implType) &&
+                !canWidenLambdaParameter(implParameter, implType, methodParameter.type, parametersWithWrites)
+            ) return false
         }
 
-        val implParameters = collectValueParameters(implFun)
-        val methodParameters = collectValueParameters(fakeInstanceMethod)
-        validateMethodParameters(implParameters, methodParameters, implFun, fakeInstanceMethod)
-        for ((implParameter, methodParameter) in implParameters.zip(methodParameters)) {
-            val parameterConstraint = constraints.valueParameters[methodParameter]
-            if (parameterConstraint.requiresImplLambdaBoxing()) {
+        for ([implParameter, methodParameter] in implParameters.zip(methodParameters)) {
+            if (constraints.parameters[methodParameter].requiresImplLambdaBoxing()) {
                 makeLambdaParameterNullable(implFun, implParameter)
+            }
+            if (!isJdkAdaptableParameter(instantiatedType = methodParameter.type, implType = implParameter.type)) {
+                // Preserve nullability so codegen retains the implementation parameter's null assertion.
+                val widenedType = if (implParameter.type.isNullable()) methodParameter.type.makeNullable()
+                else methodParameter.type.makeNotNull()
+                widenLambdaParameterType(implFun, implParameter, widenedType)
             }
         }
         if (constraints.returnType.requiresImplLambdaBoxing() ||
@@ -423,11 +394,46 @@ internal class LambdaMetafactoryArgumentsBuilder(
         ) {
             implFun.returnType = implFun.returnType.makeNullable()
         }
+        return true
+    }
+
+    private fun canWidenLambdaParameter(
+        parameter: IrValueParameter,
+        implType: IrType,
+        methodType: IrType,
+        parametersWithWrites: Set<IrValueParameterSymbol>,
+    ): Boolean {
+        if (parameter.varargElementType != null) return false
+        if (parameter.symbol in parametersWithWrites) return false
+        if (implType.isNothing() || implType.isNullableNothing()) return false
+        if (implType.isInlineClassType() || methodType.isInlineClassType()) return false
+        // The widened parameter still holds values of the original type at run time, and every use site casts it
+        // back to the original type. That is only correct if the original type is (possibly after boxing) a plain
+        // reference-widening away from the instantiated method parameter type.
+        return isErasedReferenceWidening(subType = implType, superType = methodType)
+    }
+
+    private fun collectParametersWithWrites(function: IrFunction): Set<IrValueParameterSymbol> {
+        val result = HashSet<IrValueParameterSymbol>()
+        function.body?.accept(object : IrVisitorVoid() {
+            override fun visitElement(element: IrElement) {
+                element.acceptChildren(this, null)
+            }
+
+            override fun visitSetValue(expression: IrSetValue) {
+                val symbol = expression.symbol
+                if (symbol is IrValueParameterSymbol) {
+                    result.add(symbol)
+                }
+                super.visitSetValue(expression)
+            }
+        }, null)
+        return result
     }
 
     private fun makeLambdaParameterNullable(function: IrFunction, parameter: IrValueParameter) {
         parameter.type = parameter.type.makeNullable()
-        function.body?.accept(object : IrElementVisitorVoid {
+        function.body?.accept(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 element.acceptChildren(this, null)
             }
@@ -441,11 +447,80 @@ internal class LambdaMetafactoryArgumentsBuilder(
         }, null)
     }
 
+    /**
+     * Mirror of the strict parameter adaptation check performed at run time by
+     * `java.lang.invoke.AbstractValidatingLambdaMetafactory.isAdaptableTo` (with `strict = true`): a parameter of
+     * the instantiated method type is adaptable to the corresponding implementation method parameter only via
+     * reference widening, boxing to the exact wrapper type (or a wider reference type), or unboxing from the exact
+     * wrapper type. JDK 1.8 does not enforce every one of these cases, but JDK 9+ and D8 do, so emitting an
+     * adaptation this check rejects produces a LambdaConversionException at run time on modern JDKs.
+     *
+     * The comparison is done on mapped JVM types because those are what LambdaMetafactory validates. This also
+     * keeps the decision stable when the same reference is processed again after local declarations lowering has
+     * replaced type parameters with copies: the mapped erasures do not change, while IrType equality would.
+     */
+    private fun isJdkAdaptableParameter(instantiatedType: IrType, implType: IrType): Boolean {
+        if (implType.isInlineClassType() && implType.erasedUpperBound != instantiatedType.erasedUpperBound) return false
+        val instantiatedAsmType = context.defaultTypeMapper.mapType(instantiatedType)
+        val implAsmType = context.defaultTypeMapper.mapType(implType)
+        if (instantiatedAsmType == implAsmType) return true
+        val instantiatedIsPrimitive = AsmUtil.isPrimitive(instantiatedAsmType)
+        val implIsPrimitive = AsmUtil.isPrimitive(implAsmType)
+        return when {
+            // Two different JVM primitives: don't rely on implicit primitive widening conversions.
+            instantiatedIsPrimitive && implIsPrimitive -> false
+            // Boxing: the primitive value is boxed to its wrapper class, which must then widen to the impl type.
+            // Making the type nullable is how the wrapper class is spelled in Kotlin: 'Int' maps to 'I', 'Int?' to
+            // 'Ljava/lang/Integer;'.
+            instantiatedIsPrimitive -> isErasedReferenceWidening(instantiatedType.makeNullable(), implType)
+            // Unboxing: only possible from the exact wrapper type.
+            implIsPrimitive -> instantiatedAsmType == AsmUtil.boxType(implAsmType)
+            // Reference widening: the impl parameter type must be a supertype of the instantiated parameter type.
+            else -> isErasedReferenceWidening(subType = instantiatedType, superType = implType)
+        }
+    }
+
+    // Check reference widening on erased classes, as LambdaMetafactory does at run time.
+    private fun isErasedReferenceWidening(subType: IrType, superType: IrType): Boolean {
+        val subAsmType = context.defaultTypeMapper.mapType(subType)
+        val superAsmType = context.defaultTypeMapper.mapType(superType)
+        if (subAsmType == superAsmType) return true
+        // Different array types share an erased class; conservatively allow only widening to Object.
+        if (subAsmType.sort == Type.ARRAY || superAsmType.sort == Type.ARRAY)
+            return superAsmType.internalName == "java/lang/Object"
+        if (subType.isInlineClassType() || superType.isInlineClassType()) return false
+        if (subType !is IrSimpleType || superType !is IrSimpleType) return false
+        return getErasedClassForSignatureAdaptation(subType).isSubclassOf(getErasedClassForSignatureAdaptation(superType))
+    }
+
+    private fun widenLambdaParameterType(function: IrFunction, parameter: IrValueParameter, methodType: IrType) {
+        val originalType = parameter.type
+        parameter.type = methodType
+        // LambdaMetafactory passes a value of the instantiated method parameter type to the implementation method,
+        // so the implementation method must declare exactly that type in its signature. The passed value still has
+        // the lambda's original (narrower) type at run time; retain that type at every use site with an implicit
+        // cast, which materializes as the required checkcast/unboxing during codegen.
+        function.body?.transformChildrenVoid(object : IrElementTransformerVoid() {
+            override fun visitGetValue(expression: IrGetValue): IrExpression {
+                if (expression.symbol != parameter.symbol) return super.visitGetValue(expression)
+                expression.type = methodType
+                return IrTypeOperatorCallImpl(
+                    startOffset = expression.startOffset,
+                    endOffset = expression.endOffset,
+                    type = originalType,
+                    operator = IrTypeOperator.IMPLICIT_CAST,
+                    typeOperand = originalType,
+                    argument = expression,
+                )
+            }
+        })
+    }
+
     private fun validateMethodParameters(
         implParameters: List<IrValueParameter>,
         methodParameters: List<IrValueParameter>,
         implFun: IrFunction,
-        fakeInstanceMethod: IrSimpleFunction
+        fakeInstanceMethod: IrSimpleFunction,
     ) {
         if (implParameters.size != methodParameters.size)
             throw AssertionError(
@@ -457,54 +532,16 @@ internal class LambdaMetafactoryArgumentsBuilder(
             )
     }
 
-    private fun remapExtensionLambda(lambda: IrSimpleFunction, reference: IrFunctionReference): IrFunctionReference {
-        val oldExtensionReceiver = lambda.extensionReceiverParameter
-            ?: return reference
-
-        val newValueParameters = ArrayList<IrValueParameter>()
-        val oldToNew = HashMap<IrValueParameter, IrValueParameter>()
-
-        lambda.valueParameters.take(lambda.contextReceiverParametersCount).mapTo(newValueParameters) { oldParameter ->
-            oldParameter.copy(lambda).also {
-                oldToNew[oldParameter] = it
+    private fun adjustLambdaFunction(lambda: IrSimpleFunction) {
+        for (parameter in lambda.parameters) {
+            if (parameter.kind != IrParameterKind.DispatchReceiver) {
+                parameter.kind = IrParameterKind.Regular
             }
         }
-
-        newValueParameters.add(
-            oldExtensionReceiver.copy(lambda, oldExtensionReceiver.name).also {
-                oldToNew[oldExtensionReceiver] = it
-            }
-        )
-
-        lambda.valueParameters.drop(lambda.contextReceiverParametersCount).mapTo(newValueParameters) { oldParameter ->
-            oldParameter.copy(lambda).also {
-                oldToNew[oldParameter] = it
-            }
-        }
-
-        lambda.body?.transformChildrenVoid(VariableRemapper(oldToNew))
-
-        lambda.extensionReceiverParameter = null
-        lambda.valueParameters = newValueParameters
-
-        return IrFunctionReferenceImpl(
-            reference.startOffset, reference.endOffset, reference.type,
-            lambda.symbol,
-            typeArgumentsCount = 0,
-            reflectionTarget = null,
-            origin = reference.origin
-        )
     }
 
-
-    private fun IrValueParameter.copy(parent: IrSimpleFunction, newName: Name = this.name): IrValueParameter =
-        buildValueParameter(parent) {
-            updateFrom(this@copy)
-            name = newName
-        }
-
     private fun adaptFakeInstanceMethodSignature(fakeInstanceMethod: IrSimpleFunction, constraints: SignatureAdaptationConstraints) {
-        for ((valueParameter, constraint) in constraints.valueParameters) {
+        for ([valueParameter, constraint] in constraints.parameters) {
             if (valueParameter.parent != fakeInstanceMethod)
                 throw AssertionError(
                     "Unexpected value parameter: ${valueParameter.render()}; fakeInstanceMethod:\n" +
@@ -533,25 +570,25 @@ internal class LambdaMetafactoryArgumentsBuilder(
         this == TypeAdaptationConstraint.FORCE_BOXING
 
     private class SignatureAdaptationConstraints(
-        val valueParameters: Map<IrValueParameter, TypeAdaptationConstraint>,
-        val returnType: TypeAdaptationConstraint?
+        val parameters: Map<IrValueParameter, TypeAdaptationConstraint>,
+        val returnType: TypeAdaptationConstraint?,
     ) {
         fun hasConflicts() =
             returnType == TypeAdaptationConstraint.CONFLICT ||
-                    TypeAdaptationConstraint.CONFLICT in valueParameters.values
+                    TypeAdaptationConstraint.CONFLICT in parameters.values
     }
 
     private fun computeSignatureAdaptationConstraints(
         adapteeFun: IrSimpleFunction,
-        expectedFun: IrSimpleFunction
+        expectedFun: IrSimpleFunction,
     ): SignatureAdaptationConstraints? {
         val returnTypeConstraint = computeReturnTypeAdaptationConstraint(adapteeFun, expectedFun)
         if (returnTypeConstraint == TypeAdaptationConstraint.CONFLICT)
             return null
 
         val valueParameterConstraints = HashMap<IrValueParameter, TypeAdaptationConstraint>()
-        val adapteeParameters = collectValueParameters(adapteeFun)
-        val expectedParameters = collectValueParameters(expectedFun)
+        val adapteeParameters = adapteeFun.nonDispatchParameters
+        val expectedParameters = expectedFun.nonDispatchParameters
         if (adapteeParameters.size != expectedParameters.size)
             throw AssertionError(
                 "Mismatching value parameters:\n" +
@@ -560,7 +597,7 @@ internal class LambdaMetafactoryArgumentsBuilder(
                         "expected: ${expectedFun.render()}\n" +
                         "  ${expectedParameters.size} value parameters."
             )
-        for ((adapteeParameter, expectedParameter) in adapteeParameters.zip(expectedParameters)) {
+        for ([adapteeParameter, expectedParameter] in adapteeParameters.zip(expectedParameters)) {
             val parameterConstraint = computeParameterTypeAdaptationConstraint(adapteeParameter.type, expectedParameter.type)
                 ?: continue
             if (parameterConstraint == TypeAdaptationConstraint.CONFLICT)
@@ -602,7 +639,7 @@ internal class LambdaMetafactoryArgumentsBuilder(
         // All Kotlin inline classes are final,
         // and their supertypes are trivially mapped to reference types.
         val erasedAdapteeClass = getErasedClassForSignatureAdaptation(adapteeType)
-        if (erasedAdapteeClass.isSingleFieldValueClass) {
+        if (erasedAdapteeClass.isInlineClass) {
             // Inline classes mapped to non-null reference types are a special case because they can't be boxed trivially.
             // TODO consider adding a special type annotation to force boxing on an inline class type regardless of its underlying type.
             val underlyingAdapteeType = getInlineClassUnderlyingType(erasedAdapteeClass)
@@ -611,7 +648,7 @@ internal class LambdaMetafactoryArgumentsBuilder(
             }
 
             val erasedExpectedClass = getErasedClassForSignatureAdaptation(expectedType)
-            return if (erasedExpectedClass.isSingleFieldValueClass) {
+            return if (erasedExpectedClass.isInlineClass) {
                 // LambdaMetafactory doesn't know about method mangling.
                 TypeAdaptationConstraint.CONFLICT
             } else {
@@ -619,13 +656,6 @@ internal class LambdaMetafactoryArgumentsBuilder(
                 // => box it
                 TypeAdaptationConstraint.FORCE_BOXING
             }
-        }
-
-        // ** Value classes **
-        // All Kotlin inline classes are final,
-        // and their supertypes are trivially mapped to reference types.
-        if (adapteeType.needsMfvcFlattening()) {
-            return TypeAdaptationConstraint.CONFLICT
         }
 
         // Other cases don't enforce type adaptation
@@ -642,7 +672,7 @@ internal class LambdaMetafactoryArgumentsBuilder(
 
     private fun computeReturnTypeAdaptationConstraint(
         adapteeFun: IrSimpleFunction,
-        expectedFun: IrSimpleFunction
+        expectedFun: IrSimpleFunction,
     ): TypeAdaptationConstraint? {
         val adapteeReturnType = adapteeFun.returnType
         if (adapteeReturnType.isUnit()) {
@@ -660,7 +690,7 @@ internal class LambdaMetafactoryArgumentsBuilder(
 
     private fun joinSignatureAdaptationConstraints(
         sig1: SignatureAdaptationConstraints,
-        sig2: SignatureAdaptationConstraints
+        sig2: SignatureAdaptationConstraints,
     ): SignatureAdaptationConstraints? {
         val newReturnTypeConstraint = composeTypeAdaptationConstraints(sig1.returnType, sig2.returnType)
         if (newReturnTypeConstraint == TypeAdaptationConstraint.CONFLICT)
@@ -668,12 +698,12 @@ internal class LambdaMetafactoryArgumentsBuilder(
 
         val newValueParameterConstraints =
             when {
-                sig1.valueParameters.isEmpty() -> sig2.valueParameters
-                sig2.valueParameters.isEmpty() -> sig1.valueParameters
+                sig1.parameters.isEmpty() -> sig2.parameters
+                sig2.parameters.isEmpty() -> sig1.parameters
                 else -> {
                     val joined = HashMap<IrValueParameter, TypeAdaptationConstraint>()
-                    joined.putAll(sig1.valueParameters)
-                    for ((vp2, t2) in sig2.valueParameters.entries) {
+                    joined.putAll(sig1.parameters)
+                    for ([vp2, t2] in sig2.parameters.entries) {
                         val tx = composeTypeAdaptationConstraints(joined[vp2], t2) ?: continue
                         if (tx == TypeAdaptationConstraint.CONFLICT)
                             return null
@@ -701,24 +731,4 @@ internal class LambdaMetafactoryArgumentsBuilder(
 
     private fun IrDeclarationParent.isCrossinlineLambda(): Boolean =
         this is IrSimpleFunction && this in crossinlineLambdas
-
-    fun collectValueParameters(
-        irFun: IrFunction,
-        withDispatchReceiver: Boolean = false,
-        withExtensionReceiver: Boolean = true
-    ): List<IrValueParameter> {
-        if ((!withDispatchReceiver || irFun.dispatchReceiverParameter == null) &&
-            (!withExtensionReceiver || irFun.extensionReceiverParameter == null)
-        )
-            return irFun.valueParameters
-        return ArrayList<IrValueParameter>().apply {
-            if (withDispatchReceiver) {
-                addIfNotNull(irFun.dispatchReceiverParameter)
-            }
-            if (withExtensionReceiver) {
-                addIfNotNull(irFun.extensionReceiverParameter)
-            }
-            addAll(irFun.valueParameters)
-        }
-    }
 }

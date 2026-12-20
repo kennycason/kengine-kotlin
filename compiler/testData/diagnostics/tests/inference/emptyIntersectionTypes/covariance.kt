@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class KotlinSharedNativeCompilation() : KotlinMetadataCompilation<KotlinCommonOptions>, AbstractKotlinCompilation<KotlinCommonOptions>()
 
 interface KotlinCommonOptions
@@ -21,3 +21,6 @@ fun main() {
         else -> KotlinCommonCompilation()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, intersectionType, localProperty, out,
+primaryConstructor, propertyDeclaration, typeConstraint, typeParameter, whenExpression */

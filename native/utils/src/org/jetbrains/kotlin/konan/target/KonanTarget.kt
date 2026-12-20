@@ -9,12 +9,8 @@ import org.jetbrains.kotlin.konan.util.Named
 import java.io.Serializable
 
 private const val DEPRECATION_LINK = "https://kotl.in/native-targets-tiers"
-const val DEPRECATED_TARGET_MESSAGE = "Target is no longer available. See: $DEPRECATION_LINK"
-
-const val REMOVED_TARGET_MESSAGE =
-    "The support for this target and related APIs (Family, Architecture, etc.) has been removed from Kotlin. " +
-            "This specific API is kept solely to provide a readable error message. Usages of this API can be safely removed from your code.\n" +
-            "Refer to https://kotl.in/native-targets-support for details on currently supported targets"
+const val DEPRECATED_TARGET_MESSAGE = "Target will be removed in a future release. See: $DEPRECATION_LINK"
+const val DEPRECATED_TARGET_AS_ERROR_MESSAGE = "Compilation for this target is no longer supported. See: $DEPRECATION_LINK"
 
 @Suppress("ClassName")
 sealed class KonanTarget(override val name: String, val family: Family, val architecture: Architecture) : Named, Serializable {
@@ -43,34 +39,6 @@ sealed class KonanTarget(override val name: String, val family: Family, val arch
 
     object LINUX_ARM32_HFP : KonanTarget("linux_arm32_hfp", Family.LINUX, Architecture.ARM32)
 
-    /**
-     * Removed targets. References are left just to provide a readable diagnostic message (as opposed to
-     * plain "unresolved reference error").
-     *
-     * Note that removed targets do not extend [KonanTarget] in order to make it possible to drop them references
-     * to them from the codebase without breaking exhaustive `when`s.
-     */
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object IOS_ARM32
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object WATCHOS_X86
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object LINUX_MIPS32
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object LINUX_MIPSEL32
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object MINGW_X86
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object WASM32
-
-    @Deprecated(message = REMOVED_TARGET_MESSAGE, level = DeprecationLevel.ERROR)
-    object ZEPHYR
-
     override fun toString() = name
 
     companion object {
@@ -79,7 +47,7 @@ sealed class KonanTarget(override val name: String, val family: Family, val arch
             listOf(
                 ANDROID_X64, ANDROID_X86, ANDROID_ARM32, ANDROID_ARM64,
                 IOS_ARM64, IOS_X64, IOS_SIMULATOR_ARM64,
-                WATCHOS_ARM32, WATCHOS_ARM64, WATCHOS_X64,
+                WATCHOS_ARM64, WATCHOS_X64, WATCHOS_ARM32,
                 WATCHOS_SIMULATOR_ARM64, WATCHOS_DEVICE_ARM64,
                 TVOS_ARM64, TVOS_X64, TVOS_SIMULATOR_ARM64,
                 LINUX_X64,
@@ -89,8 +57,20 @@ sealed class KonanTarget(override val name: String, val family: Family, val arch
             ).associateBy { it.name }
         }
 
-        val deprecatedTargets = setOf(LINUX_ARM32_HFP)
-        val toleratedDeprecatedTargets = setOf(LINUX_ARM32_HFP)
+        // Made lazy to break a class initialization cycle. See KT-82886
+        val deprecatedTargets by lazy {
+            setOf(
+                LINUX_ARM32_HFP,
+                WATCHOS_X64, TVOS_X64, MACOS_X64, WATCHOS_ARM32,
+                ANDROID_X64, ANDROID_X86, ANDROID_ARM32, ANDROID_ARM64,
+            )
+        }
+        val toleratedDeprecatedTargets by lazy {
+            setOf(
+                LINUX_ARM32_HFP,
+                ANDROID_X64, ANDROID_X86, ANDROID_ARM32, ANDROID_ARM64,
+            )
+        }
     }
 
     override fun equals(other: Any?): Boolean {

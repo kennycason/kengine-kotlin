@@ -7,11 +7,13 @@ KaClassErrorType:
     KaNamedClassSymbol(Either)
   ]
   errorMessage: Wrong number of type arguments
-  nullability: UNKNOWN
   presentableText: Either
   qualifiers: [
-    qualifier:
+    KaResolvedClassTypeQualifier:
       name: Either
       symbol: KaNamedClassSymbol(Either)
       typeArguments: []
   ]
+  isMarkedNullable: false
+  isNullable: true
+  hasFlexibleNullability: true

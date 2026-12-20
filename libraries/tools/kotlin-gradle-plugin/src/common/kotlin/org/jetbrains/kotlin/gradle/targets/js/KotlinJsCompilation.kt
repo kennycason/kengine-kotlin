@@ -3,7 +3,7 @@
 * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
 */
 
-@file:Suppress("PackageDirectoryMismatch", "DEPRECATION", "TYPEALIAS_EXPANSION_DEPRECATION")
+@file:Suppress("PackageDirectoryMismatch", "DEPRECATION", "TYPEALIAS_EXPANSION_DEPRECATION", "TYPEALIAS_EXPANSION_DEPRECATION_ERROR")
 
 // Old package for compatibility
 package org.jetbrains.kotlin.gradle.plugin.mpp
@@ -13,24 +13,29 @@ import org.gradle.api.Action
 import org.gradle.api.attributes.AttributeContainer
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
-import org.jetbrains.kotlin.cli.common.arguments.K2JsArgumentConstants
 import org.jetbrains.kotlin.gradle.dsl.JsModuleKind
 import org.jetbrains.kotlin.gradle.dsl.KotlinJsCompilerOptions
-import org.jetbrains.kotlin.gradle.dsl.KotlinJsOptions
 import org.jetbrains.kotlin.gradle.plugin.DeprecatedHasCompilerOptions
+import org.jetbrains.kotlin.gradle.plugin.KotlinAnyOptionsDeprecated
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.KotlinCompilationImpl
-import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsSubTargetContainerDsl
 import org.jetbrains.kotlin.gradle.targets.js.ir.JsBinary
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsBinaryContainer
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget
 import org.jetbrains.kotlin.gradle.targets.js.npm.PackageJson
+import org.jetbrains.kotlin.gradle.targets.js.targetVersion
 import org.jetbrains.kotlin.gradle.tasks.Kotlin2JsCompile
+import org.jetbrains.kotlin.js.config.supportsEsModules
 import javax.inject.Inject
 
 open class KotlinJsCompilation @Inject internal constructor(
     compilation: KotlinCompilationImpl,
-) : DeprecatedAbstractKotlinCompilationToRunnableFiles<KotlinJsOptions>(compilation),
+) : DeprecatedAbstractKotlinCompilationToRunnableFiles<KotlinAnyOptionsDeprecated>(compilation),
     HasBinaries<KotlinJsBinaryContainer> {
+
+    override val target: KotlinJsIrTarget
+        get() = super.target as KotlinJsIrTarget
 
     @Deprecated(
         "To configure compilation compiler options use 'compileTaskProvider':\ncompilation.compileTaskProvider.configure{\n" +
@@ -47,19 +52,10 @@ open class KotlinJsCompilation @Inject internal constructor(
             compilation.target.project.objects.domainObjectSet(JsBinary::class.java)
         )
 
-    var outputModuleName: String? = null
-        set(value) {
-            (target as KotlinJsSubTargetContainerDsl).apply {
-                check(!isBrowserConfigured && !isNodejsConfigured) {
-                    "Please set outputModuleName for compilation before initialize browser() or nodejs() on target"
-                }
-            }
-
-            field = value
+    val outputModuleName: Provider<String> = target.outputModuleName
+        .map { targetModuleName ->
+            buildNpmProjectName(targetModuleName, compilationName)
         }
-
-    @Deprecated("Use compilationName instead", ReplaceWith("compilationName"))
-    val compilationPurpose: String get() = compilationName
 
     override val processResourcesTaskName: String
         get() = disambiguateName("processResources")
@@ -73,16 +69,6 @@ open class KotlinJsCompilation @Inject internal constructor(
     override fun getAttributes(): AttributeContainer {
         return compilation.attributes
     }
-
-    @Suppress("DEPRECATION")
-    @Deprecated("Accessing task instance directly is deprecated", replaceWith = ReplaceWith("compileTaskProvider"))
-    override val compileKotlinTask: Kotlin2JsCompile
-        get() = compilation.compileKotlinTask as Kotlin2JsCompile
-
-    @Suppress("UNCHECKED_CAST", "DEPRECATION")
-    @Deprecated("Replaced with compileTaskProvider", replaceWith = ReplaceWith("compileTaskProvider"))
-    override val compileKotlinTaskProvider: TaskProvider<out Kotlin2JsCompile>
-        get() = compilation.compileKotlinTaskProvider as TaskProvider<out Kotlin2JsCompile>
 
     @Suppress("UNCHECKED_CAST")
     override val compileTaskProvider: TaskProvider<Kotlin2JsCompile>
@@ -99,25 +85,41 @@ open class KotlinJsCompilation @Inject internal constructor(
             project.configure(this, handler)
         }
     }
+
+    private companion object {
+        private fun buildNpmProjectName(targetPart: String, compilationName: String): String {
+            val filteredCompilationName = if (compilationName != KotlinCompilation.MAIN_COMPILATION_NAME) {
+                compilationName
+            } else null
+
+            return listOfNotNull(
+                targetPart,
+                filteredCompilationName
+            )
+                .joinToString("-")
+        }
+    }
 }
 
 val KotlinJsCompilation.fileExtension: Provider<String>
     get() {
         val isWasm = platformType == KotlinPlatformType.wasm
-        @Suppress("DEPRECATION")
         return compilerOptions.options.moduleKind
             .orElse(
-                compilerOptions.options.target.map {
-                    if (it == K2JsArgumentConstants.ES_2015) {
-                        JsModuleKind.MODULE_ES
-                    } else JsModuleKind.MODULE_UMD
+                compilerOptions.options.targetVersion.map {
+                    if (it.supportsEsModules) JsModuleKind.MODULE_ES else JsModuleKind.MODULE_UMD
                 }
             )
             .map { moduleKind ->
                 if (isWasm || moduleKind == JsModuleKind.MODULE_ES) {
-                    "mjs"
+                    JsFileExtensions.MODULE
                 } else {
-                    "js"
+                    JsFileExtensions.REGULAR
                 }
             }
     }
+
+internal object JsFileExtensions {
+    const val REGULAR = "js"
+    const val MODULE = "mjs"
+}

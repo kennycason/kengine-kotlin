@@ -1,7 +1,4 @@
-// IGNORE_BACKEND_K1: ANY
-// ^^^ K1 as well as K1-based test infra do not support "fragment refinement".
-
-// FIR_IDENTICAL
+// DUMP_IR_DIFFERENCE: JKLIB
 // LANGUAGE: +MultiPlatformProjects
 
 // MODULE: lib

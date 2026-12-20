@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // MODULE: m1-common
@@ -6,12 +7,12 @@ open class Base() {
     open fun fakeOverrideInExpect() {}
 }
 
-expect open class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!>() : Base {
+expect open class Foo() : Base {
     fun foo()
     open fun fakeOverrideInActual()
 
-    class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Nested<!>()
-    inner class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Inner<!>()
+    class Nested()
+    inner class Inner()
 }
 
 // MODULE: m2-jvm()()(m1-common)
@@ -37,3 +38,5 @@ expect open class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!>() : Base {
 public interface JavaBase {
     default void fakeOverrideInActual() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, inner, nestedClass, primaryConstructor */

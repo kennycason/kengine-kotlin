@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2022 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,43 +7,47 @@ package org.jetbrains.kotlin.fir.resolve.transformers.body.resolve
 
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.ClassKind
-import org.jetbrains.kotlin.fir.FirSession
-import org.jetbrains.kotlin.fir.correspondingProperty
+import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertyAccessor
-import org.jetbrains.kotlin.fir.declarations.utils.isCompanion
-import org.jetbrains.kotlin.fir.declarations.utils.isInner
+import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.expressions.FirCallableReferenceAccess
 import org.jetbrains.kotlin.fir.expressions.FirWhenExpression
-import org.jetbrains.kotlin.fir.languageVersionSettings
+import org.jetbrains.kotlin.fir.expressions.InaccessibleReceiverKind
+import org.jetbrains.kotlin.fir.extensions.replSnippetResolveExtension
+import org.jetbrains.kotlin.fir.extensions.scriptResolutionHacksComponent
 import org.jetbrains.kotlin.fir.resolve.*
-import org.jetbrains.kotlin.fir.resolve.calls.ImplicitExtensionReceiverValue
-import org.jetbrains.kotlin.fir.resolve.calls.ImplicitReceiverValue
-import org.jetbrains.kotlin.fir.resolve.calls.InaccessibleImplicitReceiverValue
+import org.jetbrains.kotlin.fir.resolve.calls.*
 import org.jetbrains.kotlin.fir.resolve.dfa.DataFlowAnalyzerContext
 import org.jetbrains.kotlin.fir.resolve.inference.FirInferenceSession
-import org.jetbrains.kotlin.fir.resolve.inference.FirPCLAInferenceSession
 import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculator
+import org.jetbrains.kotlin.fir.resolve.transformers.publishedApiEffectiveVisibility
 import org.jetbrains.kotlin.fir.resolve.transformers.withScopeCleanup
 import org.jetbrains.kotlin.fir.scopes.FirScope
 import org.jetbrains.kotlin.fir.scopes.computeImportingScopes
 import org.jetbrains.kotlin.fir.scopes.createImportingScopes
 import org.jetbrains.kotlin.fir.scopes.impl.FirLocalScope
 import org.jetbrains.kotlin.fir.scopes.impl.FirMemberTypeParameterScope
-import org.jetbrains.kotlin.fir.scopes.impl.FirWhenSubjectImportingScope
 import org.jetbrains.kotlin.fir.symbols.impl.FirAnonymousFunctionSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirFunctionSymbol
-import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
+import org.jetbrains.kotlin.fir.types.ConeKotlinType
+import org.jetbrains.kotlin.fir.types.FirImplicitTypeRef
+import org.jetbrains.kotlin.fir.types.classId
+import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
+import org.jetbrains.kotlin.util.ArrayLiteralResolution
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
 import org.jetbrains.kotlin.util.PrivateForInline
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
 class BodyResolveContext(
-    val returnTypeCalculator: ReturnTypeCalculator,
+    @set:PrivateForInline
+    var returnTypeCalculator: ReturnTypeCalculator,
     val dataFlowAnalyzerContext: DataFlowAnalyzerContext,
-    val targetedLocalClasses: Set<FirClassLikeDeclaration> = emptySet(),
-    val outerLocalClassForNested: MutableMap<FirClassLikeSymbol<*>, FirClassLikeSymbol<*>> = mutableMapOf()
+    private val isContextCollectorMode: Boolean
 ) {
     val fileImportsScope: MutableList<FirScope> = mutableListOf()
 
@@ -69,17 +73,14 @@ class BodyResolveContext(
             regularTowerDataContexts = regularTowerDataContexts.replaceTowerDataMode(newMode = value)
         }
 
-    val implicitReceiverStack: ImplicitReceiverStack
-        get() = towerDataContext.implicitReceiverStack
+    val implicitValueStorage: ImplicitValueStorage
+        get() = towerDataContext.implicitValueStorage
 
     @set:PrivateForInline
     var containers: ArrayDeque<FirDeclaration> = ArrayDeque()
 
-    @PrivateForInline
-    val whenSubjectImportingScopes: ArrayDeque<FirWhenSubjectImportingScope?> = ArrayDeque()
-
-    @set:PrivateForInline
-    var containingRegularClass: FirRegularClass? = null
+    val topContainerForTypeResolution: FirDeclaration?
+        get() = containers.lastOrNull { it is FirTypeParameterRefsOwner && it !is FirAnonymousFunction }
 
     val containerIfAny: FirDeclaration?
         get() = containers.lastOrNull()
@@ -87,6 +88,7 @@ class BodyResolveContext(
     @set:PrivateForInline
     var inferenceSession: FirInferenceSession = FirInferenceSession.DEFAULT
 
+    // TODO: Remove it once LanguageFeature.EqualityConstraintForOperatorsUnderAssignments is gone KT-81144
     @set:PrivateForInline
     var isInsideAssignmentRhs: Boolean = false
 
@@ -102,20 +104,28 @@ class BodyResolveContext(
     }
 
     /**
-     * This is required to avoid changing current mode into [FirTowerDataMode.CLASS_HEADER_ANNOTATIONS].
-     * E.g., we can visit the same annotation in two ways – during a class visiting and outside of this class
+     * Inside an annotation call or in a default value of an annotation parameter.
      */
     @set:PrivateForInline
-    var insideClassHeader: Boolean = false
+    @ArrayLiteralResolution
+    var isInsideAnnotationContext: Boolean = false
+
+    @OptIn(PrivateForInline::class)
+    @ArrayLiteralResolution
+    inline fun <R> withAnnotationContext(block: () -> R): R {
+        val oldMode = this.isInsideAnnotationContext
+        this.isInsideAnnotationContext = true
+        return try {
+            block()
+        } finally {
+            this.isInsideAnnotationContext = oldMode
+        }
+    }
 
     @OptIn(PrivateForInline::class)
     inline fun withClassHeader(clazz: FirRegularClass, action: () -> Unit) {
-        val old = insideClassHeader
-        insideClassHeader = true
-        try {
+        withSwitchedTowerDataModeForStaticNestedClass(clazz) {
             withContainer(clazz, action)
-        } finally {
-            insideClassHeader = old
         }
     }
 
@@ -123,18 +133,34 @@ class BodyResolveContext(
 
     var containingClassDeclarations: ArrayDeque<FirClass> = ArrayDeque()
 
+    @set:PrivateForInline
+    var targetedLocalClasses: Set<FirClassLikeDeclaration> = emptySet()
+
+    val outerLocalClassForNested: MutableMap<FirClassLikeSymbol<*>, FirClassLikeSymbol<*>> = hashMapOf()
+
     @OptIn(PrivateForInline::class)
-    inline fun <T> withTowerDataContexts(newContexts: FirRegularTowerDataContexts, f: () -> T): T {
+    inline fun <T> withTowerDataContexts(newContexts: FirRegularTowerDataContexts?, f: () -> T): T {
         val old = regularTowerDataContexts
-        regularTowerDataContexts = newContexts
+        if (newContexts != null) regularTowerDataContexts = newContexts
         return try {
             f()
         } finally {
-            regularTowerDataContexts = old
+            if (newContexts != null) regularTowerDataContexts = old
         }
     }
 
-    private inline fun <R> withLambdaBeingAnalyzedInDependentContext(lambda: FirAnonymousFunctionSymbol, l: () -> R): R {
+    @OptIn(PrivateForInline::class)
+    inline fun <T> withTowerDataContext(newContext: FirTowerDataContext, f: () -> T): T {
+        val initialContext = towerDataContext
+        return try {
+            replaceTowerDataContext(newContext)
+            f()
+        } finally {
+            replaceTowerDataContext(initialContext)
+        }
+    }
+
+    inline fun <R> withLambdaBeingAnalyzedInDependentContext(lambda: FirAnonymousFunctionSymbol, l: () -> R): R {
         anonymousFunctionsAnalyzedInDependentContext.add(lambda)
         return try {
             l()
@@ -143,6 +169,24 @@ class BodyResolveContext(
         }
     }
 
+    var publicApiInlineFunction: FirFunction? = null
+
+    inline fun <T> withPublicApiInlineFunction(function: FirFunction?, block: () -> T): T {
+        val oldValue = publicApiInlineFunction
+        return try {
+            publicApiInlineFunction = function
+            block()
+        } finally {
+            publicApiInlineFunction = oldValue
+        }
+    }
+
+    inline fun <T> withPublicApiInlineFunctionIfApplicable(function: FirFunction, block: () -> T): T =
+        withPublicApiInlineFunction(function.takeIf { it.isPublicInline } ?: publicApiInlineFunction, block)
+
+    val FirFunction.isPublicInline: Boolean
+        get() = isInline && (publishedApiEffectiveVisibility ?: effectiveVisibility).publicApi
+
     @PrivateForInline
     inline fun <T> withContainer(declaration: FirDeclaration, f: () -> T): T {
         containers.add(declaration)
@@ -150,19 +194,6 @@ class BodyResolveContext(
             f()
         } finally {
             containers.removeLast()
-        }
-    }
-
-    @PrivateForInline
-    private inline fun <T> withContainerRegularClass(declaration: FirRegularClass, f: () -> T): T {
-        val oldContainingClass = containingRegularClass
-        containers.add(declaration)
-        containingRegularClass = declaration
-        return try {
-            f()
-        } finally {
-            containers.removeLast()
-            containingRegularClass = oldContainingClass
         }
     }
 
@@ -185,12 +216,31 @@ class BodyResolveContext(
         }
     }
 
+    // TODO: the [skipCleanup] hack should be reverted on fixing KT-79107
+    @PrivateForInline
+    inline fun <R> withConditionalTowerDataCleanup(skipCleanup: Boolean, l: () -> R): R {
+        val initialContext = towerDataContext
+        return try {
+            l()
+        } finally {
+            if (!skipCleanup) replaceTowerDataContext(initialContext)
+        }
+    }
+
     @PrivateForInline
     inline fun <T> withTowerDataMode(mode: FirTowerDataMode, f: () -> T): T {
         return withTowerDataModeCleanup {
             towerDataMode = mode
             f()
         }
+    }
+
+    @PrivateForInline
+    inline fun <T> withCompanionBlockIf(condition: Boolean, f: () -> T): T {
+        return withTowerDataContexts(
+            newContexts = runIf(condition) { regularTowerDataContexts.forCompanionBlock() },
+            f
+        )
     }
 
     @PrivateForInline
@@ -230,8 +280,8 @@ class BodyResolveContext(
     }
 
     @PrivateForInline
-    fun addReceiver(name: Name?, implicitReceiverValue: ImplicitReceiverValue<*>, additionalLabelName: Name? = null) {
-        replaceTowerDataContext(towerDataContext.addReceiver(name, implicitReceiverValue, additionalLabelName))
+    fun addReceiver(name: Name?, implicitReceiverValue: ImplicitReceiverValue<*>) {
+        replaceTowerDataContext(towerDataContext.addReceiver(name, implicitReceiverValue))
     }
 
     @PrivateForInline
@@ -246,29 +296,44 @@ class BodyResolveContext(
     }
 
     @PrivateForInline
-    fun storeFunction(function: FirSimpleFunction, session: FirSession) {
+    fun storeFunction(function: FirNamedFunction, session: FirSession) {
+        // REPL-level declarations are already part of REPL class member scope.
+        if (function.isReplSnippetDeclaration == true) return
         updateLastScope { storeFunction(function, session) }
     }
 
     @PrivateForInline
+    context(holder: SessionAndScopeSessionHolder)
     private inline fun <T> withLabelAndReceiverType(
         labelName: Name?,
         owner: FirCallableDeclaration,
         type: ConeKotlinType?,
-        holder: SessionHolder,
-        additionalLabelName: Name? = null,
         f: () -> T
     ): T = withTowerDataCleanup {
-        replaceTowerDataContext(towerDataContext.addContextReceiverGroup(owner.createContextReceiverValues(holder)))
+        val contextParameters = owner.contextParameters.mapNotNull { receiver ->
+            runIf(!receiver.isLegacyContextReceiver()) {
+                ImplicitContextParameterValue(receiver.symbol, receiver.returnTypeRef.coneType)
+            }
+        }
+
+        replaceTowerDataContext(towerDataContext.addContextGroups(contextParameters))
 
         if (type != null) {
-            val receiver = ImplicitExtensionReceiverValue(
-                owner.symbol,
-                type,
-                holder.session,
-                holder.scopeSession
-            )
-            addReceiver(labelName, receiver, additionalLabelName)
+            if (owner.isCompanionExtension) {
+                val classSymbol = type.fullyExpandedType().toRegularClassSymbol()
+                val staticScope = classSymbol?.staticScope(holder)
+                if (classSymbol != null) {
+                    addNonLocalTowerDataElement(classSymbol.asTowerDataElementForStaticScope(staticScope))
+                }
+            } else {
+                val receiver = ImplicitExtensionReceiverValue(
+                    owner.receiverParameter!!.symbol,
+                    type,
+                    holder.session,
+                    holder.scopeSession
+                )
+                addReceiver(labelName, receiver)
+            }
         }
 
         f()
@@ -289,22 +354,23 @@ class BodyResolveContext(
         return FirMemberTypeParameterScope(this)
     }
 
-    fun buildSecondaryConstructorParametersScope(constructor: FirConstructor, session: FirSession): FirLocalScope =
+    fun buildConstructorParametersScope(constructor: FirConstructor, session: FirSession): FirLocalScope =
         constructor.valueParameters.fold(FirLocalScope(session)) { acc, param -> acc.storeVariable(param, session) }
 
+    @OptIn(OnlyForDefaultLanguageFeatureDisabled::class)
     @PrivateForInline
-    fun addInaccessibleImplicitReceiverValue(
-        owningClass: FirRegularClass?,
-        holder: SessionHolder,
-    ) {
+    context(holder: SessionAndScopeSessionHolder)
+    fun addInaccessibleImplicitReceiverValue(owningClass: FirRegularClass?) {
         if (owningClass == null) return
+        if (LanguageFeature.ImprovedResolutionInSecondaryConstructors.isEnabled()) return
         addReceiver(
             name = owningClass.name,
             implicitReceiverValue = InaccessibleImplicitReceiverValue(
                 owningClass.symbol,
                 owningClass.defaultType(),
+                InaccessibleReceiverKind.SecondaryConstructor,
                 holder.session,
-                holder.scopeSession
+                holder.scopeSession,
             )
         )
     }
@@ -316,23 +382,38 @@ class BodyResolveContext(
 
     // ANALYSIS PUBLIC API
 
+    /**
+     * Pure parameters are those that are not properties.
+     * For example, in code `constructor(p1: Int, val p2: Int)` only `p1` is a pure parameter.
+     *
+     * To be used in contexts, where pure primary constructor parameters are accessible, e.g., property initializers.
+     * In primary constructor itself create new scope using [buildConstructorParametersScope].
+     */
     @OptIn(PrivateForInline::class)
     fun getPrimaryConstructorPureParametersScope(): FirLocalScope? =
         regularTowerDataContexts.primaryConstructorPureParametersScope
 
+    /**
+     * To be used in contexts, where primary constructor parameters are accessible, e.g., supertype delegate expression.
+     * In primary constructor itself create new scope using [buildConstructorParametersScope].
+     */
     @OptIn(PrivateForInline::class)
     fun getPrimaryConstructorAllParametersScope(): FirLocalScope? =
         regularTowerDataContexts.primaryConstructorAllParametersScope
 
     @OptIn(PrivateForInline::class)
-    fun storeClassIfNotNested(klass: FirRegularClass, session: FirSession) {
+    fun storeClassOrTypealiasIfNotNested(classOrTypeAlias: FirClassLikeDeclaration, session: FirSession) {
         if (containerIfAny is FirClass) return
-        updateLastScope { storeClass(klass, session) }
+        // REPL-level declarations are already part of REPL class member scope.
+        if (classOrTypeAlias.isReplSnippetDeclaration == true) return
+        updateLastScope { storeClassOrTypeAlias(classOrTypeAlias, session) }
     }
 
     @OptIn(PrivateForInline::class)
     fun storeVariable(variable: FirVariable, session: FirSession) {
-        updateLastScope { storeVariable(variable, session) }
+        // REPL-level declarations are already part of REPL class member scope.
+        if (variable.isReplSnippetDeclaration == true) return
+        replaceTowerDataContext(towerDataContext.addLocalVariable(variable, session))
     }
 
     @OptIn(PrivateForInline::class)
@@ -358,7 +439,7 @@ class BodyResolveContext(
 
     @PrivateForInline
     inline fun <T> withTemporaryRegularContext(newContext: PostponedAtomsResolutionContext?, f: () -> T): T {
-        val (towerDataContext, newInferenceSession) = newContext ?: return f()
+        val [towerDataContext, newInferenceSession] = newContext ?: return f()
 
         return withTowerDataModeCleanup {
             withTowerDataContexts(regularTowerDataContexts.replaceAndSetActiveRegularContext(towerDataContext)) {
@@ -377,34 +458,43 @@ class BodyResolveContext(
     }
 
     @OptIn(PrivateForInline::class)
-    fun createSnapshotForLocalClasses(
+    inline fun <T> forLocalClasses(
         returnTypeCalculator: ReturnTypeCalculator,
-        targetedLocalClasses: Set<FirClassLikeDeclaration>
-    ): BodyResolveContext =
-        BodyResolveContext(returnTypeCalculator, dataFlowAnalyzerContext, targetedLocalClasses, outerLocalClassForNested).apply {
-            file = this@BodyResolveContext.file
-            fileImportsScope += this@BodyResolveContext.fileImportsScope
-            specialTowerDataContexts.putAll(this@BodyResolveContext.specialTowerDataContexts)
-            containers = this@BodyResolveContext.containers
-            containingClassDeclarations = ArrayDeque(this@BodyResolveContext.containingClassDeclarations)
-            containingRegularClass = this@BodyResolveContext.containingRegularClass
-            replaceTowerDataContext(this@BodyResolveContext.towerDataContext)
-            anonymousFunctionsAnalyzedInDependentContext.addAll(this@BodyResolveContext.anonymousFunctionsAnalyzedInDependentContext)
-            // Looks like we should copy this session only for builder inference to be able
-            // to use information from local class inside it.
-            // However, we should not copy other kinds of inference sessions,
-            // otherwise we can "inherit" type variables from there provoking inference problems
-            if (this@BodyResolveContext.inferenceSession is FirPCLAInferenceSession) {
-                inferenceSession = this@BodyResolveContext.inferenceSession
-            }
+        targetedLocalClasses: Set<FirClassLikeDeclaration>,
+        f: () -> T,
+    ): T {
+        val oldReturnTypeCalculator = this.returnTypeCalculator
+        val oldTargetedLocalClasses = this.targetedLocalClasses
+        return try {
+            this.returnTypeCalculator = returnTypeCalculator
+            this.targetedLocalClasses = targetedLocalClasses
+            f()
+        } finally {
+            this.returnTypeCalculator = oldReturnTypeCalculator
+            this.targetedLocalClasses = oldTargetedLocalClasses
         }
+    }
+
+    @OptIn(PrivateForInline::class)
+    inline fun <T> withReturnTypeCalculator(
+        returnTypeCalculator: ReturnTypeCalculator,
+        f: () -> T,
+    ): T {
+        val oldReturnTypeCalculator = this.returnTypeCalculator
+        return try {
+            this.returnTypeCalculator = returnTypeCalculator
+            f()
+        } finally {
+            this.returnTypeCalculator = oldReturnTypeCalculator
+        }
+    }
 
     // withElement PUBLIC API
 
     @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
     inline fun <T> withFile(
         file: FirFile,
-        holder: SessionHolder,
         f: () -> T
     ): T {
         clear()
@@ -420,12 +510,28 @@ class BodyResolveContext(
     }
 
     @OptIn(PrivateForInline::class)
-    fun <T> withRegularClass(
+    context(holder: SessionAndScopeSessionHolder)
+    fun <T> forRegularClassBody(
         regularClass: FirRegularClass,
-        holder: SessionHolder,
         f: () -> T
     ): T {
-        storeClassIfNotNested(regularClass, holder.session)
+        storeClassOrTypealiasIfNotNested(regularClass, holder.session)
+        return withSwitchedTowerDataModeForStaticNestedClass(regularClass) {
+            withScopesForClass(regularClass) {
+                withContainer(regularClass, f)
+            }
+        }
+    }
+
+    /**
+     * It only changes the current base scope for static nested classes/objects,
+     * so it wouldn't contain dispatch receiver and members, but only other statically accessible things
+     */
+    @PrivateForInline
+    inline fun <T> withSwitchedTowerDataModeForStaticNestedClass(
+        regularClass: FirRegularClass,
+        f: () -> T
+    ): T {
         return withTowerDataModeCleanup {
             if (!regularClass.isInner && containerIfAny is FirRegularClass) {
                 towerDataMode = if (regularClass.isCompanion) {
@@ -435,19 +541,34 @@ class BodyResolveContext(
                 }
             }
 
-            withScopesForClass(regularClass, holder) {
-                withContainerRegularClass(regularClass, f)
+            f()
+        }
+    }
+
+    @OptIn(PrivateForInline::class)
+    inline fun <T> forTypeAlias(typeAlias: FirTypeAlias, f: () -> T): T {
+        val isInsideAClass = containerIfAny is FirRegularClass
+        return withContainer(typeAlias) {
+            if (!isInsideAClass) return@withContainer f()
+            return withTowerDataModeCleanup {
+                // Though inner type aliases are not supported, we may randomly choose to stick to the same behavior as for inner classes:
+                // namely, leaving member scope available
+                if (!typeAlias.isInner) {
+                    towerDataMode = FirTowerDataMode.NESTED_CLASS
+                }
+
+                f()
             }
         }
     }
 
     @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
     inline fun <T> withAnonymousObject(
         anonymousObject: FirAnonymousObject,
-        holder: SessionHolder,
         crossinline f: () -> T
     ): T {
-        return withScopesForClass(anonymousObject, holder) {
+        return withScopesForClass(anonymousObject) {
             withContainer(anonymousObject, f)
         }
     }
@@ -457,9 +578,9 @@ class BodyResolveContext(
      * [org.jetbrains.kotlin.fir.resolve.transformers.FirTypeResolveTransformer.withClassScopes].
      * Otherwise, we get different behavior between type resolve and body resolve phases.
      */
+    context(holder: SessionAndScopeSessionHolder)
     fun <T> withScopesForClass(
         owner: FirClass,
-        holder: SessionHolder,
         f: () -> T
     ): T {
         val labelName = (owner as? FirRegularClass)?.name
@@ -471,14 +592,13 @@ class BodyResolveContext(
 
         val base = towerDataContext.addNonLocalTowerDataElements(towerElementsForClass.superClassesStaticsAndCompanionReceivers)
 
-        val statics = base
-            .addNonLocalScopesIfNotNull(towerElementsForClass.companionStaticScope, towerElementsForClass.staticScope)
+        val statics = base.addCompanionAndStaticScopes(towerElementsForClass)
 
         val staticsAndCompanion = when (val companionReceiver = towerElementsForClass.companionReceiver) {
             null -> statics
             else -> base
                 .addReceiver(null, companionReceiver)
-                .addNonLocalScopesIfNotNull(towerElementsForClass.companionStaticScope, towerElementsForClass.staticScope)
+                .addCompanionAndStaticScopes(towerElementsForClass)
         }
 
         val typeParameterScope = (owner as? FirRegularClass)?.typeParameterScope()
@@ -486,20 +606,19 @@ class BodyResolveContext(
         // Type parameters must be inserted before all of staticsAndCompanion.
         // Optimization: Only rebuild all of staticsAndCompanion that's below type parameters if there are any type parameters.
         // Otherwise, reuse staticsAndCompanion.
-        val forConstructorHeader = if (typeParameterScope != null) {
+        val withTypeParameters = if (typeParameterScope != null) {
             towerDataContext
                 .addNonLocalTowerDataElements(towerElementsForClass.superClassesStaticsAndCompanionReceivers)
-                .run { towerElementsForClass.companionReceiver?.let { addReceiver(null, it) } ?: this }
-                .addNonLocalScopesIfNotNull(towerElementsForClass.companionStaticScope, towerElementsForClass.staticScope)
+                .addReceiverIfNotNull(null, towerElementsForClass.companionReceiver)
+                .addCompanionAndStaticScopes(towerElementsForClass)
                 // Note: scopes here are in reverse order, so type parameter scope is the most prioritized
                 .addNonLocalScope(typeParameterScope)
         } else {
             staticsAndCompanion
         }
 
-        val forMembersResolution = forConstructorHeader
+        val forMembersResolution = withTypeParameters
             .addReceiver(labelName, towerElementsForClass.thisReceiver)
-            .addContextReceiverGroup(towerElementsForClass.contextReceivers)
 
         /*
          * Scope for enum entries is equal to initial scope for constructor header
@@ -509,27 +628,63 @@ class BodyResolveContext(
          */
 
         @Suppress("UnnecessaryVariable")
-        val scopeForEnumEntries = forConstructorHeader
+        val scopeForEnumEntries = withTypeParameters
 
         val newTowerDataContextForStaticNestedClasses =
-            if ((owner as? FirRegularClass)?.classKind?.isSingleton == true)
+            if ((owner as? FirRegularClass)?.classKind?.isSingleton == true) {
                 forMembersResolution
-            else
+            } else if (!isContextCollectorMode) {
+                // ContextCollector is used by the IDE for completion, reference shortening, etc.
+                // Creating the inaccessible receiver in this mode would lead to the appearance of new completion items that would always
+                // lead to red code unless we specifically filter it out in all relevant call-sites.
+                // Instead, we just don't create it when running in ContextCollector mode.
+                val inaccessibleImplicitReceiverValue = InaccessibleImplicitReceiverValue(
+                    owner.symbol,
+                    type,
+                    InaccessibleReceiverKind.OuterClassOfNonInner,
+                    holder.session,
+                    holder.scopeSession,
+                )
+                staticsAndCompanion.addReceiver(labelName, inaccessibleImplicitReceiverValue)
+            } else {
                 staticsAndCompanion
+            }
 
         val constructor = (owner as? FirRegularClass)?.declarations?.firstOrNull { it is FirConstructor } as? FirConstructor
-        val (primaryConstructorPureParametersScope, primaryConstructorAllParametersScope) =
+        val [primaryConstructorPureParametersScope, primaryConstructorAllParametersScope] =
             if (constructor?.isPrimary == true) {
                 constructor.scopesWithPrimaryConstructorParameters(holder.session)
             } else {
                 null to null
             }
 
+        val forConstructorHeader = if (!isContextCollectorMode) {
+            // Same as withTypeParameters, but with the InaccessibleImplicitReceiverValue at the top (i.e., furthest away)
+            // For performance reasons, we want to query the "real" elements first before falling back to the
+            // InaccessibleImplicitReceiverValue.
+            val inaccessibleThisInHeader = InaccessibleImplicitReceiverValue(
+                owner.symbol,
+                type,
+                InaccessibleReceiverKind.ClassHeader,
+                holder.session,
+                holder.scopeSession,
+            )
+
+            towerDataContext
+                .addReceiver(labelName, inaccessibleThisInHeader)
+                .addNonLocalTowerDataElements(towerElementsForClass.superClassesStaticsAndCompanionReceivers)
+                .addReceiverIfNotNull(null, towerElementsForClass.companionReceiver)
+                .addCompanionAndStaticScopes(towerElementsForClass)
+                .addNonLocalScopeIfNotNull(typeParameterScope)
+        } else {
+            withTypeParameters
+        }
+
         val newContexts = FirRegularTowerDataContexts(
             regular = forMembersResolution,
-            forClassHeaderAnnotations = base,
             forNestedClasses = newTowerDataContextForStaticNestedClasses,
             forCompanionObject = statics,
+            forCompanionBlock = staticsAndCompanion,
             forConstructorHeaders = forConstructorHeader,
             forEnumEntries = scopeForEnumEntries,
             primaryConstructorPureParametersScope = primaryConstructorPureParametersScope,
@@ -542,15 +697,21 @@ class BodyResolveContext(
     }
 
     @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
     fun <T> withScript(
         owner: FirScript,
-        holder: SessionHolder,
         f: () -> T
     ): T {
         val towerElementsForScript = holder.collectTowerDataElementsForScript(owner)
 
         val base = towerDataContext.addNonLocalTowerDataElements(emptyList())
         val statics = base
+            // TODO: temporary solution for avoiding problem described in KT-62712, flatten back after fix
+            .let { baseCtx ->
+                towerElementsForScript.implicitReceivers.fold(baseCtx) { ctx, it ->
+                    ctx.addReceiver(it.type.classId?.shortClassName, it)
+                }
+            }
             .addNonLocalScopeIfNotNull(towerElementsForScript.staticScope)
 
         val parameterScope = owner.parameters.filter {
@@ -564,16 +725,9 @@ class BodyResolveContext(
         val forMembersResolution =
             statics
                 .addLocalScope(parameterScope)
-                // TODO: temporary solution for avoiding problem described in KT-62712, flatten back after fix
-                .let { baseCtx ->
-                    towerElementsForScript.implicitReceivers.fold(baseCtx) { ctx, it ->
-                        ctx.addReceiver(it.type.classId?.shortClassName, it)
-                    }
-                }
 
         val newContexts = FirRegularTowerDataContexts(
             regular = forMembersResolution,
-            forClassHeaderAnnotations = base,
             forNestedClasses = forMembersResolution,
             forCompanionObject = statics,
             forConstructorHeaders = null,
@@ -590,15 +744,50 @@ class BodyResolveContext(
     }
 
     @OptIn(PrivateForInline::class)
-    fun <T> withCodeFragment(codeFragment: FirCodeFragment, holder: SessionHolder, f: () -> T): T {
+    context(holder: SessionAndScopeSessionHolder)
+    fun <T> withReplSnippet(
+        replSnippet: FirReplSnippet,
+        f: () -> T
+    ): T {
+        return withContainer(replSnippet) {
+            withTowerDataCleanup {
+
+                replSnippet.receivers.mapIndexed { index, receiver ->
+                    ImplicitReceiverValueForScriptOrSnippet(
+                        receiver.symbol,
+                        receiver.typeRef.coneType,
+                        holder.session,
+                        holder.scopeSession,
+                    )
+                }.asReversed().forEach {
+                    addReceiver(null, it)
+                }
+
+                // TODO: robuster matching and error reporting on no extension (KT-72969)
+                holder.session.replSnippetResolveExtension?.getSnippetScope(replSnippet, holder.session)?.let {
+                    addNonLocalTowerDataElement(it.asTowerDataElement(isLocal = false))
+                }
+
+                f()
+            }
+        }
+    }
+
+    @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
+    fun <T> withCodeFragment(codeFragment: FirCodeFragment, f: () -> T): T {
         val codeFragmentContext = codeFragment.codeFragmentContext ?: error("Context is not set for a code fragment")
         val towerDataContext = codeFragmentContext.towerDataContext
 
-        val fragmentImportTowerDataElements = computeImportingScopes(file, holder.session, holder.scopeSession)
-            .map { it.asTowerDataElement(isLocal = false) }
+        val fragmentImportTowerDataElements = computeImportingScopes(
+            file,
+            holder.session,
+            holder.scopeSession,
+            includeDefaultImports = false,
+            includePackageImport = false,
+        ).map { it.asTowerDataElement(isLocal = false) }
 
         val base = towerDataContext
-            // KT-69102: this line can lead to duplicate context receivers in the implicit receiver stack
             .addNonLocalTowerDataElements(towerDataContext.nonLocalTowerDataElements)
             .addNonLocalTowerDataElements(fragmentImportTowerDataElements)
 
@@ -606,7 +795,6 @@ class BodyResolveContext(
 
         val newContext = FirRegularTowerDataContexts(
             regular = baseWithLocalScope,
-            forClassHeaderAnnotations = baseWithLocalScope,
             forNestedClasses = baseWithLocalScope,
             forCompanionObject = baseWithLocalScope,
             forConstructorHeaders = null,
@@ -617,45 +805,6 @@ class BodyResolveContext(
 
         return withTowerDataContexts(newContext) {
             withContainer(codeFragment, f)
-        }
-    }
-
-    @OptIn(PrivateForInline::class)
-    inline fun <T> withWhenSubjectType(
-        subjectType: ConeKotlinType?,
-        sessionHolder: SessionHolder,
-        f: () -> T,
-    ): T {
-        val session = sessionHolder.session
-
-        val withContextSensitiveResolution =
-            session.languageVersionSettings.supportsFeature(LanguageFeature.ContextSensitiveEnumResolutionInWhen)
-
-        if (withContextSensitiveResolution) {
-            val subjectClassSymbol = (subjectType as? ConeClassLikeType)
-                ?.lookupTag?.toRegularClassSymbol(session)?.takeIf { it.fir.classKind == ClassKind.ENUM_CLASS }
-            val whenSubjectImportingScope = subjectClassSymbol?.let {
-                FirWhenSubjectImportingScope(it.classId, session, sessionHolder.scopeSession)
-            }
-            whenSubjectImportingScopes.add(whenSubjectImportingScope)
-        }
-
-        return try {
-            f()
-        } finally {
-            if (withContextSensitiveResolution) {
-                whenSubjectImportingScopes.removeLast()
-            }
-        }
-    }
-
-    @OptIn(PrivateForInline::class)
-    inline fun <T> withWhenSubjectImportingScope(f: () -> T): T {
-        val whenSubjectImportingScope = whenSubjectImportingScopes.lastOrNull() ?: return f()
-        val newTowerDataContext = towerDataContext.addNonLocalScope(whenSubjectImportingScope)
-        val newContexts = FirRegularTowerDataContexts(newTowerDataContext)
-        return withTowerDataContexts(newContexts) {
-            f()
         }
     }
 
@@ -672,49 +821,58 @@ class BodyResolveContext(
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <T> withSimpleFunction(
-        simpleFunction: FirSimpleFunction,
+    inline fun <T> withNamedFunction(
+        namedFunction: FirNamedFunction,
         session: FirSession,
         f: () -> T
     ): T {
         if (containerIfAny !is FirClass) {
-            storeFunction(simpleFunction, session)
+            storeFunction(namedFunction, session)
         }
 
-        return withTypeParametersOf(simpleFunction) {
-            withContainer(simpleFunction, f)
-        }
-    }
-
-    @OptIn(PrivateForInline::class)
-    fun <T> forFunctionBody(
-        function: FirFunction,
-        holder: SessionHolder,
-        f: () -> T
-    ): T {
-        return withTowerDataCleanup {
-            addLocalScope(FirLocalScope(holder.session))
-            if (function is FirSimpleFunction) {
-                // Make all value parameters available in the local scope so that even one parameter that refers to another parameter,
-                // which may not be initialized yet, can be resolved. [FirFunctionParameterChecker] will detect and report an error
-                // if an uninitialized parameter is accessed by a preceding parameter.
-                for (parameter in function.valueParameters) {
-                    storeVariable(parameter, holder.session)
+        return withCompanionBlockIf(namedFunction.isCompanionBlockMember) {
+            withTypeParametersOf(namedFunction) {
+                withPublicApiInlineFunctionIfApplicable(namedFunction) {
+                    withContainer(namedFunction, f)
                 }
-                val receiverTypeRef = function.receiverParameter?.typeRef
-                val type = receiverTypeRef?.coneType
-                val additionalLabelName = type?.abbreviatedTypeOrSelf?.labelName(holder.session)
-                withLabelAndReceiverType(function.name, function, type, holder, additionalLabelName, f)
-            } else {
-                f()
             }
         }
     }
 
-    private fun ConeKotlinType.labelName(session: FirSession): Name? {
-        return when {
-            !session.languageVersionSettings.supportsFeature(LanguageFeature.ContextReceivers) -> null
-            else -> (this as? ConeLookupTagBasedType)?.lookupTag?.name
+    /**
+     * Invokes [f] in the scope which contains parameters such as value, receiver and context.
+     * Also contains required implicit receivers.
+     */
+    @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
+    fun <T> withParameters(callable: FirCallableDeclaration, f: () -> T): T = withTowerDataCleanup {
+        addLocalScope(FirLocalScope(holder.session))
+        for (contextParameter in callable.contextParameters) {
+            storeValueParameterIfNeeded(contextParameter, holder.session)
+        }
+
+        if (callable is FirFunction) {
+            // Make all value parameters available in the local scope so that even one parameter that refers to another parameter,
+            // which may not be initialized yet, can be resolved. [FirFunctionParameterChecker] will detect and report an error
+            // if an uninitialized parameter is accessed by a preceding parameter.
+            for (parameter in callable.valueParameters) {
+                storeVariable(parameter, holder.session)
+            }
+        }
+
+        val receiverTypeRef = callable.receiverParameter?.typeRef
+        val type = receiverTypeRef?.coneType
+        withLabelAndReceiverType(callable.symbol.name, callable, type, f)
+    }
+
+    @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
+    fun <T> forFunctionBody(function: FirFunction, f: () -> T): T = withTowerDataCleanup {
+        if (function is FirNamedFunction) {
+            withParameters(function, f)
+        } else {
+            addLocalScope(FirLocalScope(holder.session))
+            f()
         }
     }
 
@@ -724,48 +882,50 @@ class BodyResolveContext(
         session: FirSession,
         f: () -> T
     ): T {
+        // `forConstructorBody` is only allowed inside a `forConstructor` lambda which sets FirTowerDataMode.CONSTRUCTOR_HEADER
+        require(towerDataMode == FirTowerDataMode.CONSTRUCTOR_HEADER)
         return if (constructor.isPrimary) {
             /*
-             * Primary constructor may have body only if class delegates implementation to some property
-             *   In it's body we don't have this receiver for building class, so we need to use
-             *   special towerDataContext
+             * Primary constructor may have body only if the class delegates implementation to some property.
+             * In its body we don't have `this` receiver for building class, so we just use the same tower data mode
+             * as set for the constructor header
              */
-            withTowerDataMode(FirTowerDataMode.CONSTRUCTOR_HEADER) {
-                withTowerDataCleanup {
-                    getPrimaryConstructorAllParametersScope()?.let { addLocalScope(it) }
-                    f()
-                }
+            withTowerDataCleanup {
+                addLocalScope(buildConstructorParametersScope(constructor, session))
+                f()
             }
         } else {
-            withTowerDataCleanup {
-                addLocalScope(buildSecondaryConstructorParametersScope(constructor, session))
-                f()
+            // In the secondary constructor's body, everything including containing class' receiver should be available
+            withTowerDataMode(FirTowerDataMode.REGULAR) {
+                withTowerDataCleanup {
+                    addLocalScope(buildConstructorParametersScope(constructor, session))
+                    f()
+                }
             }
         }
     }
 
     @OptIn(PrivateForInline::class)
+    fun <T> withDanglingModifierList(
+        danglingModifierList: FirDanglingModifierList,
+        f: () -> T
+    ): T = withTowerDataCleanup {
+        withContainer(danglingModifierList, f)
+    }
+
+    @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
     fun <T> withAnonymousFunction(
         anonymousFunction: FirAnonymousFunction,
-        holder: SessionHolder,
-        mode: ResolutionMode,
         f: () -> T
     ): T {
-        require(mode !is ResolutionMode.ContextDependent)
-        if (mode !is ResolutionMode.LambdaResolution) {
-            storeContextForAnonymousFunction(anonymousFunction)
-        }
         return withTowerDataCleanup {
             addLocalScope(FirLocalScope(holder.session))
             val receiverTypeRef = anonymousFunction.receiverParameter?.typeRef
             val labelName = anonymousFunction.label?.name?.let { Name.identifier(it) }
             withContainer(anonymousFunction) {
-                withLabelAndReceiverType(labelName, anonymousFunction, receiverTypeRef?.coneType, holder) {
-                    if (mode is ResolutionMode.LambdaResolution && mode.expectedReturnTypeRef == null) {
-                        withLambdaBeingAnalyzedInDependentContext(anonymousFunction.symbol, f)
-                    } else {
-                        f()
-                    }
+                withLabelAndReceiverType(labelName, anonymousFunction, receiverTypeRef?.coneType) {
+                    f()
                 }
             }
         }
@@ -802,22 +962,15 @@ class BodyResolveContext(
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <T> forAnnotation(
-        f: () -> T
-    ): T {
-        return when {
-            containerIfAny is FirRegularClass && !insideClassHeader -> withTowerDataMode(FirTowerDataMode.CLASS_HEADER_ANNOTATIONS, f)
-            else -> f()
-        }
-    }
-
-    @OptIn(PrivateForInline::class)
     inline fun <T> withAnonymousInitializer(
         anonymousInitializer: FirAnonymousInitializer,
         session: FirSession,
         f: () -> T
     ): T {
-        return withTowerDataCleanup {
+        // TODO: the [skipCleanup] hack should be reverted on fixing KT-79107
+        val skipCleanup = anonymousInitializer.isScriptTopLevelDeclaration == true &&
+                session.scriptResolutionHacksComponent?.skipTowerDataCleanupForTopLevelInitializers == true
+        return withConditionalTowerDataCleanup(skipCleanup) {
             getPrimaryConstructorPureParametersScope()?.let { addLocalScope(it) }
             addLocalScope(FirLocalScope(session))
             addAnonymousInitializer(anonymousInitializer)
@@ -831,27 +984,50 @@ class BodyResolveContext(
         session: FirSession,
         f: () -> T
     ): T {
-        if (!valueParameter.name.isSpecial || valueParameter.name != UNDERSCORE_FOR_UNUSED_VAR) {
+        storeValueParameterIfNeeded(valueParameter, session)
+        return withContainer(valueParameter) {
+            f()
+        }
+    }
+
+    fun storeValueParameterIfNeeded(valueParameter: FirValueParameter, session: FirSession) {
+        if (!valueParameter.isLegacyContextReceiver() && valueParameter.name != UNDERSCORE_FOR_UNUSED_VAR) {
             storeVariable(valueParameter, session)
         }
-        return withContainer(valueParameter, f)
     }
+
+    @OptIn(PrivateForInline::class)
+    inline fun <T> withReceiverParameter(
+        valueParameter: FirReceiverParameter,
+        f: () -> T
+    ): T = withContainer(valueParameter, f)
 
     @OptIn(PrivateForInline::class)
     inline fun <T> withProperty(
         property: FirProperty,
-        f: () -> T
+        f: () -> T,
     ): T {
-        return withTypeParametersOf(property) {
-            withContainer(property, f)
+        return withCompanionBlockIf(property.isCompanionBlockMember) {
+            withTypeParametersOf(property) {
+                withContainer(property, f)
+            }
         }
     }
 
     @OptIn(PrivateForInline::class)
+    inline fun <T> withVariableAsContainerIfNeeded(
+        variable: FirProperty,
+        treatAsProperty: Boolean,
+        f: () -> T
+    ): T {
+        return if (treatAsProperty) withProperty(variable, f) else f()
+    }
+
+    @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
     fun <T> withPropertyAccessor(
         property: FirProperty,
         accessor: FirPropertyAccessor,
-        holder: SessionHolder,
         forContracts: Boolean = false,
         f: () -> T
     ): T {
@@ -862,81 +1038,94 @@ class BodyResolveContext(
                 withContainer(accessor, f)
             }
         }
+
         return withTowerDataCleanup {
-            val receiverTypeRef = property.receiverParameter?.typeRef
             addLocalScope(FirLocalScope(holder.session))
-            if (!forContracts && receiverTypeRef == null && property.returnTypeRef !is FirImplicitTypeRef &&
-                !property.isLocal && property.delegate == null &&
-                property.contextReceivers.isEmpty()
+            for (parameter in property.contextParameters) {
+                storeValueParameterIfNeeded(parameter, holder.session)
+            }
+
+            if (!forContracts && !property.isInstanceExtension && property.returnTypeRef !is FirImplicitTypeRef &&
+                property.symbol is FirRegularPropertySymbol && property.delegate == null &&
+                property.contextParameters.isEmpty()
             ) {
                 storeBackingField(property, holder.session)
             }
+
             withContainer(accessor) {
-                val type = receiverTypeRef?.coneType
-                val additionalLabelName = type?.abbreviatedTypeOrSelf?.labelName(holder.session)
-                withLabelAndReceiverType(property.name, property, type, holder, additionalLabelName, f)
+                val type = property.receiverParameter?.typeRef?.coneType
+
+                withPublicApiInlineFunctionIfApplicable(accessor) {
+                    withLabelAndReceiverType(property.name, property, type, f)
+                }
             }
         }
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <T> forPropertyInitializer(f: () -> T): T {
-        return withTowerDataCleanup {
+    // TODO: the [skipCleanup] hack should be reverted on fixing KT-79107
+    inline fun <T> forPropertyInitializer(skipCleanup: Boolean, f: () -> T): T {
+        return withConditionalTowerDataCleanup(skipCleanup) {
             getPrimaryConstructorPureParametersScope()?.let { addLocalScope(it) }
             f()
         }
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <T> withConstructor(constructor: FirConstructor, f: () -> T): T =
-        withContainer(constructor, f)
+    inline fun <T> forConstructor(constructor: FirConstructor, f: () -> T): T =
+        withTowerDataMode(FirTowerDataMode.CONSTRUCTOR_HEADER) {
+            withContainer(constructor, f)
+        }
 
-    @OptIn(PrivateForInline::class)
+    context(holder: SessionAndScopeSessionHolder)
     inline fun <T> forConstructorParameters(
         constructor: FirConstructor,
         owningClass: FirRegularClass?,
-        holder: SessionHolder,
         f: () -> T
     ): T {
         // Default values of constructor can't access members of constructing class
         // But, let them get resolved, then [FirFunctionParameterChecker] will detect and report an error
         // if an uninitialized parameter is accessed by a preceding parameter.
-        return forConstructorParametersOrDelegatedConstructorCall(constructor, owningClass, holder, f)
+        return forConstructorParametersOrDelegatedConstructorCallChildren(constructor, owningClass, f)
+    }
+
+    context(holder: SessionAndScopeSessionHolder)
+    inline fun <T> forDelegatedConstructorCallChildren(
+        constructor: FirConstructor,
+        owningClass: FirRegularClass?,
+        f: () -> T
+    ): T {
+        return forConstructorParametersOrDelegatedConstructorCallChildren(constructor, owningClass, f)
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <T> forDelegatedConstructorCall(
-        constructor: FirConstructor,
-        owningClass: FirRegularClass?,
-        holder: SessionHolder,
+    inline fun <T> forDelegatedConstructorCallResolution(
         f: () -> T
     ): T {
-        return forConstructorParametersOrDelegatedConstructorCall(constructor, owningClass, holder, f)
+        // Arguments of a delegated call should be resolved without an implicit receiver of the containing class,
+        // i.e., via CONSTRUCTOR_HEADER slice
+        require(towerDataMode == FirTowerDataMode.CONSTRUCTOR_HEADER)
+
+        // While having the implicit receiver for the delegation call itself is crucial for inner super class calls
+        return withTowerDataMode(FirTowerDataMode.REGULAR) {
+            f()
+        }
     }
 
     @OptIn(PrivateForInline::class)
-    inline fun <T> forConstructorParametersOrDelegatedConstructorCall(
+    context(holder: SessionAndScopeSessionHolder)
+    inline fun <T> forConstructorParametersOrDelegatedConstructorCallChildren(
         constructor: FirConstructor,
         owningClass: FirRegularClass?,
-        holder: SessionHolder,
         f: () -> T
     ): T {
-        return withTowerDataMode(FirTowerDataMode.CONSTRUCTOR_HEADER) {
-            if (constructor.isPrimary) {
-                getPrimaryConstructorAllParametersScope()?.let {
-                    withTowerDataCleanup {
-                        addLocalScope(it)
-                        f()
-                    }
-                } ?: f()
-            } else {
-                withTowerDataCleanup {
-                    addInaccessibleImplicitReceiverValue(owningClass, holder)
-                    addLocalScope(buildSecondaryConstructorParametersScope(constructor, holder.session))
-                    constructor.valueParameters.forEach { storeVariable(it, holder.session) }
-                    f()
-                }
+        require(towerDataMode == FirTowerDataMode.CONSTRUCTOR_HEADER)
+        return withTowerDataCleanup {
+            if (!constructor.isPrimary) {
+                addInaccessibleImplicitReceiverValue(owningClass)
             }
+            addLocalScope(buildConstructorParametersScope(constructor, holder.session))
+            f()
         }
     }
 

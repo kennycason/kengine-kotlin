@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: R.java
 public class R<T extends R<T>> {
@@ -18,3 +18,5 @@ fun test() {
     val x: R<RImpl> = R(RImpl())
     R<RImpl, RImpl>(RImpl())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, localProperty, propertyDeclaration */

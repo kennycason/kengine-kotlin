@@ -9,17 +9,28 @@ import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.collectUpperBounds
 import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirInaccessibleReceiverExpression
 import org.jetbrains.kotlin.fir.expressions.FirNamedArgumentExpression
 import org.jetbrains.kotlin.fir.expressions.FirSpreadArgumentExpression
+import org.jetbrains.kotlin.fir.expressions.InaccessibleReceiverKind
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.substitution.AbstractConeSubstitutor
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.resolve.calls.inference.ConstraintSystemBuilder
+import org.jetbrains.kotlin.resolve.calls.inference.components.ResultTypeResolver
+import org.jetbrains.kotlin.resolve.calls.inference.components.TypeVariableDirectionCalculator.ResolveDirection.UNKNOWN
 import org.jetbrains.kotlin.types.model.TypeSystemCommonSuperTypesContext
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
+import org.jetbrains.kotlin.utils.addToStdlib.applyIf
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.contract
 
-internal fun prepareCapturedType(argumentType: ConeKotlinType, context: ResolutionContext): ConeKotlinType {
+internal fun prepareCapturedType(argumentType: ConeKotlinType, session: FirSession): ConeKotlinType {
     if (argumentType.isRaw()) return argumentType
-    return context.typeContext.captureFromExpression(argumentType.fullyExpandedType(context.session)) ?: argumentType
+    return session.typeContext.captureFromExpression(argumentType.fullyExpandedType(session)) ?: argumentType
 }
 
 fun FirExpression.getExpectedType(
@@ -50,7 +61,7 @@ private class FunctionTypeKindSubstitutor(private val session: FirSession) : Abs
      */
     override fun substituteType(type: ConeKotlinType): ConeKotlinType? {
         if (type !is ConeClassLikeType) return null
-        val classId = type.classId ?: return null
+        val classId = type.classId
         return session.functionTypeService.extractSingleExtensionKindForDeserializedConeType(classId, type.customAnnotations)
             ?.let { functionTypeKind ->
                 type.createFunctionTypeWithNewKind(session, functionTypeKind) {
@@ -89,7 +100,7 @@ internal fun captureFromTypeParameterUpperBoundIfNeeded(
     val simplifiedArgumentType = argumentType.lowerBoundIfFlexible() as? ConeTypeParameterType ?: return argumentType
     val context = session.typeContext
 
-    val chosenSupertype = simplifiedArgumentType.collectUpperBounds()
+    val chosenSupertype = simplifiedArgumentType.collectUpperBounds(session.typeContext)
         .singleOrNull { it.hasSupertypeWithGivenClassId(expectedTypeClassId, context) } ?: return argumentType
 
     val capturedType = context.captureFromExpression(chosenSupertype) ?: return argumentType
@@ -107,4 +118,68 @@ private fun ConeKotlinType.hasSupertypeWithGivenClassId(classId: ClassId, contex
             typeConstructor is ConeClassLikeLookupTag && typeConstructor.classId == classId
         }
     }
+}
+
+/**
+ * [InaccessibleReceiverKind.SecondaryConstructor] should produce a successful candidate, but `INSTANCE_ACCESS_BEFORE_SUPER_CALL`
+ * will be reported in a checker, whereas other kinds should produce an inapplicable candidate.
+ */
+@OptIn(ExperimentalContracts::class)
+internal fun FirExpression?.isInaccessibleAndInapplicable(): Boolean {
+    contract { returns(true) implies (this@isInaccessibleAndInapplicable is FirInaccessibleReceiverExpression) }
+    return this is FirInaccessibleReceiverExpression && !kind.producesApplicableCandidate
+}
+
+internal fun FirInaccessibleReceiverExpression.toInaccessibleReceiverDiagnostic(): ResolutionDiagnostic {
+    return when (kind) {
+        InaccessibleReceiverKind.OuterClassOfNonInner -> InaccessibleOuterClassReceiver(calleeReference.boundSymbol as FirClassSymbol)
+        InaccessibleReceiverKind.ClassHeader -> InaccessibleFromClassHeader
+        @OptIn(OnlyForDefaultLanguageFeatureDisabled::class)
+        InaccessibleReceiverKind.SecondaryConstructor,
+            -> error("Should not be called for $kind")
+    }
+}
+
+context(context: ResolutionContext, csBuilder: ConstraintSystemBuilder)
+internal fun prepareTypeForArgumentTypeMismatch(type: ConeKotlinType): ConeKotlinType {
+    if (type is ConeTypeVariableType) {
+        val lookupTag = type.typeConstructor
+        val variableWithConstraints = csBuilder.currentStorage().notFixedTypeVariables[lookupTag]
+
+        if (variableWithConstraints != null) {
+            // Retrieve type using proper logic in ResultTypeResolver.
+            // Might return null in case of PCLA when all constraints are non-proper.
+
+            // The check must always succeed because we only have one implementation of ConstraintSystemBuilder
+            // But even if it does not, this code is diagnostics only
+            if (csBuilder is ResultTypeResolver.Context) {
+                context.inferenceComponents.resultTypeResolver
+                    .findResultTypeOrNull(variableWithConstraints, UNKNOWN)
+                    ?.asCone()
+                    ?.applyIf(type.isMarkedNullable) {
+                        withNullability(type.isMarkedNullable, context.session.typeContext)
+                    }?.let {
+                        return it
+                    }
+            }
+        }
+
+        // Fallback to just intersecting all constraint types, including non-proper ones.
+        val constraintTypes = variableWithConstraints?.constraints?.mapNotNull { it.type as? ConeKotlinType }
+        if (!constraintTypes.isNullOrEmpty()) {
+            return ConeTypeIntersector.intersectTypes(context.session.typeContext, constraintTypes).applyIf(type.isMarkedNullable) {
+                withNullability(type.isMarkedNullable, context.session.typeContext)
+            }
+        }
+
+        // In case of no constraints, just return the corresponding type parameter type
+        val originalTypeParameter = lookupTag.originalTypeParameter as? ConeTypeParameterLookupTag
+        if (originalTypeParameter != null) {
+            return ConeTypeParameterType(originalTypeParameter, type.isMarkedNullable, type.attributes)
+        }
+    } else if (type is ConeIntegerLiteralType) {
+        return type.possibleTypes.firstOrNull() ?: type
+    }
+
+    return type
 }

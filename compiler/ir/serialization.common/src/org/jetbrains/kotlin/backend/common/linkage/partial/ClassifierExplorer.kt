@@ -5,74 +5,47 @@
 
 package org.jetbrains.kotlin.backend.common.linkage.partial
 
-import org.jetbrains.kotlin.backend.common.linkage.partial.PartialLinkageUtils.isEffectivelyMissingLazyIrDeclaration
-import org.jetbrains.kotlin.builtins.PrimitiveType
-import org.jetbrains.kotlin.builtins.StandardNames.BUILT_INS_PACKAGE_FQ_NAME
-import org.jetbrains.kotlin.builtins.UnsignedType
+import org.jetbrains.kotlin.backend.common.linkage.partial.ClassifierPartialLinkageStatus.Unusable
+import org.jetbrains.kotlin.backend.common.linkage.partial.ClassifierPartialLinkageStatus.Unusable.*
+import org.jetbrains.kotlin.backend.common.linkage.partial.ClassifierPartialLinkageStatus.Usable
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.descriptors.NotFoundClasses
-import org.jetbrains.kotlin.ir.IrBuiltIns
+import org.jetbrains.kotlin.descriptors.ValueClassBackendAgnosticApi
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.declarations.lazy.IrLazyClass
-import org.jetbrains.kotlin.ir.expressions.IrClassReference
-import org.jetbrains.kotlin.ir.expressions.IrConstantObject
-import org.jetbrains.kotlin.ir.expressions.IrExpression
-import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
-import org.jetbrains.kotlin.ir.linkage.partial.ExploredClassifier
-import org.jetbrains.kotlin.ir.linkage.partial.ExploredClassifier.Unusable
-import org.jetbrains.kotlin.ir.linkage.partial.ExploredClassifier.Unusable.*
-import org.jetbrains.kotlin.ir.linkage.partial.ExploredClassifier.Usable
+import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrTypeVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.utils.addIfNotNull
-import org.jetbrains.kotlin.ir.linkage.partial.PartialLinkageUtils.Module as PLModule
+import org.jetbrains.kotlin.backend.common.linkage.partial.PartialLinkageSources.Module as PLModule
 
 internal class ClassifierExplorer(
-    private val builtIns: IrBuiltIns,
+    private val anyClass: IrClassSymbol,
     private val stubGenerator: MissingDeclarationStubGenerator,
 ) {
-    private val exploredSymbols = ExploredClassifiers()
-
-    private val permittedAnnotationArrayParameterSymbols: Set<IrClassSymbol> by lazy {
-        setOf(
-            builtIns.stringClass, // kotlin.String
-            builtIns.kClassClass // kotlin.reflect.KClass
-        )
-    }
-
-    private val permittedAnnotationParameterSymbols: Set<IrClassSymbol> by lazy {
-        buildSet {
-            this += permittedAnnotationArrayParameterSymbols
-
-            PrimitiveType.entries.forEach {
-                addIfNotNull(builtIns.findClass(it.typeName, BUILT_INS_PACKAGE_FQ_NAME)) // kotlin.<primitive>
-                addIfNotNull(builtIns.findClass(it.arrayTypeName, BUILT_INS_PACKAGE_FQ_NAME)) // kotlin.<primitive>Array
-            }
-
-            UnsignedType.entries.forEach {
-                addIfNotNull(builtIns.findClass(it.typeName, BUILT_INS_PACKAGE_FQ_NAME)) // kotlin.U<signed>
-                addIfNotNull(builtIns.findClass(it.arrayClassId.shortClassName, BUILT_INS_PACKAGE_FQ_NAME)) // kotlin.U<signed>Array
-            }
-        }
-    }
-
-    private val stdlibModule by lazy { PLModule.determineModuleFor(builtIns.anyClass.owner) }
+    private val stdlibModule by lazy { PLModule.determineModuleFor(anyClass.owner) }
 
     fun exploreType(type: IrType): Unusable? = type.exploreType(visitedSymbols = hashSetOf()).asUnusable()
     fun exploreSymbol(symbol: IrClassifierSymbol): Unusable? = symbol.exploreSymbol(visitedSymbols = hashSetOf()).asUnusable()
 
     fun exploreIrElement(element: IrElement) {
-        element.acceptChildrenVoid(IrElementExplorer { it.exploreType(visitedSymbols = hashSetOf()) })
+        element.acceptChildrenVoid(
+            object : IrTypeVisitorVoid() {
+                override fun visitType(container: IrElement, type: IrType) {}
+                override fun visitTypeRecursively(container: IrElement, type: IrType) {
+                    type.exploreType(visitedSymbols = hashSetOf())
+                }
+            }
+        )
     }
 
     /** Explore the IR type to find the first cause why this type should be considered as unusable. */
-    private fun IrType.exploreType(visitedSymbols: MutableSet<IrClassifierSymbol>): ExploredClassifier {
+    private fun IrType.exploreType(visitedSymbols: MutableSet<IrClassifierSymbol>): ClassifierPartialLinkageStatus {
         return when (this) {
             is IrSimpleType -> classifier.exploreSymbol(visitedSymbols).asUnusable()
                 ?: arguments.firstUnusable { it.typeOrNull?.exploreType(visitedSymbols) }
@@ -83,27 +56,15 @@ internal class ClassifierExplorer(
     }
 
     /** Explore the IR classifier symbol to find the first cause why this symbol should be considered as unusable. */
-    private fun IrClassifierSymbol.exploreSymbol(visitedSymbols: MutableSet<IrClassifierSymbol>): ExploredClassifier {
-        exploredSymbols[this]?.let { result ->
-            // Already explored and registered symbol.
-            return result
-        }
-
+    private fun IrClassifierSymbol.exploreSymbol(visitedSymbols: MutableSet<IrClassifierSymbol>): ClassifierPartialLinkageStatus {
         if (!isBound) {
             stubGenerator.getDeclaration(this) // Generate a stub and bind the symbol immediately.
-            return exploredSymbols.registerUnusable(this, MissingClassifier(this))
+            return registerUnusable(MissingClassifier(this))
         }
 
-        (owner as? IrLazyClass)?.let { lazyIrClass ->
-            val isEffectivelyMissingClassifier =
-                /* Lazy IR declaration is present but wraps a special "not found" class descriptor. */
-                lazyIrClass.descriptor is NotFoundClasses.MockClassDescriptor
-                        /* The outermost class containing the lazy IR declaration is private, which normally should not happen
-                         * because the declaration is exported from the module. */
-                        || lazyIrClass.isEffectivelyMissingLazyIrDeclaration()
-
-            if (isEffectivelyMissingClassifier)
-                return exploredSymbols.registerUnusable(this, MissingClassifier(this))
+        owner.classifierLinkageStatusCache?.let { result ->
+            // Already explored and registered symbol.
+            return result
         }
 
         if (!visitedSymbols.add(this)) {
@@ -112,7 +73,7 @@ internal class ClassifierExplorer(
 
         val cause: Unusable? = when (val classifier = owner) {
             is IrClass -> when (PLModule.determineModuleFor(owner as IrClass)) {
-                is PLModule.MissingDeclarations -> return exploredSymbols.registerUnusable(this, MissingClassifier(this))
+                is PLModule.MissingDeclarations -> return registerUnusable(MissingClassifier(this))
                 stdlibModule, PLModule.SyntheticBuiltInFunctions -> {
                     // Don't run any additional checks if the class is from stdlib.
                     null
@@ -138,19 +99,29 @@ internal class ClassifierExplorer(
         }
 
         val rootCause = when {
-            cause == null -> return exploredSymbols.registerUsable(this)
-            cause.symbol == this -> return exploredSymbols.registerUnusable(this, cause)
+            cause == null -> return registerUsable()
+            cause.symbol == this -> return registerUnusable(cause)
             else -> when (cause) {
                 is DueToOtherClassifier -> cause.rootCause
                 is CanBeRootCause -> cause
             }
         }
 
-        return exploredSymbols.registerUnusable(this, DueToOtherClassifier(this, rootCause))
+        return registerUnusable(DueToOtherClassifier(this, rootCause))
+    }
+
+    private fun IrClassifierSymbol.registerUnusable(exploredClassifier: Unusable): Unusable {
+        owner.classifierLinkageStatusCache = exploredClassifier
+        return exploredClassifier
+    }
+
+    private fun IrClassifierSymbol.registerUsable(): Usable {
+        owner.classifierLinkageStatusCache = Usable
+        return Usable
     }
 
     private fun IrConstructor.exploreAnnotationConstructor(visitedSymbols: MutableSet<IrClassifierSymbol>): Unusable? {
-        return valueParameters.firstUnusable { valueParameter ->
+        return parameters.firstUnusable { valueParameter ->
             valueParameter.type.exploreType(visitedSymbols).asUnusable()
                 ?: valueParameter.exploreAnnotationConstructorParameter(visitedSymbols, annotationClass = parentAsClass)
         }
@@ -171,12 +142,15 @@ internal class ClassifierExplorer(
                 parameterClassSymbol.exploreSymbol(visitedSymbols).asUnusable()?.let { return it }
             }
 
-            parameterClass.isEnumClass || parameterClassSymbol in permittedAnnotationParameterSymbols -> return null // Permitted.
+            parameterClass.isEnumClass || parameterType.isPrimitiveType() || parameterType.isArray() || parameterType.isPrimitiveArray() ||
+                    parameterType.isUnsignedType() || parameterType.isUnsignedArray() ||
+                    parameterType.isString() || parameterType.isKClass() -> return null // Permitted.
 
-            parameterClassSymbol == builtIns.arrayClass -> {
+            parameterType.isArray() -> {
                 // Additional checks for array element type.
                 for (argument in parameterType.arguments) {
-                    val argumentClassSymbol = (argument.typeOrNull?.asSimpleType() ?: continue).classifier as IrClassSymbol
+                    val argumentType = argument.typeOrNull?.asSimpleType() ?: continue
+                    val argumentClassSymbol = argumentType.classifier as IrClassSymbol
                     val argumentClass = argumentClassSymbol.owner
 
                     when {
@@ -185,7 +159,7 @@ internal class ClassifierExplorer(
                             argumentClassSymbol.exploreSymbol(visitedSymbols).asUnusable()?.let { return it }
                         }
 
-                        argumentClass.isEnumClass || argumentClassSymbol in permittedAnnotationArrayParameterSymbols -> continue // Permitted.
+                        argumentClass.isEnumClass || argumentType.isString() || argumentType.isKClass() -> continue // Permitted.
 
                         else -> return AnnotationWithUnacceptableParameter(annotationClass.symbol, argumentClassSymbol)
                     }
@@ -204,17 +178,16 @@ internal class ClassifierExplorer(
             // External interface can inherit from external interfaces and external class, but not regular ones.
             val illegalSuperClassSymbols = if (isExternal)
                 superTypeSymbols.filter { superTypeSymbol ->
-                    superTypeSymbol != builtIns.anyClass && superTypeSymbol.owner.let { superClass ->
+                    !superTypeSymbol.owner.isAny() && superTypeSymbol.owner.let { superClass ->
                         !superClass.isExternal || !(superClass.isInterface || superClass.isClass)
                     }
                 }
             else
-                superTypeSymbols.filter { it != builtIns.anyClass && !it.owner.isInterface }
+                superTypeSymbols.filter { !it.owner.isAny() && !it.owner.isInterface }
 
             if (illegalSuperClassSymbols.isNotEmpty())
                 return InvalidInheritance(symbol, illegalSuperClassSymbols)
         } else {
-            // Check the number of non-interface supertypes.
             val superClassSymbols = superTypeSymbols.filter { !it.owner.isInterface }
             val superClassSymbol = when (superClassSymbols.size) {
                 0 -> return null // It can be only Any.
@@ -223,17 +196,16 @@ internal class ClassifierExplorer(
             }
 
             // Super class can not be final or of illegal kind.
-            if (superClassSymbol != builtIns.anyClass
-                && superClassSymbol != builtIns.enumClass // Enum class can't be explicitly inherited, only valid enum class can inherit it.
+            val superClass = superClassSymbol.owner
+            if (!superClass.isAny()
+                && superClass.classId != StandardClassIds.Enum // Enum class can't be explicitly inherited, only valid enum class can inherit it.
             ) {
-                val superClass = superClassSymbol.owner
-
                 // Note: Super-interfaces are already filtered out above.
                 val isInvalidInheritance = when (kind) {
                     ClassKind.INTERFACE,
                     ClassKind.ENUM_CLASS,
                     ClassKind.ANNOTATION_CLASS -> true
-                    else -> isValue || when (superClass.kind) {
+                    else -> isInlineClass || when (superClass.kind) {
                         ClassKind.ENUM_CLASS -> kind != ClassKind.ENUM_ENTRY
                         ClassKind.CLASS -> superClass.modality == Modality.FINAL
                         else -> true
@@ -248,6 +220,12 @@ internal class ClassifierExplorer(
         return null
     }
 
+    @OptIn(ValueClassBackendAgnosticApi::class)
+    private val IrClass.isInlineClass: Boolean
+        // does not really matter if the flag is true or false here, as compatible full value classes don't have superclasses anyway.
+        get() = isInlineClass(treatCompatibleFullValueClassesAsInline = true)
+
+
     companion object {
         private val IrClass.annotationConstructorsIfApplicable: Sequence<IrConstructor>?
             get() = if (isAnnotationClass) constructors else null
@@ -259,66 +237,17 @@ internal class ClassifierExplorer(
         private val IrTypeArgument.typeOrNull: IrType?
             get() = (this as? IrTypeProjection)?.type
 
+        internal var IrSymbolOwner.classifierLinkageStatusCache: ClassifierPartialLinkageStatus? by irAttribute(copyByDefault = true)
+
         private fun IrType.asSimpleType() = this as? IrSimpleType
 
-        private fun ExploredClassifier?.asUnusable() = this as? Unusable
+        private fun ClassifierPartialLinkageStatus?.asUnusable() = this as? Unusable
 
         /** Iterate the collection and find the first unusable classifier. */
-        private inline fun <T> Iterable<T>.firstUnusable(transform: (T) -> ExploredClassifier?): Unusable? =
+        private inline fun <T> Iterable<T>.firstUnusable(transform: (T) -> ClassifierPartialLinkageStatus?): Unusable? =
             firstNotNullOfOrNull { transform(it).asUnusable() }
 
-        private inline fun <T> Sequence<T>.firstUnusable(transform: (T) -> ExploredClassifier?): Unusable? =
+        private inline fun <T> Sequence<T>.firstUnusable(transform: (T) -> ClassifierPartialLinkageStatus?): Unusable? =
             firstNotNullOfOrNull { transform(it).asUnusable() }
-    }
-}
-
-private class IrElementExplorer(private val visitType: (IrType) -> Unit) : IrElementVisitorVoid {
-    override fun visitElement(element: IrElement) {
-        element.acceptChildrenVoid(this)
-    }
-
-    override fun visitValueParameter(declaration: IrValueParameter) {
-        visitType(declaration.type)
-        super.visitValueParameter(declaration)
-    }
-
-    override fun visitTypeParameter(declaration: IrTypeParameter) {
-        declaration.superTypes.forEach(visitType)
-        super.visitTypeParameter(declaration)
-    }
-
-    override fun visitFunction(declaration: IrFunction) {
-        visitType(declaration.returnType)
-        super.visitFunction(declaration)
-    }
-
-    override fun visitField(declaration: IrField) {
-        visitType(declaration.type)
-        super.visitField(declaration)
-    }
-
-    override fun visitVariable(declaration: IrVariable) {
-        visitType(declaration.type)
-        super.visitVariable(declaration)
-    }
-
-    override fun visitExpression(expression: IrExpression) {
-        visitType(expression.type)
-        super.visitExpression(expression)
-    }
-
-    override fun visitClassReference(expression: IrClassReference) {
-        visitType(expression.classType)
-        super.visitClassReference(expression)
-    }
-
-    override fun visitConstantObject(expression: IrConstantObject) {
-        expression.typeArguments.forEach(visitType)
-        super.visitConstantObject(expression)
-    }
-
-    override fun visitTypeOperator(expression: IrTypeOperatorCall) {
-        visitType(expression.typeOperand)
-        super.visitTypeOperator(expression)
     }
 }

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +ForbidUsingExpressionTypesWithInaccessibleContent
 // ISSUE: KT-66690
 // MODULE: base
@@ -20,5 +21,8 @@ fun register(owner: Owner<*>) {}
 // FILE: user.kt
 
 fun test(some: Some<String>) {
-    register(some.g)
+    register(some.<!MISSING_DEPENDENCY_CLASS!>g<!>)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, nullableType, propertyDeclaration,
+starProjection, typeParameter */

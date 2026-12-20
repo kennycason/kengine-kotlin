@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-59186
 
 fun main() {
@@ -10,3 +10,5 @@ fun main() {
         return 13.0f
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, localFunction */

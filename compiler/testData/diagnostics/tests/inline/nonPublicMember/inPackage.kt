@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VARIABLE -NOTHING_TO_INLINE
 
 private val privateProperty = 11;
@@ -26,3 +26,5 @@ internal inline fun test2Internal() {
     internalFun()
     internalProperty
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, inline, integerLiteral, propertyDeclaration */

@@ -72,12 +72,12 @@ object ConflictingPropertiesConfiguration : ScriptCompilationConfiguration(
 
 class ImplicitReceiverClass(val receiverString: String)
 
-inline fun <reified T : Any> evalString(
+internal inline fun <reified T : Any> evalString(
     source: String,
     noinline configure: ScriptEvaluationConfiguration.Builder.() -> Unit
 ): ResultWithDiagnostics<EvaluationResult> {
     val actualConfiguration = createJvmCompilationConfigurationFromTemplate<T>()
-    return BasicJvmScriptingHost()
-        .eval(source.toScriptSource(), actualConfiguration, ScriptEvaluationConfiguration(configure))
+    val host = BasicJvmScriptingHost()
+    return host.eval(source.toScriptSource(), actualConfiguration, ScriptEvaluationConfiguration(configure))
 }
 

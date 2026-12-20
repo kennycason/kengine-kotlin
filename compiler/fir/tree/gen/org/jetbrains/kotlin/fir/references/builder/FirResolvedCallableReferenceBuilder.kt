@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.fir.builder.FirBuilderDsl
 import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.references.FirResolvedCallableReference
 import org.jetbrains.kotlin.fir.references.impl.FirResolvedCallableReferenceImpl
+import org.jetbrains.kotlin.fir.resolve.FirResolvedSymbolOrigin
 import org.jetbrains.kotlin.fir.resolve.calls.CallableReferenceMappedArguments
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
@@ -26,7 +27,8 @@ class FirResolvedCallableReferenceBuilder {
     var source: KtSourceElement? = null
     lateinit var name: Name
     lateinit var resolvedSymbol: FirBasedSymbol<*>
-    val inferredTypeArguments: MutableList<ConeKotlinType> = mutableListOf()
+    var resolvedSymbolOrigin: FirResolvedSymbolOrigin? = null
+    val inferredTypeArguments: MutableList<ConeKotlinType> = []
     lateinit var mappedArguments: CallableReferenceMappedArguments<FirExpression>
 
     fun build(): FirResolvedCallableReference {
@@ -34,6 +36,7 @@ class FirResolvedCallableReferenceBuilder {
             source,
             name,
             resolvedSymbol,
+            resolvedSymbolOrigin,
             inferredTypeArguments,
             mappedArguments,
         )

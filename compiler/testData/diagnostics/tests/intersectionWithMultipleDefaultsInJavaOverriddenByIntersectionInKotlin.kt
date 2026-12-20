@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: ColoredTextContainer.java
 public interface ColoredTextContainer {
     default void setToolTipText(String text) {}
@@ -34,3 +34,5 @@ interface TextFragment : ColoredTextContainer
 //     we miss `nonSubsumed()` check and since this is a Kotlin class we are not allowed to implicitly choose
 //     between `JComponent::setToolTipText` and `ColoredTextContainer::setToolTipText`.
 private class TextFragmentImpl : TextFragment, SimpleColoredComponent()
+
+/* GENERATED_FIR_TAGS: classDeclaration, interfaceDeclaration, javaType */

@@ -1,17 +1,21 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
     api(project(":compiler:util"))
-    api(project(":core:descriptors"))
+    implementation(project(":core:descriptors"))
     api(project(":compiler:resolution.common"))
     compileOnly(intellijCore())
-    compileOnly(commonDependency("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil"))
+    compileOnly(libs.intellij.fastutil)
 }
 
 sourceSets {
     "main" { projectDefault() }
     "test" {}
 }
+
+optInToK1Deprecation()
+optInToObsoleteDescriptorBasedAPI()

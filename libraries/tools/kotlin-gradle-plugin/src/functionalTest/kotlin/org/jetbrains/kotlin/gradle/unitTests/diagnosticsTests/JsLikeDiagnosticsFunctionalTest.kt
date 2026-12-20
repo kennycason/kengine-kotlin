@@ -8,7 +8,7 @@ package org.jetbrains.kotlin.gradle.unitTests.diagnosticsTests
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.util.*
-import org.junit.Test
+import kotlin.test.Test
 
 class JsLikeDiagnosticsFunctionalTest {
 
@@ -26,7 +26,6 @@ class JsLikeDiagnosticsFunctionalTest {
     }
 
     @Test
-    @OptIn(ExperimentalWasmDsl::class)
     fun testWasmJsLikeReportWarning() {
         val project = buildProjectWithMPP {
             kotlin {
@@ -69,7 +68,6 @@ class JsLikeDiagnosticsFunctionalTest {
     }
 
     @Test
-    @OptIn(ExperimentalWasmDsl::class)
     fun testWasmJsNotReportWarning() {
         val project = buildProjectWithMPP {
             kotlin {
@@ -90,6 +88,7 @@ class JsLikeDiagnosticsFunctionalTest {
         val project = buildProjectWithMPP {
             kotlin {
                 wasmWasi {
+                    @Suppress("DEPRECATION")
                     nodejs()
                 }
             }

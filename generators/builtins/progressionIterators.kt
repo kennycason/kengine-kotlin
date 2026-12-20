@@ -26,7 +26,7 @@ fun integerProgressionIterator(kind: ProgressionKind): String {
 
     val incrementType = progressionIncrementType(kind)
 
-    val (toInt, toType) = when (kind) {
+    val [toInt, toType] = when (kind) {
         CHAR -> ".code" to ".toChar()"
         else -> "" to ""
     }
@@ -57,7 +57,7 @@ internal class ${t}ProgressionIterator(first: $t, last: $t, val step: $increment
 }
 
 
-class GenerateProgressionIterators(out: PrintWriter) : BuiltInsSourceGenerator(out) {
+class GenerateProgressionIterators(out: PrintWriter) : BuiltInsSourceGenerator(out, annotateAsBuiltinWithBytecode = true) {
     override fun getPackage() = "kotlin.ranges"
     override fun generateBody() {
         for (kind in ProgressionKind.values()) {

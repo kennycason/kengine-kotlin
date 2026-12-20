@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: A.java
 
@@ -13,3 +13,5 @@ fun main(a: A, ml: MutableList<String>, l: List<String>) {
     a.foo(ml)
     a.foo(l)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType */

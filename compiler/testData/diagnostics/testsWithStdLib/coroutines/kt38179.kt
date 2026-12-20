@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 
 import java.util.*
@@ -18,3 +18,6 @@ private fun buildMapOfMaps(): Map<MyType, Map<MyEnum, MyOtherEnum>> {
             { _, accumulator, element -> accumulator.also { map -> map[element.key.second] = element.value } }
         )
 }
+
+/* GENERATED_FIR_TAGS: assignment, classReference, enumDeclaration, enumEntry, flexibleType, functionDeclaration,
+javaFunction, lambdaLiteral, localProperty, propertyDeclaration, typeAliasDeclaration */

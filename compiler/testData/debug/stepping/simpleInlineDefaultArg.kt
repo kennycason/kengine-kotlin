@@ -11,7 +11,7 @@ fun box(): String {
     return ifoo()
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:11 box
 // test.kt:6 box
 // test.kt:4 box
@@ -19,11 +19,21 @@ fun box(): String {
 // test.kt:7 box
 // test.kt:11 box
 
+// EXPECTATIONS NATIVE
+// test.kt:11 box
+// test.kt:6 box
+// test.kt:4 box
+// test.kt:6 box
+// test.kt:7 box
+// test.kt:11 box
+// test.kt:12 box
+
 // EXPECTATIONS JS_IR
 // test.kt:11 box
 
 // EXPECTATIONS WASM
-// test.kt:11 $box (11, 4)
-// test.kt:6 $box
-// test.kt:4 $box (26, 26, 30)
+// test.kt:11 $box (11)
+// test.kt:6 $box (28)
+// test.kt:4 $box (26, 30)
 // test.kt:7 $box (11, 4)
+// test.kt:11 $box (4)

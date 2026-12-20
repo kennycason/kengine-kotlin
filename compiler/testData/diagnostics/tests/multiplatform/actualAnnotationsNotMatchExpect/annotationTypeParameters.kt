@@ -1,3 +1,6 @@
+// RUN_PIPELINE_TILL: CODEGEN
+// DISABLE_IR_TYPE_PARAMETER_SCOPE_CHECKS: ANY
+// Reason: KT-85774, more context at line 60
 // MODULE: m1-common
 // FILE: common.kt
 annotation class Ann<T>
@@ -53,6 +56,7 @@ annotation class NestedWithSameTypeArgument<T>(
 )
 
 @NestedWithSameTypeArgument<A>(
+    // Compiler infers out-of-scope NestedWithSameTypeArgument.<T> instead of <A> for vararg of this constructor call.
     NestedWithSameTypeArgument()
 )
 expect fun explicitVsInfered()
@@ -63,25 +67,25 @@ expect fun explicitVsInfered()
 actual fun sameTypeParam() {}
 
 @Ann<A>
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>differentTypeParam<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun differentTypeParam() {}
 
 @Ann<A>
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>differentWithSameName<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun differentWithSameName() {}
 
 @Ann<A>
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>nonNullvsNull<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun nonNullvsNull() {}
 
 @Ann<Ann<out A>>
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>differentVariance<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun differentVariance() {}
 
 @Ann<Ann<A>>
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>varianceVsNoVariance<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun varianceVsNoVariance() {}
 
 @Ann<Ann<in A>>
 actual fun sameVariance() {}
 
 @Ann<Ann<Any>>
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>startProjection<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun startProjection() {}
 
 @ComplexNested<A>(
     ComplexNested<A>(),
@@ -93,9 +97,13 @@ actual fun complexSame() {}
     ComplexNested<A>(),
     ComplexNested<A>(),
 )
-actual fun complexDiffer() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun complexDiffer() {}
 
 @NestedWithSameTypeArgument<A>(
     NestedWithSameTypeArgument<A>()
 )
 actual fun explicitVsInfered() {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, expect, functionDeclaration, inProjection,
+nestedClass, nullableType, objectDeclaration, outProjection, primaryConstructor, propertyDeclaration, starProjection,
+typeParameter, vararg */

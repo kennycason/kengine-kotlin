@@ -32,6 +32,7 @@ abstract class FirFile : FirDeclaration(), FirControlFlowGraphOwner {
     abstract override val controlFlowGraphReference: FirControlFlowGraphReference?
     abstract val packageDirective: FirPackageDirective
     abstract val imports: List<FirImport>
+    @DirectDeclarationsAccess
     abstract val declarations: List<FirDeclaration>
     abstract val name: String
     abstract val sourceFile: KtSourceFile?
@@ -48,6 +49,8 @@ abstract class FirFile : FirDeclaration(), FirControlFlowGraphOwner {
     abstract override fun replaceAnnotations(newAnnotations: List<FirAnnotation>)
 
     abstract override fun replaceControlFlowGraphReference(newControlFlowGraphReference: FirControlFlowGraphReference?)
+
+    abstract fun replaceDeclarations(newDeclarations: List<FirDeclaration>)
 
     abstract override fun <D> transformAnnotations(transformer: FirTransformer<D>, data: D): FirFile
 

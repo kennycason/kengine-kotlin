@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: usage.kt
 @Target(AnnotationTarget.TYPE)
 annotation class Anno
@@ -22,3 +22,6 @@ public interface Manager<T> {
 public interface Consumer<T> {
     void accept(T t);
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, data, flexibleType, functionDeclaration, inProjection,
+javaType, lambdaLiteral, nullableType, primaryConstructor, propertyDeclaration, samConversion, typeParameter */

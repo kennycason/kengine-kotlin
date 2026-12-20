@@ -11,11 +11,12 @@
 package org.jetbrains.kotlin.ir.declarations.impl
 
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFactory
 import org.jetbrains.kotlin.ir.declarations.IrVariable
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.symbols.IrVariableSymbol
 import org.jetbrains.kotlin.ir.types.IrType
@@ -24,8 +25,8 @@ import org.jetbrains.kotlin.name.Name
 
 class IrVariableImpl internal constructor(
     @Suppress("UNUSED_PARAMETER") constructorIndicator: IrElementConstructorIndicator?,
-    override val startOffset: Int,
-    override val endOffset: Int,
+    override var startOffset: Int,
+    override var endOffset: Int,
     override var origin: IrDeclarationOrigin,
     override var name: Name,
     override var type: IrType,
@@ -34,7 +35,9 @@ class IrVariableImpl internal constructor(
     override var isConst: Boolean,
     override var isLateinit: Boolean,
 ) : IrVariable() {
-    override var annotations: List<IrConstructorCall> = emptyList()
+    override var attributeOwnerId: IrElement = this
+
+    override var annotations: List<IrAnnotation> = emptyList()
 
     override val factory: IrFactory
         get() = error("Create IrVariableImpl directly")

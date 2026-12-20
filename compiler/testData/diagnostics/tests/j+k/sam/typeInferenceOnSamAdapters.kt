@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_ANONYMOUS_PARAMETER
 // FILE: A.java
 public class A<K, V> {
@@ -18,3 +18,6 @@ fun main() {
     a.foo(2, BiFunction { k, v -> null })
     a.foo(2) { k, v -> null } // See KT-12144
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, inProjection, integerLiteral, javaFunction, javaType,
+lambdaLiteral, localProperty, outProjection, propertyDeclaration, samConversion */

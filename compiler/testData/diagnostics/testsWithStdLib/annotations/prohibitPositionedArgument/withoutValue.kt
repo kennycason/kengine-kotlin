@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: A.java
 public @interface A {
     int a();
@@ -15,4 +15,4 @@ public @interface A {
 
 @A(x = true, b = 3.0, a = 4) fun foo3() {}
 
-
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, javaType */

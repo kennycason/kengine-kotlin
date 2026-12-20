@@ -19,25 +19,33 @@ package org.jetbrains.kotlin.renderer
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.FqNameUnsafe
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.render
 
-fun Name.render(): String {
-    return if (this.shouldBeEscaped()) '`' + asString() + '`' else asString()
+@Deprecated(
+    "Use 'Name.render()' from 'org.jetbrains.kotlin.name' instead",
+    ReplaceWith("this.render()", "org.jetbrains.kotlin.name.render")
+)
+fun Name.render(stipSpecialMarkers: Boolean = false): String {
+    // Sic! Explicit import
+    return this.render(stipSpecialMarkers)
 }
 
-private fun Name.shouldBeEscaped(): Boolean {
-    val string = asString()
-    return string in KeywordStringsGenerated.KEYWORDS ||
-            string.any { !Character.isLetterOrDigit(it) && it != '_' } ||
-            string.isEmpty() ||
-            !Character.isJavaIdentifierStart(string.codePointAt(0))
-}
-
+@Deprecated(
+    "Use 'FqNameUnsafe.render()' from 'org.jetbrains.kotlin.name' instead",
+    ReplaceWith("this.render()", "org.jetbrains.kotlin.name.render")
+)
 fun FqNameUnsafe.render(): String {
-    return renderFqName(pathSegments())
+    // Sic! Explicit import
+    return this.render()
 }
 
+@Deprecated(
+    "Use 'FqName.render()' from 'org.jetbrains.kotlin.name' instead",
+    ReplaceWith("this.render()", "org.jetbrains.kotlin.name.render")
+)
 fun FqName.render(): String {
-    return renderFqName(pathSegments())
+    // Sic! Explicit import
+    return this.render()
 }
 
 fun renderFqName(pathSegments: List<Name>): String {
@@ -49,6 +57,48 @@ fun renderFqName(pathSegments: List<Name>): String {
             append(element.render())
         }
     }
+}
+
+fun renderFlexibleMutabilityOrArrayElementVarianceType(
+    lowerRendered: String,
+    upperRendered: String,
+    renderKotlinCollectionsPrefix: () -> String,
+    renderKotlinPrefix: () -> String,
+    escape: (String) -> String = { it },
+): String? {
+    val kotlinCollectionsPrefix = renderKotlinCollectionsPrefix()
+    val mutablePrefix = "Mutable"
+    // java.util.List<Foo> -> (Mutable)List<Foo!>!
+    val simpleCollection = replacePrefixesInTypeRepresentations(
+        lowerRendered,
+        kotlinCollectionsPrefix + mutablePrefix,
+        upperRendered,
+        kotlinCollectionsPrefix,
+        "$kotlinCollectionsPrefix($mutablePrefix)"
+    )
+    if (simpleCollection != null) return simpleCollection
+    // java.util.Map.Entry<Foo, Bar> -> (Mutable)Map.(Mutable)Entry<Foo!, Bar!>!
+    val mutableEntry = replacePrefixesInTypeRepresentations(
+        lowerRendered,
+        kotlinCollectionsPrefix + "MutableMap.MutableEntry",
+        upperRendered,
+        kotlinCollectionsPrefix + "Map.Entry",
+        "$kotlinCollectionsPrefix(Mutable)Map.(Mutable)Entry"
+    )
+    if (mutableEntry != null) return mutableEntry
+
+    val kotlinPrefix = renderKotlinPrefix()
+    // Foo[] -> Array<(out) Foo!>!
+    val array = replacePrefixesInTypeRepresentations(
+        lowerRendered,
+        kotlinPrefix + escape("Array<"),
+        upperRendered,
+        kotlinPrefix + escape("Array<out "),
+        kotlinPrefix + escape("Array<(out) ")
+    )
+    if (array != null) return array
+
+    return null
 }
 
 fun replacePrefixesInTypeRepresentations(

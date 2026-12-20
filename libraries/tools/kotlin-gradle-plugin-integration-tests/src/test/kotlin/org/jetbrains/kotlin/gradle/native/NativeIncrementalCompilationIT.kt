@@ -26,7 +26,6 @@ class NativeIncrementalCompilationIT : KGPBaseTest() {
 
     override val defaultBuildOptions = super.defaultBuildOptions.copy(
         nativeOptions = BuildOptions.NativeOptions(
-            cacheKind = NativeCacheKind.STATIC,
             incremental = true
         )
     )
@@ -41,10 +40,10 @@ class NativeIncrementalCompilationIT : KGPBaseTest() {
                 "-Xbackend-threads=4"
             )
 
-            val icCacheDir = projectPath.resolve("build").resolve("kotlin-native-ic-cache").resolve("debugExecutable")
+            val icCacheDir = projectPath.toRealPath().resolve("build").resolve("kotlin-native-ic-cache").resolve("debugExecutable")
             val incrementalCacheArgs = arrayOf(
                 "-Xenable-incremental-compilation",
-                "-Xic-cache-dir=${icCacheDir.toFile().canonicalPath}"
+                "-Xic-cache-dir=${icCacheDir.toFile().absolutePath}"
             )
 
             // disabled incremental cache parameter
@@ -61,10 +60,12 @@ class NativeIncrementalCompilationIT : KGPBaseTest() {
             }
 
 
-            // enabled incremental cache parameter
+            // enabled incremental cache parameter, disabled configuration cache
             val withIncrementalCacheBuildOptions = defaultBuildOptions.copy(
+                configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED,
+                isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
                 nativeOptions = defaultBuildOptions.nativeOptions.copy(
-                    incremental = true
+                    incremental = true,
                 )
             )
             build("clean", "linkDebugExecutableHost", buildOptions = withIncrementalCacheBuildOptions) {
@@ -75,7 +76,6 @@ class NativeIncrementalCompilationIT : KGPBaseTest() {
 
             // enabled incremental cache and configuration cache parameters
             val withIncrementalCacheAndConfigurationCacheBuildOptions = defaultBuildOptions.copy(
-                configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED,
                 nativeOptions = defaultBuildOptions.nativeOptions.copy(
                     incremental = true
                 )
@@ -109,8 +109,8 @@ class NativeIncrementalCompilationIT : KGPBaseTest() {
                 |
                 |kotlin {
                 |    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile>().configureEach {
-                |        kotlinOptions {
-                |            freeCompilerArgs += listOf("-Xbinary=gc=noop")
+                |        compilerOptions {
+                |            freeCompilerArgs.add("-Xbinary=gc=noop")
                 |        }
                 |    }
                 |}
@@ -185,6 +185,43 @@ class NativeIncrementalCompilationIT : KGPBaseTest() {
                 assertDirectoryExists(fooKtCache)
                 assertNotEquals(mainKtCacheModified, mainKtCache.toFile().lastModified())
                 assertNotEquals(fooKtCacheModified, fooKtCache.toFile().lastModified())
+            }
+        }
+    }
+
+    @DisplayName("KT-86798: stale IC cache from a different compiler version is invalidated")
+    @GradleTest
+    fun staleCacheInvalidatedOnCompilerFingerprintMismatch(gradleVersion: GradleVersion) {
+        nativeProject("native-incremental-multifile", gradleVersion) {
+            val mainKtCache = getFileCache("native-incremental-multifile", "src/hostMain/kotlin/main.kt")
+            val fooKtCache = getFileCache("native-incremental-multifile", "src/hostMain/kotlin/foo.kt")
+            build("linkDebugExecutableHost") {
+                assertDirectoryExists(mainKtCache)
+                assertDirectoryExists(fooKtCache)
+            }
+
+            // Simulate switching to a different Kotlin/Native version without running `clean`:
+            // rewrite the recorded compilerFingerprint in every cached file's metadata to a bogus value.
+            val bogusFingerprint = "stale-compiler-fingerprint-4242"
+            val icCacheRoot = projectPath.resolve("build").resolve("kotlin-native-ic-cache").toFile()
+            val tamperedMetadataFiles = icCacheRoot.walkTopDown().filter { it.name == "metadata.properties" }.toList()
+            assert(tamperedMetadataFiles.isNotEmpty()) { "No cache metadata.properties found under $icCacheRoot" }
+            tamperedMetadataFiles.forEach { metadata ->
+                val patched = metadata.readText().lines().joinToString("\n") { line ->
+                    if (line.startsWith("compilerFingerprint=")) "compilerFingerprint=$bogusFingerprint" else line
+                }
+                metadata.writeText(patched)
+            }
+
+            // A real version switch makes the compile task non-up-to-date, so the compiler re-runs
+            // and re-reads the IC cache. Reproduce that by touching a source file.
+            kotlinSourcesDir("hostMain").resolve("main.kt").appendText("\n// force recompile\n")
+
+            build("linkDebugExecutableHost") {
+                // foo.kt is otherwise unchanged, so its content hash still matches. Before the fix its
+                // cache is reused as-is and the bogus fingerprint survives; after the fix the mismatch is
+                // detected, the stale cache is dropped and rebuilt with the real compiler fingerprint.
+                assertFileDoesNotContain(fooKtCache.resolve("metadata.properties"), bogusFingerprint)
             }
         }
     }

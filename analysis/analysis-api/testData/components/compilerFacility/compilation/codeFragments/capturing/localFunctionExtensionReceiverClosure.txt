@@ -3,5 +3,3 @@ public final class CodeFragment {
     public method <init>(): void
     public final static method run(p0: java.lang.String): void
 }
-
-public final class ContextKt

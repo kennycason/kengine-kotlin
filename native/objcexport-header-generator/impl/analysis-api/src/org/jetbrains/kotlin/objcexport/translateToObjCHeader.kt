@@ -5,13 +5,16 @@
 
 package org.jetbrains.kotlin.objcexport
 
+import org.jetbrains.kotlin.analysis.api.getModule
+import org.jetbrains.kotlin.analysis.api.export.utilities.getDeclaredSuperInterfaceSymbols
+import org.jetbrains.kotlin.analysis.api.export.utilities.getSuperClassSymbolNotAny
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.backend.konan.objcexport.*
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.objcexport.analysisApiUtils.*
-import org.jetbrains.kotlin.objcexport.extras.originClassId
-import org.jetbrains.kotlin.objcexport.extras.requiresForwardDeclaration
-import org.jetbrains.kotlin.objcexport.extras.throwsAnnotationClassIds
+import org.jetbrains.kotlin.objcexport.extras.*
+import org.jetbrains.kotlin.objcexport.mangling.mangleClassForwards
+import org.jetbrains.kotlin.objcexport.mangling.mangleObjCStubs
 
 
 fun ObjCExportContext.translateToObjCHeader(
@@ -68,7 +71,7 @@ private class KtObjCExportHeaderGenerator(
     /**
      * The mutable aggregate of all class names that shall later be rendered as forward declarations
      */
-    private val objCClassForwardDeclarations = mutableSetOf<String>()
+    private val objCClassForwardDeclarations = mutableSetOf<ObjCClassKey>()
 
 
     fun ObjCExportContext.translateAll(files: List<KtObjCExportFile>) {
@@ -110,8 +113,10 @@ private class KtObjCExportHeaderGenerator(
 
     private fun ObjCExportContext.translateFileClassifiers(file: KtObjCExportFile) {
         val resolvedFile = with(file) { analysisSession.resolve() }
-        resolvedFile.classifierSymbols.sortedWith(StableClassifierOrder).forEach { classOrObjectSymbol ->
-            translateClassOrObjectSymbol(classOrObjectSymbol)
+        withModuleContext(getFileContainingModule(file)) {
+            resolvedFile.classifierSymbols.sortedWith(StableClassifierOrder).forEach { classOrObjectSymbol ->
+                translateClassOrObjectSymbol(classOrObjectSymbol)
+            }
         }
     }
 
@@ -120,17 +125,20 @@ private class KtObjCExportHeaderGenerator(
             val symbol = symbolToFacade.key
             val facade = symbolToFacade.value
             translateClassOrObjectSymbol(symbol)
-            addObjCStubIfNotTranslated(facade)
+            addObjCStubIfNotTranslated(facade, symbol.classId?.packageFqName?.asString())
             enqueueDependencyClasses(facade)
-            objCClassForwardDeclarations += facade.name
+            objCClassForwardDeclarations += ObjCClassKey(facade.name, symbol.classId?.packageFqName?.asString())
         }
     }
 
     private fun ObjCExportContext.translateTopLevelFacade(file: KtObjCExportFile) {
         val resolvedFile = with(file) { analysisSession.resolve() }
-        translateToObjCTopLevelFacade(resolvedFile)?.let { topLevelFacade ->
-            addObjCStubIfNotTranslated(topLevelFacade)
-            enqueueDependencyClasses(topLevelFacade)
+
+        withModuleContext(getFileContainingModule(resolvedFile)) {
+            translateToObjCTopLevelFacade(resolvedFile)?.let { topLevelFacade ->
+                addObjCStubIfNotTranslated(topLevelFacade)
+                enqueueDependencyClasses(topLevelFacade)
+            }
         }
     }
 
@@ -145,7 +153,8 @@ private class KtObjCExportHeaderGenerator(
          * Translate: Note: Even if the result was 'null', the classId will still be marked as 'handled' by adding it
          * to the [objCStubsByClassId] index.
          */
-        val objCClass = translateToObjCExportStub(symbol)
+        val translated = translateToObjCExportStub(symbol)
+        val objCClass = translated?.objCClass
         objCStubsByClassId[classId] = objCClass
         objCClass ?: return null
 
@@ -164,13 +173,12 @@ private class KtObjCExportHeaderGenerator(
 
         analysisSession.getSuperClassSymbolNotAny(symbol)?.takeIf { analysisSession.isVisibleInObjC(it) }?.let { superClassSymbol ->
             translateClassOrObjectSymbol(superClassSymbol)?.let {
-                objCClassForwardDeclarations += it.name
+                objCClassForwardDeclarations += ObjCClassKey(it.name, superClassSymbol.classId?.packageFqName?.asString())
             }
         }
 
-
         /* Note: It is important to add *this* stub to the result list only after translating/processing the superclass symbols */
-        addObjCStubIfNotTranslated(objCClass)
+        addObjCStubIfNotTranslated(objCClass, symbol.classId?.packageFqName?.asString(), translated.auxiliaryDeclarations)
         enqueueDependencyClasses(objCClass)
         return objCClass
     }
@@ -221,7 +229,10 @@ private class KtObjCExportHeaderGenerator(
             .onEach { type ->
                 if (!type.requiresForwardDeclaration) return@onEach
                 val nonNullType = if (type is ObjCNullableReferenceType) type.nonNullType else type
-                if (nonNullType is ObjCClassType) objCClassForwardDeclarations += nonNullType.className
+                if (nonNullType is ObjCClassType) objCClassForwardDeclarations += ObjCClassKey(
+                    nonNullType.className,
+                    nonNullType.originClassId?.packageFqName?.asString()
+                )
                 if (nonNullType is ObjCProtocolType) objCProtocolForwardDeclarations += nonNullType.protocolName
             }
             .mapNotNull { it.originClassId }
@@ -235,12 +246,12 @@ private class KtObjCExportHeaderGenerator(
      * If no such class was explicitly translated a simple [ObjCClassForwardDeclaration] will be emitted that does not
      * carry any generics.
      */
-    private fun resolveObjCClassForwardDeclaration(className: String): ObjCClassForwardDeclaration {
-        objCStubsByClassKey[ObjCClassKey(className)]
+    private fun resolveObjCClassForwardDeclaration(classKey: ObjCClassKey): ObjCClassForwardDeclaration {
+        objCStubsByClassKey[classKey]
             .let { it as? ObjCInterface }
             ?.let { objCClass -> return ObjCClassForwardDeclaration(objCClass.name, objCClass.generics) }
 
-        return ObjCClassForwardDeclaration(className)
+        return ObjCClassForwardDeclaration(classKey.className)
     }
 
     fun ObjCExportContext.buildObjCHeader(): ObjCHeader {
@@ -249,15 +260,17 @@ private class KtObjCExportHeaderGenerator(
         val protocolForwardDeclarations = objCProtocolForwardDeclarations.toSet()
 
         val classForwardDeclarations = objCClassForwardDeclarations
-            .map { className -> resolveObjCClassForwardDeclaration(className) }
+            .map { className ->
+                resolveObjCClassForwardDeclaration(className)
+            }
             .toSet()
 
         val stubs = (if (withObjCBaseDeclarations) exportSession.objCBaseDeclarations() else emptyList()).plus(objCStubs)
             .plus(listOfNotNull(exportSession.errorInterface.takeIf { hasErrorTypes }))
 
         return ObjCHeader(
-            stubs = stubs.sortedWith(ObjCInterfaceOrder),
-            classForwardDeclarations = classForwardDeclarations.sortedBy { it.className }.toSet(),
+            stubs = mangleObjCStubs(stubs.sortedWith(ObjCInterfaceOrder)),
+            classForwardDeclarations = mangleClassForwards(classForwardDeclarations).sortedBy { it.className }.toSet(),
             protocolForwardDeclarations = protocolForwardDeclarations.sortedBy { it }.toSet(),
             additionalImports = emptyList()
         )
@@ -277,13 +290,22 @@ private class KtObjCExportHeaderGenerator(
      * K1 also uses a dedicated hash map, but filtering out is spread across the translation traversal.
      * See the usage of [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportHeaderGenerator.generatedClasses].
      */
-    private fun addObjCStubIfNotTranslated(objCClass: ObjCClass) {
-        val key = ObjCClassKey(objCClass.name, (objCClass as? ObjCInterface)?.categoryName)
+    private fun addObjCStubIfNotTranslated(
+        objCClass: ObjCClass,
+        packageFqn: String? = "",
+        auxiliaryDeclarations: List<ObjCTopLevel> = emptyList()
+    ) {
+        val key = ObjCClassKey(objCClass.name, packageFqn, (objCClass as? ObjCInterface)?.categoryName)
         val translatedClass = objCStubsByClassKey[key]
         if (translatedClass != null) return
         objCStubsByClassKey[key] = objCClass
+        objCStubs += auxiliaryDeclarations
         objCStubs += objCClass
     }
 }
 
-private data class ObjCClassKey(val className: String, val categoryName: String? = null)
+private data class ObjCClassKey(
+    val className: String,
+    val packageFqn: String? = null,
+    val categoryName: String? = null,
+)

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69159
 interface MyExpression<F>
 
@@ -12,3 +12,6 @@ fun foo(x: MyExpression<String>) {
     <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.String")!>getElement(x.min())!!<!>
     getElement(x.min())!!.length
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, funWithExtensionReceiver, functionDeclaration, in,
+inProjection, interfaceDeclaration, nullableType, typeConstraint, typeParameter */

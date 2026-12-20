@@ -8,11 +8,14 @@ package org.jetbrains.kotlin.analysis.api.platform.lifetime
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.ModificationTracker
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
+import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.platform.KaCachedService
 import org.jetbrains.kotlin.analysis.api.platform.permissions.KaAnalysisPermissionChecker
 import kotlin.reflect.KClass
 
+@KaPlatformInterface
 public class KotlinReadActionConfinementLifetimeToken(
     project: Project,
     private val modificationTracker: ModificationTracker,
@@ -30,8 +33,17 @@ public class KotlinReadActionConfinementLifetimeToken(
         return onCreatedTimeStamp == modificationTracker.modificationCount
     }
 
+    @OptIn(KaImplementationDetail::class)
     override fun getInvalidationReason(): String {
-        if (onCreatedTimeStamp != modificationTracker.modificationCount) return "PSI has changed since creation."
+        if (onCreatedTimeStamp != modificationTracker.modificationCount) {
+            return if (modificationTracker is ModificationTrackerWithInvalidationReason) {
+                val trackerInvalidationReason = modificationTracker.getInvalidationReason()
+                    ?: error("Cannot get an invalidation reason for a ${ModificationTrackerWithInvalidationReason::class.simpleName} that's valid'")
+                "Session is invalidated: $trackerInvalidationReason"
+            } else {
+                "Session is invalidated"
+            }
+        }
         error("Cannot get an invalidation reason for a valid lifetime token.")
     }
 
@@ -55,6 +67,7 @@ public class KotlinReadActionConfinementLifetimeToken(
     }
 }
 
+@KaPlatformInterface
 public class KotlinReadActionConfinementLifetimeTokenFactory : KotlinLifetimeTokenFactory {
     override val identifier: KClass<out KaLifetimeToken> = KotlinReadActionConfinementLifetimeToken::class
 

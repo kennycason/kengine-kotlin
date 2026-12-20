@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-66552
 
 // FILE: JsStubElementType.java
@@ -23,3 +23,6 @@ fun test(childStubType: JsStubElementType<Any, JsStubElement<Any>>) {
         rawTypedStub.findChildStubByType(childStubType)
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, interfaceDeclaration, isExpression, javaProperty,
+javaType, localProperty, propertyDeclaration, smartcast */

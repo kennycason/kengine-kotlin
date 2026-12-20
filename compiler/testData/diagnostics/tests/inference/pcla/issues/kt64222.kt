@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-64222
 
 interface A {
@@ -15,3 +15,6 @@ class C : A {
         value = this
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, functionalType, interfaceDeclaration,
+lambdaLiteral, nullableType, override, propertyDeclaration, thisExpression, typeParameter, typeWithExtension */

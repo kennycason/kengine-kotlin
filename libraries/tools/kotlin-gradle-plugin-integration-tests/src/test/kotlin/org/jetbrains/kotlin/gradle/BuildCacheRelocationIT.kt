@@ -51,7 +51,7 @@ class BuildCacheRelocationIT : KGPBaseTest() {
     @GradleTest
     fun testRelocationSimpleKapt(gradleVersion: GradleVersion) {
         val (firstProject, secondProject) = prepareTestProjects(
-            "kapt2/simple",
+            "kapt/simple",
             gradleVersion
         ) {
             it.gradleProperties.append(
@@ -67,16 +67,18 @@ class BuildCacheRelocationIT : KGPBaseTest() {
             secondProject,
             listOf(":classes", ":testClasses"),
             listOf(":kaptKotlin", ":kaptGenerateStubsKotlin", ":compileKotlin", ":compileTestKotlin", ":compileJava")
-        ) {
-            assertNoBuildWarnings(expectedK2KaptWarnings)
-        }
+        )
     }
 
     @JsGradlePluginTests
     @DisplayName("works with JS/DCE project")
     @GradleTest
     fun testRelocationKotlinJs(gradleVersion: GradleVersion) {
-        val (firstProject, secondProject) = prepareTestProjects("kotlin-js-dce", gradleVersion)
+        val (firstProject, secondProject) = prepareTestProjects(
+            "kotlin-js-dce",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
+        )
 
         checkBuildCacheRelocation(
             firstProject,
@@ -86,7 +88,57 @@ class BuildCacheRelocationIT : KGPBaseTest() {
                 ":libraryProject:compileKotlinJs",
                 ":mainProject:compileKotlinJs",
                 ":mainProject:compileProductionExecutableKotlinJs",
-                ":mainProject:browserProductionWebpack"
+                ":mainProject:jsBrowserProductionWebpack"
+            )
+        )
+    }
+
+    @MppGradlePluginTests
+    @DisplayName("works with Wasm project")
+    @GradleTest
+    fun testRelocationKotlinWasm(gradleVersion: GradleVersion) {
+        val (firstProject, secondProject) = prepareTestProjects(
+            "new-mpp-wasm-wasi-js-test",
+            gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
+        )
+
+        checkBuildCacheRelocation(
+            firstProject,
+            secondProject,
+            listOf("assemble"),
+            listOf(
+                ":lib:compileKotlinWasmJs",
+                ":lib:compileKotlinWasmWasi",
+                ":app:compileKotlinWasmJs",
+                ":app:compileKotlinWasmWasi",
+                ":app:compileProductionExecutableKotlinWasmJs",
+                ":app:compileProductionExecutableKotlinWasmWasi",
+            )
+        )
+    }
+
+    @MppGradlePluginTests
+    @DisplayName("works with Wasm Browser project")
+    @GradleTest
+    fun testRelocationKotlinWasmBrowser(gradleVersion: GradleVersion) {
+        val (firstProject, secondProject) = prepareTestProjects(
+            "mpp-wasm-js-browser-nodejs",
+            gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
+        )
+
+        checkBuildCacheRelocation(
+            firstProject,
+            secondProject,
+            listOf("assemble"),
+            listOf(
+                ":compileKotlinWasmJs",
+                ":compileKotlinWasmJs",
+                ":compileProductionExecutableKotlinWasmJs",
+                ":wasmJsBrowserProductionWebpack",
             )
         )
     }
@@ -95,7 +147,12 @@ class BuildCacheRelocationIT : KGPBaseTest() {
     @DisplayName("works with Multiplatform")
     @GradleTest
     fun testRelocationMultiplatform(gradleVersion: GradleVersion) {
-        val (firstProject, secondProject) = prepareTestProjects("new-mpp-lib-with-tests", gradleVersion)
+        val (firstProject, secondProject) = prepareTestProjects(
+            "new-mpp-lib-with-tests",
+            gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
+        )
 
         checkBuildCacheRelocation(
             firstProject,
@@ -136,20 +193,21 @@ class BuildCacheRelocationIT : KGPBaseTest() {
                         "$module:compile$flavor${buildType}Kotlin"
                     }
                 }
-            }
+            },
         )
     }
 
     @AndroidGradlePluginTests
     @DisplayName("Test relocation for Android with dagger project")
     @GradleAndroidTest
+    @AndroidTestVersions(maxVersion = TestVersions.AGP.AGP_813)
     fun testRelocationAndroidDagger(
         gradleVersion: GradleVersion,
         agpVersion: String,
         jdkProvider: JdkVersions.ProvidedJdk,
     ) {
         val (firstProject, secondProject) = prepareTestProjects(
-            "kapt2/android-dagger",
+            "kapt/android-dagger",
             gradleVersion,
             defaultBuildOptions.copy(androidVersion = agpVersion),
             jdkProvider.location
@@ -172,13 +230,14 @@ class BuildCacheRelocationIT : KGPBaseTest() {
     @AndroidGradlePluginTests
     @DisplayName("KT-48617: Kapt ignores empty directories from Android variant")
     @GradleAndroidTest
+    @AndroidTestVersions(maxVersion = TestVersions.AGP.AGP_813)
     fun kaptIgnoreEmptyAndroidVariant(
         gradleVersion: GradleVersion,
         agpVersion: String,
         jdkProvider: JdkVersions.ProvidedJdk,
     ) {
         val (firstProject, secondProject) = prepareTestProjects(
-            "kapt2/android-dagger",
+            "kapt/android-dagger",
             gradleVersion,
             defaultBuildOptions.copy(androidVersion = agpVersion),
             jdkProvider.location
@@ -197,7 +256,7 @@ class BuildCacheRelocationIT : KGPBaseTest() {
                 listOf("kapt", "kaptGenerateStubs", "compile").map { kotlinTask ->
                     ":app:$kotlinTask${buildType}Kotlin"
                 }
-            }
+            },
         )
     }
 
@@ -245,7 +304,7 @@ class BuildCacheRelocationIT : KGPBaseTest() {
     @DisplayName("Kapt incremental compilation works with cache")
     @GradleTest
     fun testKaptCachingIncrementalBuildWithoutRelocation(gradleVersion: GradleVersion) {
-        project("kapt2/kaptAvoidance", gradleVersion) {
+        project("kapt/kaptAvoidance", gradleVersion) {
             enableLocalBuildCache(localBuildCacheDir)
 
             checkKaptCachingIncrementalBuild(this, this)
@@ -256,11 +315,11 @@ class BuildCacheRelocationIT : KGPBaseTest() {
     @DisplayName("Kapt incremental compilation build does not break relocated build cache")
     @GradleTest
     fun testKaptCachingIncrementalBuildWithRelocation(gradleVersion: GradleVersion) {
-        val firstProject = project("kapt2/kaptAvoidance", gradleVersion) {
+        val firstProject = project("kapt/kaptAvoidance", gradleVersion) {
             enableLocalBuildCache(localBuildCacheDir)
         }
 
-        val secondProject = project("kapt2/kaptAvoidance", gradleVersion) {
+        val secondProject = project("kapt/kaptAvoidance", gradleVersion) {
             enableLocalBuildCache(localBuildCacheDir)
         }
 
@@ -295,7 +354,9 @@ class BuildCacheRelocationIT : KGPBaseTest() {
         cacheableTasks: List<String>,
         additionalAssertions: BuildResult.() -> Unit = {},
     ) {
-        firstProject.build(*tasksToExecute.toTypedArray()) {
+        firstProject.build(
+            *tasksToExecute.toTypedArray(),
+        ) {
             assertTasksPackedToCache(*cacheableTasks.toTypedArray())
             additionalAssertions()
         }

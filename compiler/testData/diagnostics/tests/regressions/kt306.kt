@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-306 Ambiguity when different this's have same-looking functions
 
 fun test() {
@@ -22,3 +22,5 @@ class Foo {
 class Barr {
     fun bar() {}
 }
+
+/* GENERATED_FIR_TAGS: anonymousFunction, classDeclaration, functionDeclaration, thisExpression */

@@ -1,3 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
+// WITH_EXTRA_CHECKERS
 fun main() {
     "".run {
         <!UNUSED_EXPRESSION!>""<!>
@@ -6,3 +8,6 @@ fun main() {
 
 
 fun <T> T.run(f: (T) -> Unit): Unit = f(this)
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral, nullableType,
+stringLiteral, thisExpression, typeParameter */

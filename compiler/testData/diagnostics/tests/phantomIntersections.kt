@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63741
 
 interface AreaInstance {
@@ -12,3 +12,5 @@ interface ComponentManager : AreaInstance {
 interface Project : ComponentManager, AreaInstance
 
 class MockProject : ComponentManager, Project
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration, override */

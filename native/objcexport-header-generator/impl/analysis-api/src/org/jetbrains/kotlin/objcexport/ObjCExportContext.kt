@@ -1,6 +1,7 @@
 package org.jetbrains.kotlin.objcexport
 
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 
 /**
@@ -31,14 +32,36 @@ data class ObjCExportContext(
      *   initWithReturnA (id<UpperBound>)
      * @end
      * ```
-     *
+     * If there is no upper bound descendant parameter should be translated as id type
+     * ```kotlin
+     * open class Foo<T>(val t: T)
+     * class Bar(data: String): Foo<String>(data)
+     * ```
+     * ```c
+     * @interface Bar<String>
+     *     initWithT(id)t
+     * @end
+     * ```
      * To catch this difference we need to keep currently translated classifier.
      *
      * See more at [org.jetbrains.kotlin.objcexport.TranslateToObjCTypeKt.mapToReferenceTypeIgnoringNullability]
      */
     val classifierContext: KaClassSymbol? = null,
+    /**
+     * Keeps reference to module of current symbol.
+     * Used for cases when
+     */
+    val moduleContext: KaModule? = null,
 ) {
     fun <T> withClassifierContext(symbol: KaClassSymbol, action: ObjCExportContext.() -> T): T {
-        return copy(classifierContext = symbol).action()
+        return copy(
+            classifierContext = symbol
+        ).action()
+    }
+
+    fun <T> withModuleContext(module: KaModule?, action: ObjCExportContext.() -> T): T {
+        return copy(
+            moduleContext = module
+        ).action()
     }
 }

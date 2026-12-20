@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class A {
     fun test() {
         val a: A
@@ -11,3 +11,6 @@ class A {
 
     fun bar() = false
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, ifExpression, lambdaLiteral, localProperty,
+propertyDeclaration, thisExpression */

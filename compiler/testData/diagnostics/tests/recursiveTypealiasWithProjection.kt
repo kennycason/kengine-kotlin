@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-67983
 
 // FILE: Crashing.kt
@@ -18,3 +18,5 @@ abstract class Node<out N: Node<N>> {
 }
 
 typealias ReadOnlyNode = <!RECURSIVE_TYPEALIAS_EXPANSION!>Node<ReadOnlyNode><!>
+
+/* GENERATED_FIR_TAGS: classDeclaration, out, propertyDeclaration, typeAliasDeclaration, typeConstraint, typeParameter */

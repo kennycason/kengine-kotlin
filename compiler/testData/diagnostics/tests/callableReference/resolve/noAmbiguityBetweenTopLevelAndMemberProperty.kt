@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KProperty0
@@ -15,3 +15,6 @@ class O {
 
 val someProperty0 = property(::subject)
 val someProperty1 = property(O::subject)
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, integerLiteral, nullableType,
+propertyDeclaration, stringLiteral, typeParameter */

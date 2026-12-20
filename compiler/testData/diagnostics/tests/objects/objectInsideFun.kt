@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface A {
     val foo: Int
     val bar: String
@@ -10,3 +10,6 @@ fun test(foo: Int, bar: Int) {
         override val foo: Int = foo + bar
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, anonymousObjectExpression, functionDeclaration, getter, interfaceDeclaration,
+override, propertyDeclaration, stringLiteral */

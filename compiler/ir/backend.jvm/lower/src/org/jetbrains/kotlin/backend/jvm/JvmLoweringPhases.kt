@@ -5,17 +5,33 @@
 
 package org.jetbrains.kotlin.backend.jvm
 
-import org.jetbrains.kotlin.backend.common.ModuleLoweringPass
+import org.jetbrains.annotations.TestOnly
 import org.jetbrains.kotlin.backend.common.lower.*
 import org.jetbrains.kotlin.backend.common.lower.loops.ForLoopsLowering
-import org.jetbrains.kotlin.backend.common.phaser.*
+import org.jetbrains.kotlin.backend.common.phaser.PerformByIrFilePhase
+import org.jetbrains.kotlin.backend.common.phaser.createFilePhases
+import org.jetbrains.kotlin.backend.common.phaser.createModulePhases
 import org.jetbrains.kotlin.backend.jvm.lower.*
-import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.config.phaser.AnyNamedPhase
 
-private val jvmFilePhases = createFilePhases<JvmBackendContext>(
+private val jvmModulePhases1 = createModulePhases(
+    ::JvmUpgradeCallableReferences,
+    ::ExternalPackageParentPatcherLowering,
+    ::FragmentSharedVariablesLowering,
+    ::ProcessOptionalAnnotations,
+    ::ExpectDeclarationsRemoveLowering,
+    ::FileClassLowering,
+    ::JvmStaticInObjectLowering,
+    ::RepeatedAnnotationLowering,
+)
+
+private val jvmFilePhases = createFilePhases(
+    ::ConstEvaluationLowering,
     ::TypeAliasAnnotationMethodsLowering,
-    ::ProvisionalFunctionExpressionLowering,
 
+    ::PatchLambdaOffsetsLowering,
+
+    ::JvmVersionOverloadsLowering,
     ::JvmOverloadsAnnotationLowering,
     ::MainMethodGenerationLowering,
 
@@ -27,7 +43,7 @@ private val jvmFilePhases = createFilePhases<JvmBackendContext>(
     ::JvmLateinitLowering,
     ::JvmInventNamesForLocalClasses,
 
-    ::JvmInlineCallableReferenceToLambdaPhase,
+    ::PrepareCallableReferencesForInlining,
     ::DirectInvokeLowering,
     ::FunctionReferenceLowering,
 
@@ -50,8 +66,8 @@ private val jvmFilePhases = createFilePhases<JvmBackendContext>(
     ::ForLoopsLowering,
     ::CollectionStubMethodLowering,
     ::JvmSingleAbstractMethodLowering,
-    ::JvmMultiFieldValueClassLowering,
     ::JvmInlineClassLowering,
+    ::JvmTailrecCheckerLowering,
     ::JvmTailrecLowering,
 
     ::MappedEnumWhenLowering,
@@ -59,12 +75,12 @@ private val jvmFilePhases = createFilePhases<JvmBackendContext>(
     ::AssertionLowering,
     ::JvmReturnableBlockLowering,
     ::SingletonReferencesLowering,
-    ::SharedVariablesLowering,
+    ::JvmSharedVariablesLowering,
+
+    ::JvmInventNamesForLocalFunctions,
     ::JvmLocalDeclarationsLowering,
+    ::JvmLocalDeclarationPopupLowering,
 
-    ::RemoveDuplicatedInlinedLocalClassesLowering,
-
-    ::JvmLocalClassPopupLowering,
     ::StaticCallableReferenceLowering,
 
     ::JvmDefaultConstructorLowering,
@@ -76,10 +92,10 @@ private val jvmFilePhases = createFilePhases<JvmBackendContext>(
     ::JvmDefaultParameterInjector,
     ::JvmDefaultParameterCleaner,
 
-    ::FragmentLocalFunctionPatchLowering,
-
+    ::JvmInterfacePrivateFieldsLowering,
     ::InterfaceLowering,
     ::InheritedDefaultMethodsOnClassesLowering,
+    ::GenerateJvmDefaultCompatibilityBridges,
     ::InterfaceSuperCallsLowering,
     ::InterfaceDefaultCallsLowering,
     ::InterfaceObjectCallsLowering,
@@ -94,6 +110,7 @@ private val jvmFilePhases = createFilePhases<JvmBackendContext>(
     ::EnumClassLowering,
     ::EnumExternalEntriesLowering,
     ::ObjectClassLowering,
+    ::IndyLambdaMetafactoryLowering,
     ::StaticInitializersLowering,
     ::UniqueLoopLabelsLowering,
     ::JvmInitializersLowering,
@@ -118,51 +135,20 @@ private val jvmFilePhases = createFilePhases<JvmBackendContext>(
 
     ::RenameFieldsLowering,
     ::FakeLocalVariablesForBytecodeInlinerLowering,
-    ::FakeLocalVariablesForIrInlinerLowering,
 
     ::SpecialAccessLowering,
+
+    ::TypeSwitchLowering,
 )
 
-val jvmLoweringPhases = SameTypeNamedCompilerPhase(
-    name = "IrLowering",
-    description = "IR lowering",
-    nlevels = 1,
-    actions = DEFAULT_IR_ACTIONS,
-    lower = buildModuleLoweringsPhase(
-        ::ExternalPackageParentPatcherLowering,
-        ::FragmentSharedVariablesLowering,
-        ::JvmIrValidationBeforeLoweringPhase,
-        ::ProcessOptionalAnnotations,
-        ::JvmExpectDeclarationRemover,
-        ::ConstEvaluationLowering,
-        ::SerializeIrPhase,
-        ::ScriptsToClassesLowering,
-        ::FileClassLowering,
-        ::JvmStaticInObjectLowering,
-        ::RepeatedAnnotationLowering,
-        ::JvmInlineCallableReferenceToLambdaWithDefaultsPhase,
-
-        ::JvmIrInliner,
-        ::ApiVersionIsAtLeastEvaluationLowering,
-        ::CreateSeparateCallForInlinedLambdasLowering,
-        ::MarkNecessaryInlinedClassesAsRegeneratedLowering,
-        ::InlinedClassReferencesBoxingLowering,
-        ::RestoreInlineLambda,
-    ).then(
-        performByIrFile(
-            name = "PerformByIrFile",
-            description = "Perform phases by IrFile",
-            lower = jvmFilePhases,
-            supportParallel = false,
-        )
-    ) then buildModuleLoweringsPhase(
-        ::GenerateMultifileFacades,
-        ::ResolveInlineCalls,
-        ::JvmIrValidationAfterLoweringPhase
-    )
+private val jvmModulePhases2 = createModulePhases(
+    ::GenerateMultifileFacades,
+    ::ResolveInlineCalls,
+    ::JvmIrValidationAfterLoweringPhase,
 )
 
-private typealias JvmPhase = CompilerPhase<JvmBackendContext, IrModuleFragment, IrModuleFragment>
+val jvmLoweringPhases = jvmModulePhases1 + PerformByIrFilePhase(jvmFilePhases) + jvmModulePhases2
 
-private fun buildModuleLoweringsPhase(vararg phases: (JvmBackendContext) -> ModuleLoweringPass): JvmPhase =
-    createModulePhases(*phases).reduce(JvmPhase::then)
+@TestOnly
+internal fun getJvmLoweringPhaseListsForTests(): List<List<AnyNamedPhase>> =
+    listOf(jvmModulePhases1, jvmFilePhases, jvmModulePhases2)

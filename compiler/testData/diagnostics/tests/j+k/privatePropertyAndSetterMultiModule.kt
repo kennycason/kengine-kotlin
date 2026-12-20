@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 // MODULE: lib
 
@@ -44,3 +43,6 @@ fun main(editorTabs: JChildClass) {
     editorTabs.getData5()
     editorTabs.setData5("")
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaType, nullableType, override, propertyDeclaration,
+stringLiteral */

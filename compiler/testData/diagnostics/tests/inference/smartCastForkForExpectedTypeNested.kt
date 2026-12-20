@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface Slice<V>
 
@@ -16,7 +16,7 @@ fun <X> foo(s: Slice<X>): X? {
     }
 
     if (s === SL0) {
-        return <!TYPE_MISMATCH, TYPE_MISMATCH!>id(bar(<!DEBUG_INFO_SMARTCAST!>s<!>))<!>
+        return id(bar(s))
     }
 
     if (s === SL1 || s === SL2) {
@@ -28,3 +28,6 @@ fun <X> foo(s: Slice<X>): X? {
 fun <T> id(x: T): T = x
 
 fun <Y> bar(w: Slice<Y>): Y? = null
+
+/* GENERATED_FIR_TAGS: disjunctionExpression, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+interfaceDeclaration, intersectionType, nullableType, propertyDeclaration, smartcast, typeParameter */

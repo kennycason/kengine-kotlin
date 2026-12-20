@@ -24,9 +24,10 @@ import org.jetbrains.kotlin.fir.types.ConeKotlinType
 @FirBuilderDsl
 class FirStringConcatenationCallBuilder : FirCallBuilder, FirAnnotationContainerBuilder, FirExpressionBuilder {
     override var source: KtSourceElement? = null
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
+    override val annotations: MutableList<FirAnnotation> = []
     override lateinit var argumentList: FirArgumentList
     lateinit var interpolationPrefix: String
+    var isFoldedStrings: Boolean = false
 
     override fun build(): FirStringConcatenationCall {
         return FirStringConcatenationCallImpl(
@@ -34,6 +35,7 @@ class FirStringConcatenationCallBuilder : FirCallBuilder, FirAnnotationContainer
             annotations.toMutableOrEmpty(),
             argumentList,
             interpolationPrefix,
+            isFoldedStrings,
         )
     }
 

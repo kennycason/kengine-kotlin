@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 <!UNSUPPORTED_SEALED_FUN_INTERFACE!>sealed<!> fun interface A { // error
     fun foo()
 }
@@ -14,3 +14,5 @@ sealed interface IBase {
         fun foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, interfaceDeclaration, nestedClass, sealed */

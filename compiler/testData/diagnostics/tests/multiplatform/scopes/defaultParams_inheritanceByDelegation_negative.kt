@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 interface I {
@@ -20,3 +20,6 @@ actual class E(i: I) : I by i
 actual class E2(i: I) : I by i {
     actual override fun f(x: Int): Int = x
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, inheritanceDelegation, integerLiteral,
+interfaceDeclaration, override, primaryConstructor */

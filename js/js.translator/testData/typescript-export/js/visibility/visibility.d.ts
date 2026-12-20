@@ -1,5 +1,6 @@
 declare namespace JS_TESTS {
     type Nullable<T> = T | null | undefined
+    function KtSingleton<T>(): T & (abstract new() => any);
     interface publicInterface {
     }
     const publicVal: number;
@@ -7,28 +8,127 @@ declare namespace JS_TESTS {
     class publicClass {
         constructor();
     }
-    class Class {
+    namespace publicClass {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => publicClass;
+        }
+    }
+    abstract class AbstractClassWithProtected {
+        constructor();
+        protected abstract protectedAbstractFun(): number;
+        protected abstract get protectedAbstractVal(): number;
+    }
+    namespace AbstractClassWithProtected {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => AbstractClassWithProtected;
+        }
+    }
+    class Class extends AbstractClassWithProtected.$metadata$.constructor {
         constructor();
         protected get protectedVal(): number;
         protected protectedFun(): number;
         get publicVal(): number;
         publicFun(): number;
-        protected static get protectedNestedObject(): {
-        };
-        protected static get Companion(): {
-            get companionObjectProp(): number;
-        };
+        protected protectedAbstractFun(): number;
+        protected get protectedAbstractVal(): number;
     }
     namespace Class {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => Class;
+        }
         class protectedClass {
             constructor();
         }
+        namespace protectedClass {
+            /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+            namespace $metadata$ {
+                const constructor: abstract new () => protectedClass;
+            }
+        }
+        abstract class protectedNestedObject extends KtSingleton<protectedNestedObject.$metadata$.constructor>() {
+            private constructor();
+        }
+        namespace protectedNestedObject {
+            /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+            namespace $metadata$ {
+                abstract class constructor {
+                    private constructor();
+                }
+            }
+        }
+        abstract class Companion extends KtSingleton<Companion.$metadata$.constructor>() {
+            private constructor();
+        }
+        namespace Companion {
+            /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+            namespace $metadata$ {
+                abstract class constructor {
+                    get companionObjectProp(): number;
+                    private constructor();
+                }
+            }
+        }
         class classWithProtectedConstructors {
-            protected constructor();
-            protected static createWithString(arg: string): Class.classWithProtectedConstructors;
+            private constructor();
+        }
+        namespace classWithProtectedConstructors {
+            /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+            namespace $metadata$ {
+                const constructor: abstract new () => classWithProtectedConstructors;
+            }
         }
         class publicClass {
             constructor();
+        }
+        namespace publicClass {
+            /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+            namespace $metadata$ {
+                const constructor: abstract new () => publicClass;
+            }
+        }
+    }
+    class FinalClass extends AbstractClassWithProtected.$metadata$.constructor {
+        private constructor();
+        static fromString(s: string): FinalClass;
+        protected protectedAbstractFun(): number;
+        protected get protectedAbstractVal(): number;
+    }
+    namespace FinalClass {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => FinalClass;
+        }
+    }
+    class FinalClassWithPublicPrimaryProtectedSecondaryCtor {
+        constructor(s: string);
+    }
+    namespace FinalClassWithPublicPrimaryProtectedSecondaryCtor {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => FinalClassWithPublicPrimaryProtectedSecondaryCtor;
+        }
+    }
+    class FinalClassWithProtectedPrimaryPublicSecondaryCtor {
+        private constructor();
+        static fromInt(n: number): FinalClassWithProtectedPrimaryPublicSecondaryCtor;
+    }
+    namespace FinalClassWithProtectedPrimaryPublicSecondaryCtor {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => FinalClassWithProtectedPrimaryPublicSecondaryCtor;
+        }
+    }
+    class FinalClassWithOnlySecondaryCtorsMixedVisibility {
+        private constructor();
+        static fromString(s: string): FinalClassWithOnlySecondaryCtorsMixedVisibility;
+    }
+    namespace FinalClassWithOnlySecondaryCtorsMixedVisibility {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => FinalClassWithOnlySecondaryCtorsMixedVisibility;
         }
     }
     abstract class EnumClass {
@@ -41,9 +141,15 @@ declare namespace JS_TESTS {
             get name(): "EC2";
             get ordinal(): 1;
         };
+        static values(): [typeof EnumClass.EC1, typeof EnumClass.EC2];
+        static valueOf(value: string): EnumClass;
         get name(): "EC1" | "EC2";
         get ordinal(): 0 | 1;
-        static values(): Array<EnumClass>;
-        static valueOf(value: string): EnumClass;
+    }
+    namespace EnumClass {
+        /** @deprecated $metadata$ is used for internal purposes, please don't use it in your code, because it can be removed at any moment */
+        namespace $metadata$ {
+            const constructor: abstract new () => EnumClass;
+        }
     }
 }

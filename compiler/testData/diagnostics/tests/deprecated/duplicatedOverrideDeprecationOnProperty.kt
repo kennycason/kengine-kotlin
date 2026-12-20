@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51893
 
 interface A {
@@ -43,3 +43,6 @@ object B : A {
             field = value
         }
 }
+
+/* GENERATED_FIR_TAGS: assignment, getter, interfaceDeclaration, objectDeclaration, override, propertyDeclaration,
+setter, stringLiteral */

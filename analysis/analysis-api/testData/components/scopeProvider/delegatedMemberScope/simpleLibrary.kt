@@ -1,4 +1,6 @@
-// IGNORE_FE10
+// IGNORE_STANDALONE
+// KT-76042
+
 // MAIN_FILE_NAME: I
 // MODULE_KIND: LibraryBinaryDecompiled
 // FILE: A.kt
@@ -11,6 +13,9 @@ interface A {
     val Int.doo: String
 }
 
-class I(private val p: A) : A by p
+class I(private val p: A) : A by p {
+    fun regularFunction(): String = "string"
+    val regularProperty: Int = 5
+}
 
 // class: I

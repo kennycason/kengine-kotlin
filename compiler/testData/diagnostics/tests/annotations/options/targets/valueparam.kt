@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 @Target(AnnotationTarget.VALUE_PARAMETER) annotation class base
 
@@ -20,3 +20,7 @@
 }
 
 <!WRONG_ANNOTATION_TARGET!>@base<!> val z = 0
+
+/* GENERATED_FIR_TAGS: additiveExpression, annotationDeclaration, classDeclaration, enumDeclaration, enumEntry,
+functionDeclaration, integerLiteral, localFunction, localProperty, primaryConstructor, propertyDeclaration,
+secondaryConstructor */

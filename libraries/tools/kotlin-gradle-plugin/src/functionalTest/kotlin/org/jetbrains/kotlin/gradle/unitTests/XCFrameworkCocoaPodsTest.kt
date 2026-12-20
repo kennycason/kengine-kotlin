@@ -14,7 +14,7 @@ import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
 import org.jetbrains.kotlin.gradle.util.cocoapods
 import org.jetbrains.kotlin.gradle.util.kotlin
 import org.jetbrains.kotlin.konan.target.HostManager
-import org.junit.Assume
+import org.junit.jupiter.api.Assumptions
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,7 +23,7 @@ class XCFrameworkCocoaPodsTest {
 
     @BeforeTest
     fun runOnMacOSOnly() {
-        Assume.assumeTrue(HostManager.hostIsMac)
+        Assumptions.assumeTrue(HostManager.hostIsMac)
     }
 
     @Test
@@ -31,6 +31,7 @@ class XCFrameworkCocoaPodsTest {
         val project = buildProjectWithMPP {
             applyCocoapodsPlugin()
             kotlin {
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 listOf(
                     iosSimulatorArm64(),
                     iosX64(),
@@ -52,7 +53,7 @@ class XCFrameworkCocoaPodsTest {
                 project.buildFile("bin/iosArm64/podReleaseFramework/foo.framework"),
                 project.buildFile("fooXCFrameworkTemp/fatframework/release/iosSimulator/foo.framework"),
             ),
-            xcframeworkTask.xcframeworkSlices().map { it.file }.toSet()
+            xcframeworkTask.xcframeworkSlices().map { it.descriptor.file }.toSet()
         )
     }
 

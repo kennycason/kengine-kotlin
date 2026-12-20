@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE
 
@@ -41,3 +41,6 @@ fun test() {
     }
 }
 
+/* GENERATED_FIR_TAGS: annotationUseSiteTargetFile, classDeclaration, classReference, companionObject, flexibleType,
+functionDeclaration, functionalType, integerLiteral, interfaceDeclaration, javaFunction, lambdaLiteral, localProperty,
+nullableType, objectDeclaration, propertyDeclaration, typeParameter, typeWithExtension */

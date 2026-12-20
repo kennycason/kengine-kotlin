@@ -6,6 +6,7 @@
 package org.jetbrains.kotlin.resolve
 
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.descriptors.ConstructorDescriptor
@@ -17,6 +18,7 @@ import org.jetbrains.kotlin.diagnostics.Errors.*
 import org.jetbrains.kotlin.diagnostics.reportDiagnosticOnce
 import org.jetbrains.kotlin.psi.*
 
+@K1Deprecation
 object AnnotationUseSiteTargetChecker {
 
     fun check(
@@ -116,6 +118,10 @@ object AnnotationUseSiteTargetChecker {
                 AnnotationUseSiteTarget.RECEIVER ->
                     // annotation with use-site target `receiver` can be only on type reference, but not on declaration
                     reportDiagnosticOnce(WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET.on(annotation, "declaration", target.renderName))
+                AnnotationUseSiteTarget.ALL ->
+                    reportDiagnosticOnce(
+                        UNSUPPORTED_FEATURE.on(annotation, LanguageFeature.AnnotationAllUseSiteTarget to languageVersionSettings)
+                    )
             }
         }
     }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 annotation class Anno(val position: String)
 
 class MyClass {
@@ -10,3 +10,6 @@ class MyClass {
         private const val prop = 0
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, companionObject, const, init, integerLiteral,
+objectDeclaration, primaryConstructor, propertyDeclaration, stringLiteral */

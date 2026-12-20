@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 val configurations4 = listOf(
     3 to mapOf(
@@ -35,3 +35,5 @@ val configurations1 = listOf(
         2
     }
 )
+
+/* GENERATED_FIR_TAGS: integerLiteral, lambdaLiteral, propertyDeclaration */

@@ -6,44 +6,50 @@
 package kotlin.metadata.test
 
 import kotlin.metadata.jvm.KotlinClassMetadata
-import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmMetadataVersion
-import org.junit.Ignore
-import org.junit.Test
+import org.jetbrains.kotlin.metadata.deserialization.MetadataVersion
+import org.junit.jupiter.api.Disabled
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import kotlin.metadata.jvm.JvmMetadataVersion
+import kotlin.metadata.jvm.KotlinModuleMetadata
+import kotlin.metadata.jvm.UnstableMetadataApi
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class DifferentVersionsTest {
-    val metadata = DifferentVersionsTest::class.java.getMetadata()
+    private val metadata = DifferentVersionsTest::class.java.getMetadata()
 
     fun Metadata.changeVersion(newVersion: IntArray) = Metadata(
         kind, newVersion,
-        bytecodeVersion, data1, data2, extraString, packageName, extraInt
+        @Suppress("DEPRECATION") bytecodeVersion,
+        data1, data2, extraString, packageName, extraInt,
     )
 
     fun Metadata.addFlag(flags: Int) = Metadata(
-        kind, metadataVersion, bytecodeVersion, data1, data2,
-        extraString, packageName,
-        extraInt or flags
+        kind, metadataVersion,
+        @Suppress("DEPRECATION") bytecodeVersion,
+        data1, data2, extraString, packageName, extraInt or flags,
     )
 
     @Test
+    @Disabled("Enable when KT-83081 is fixed")
     fun readsCurrentVersion() {
-        assertContentEquals(JvmMetadataVersion.INSTANCE.toArray(), metadata.metadataVersion)
+        assertContentEquals(MetadataVersion.INSTANCE.toArray(), metadata.metadataVersion)
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readStrict(metadata))
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readLenient(metadata))
     }
 
     @Test
     fun readsNextVersion() {
-        val md = metadata.changeVersion(JvmMetadataVersion.INSTANCE_NEXT.toArray())
+        val md = metadata.changeVersion(MetadataVersion.INSTANCE_NEXT.toArray())
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readStrict(md))
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readLenient(md))
     }
 
     @Test
     fun readsN2Version() {
-        val versionPlus2 = JvmMetadataVersion.INSTANCE.next().next()
+        val versionPlus2 = MetadataVersion.INSTANCE.next().next()
         val md = metadata.changeVersion(versionPlus2.toArray())
         assertFailsWith<IllegalArgumentException> { KotlinClassMetadata.readStrict(md) }
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readLenient(md))
@@ -64,15 +70,28 @@ class DifferentVersionsTest {
 
     @Test
     fun readsStrictSemanticsFlag() {
-        val md = metadata.changeVersion(JvmMetadataVersion.INSTANCE_NEXT.toArray()).addFlag(1 shl 3)
+        val md = metadata.changeVersion(MetadataVersion.INSTANCE_NEXT.toArray()).addFlag(1 shl 3)
         assertFailsWith<IllegalArgumentException> { KotlinClassMetadata.readStrict(md) }
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readLenient(md))
     }
 
     @Test // We decided to allow reading pre-release flag by both versions
     fun readsPreReleaseFlag() {
-        val md = metadata.changeVersion(JvmMetadataVersion.INSTANCE_NEXT.toArray()).addFlag(1 shl 1)
+        val md = metadata.changeVersion(MetadataVersion.INSTANCE_NEXT.toArray()).addFlag(1 shl 1)
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readStrict(md))
         assertIs<KotlinClassMetadata.Class>(KotlinClassMetadata.readLenient(md))
+    }
+
+    @OptIn(UnstableMetadataApi::class)
+    @Test
+    fun readModuleMetadataStrictSemanticsFlag() {
+        val path = "META-INF/kotlin-stdlib.kotlin_module"
+        val resource = DifferentVersionsTest::class.java.classLoader.getResource(path) ?: error("No resource found named '$path'.")
+        val md = KotlinModuleMetadata.readStrict(resource.readBytes())
+        md.version = JvmMetadataVersion(md.version.major, md.version.minor + 2, md.version.patch)
+        val futureVersion = md.writeImpl()
+
+        assertFailsWith<IllegalArgumentException> { KotlinModuleMetadata.readStrict(futureVersion) }
+        assertIs<KotlinModuleMetadata>(KotlinModuleMetadata.readLenient(futureVersion))
     }
 }

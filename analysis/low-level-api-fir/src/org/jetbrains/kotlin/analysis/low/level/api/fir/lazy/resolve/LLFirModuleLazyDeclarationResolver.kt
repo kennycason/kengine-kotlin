@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -10,6 +10,9 @@ import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLFirResolveT
 import org.jetbrains.kotlin.analysis.low.level.api.fir.projectStructure.llFirModuleData
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.llFirSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.transformers.LLFirLazyResolverRunner
+import org.jetbrains.kotlin.analysis.low.level.api.fir.transformers.PartialBodyAnalysisSuspendedException
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.LLFlightRecorder
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkAnalysisReadiness
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkCanceled
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.getContainingFile
 import org.jetbrains.kotlin.fir.FirElementWithResolveState
@@ -37,7 +40,9 @@ internal class LLFirModuleLazyDeclarationResolver(val moduleComponents: LLFirMod
      * Resolution is performed under the lock specific to each declaration that is going to be resolved.
      */
     fun lazyResolve(target: FirElementWithResolveState, toPhase: FirResolvePhase) {
-        if (target.resolvePhase >= toPhase) return
+        if (checkAnalysisReadiness(target, containingDeclarations = null, toPhase)) {
+            return
+        }
 
         lazyResolve(target, toPhase, LLFirResolveDesignationCollector::getDesignationToResolve)
     }
@@ -51,6 +56,7 @@ internal class LLFirModuleLazyDeclarationResolver(val moduleComponents: LLFirMod
      */
     fun lazyResolveWithCallableMembers(target: FirRegularClass, toPhase: FirResolvePhase) {
         if (target.resolvePhase >= toPhase && target.declarations.all { it !is FirCallableDeclaration || it.resolvePhase >= toPhase }) {
+            LLFlightRecorder.readyPhase(target, toPhase)
             return
         }
 
@@ -102,38 +108,45 @@ internal class LLFirModuleLazyDeclarationResolver(val moduleComponents: LLFirMod
             if (toPhase == FirResolvePhase.IMPORTS) return
 
             lazyResolveTargets(target, toPhase)
+        } catch (_: PartialBodyAnalysisSuspendedException) {
+            // Do nothing, partial body resolve is complete
         } catch (e: Exception) {
             handleExceptionFromResolve(e, target, toPhase)
         }
     }
 
     private fun resolveContainingFileToImports(target: FirElementWithResolveState) {
-        if (target.resolvePhase >= FirResolvePhase.IMPORTS) return
+        if (checkAnalysisReadiness(target, containingDeclarations = null, FirResolvePhase.IMPORTS)) return
+
         val firFile = target.getContainingFile() ?: return
         resolveFileToImportsWithLock(firFile)
     }
 
     private fun resolveFileToImportsWithLock(firFile: FirFile) {
-        val lockProvider = moduleComponents.globalResolveComponents.lockProvider
-        lockProvider.withGlobalLock {
-            lockProvider.withWriteLock(firFile, FirResolvePhase.IMPORTS) {
-                firFile.transformSingle(FirImportResolveTransformer(firFile.moduleData.session), null)
-            }
+        moduleComponents.globalResolveComponents.lockProvider.withWriteLock(firFile, FirResolvePhase.IMPORTS) {
+            firFile.transformSingle(FirImportResolveTransformer(firFile.moduleData.session), null)
         }
     }
 
     private fun lazyResolveTargets(target: LLFirResolveTarget, toPhase: FirResolvePhase) {
         var currentPhase = getMinResolvePhase(target).coerceAtLeast(FirResolvePhase.IMPORTS)
-        if (currentPhase >= toPhase) return
+        if (checkAnalysisReadiness(target.target, target.path, toPhase, currentPhase)) return
 
-        while (currentPhase < toPhase) {
-            currentPhase = currentPhase.next
-            checkCanceled()
+        val helper = LLFirResolutionActivityTracker.getInstance()
+        try {
+            helper.beforeLazyResolve()
 
-            LLFirLazyResolverRunner.runLazyResolverByPhase(
-                phase = currentPhase,
-                target = target,
-            )
+            while (currentPhase < toPhase) {
+                currentPhase = currentPhase.next
+                checkCanceled()
+
+                LLFirLazyResolverRunner.runLazyResolverByPhase(
+                    phase = currentPhase,
+                    target = target,
+                )
+            }
+        } finally {
+            helper.afterLazyResolve()
         }
     }
 

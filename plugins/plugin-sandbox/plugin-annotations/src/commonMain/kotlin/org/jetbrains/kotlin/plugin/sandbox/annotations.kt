@@ -9,8 +9,9 @@ import kotlin.reflect.KClass
 
 annotation class AllOpen
 annotation class AllOpen2
+annotation class AddSupertype(val value: KClass<*>)
 
-annotation class DummyFunction
+annotation class DummyFunction(val fileName: String = "")
 
 @Target(AnnotationTarget.FUNCTION)
 annotation class TestTopLevelPrivateSuspendFun
@@ -39,7 +40,10 @@ annotation class SupertypeWithTypeArgument(val kClass: KClass<*>)
 annotation class MetaSupertype
 
 @Target(AnnotationTarget.FUNCTION, AnnotationTarget.TYPE, AnnotationTarget.PROPERTY_GETTER)
-annotation class MyComposable
+annotation class MyInlineable
+
+@Target(AnnotationTarget.FUNCTION, AnnotationTarget.TYPE, AnnotationTarget.PROPERTY_GETTER)
+annotation class MyNotInlineable
 
 annotation class AllPropertiesConstructor
 
@@ -62,7 +66,8 @@ annotation class AnnotationToAdd(
     val longValue: Long,
     val shortValue: Short,
     val stringValue: String,
-    vararg val vararg: ArrayAnnotation
+    vararg val vararg: ArrayAnnotation,
+    val kClassValue: KClass<*>
 )
 
 annotation class AddNestedClassesBasedOnArgument(val kClass: KClass<*>)
@@ -70,3 +75,24 @@ annotation class AddNestedClassesBasedOnArgument(val kClass: KClass<*>)
 annotation class AddNestedGeneratedClass
 
 annotation class GeneratedEntityType
+
+@Retention(AnnotationRetention.SOURCE)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.TYPEALIAS, AnnotationTarget.FUNCTION, AnnotationTarget.CONSTRUCTOR, AnnotationTarget.PROPERTY)
+annotation class EmitMetadata(val value: Int)
+
+@Retention(AnnotationRetention.SOURCE)
+annotation class GenerateBodyUsingEmittedMetadata
+
+/**
+ * Signals [IrTransformerForICTesting] to insert a call of the specified function
+ * in the annotated function
+ */
+annotation class CallSpecifiedFunction(val functionName: String)
+
+annotation class GenerateFunctionWithAnnotatedParameters
+annotation class AnnotationWithStringValue(val value: String)
+
+@Target(AnnotationTarget.CLASS)
+annotation class GenerateSamInterfaceFunction
+
+annotation class GenerateClassFamily

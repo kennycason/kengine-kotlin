@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendConversion
+// RUN_PIPELINE_TILL: CODEGEN
+// FIR_DUMP
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun interface SuspendRunnable {
@@ -13,3 +13,5 @@ fun test(f: () -> Unit) {
     foo(f)
 }
 
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral,
+samConversion, suspend */

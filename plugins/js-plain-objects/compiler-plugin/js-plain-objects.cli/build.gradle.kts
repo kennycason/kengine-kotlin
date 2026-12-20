@@ -1,18 +1,19 @@
 description = "Kotlin JavaScript Plain Objects Compiler Plugin (CLI)"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
+    api(kotlinStdlib())
     compileOnly(project(":compiler:util"))
     compileOnly(project(":compiler:cli"))
     compileOnly(project(":compiler:plugin-api"))
     compileOnly(project(":compiler:fir:entrypoint"))
     compileOnly(project(":compiler:ir.backend.common"))
 
-    implementation(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.common"))
     implementation(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.backend"))
     implementation(project(":plugins:js-plain-objects:compiler-plugin:js-plain-objects.k2"))
 

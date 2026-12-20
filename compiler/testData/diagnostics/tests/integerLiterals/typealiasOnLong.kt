@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-52825
 
 typealias LLL = Long
@@ -9,3 +9,5 @@ fun foo(a: LLL, b: LLL) {}
 fun test() {
     foo(0, 0)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, typeAliasDeclaration */

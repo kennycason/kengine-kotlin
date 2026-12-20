@@ -1,4 +1,4 @@
-
+// IGNORE_BACKEND_MULTI_MODULE: ANY
 // FILE: foo.kt
 import bar
 fun foo(x: Int): Int {
@@ -21,7 +21,7 @@ fun bar(x: Int) =
         foo(x)
     }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:14 box
 // foo.kt:5 foo
 // foo.kt:8 foo
@@ -33,6 +33,24 @@ fun bar(x: Int) =
 // test.kt:22 bar
 // foo.kt:8 foo
 // test.kt:14 box
+// test.kt:15 box
+
+// EXPECTATIONS NATIVE
+// test.kt:14 box
+// foo.kt:4 foo
+// foo.kt:5 foo
+// foo.kt:8 foo
+// test.kt:17 bar
+// test.kt:18 bar
+// test.kt:19 bar
+// foo.kt:4 foo
+// foo.kt:5 foo
+// foo.kt:6 foo
+// foo.kt:9 foo
+// test.kt:19 bar
+// test.kt:22 bar
+// foo.kt:8 foo
+// foo.kt:9 foo
 // test.kt:15 box
 
 // EXPECTATIONS JS_IR
@@ -48,10 +66,13 @@ fun bar(x: Int) =
 
 // EXPECTATIONS WASM
 // test.kt:14 $box (8, 4)
-// foo.kt:5 $foo (8, 13, 8, 8, 13, 8)
-// foo.kt:8 $foo (15, 11, 4)
+// foo.kt:5 $foo (8, 13, 8)
+// foo.kt:8 $foo (15, 11)
 // test.kt:18 $bar (8, 12, 8)
 // test.kt:19 $bar (12, 8)
+// foo.kt:5 $foo (8, 13, 8)
 // foo.kt:6 $foo (15, 8)
-// test.kt:22 $bar
-// test.kt:15 $box
+// test.kt:22 $bar (5)
+// foo.kt:8 $foo (4)
+// test.kt:14 $box (4)
+// test.kt:15 $box (1)

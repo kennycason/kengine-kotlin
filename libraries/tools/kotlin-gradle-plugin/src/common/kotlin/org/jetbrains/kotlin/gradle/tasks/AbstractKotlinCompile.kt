@@ -21,6 +21,7 @@ import org.jetbrains.kotlin.compilerRunner.*
 import org.jetbrains.kotlin.compilerRunner.CompilerExecutionSettings
 import org.jetbrains.kotlin.compilerRunner.GradleCompilerRunner
 import org.jetbrains.kotlin.compilerRunner.UsesCompilerSystemPropertiesService
+import org.jetbrains.kotlin.compilerRunner.btapi.UsesBuildSessionService
 import org.jetbrains.kotlin.compilerRunner.createGradleCompilerRunner
 import org.jetbrains.kotlin.daemon.common.MultiModuleICSettings
 import org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode
@@ -31,6 +32,7 @@ import org.jetbrains.kotlin.gradle.internal.tasks.allOutputFiles
 import org.jetbrains.kotlin.gradle.logging.GradleKotlinLogger
 import org.jetbrains.kotlin.gradle.logging.kotlinDebug
 import org.jetbrains.kotlin.gradle.plugin.UsesBuildFinishedListenerService
+import org.jetbrains.kotlin.gradle.plugin.UsesKotlinGradleBuildServices
 import org.jetbrains.kotlin.gradle.plugin.UsesVariantImplementationFactories
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.UsesKotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.plugin.internal.UsesBuildIdProviderService
@@ -51,6 +53,7 @@ abstract class AbstractKotlinCompile<T : CommonCompilerArguments> @Inject constr
     workerExecutor: WorkerExecutor,
 ) : AbstractKotlinCompileTool<T>(objectFactory),
     CompileUsingKotlinDaemonWithNormalization,
+    UsesKotlinGradleBuildServices,
     UsesBuildMetricsService,
     UsesIncrementalModuleInfoBuildService,
     UsesCompilerSystemPropertiesService,
@@ -59,6 +62,7 @@ abstract class AbstractKotlinCompile<T : CommonCompilerArguments> @Inject constr
     UsesClassLoadersCachingBuildService,
     UsesKotlinToolingDiagnostics,
     UsesBuildIdProviderService,
+    UsesBuildSessionService,
     UsesBuildFusService,
     BaseKotlinCompile {
 
@@ -189,9 +193,10 @@ abstract class AbstractKotlinCompile<T : CommonCompilerArguments> @Inject constr
                                     taskProvider,
                                     toolsJar,
                                     CompilerExecutionSettings(
-                                        normalizedKotlinDaemonJvmArguments.orNull,
-                                        params.second,
-                                        useDaemonFallbackStrategy.get()
+                                        daemonJvmArgs = normalizedKotlinDaemonJvmArguments.orNull,
+                                        strategy = params.second,
+                                        useDaemonFallbackStrategy = useDaemonFallbackStrategy.get(),
+                                        generateCompilerRefIndex = generateCompilerRefIndex.get(),
                                     ),
                                     params.first,
                                     workerExecutor,
@@ -199,34 +204,46 @@ abstract class AbstractKotlinCompile<T : CommonCompilerArguments> @Inject constr
                                     classLoadersCachingService,
                                     buildFinishedListenerService,
                                     buildIdService,
-                                    buildFusService.orNull?.getFusMetricsConsumer()
+                                    buildSessionService,
+                                    buildFusService.map { it?.getFusMetricsConsumer() },
+                                    this
                                 )
                             }
                     }
             }
         )
 
-    @get:Internal
-    internal abstract val preciseCompilationResultsBackup: Property<Boolean>
-
-    @get:Internal
-    internal abstract val keepIncrementalCompilationCachesInMemory: Property<Boolean>
-
     /** See [org.jetbrains.kotlin.incremental.IncrementalCompilationFeatures.enableUnsafeIncrementalCompilationForMultiplatform] */
     @get:Internal
     internal abstract val enableUnsafeIncrementalCompilationForMultiplatform: Property<Boolean>
+
+    /** See [org.jetbrains.kotlin.incremental.IncrementalCompilationFeatures.enableMonotonousIncrementalCompileSetExpansion] */
+    @get:Internal
+    internal abstract val enableMonotonousIncrementalCompileSetExpansion: Property<Boolean>
 
     /** Task outputs that we don't want to include in [TaskOutputsBackup] (see [TaskOutputsBackup.outputsToRestore] for more info). */
     @get:Internal
     internal abstract val taskOutputsBackupExcludes: SetProperty<File>
 
+    @get:Input
+    internal abstract val separateKmpCompilation: Property<Boolean>
+
     @TaskAction
     fun execute(inputChanges: InputChanges) {
+        kotlinGradleBuildServices.orNull // KT-76379: just instantiate the build service if it wasn't yet
         val buildMetrics = metrics.get()
-        buildMetrics.addTimeMetric(GradleBuildPerformanceMetric.START_TASK_ACTION_EXECUTION)
-        buildMetrics.measure(GradleBuildTime.OUT_OF_WORKER_TASK_ACTION) {
+        buildMetrics.addTimeMetric(START_TASK_ACTION_EXECUTION)
+        buildMetrics.measure(OUT_OF_WORKER_TASK_ACTION) {
+            val kmpJvmCompile = (this as? KotlinCompile)?.takeIf { it.multiPlatformEnabled.get() }
             buildFusService.orNull?.reportFusMetrics {
-                CompileKotlinTaskMetrics.collectMetrics(name, compilerOptions, it)
+                CompileKotlinTaskMetrics.collectMetrics(
+                    name,
+                    firRunnerEnabled = (this as? KotlinCompile)?.useFirRunner?.get() == true,
+                    executionPolicy = compilerExecutionStrategy.get(),
+                    kmpJvmClasspathMetadataEnabled = kmpJvmCompile?.enableJvmClasspathMetadata?.get(),
+                    kmpJvmIncrementalCompilationOfCommonSourcesEnabled = kmpJvmCompile?.enableUnsafeIncrementalCompilationForMultiplatform?.get(),
+                    it
+                )
             }
             validateCompilerClasspath()
             systemPropertiesService.get().startIntercept()
@@ -237,10 +254,9 @@ abstract class AbstractKotlinCompile<T : CommonCompilerArguments> @Inject constr
             // To prevent this, we backup outputs before incremental build and restore when exception is thrown
             val outputsBackup: TaskOutputsBackup? =
                 if (isIncrementalCompilationEnabled() && inputChanges.isIncremental)
-                    buildMetrics.measure(GradleBuildTime.BACKUP_OUTPUT) {
+                    buildMetrics.measure(BACKUP_OUTPUT) {
                         TaskOutputsBackup(
                             fileSystemOperations,
-                            projectLayout.buildDirectory,
                             projectLayout.buildDirectory.dir("snapshot/kotlin/$name"),
                             outputsToRestore = allOutputFiles() - taskOutputsBackupExcludes.get(),
                             GradleKotlinLogger(logger),
@@ -282,9 +298,11 @@ abstract class AbstractKotlinCompile<T : CommonCompilerArguments> @Inject constr
      */
     protected open fun makeIncrementalCompilationFeatures(): IncrementalCompilationFeatures {
         return IncrementalCompilationFeatures(
-            preciseCompilationResultsBackup = preciseCompilationResultsBackup.get(),
-            keepIncrementalCompilationCachesInMemory = keepIncrementalCompilationCachesInMemory.get(),
+            usePreciseJavaTracking = false, // not generally applicable
+            preciseCompilationResultsBackup = true,
+            keepIncrementalCompilationCachesInMemory = true,
             enableUnsafeIncrementalCompilationForMultiplatform = enableUnsafeIncrementalCompilationForMultiplatform.get(),
+            enableMonotonousIncrementalCompileSetExpansion = enableMonotonousIncrementalCompileSetExpansion.get(),
         )
     }
 

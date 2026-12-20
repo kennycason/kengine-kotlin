@@ -5,24 +5,28 @@ KaClassErrorType:
   annotations: []
   candidateSymbols: []
   errorMessage: Symbol not found for Foo
-  nullability: NON_NULLABLE
   presentableText: Foo
   qualifiers: [
-    qualifier:
+    KaUnresolvedClassTypeQualifier:
       name: Foo
       typeArguments: [
         KaUsualClassType:
           abbreviation: null
           annotations: []
           classId: kotlin/String
-          nullability: NON_NULLABLE
           qualifiers: [
-            qualifier:
+            KaResolvedClassTypeQualifier:
               name: String
               symbol: KaNamedClassSymbol(kotlin/String)
               typeArguments: []
           ]
           symbol: KaNamedClassSymbol(kotlin/String)
           typeArguments: []
+          isMarkedNullable: false
+          isNullable: false
+          hasFlexibleNullability: false
       ]
   ]
+  isMarkedNullable: false
+  isNullable: false
+  hasFlexibleNullability: false

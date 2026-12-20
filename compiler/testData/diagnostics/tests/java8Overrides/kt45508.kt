@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +AbstractClassMemberNotImplementedWithIntermediateAbstractClass
+// RUN_PIPELINE_TILL: FRONTEND
 interface A {
     fun foo(): Any
 }
@@ -29,3 +28,5 @@ interface DProvider {
 }
 
 open class Impl: DProvider
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, stringLiteral */

@@ -1,10 +1,11 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.low.level.api.fir.transformers
 
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLFirPartialBodyResolveTarget
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLFirResolveTarget
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkCanceled
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkPhase
@@ -32,7 +33,10 @@ internal sealed class LLFirLazyResolver(val resolverPhase: FirResolvePhase) {
         )
 
         resolver.resolveDesignation()
-        target.forEachTarget(::checkIsResolved)
+
+        if (target !is LLFirPartialBodyResolveTarget) {
+            target.forEachTarget(::checkIsResolved)
+        }
 
         checkCanceled()
     }
@@ -58,6 +62,22 @@ internal sealed class LLFirLazyResolver(val resolverPhase: FirResolvePhase) {
         checkFunctionParametersAreResolved(target)
         checkVariableSubDeclarationsAreResolved(target)
         checkTypeParametersAreResolved(target)
+        checkReceiversAreResolved(target)
+    }
+
+    private fun checkReceiversAreResolved(declaration: FirDeclaration) {
+        when (declaration) {
+            is FirCallableDeclaration -> {
+                declaration.receiverParameter?.let(::checkIsResolved)
+                declaration.contextParameters.forEach(::checkIsResolved)
+            }
+
+            is FirScript -> declaration.receivers.forEach(::checkIsResolved)
+            is FirReplSnippet -> declaration.receivers.forEach(::checkIsResolved)
+            is FirRegularClass -> declaration.contextParameters.forEach(::checkIsResolved)
+            is FirDanglingModifierList -> declaration.contextParameters.forEach(::checkIsResolved)
+            else -> {}
+        }
     }
 
     private fun checkVariableSubDeclarationsAreResolved(declaration: FirDeclaration) {
@@ -71,9 +91,7 @@ internal sealed class LLFirLazyResolver(val resolverPhase: FirResolvePhase) {
     private fun checkFunctionParametersAreResolved(declaration: FirDeclaration) {
         if (declaration !is FirFunction) return
 
-        for (parameter in declaration.valueParameters) {
-            checkIsResolved(parameter)
-        }
+        declaration.valueParameters.forEach(::checkIsResolved)
     }
 
     private fun checkTypeParametersAreResolved(declaration: FirDeclaration) {

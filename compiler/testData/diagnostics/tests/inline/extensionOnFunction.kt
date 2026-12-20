@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ForbidExtensionCallsOnInlineFunctionalParameters
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VARIABLE -NOTHING_TO_INLINE
 
 infix fun Function1<Int, Unit>.noInlineExt(p: Int) {}
@@ -28,3 +27,6 @@ inline fun inlineFunWrongExtension(s: (p: Int) -> Unit) {
 inline fun inlineFunNoInline(noinline s: (p: Int) -> Unit) {
     s.noInlineExt(11)
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, infix, inline, integerLiteral,
+noinline, thisExpression */

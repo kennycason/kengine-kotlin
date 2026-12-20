@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: J.java
 public interface J {
     @Deprecated
@@ -35,3 +35,5 @@ fun main(j: J, j2: J2, a: A) {
     j2.baz()
     a.baz()
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, interfaceDeclaration, javaFunction, javaType */

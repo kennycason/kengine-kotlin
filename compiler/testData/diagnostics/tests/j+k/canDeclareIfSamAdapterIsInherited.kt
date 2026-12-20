@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Super.java
 public class Super {
     void foo(Runnable r) {
@@ -10,3 +10,5 @@ class Sub() : Super() {
     fun foo(r : (() -> Unit)?) {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, javaType, nullableType, primaryConstructor */

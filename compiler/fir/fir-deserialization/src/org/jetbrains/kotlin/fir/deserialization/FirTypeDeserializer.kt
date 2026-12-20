@@ -18,19 +18,19 @@ import org.jetbrains.kotlin.fir.diagnostics.DiagnosticKind
 import org.jetbrains.kotlin.fir.resolve.diagnostics.ConeDynamicUnsupported
 import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.types.ConeClassifierLookupTag
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.ConeClassLikeLookupTagImpl
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.metadata.ProtoBuf.Type
 import org.jetbrains.kotlin.metadata.deserialization.*
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.ClassIdBasedLocality
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.serialization.deserialization.ProtoEnumFlags
 import org.jetbrains.kotlin.serialization.deserialization.getClassId
@@ -42,7 +42,7 @@ class FirTypeDeserializer(
     private val moduleData: FirModuleData,
     private val nameResolver: NameResolver,
     private val typeTable: TypeTable,
-    private val annotationDeserializer: AbstractAnnotationDeserializer,
+    private val annotationDeserializer: AnnotationDeserializer,
     private val flexibleTypeFactory: FlexibleTypeFactory,
     typeParameterProtos: List<ProtoBuf.TypeParameter>,
     private val parent: FirTypeDeserializer?,
@@ -61,7 +61,7 @@ class FirTypeDeserializer(
 
     init {
         if (typeParameterProtos.isNotEmpty()) {
-            typeParameterNames = mutableMapOf()
+            typeParameterNames = hashMapOf()
             val result = typeParameterDescriptors as LinkedHashMap<Int, FirTypeParameterSymbol>
             val builders = mutableListOf<FirTypeParameterBuilder>()
             for (proto in typeParameterProtos) {
@@ -84,7 +84,7 @@ class FirTypeDeserializer(
                 result[proto.id] = symbol
             }
 
-            for ((index, proto) in typeParameterProtos.withIndex()) {
+            for ([index, proto] in typeParameterProtos.withIndex()) {
                 val builder = builders[index]
                 builder.apply {
                     proto.upperBounds(typeTable).mapTo(bounds) {
@@ -103,7 +103,7 @@ class FirTypeDeserializer(
         containingDeclarationSymbol: FirBasedSymbol<*>,
         nameResolver: NameResolver,
         typeTable: TypeTable,
-        annotationDeserializer: AbstractAnnotationDeserializer,
+        annotationDeserializer: AnnotationDeserializer,
     ): FirTypeDeserializer = FirTypeDeserializer(
         moduleData,
         nameResolver,
@@ -119,6 +119,7 @@ class FirTypeDeserializer(
         try {
             // We can't just load local types as is, because later we will get an exception
             // while trying to get corresponding FIR class
+            @OptIn(ClassIdBasedLocality::class)
             val id = nameResolver.getClassId(fqNameIndex).takeIf { !it.isLocal } ?: StandardClassIds.Any
             return id.toLookupTag()
         } catch (e: Throwable) {
@@ -156,7 +157,7 @@ class FirTypeDeserializer(
                     upperBound?.classId == StandardClassIds.Any
 
             return if (isDynamic) {
-                flexibleTypeFactory.createDynamicType(proto, lowerBound!!, upperBound!!)
+                flexibleTypeFactory.createDynamicType(proto, lowerBound, upperBound)
             } else {
                 flexibleTypeFactory.createFlexibleType(proto, lowerBound!!, upperBound!!)
             }
@@ -183,7 +184,7 @@ class FirTypeDeserializer(
                 proto: Type,
                 lowerBound: ConeRigidType,
                 upperBound: ConeRigidType,
-            ): ConeFlexibleType = ConeFlexibleType(lowerBound, upperBound)
+            ): ConeFlexibleType = ConeFlexibleType(lowerBound, upperBound, isTrivial = false)
 
             override fun createDynamicType(
                 proto: Type,
@@ -211,7 +212,7 @@ class FirTypeDeserializer(
     private fun rigidType(proto: ProtoBuf.Type, attributes: ConeAttributes): ConeRigidType? {
         val constructor = typeSymbol(proto) ?: return null
         if (constructor is ConeTypeParameterLookupTag) {
-            return ConeTypeParameterTypeImpl(constructor, isMarkedNullable = proto.nullable, attributes).let {
+            return ConeTypeParameterType(constructor, isMarkedNullable = proto.nullable, attributes).let {
                 if (Flags.DEFINITELY_NOT_NULL_TYPE.get(proto.flags))
                     ConeDefinitelyNotNullType.create(it, moduleData.session.typeContext, avoidComprehensiveCheck = true) ?: it
                 else
@@ -266,7 +267,10 @@ class FirTypeDeserializer(
             return true
         }
 
-        val continuationType = arguments.getOrNull(arguments.lastIndex - 1) as? ConeClassLikeType ?: return null
+        val continuationType = arguments.getOrNull(arguments.lastIndex - 1)
+            ?.type
+            ?.lowerBoundIfFlexible() as? ConeClassLikeType
+            ?: return null
         if (!continuationType.isContinuation()) return ConeClassLikeTypeImpl(functionTypeConstructor, arguments, isNullable, attributes)
         val suspendReturnType = continuationType.typeArguments.single()
         val valueParameters = arguments.dropLast(2)

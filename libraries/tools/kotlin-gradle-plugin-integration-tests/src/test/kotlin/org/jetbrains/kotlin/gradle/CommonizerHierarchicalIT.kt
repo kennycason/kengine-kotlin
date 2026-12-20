@@ -8,23 +8,24 @@ package org.jetbrains.kotlin.gradle
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.testbase.*
-import org.jetbrains.kotlin.konan.file.File
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.condition.OS
 
+@OsCondition(
+    supportedOn = [OS.LINUX, OS.MAC, OS.WINDOWS],
+    enabledOnCI = [OS.LINUX, OS.MAC, OS.WINDOWS])
 @DisplayName("K/N tests for hierarchical commonizer")
 @NativeGradlePluginTests
 open class CommonizerHierarchicalIT : KGPBaseTest() {
 
-    override val defaultBuildOptions: BuildOptions
-        get() = super.defaultBuildOptions
-            .disableConfigurationCache_KT70416()
-            .enableKmpIsolatedProjectSupport()
-
     @DisplayName("Commonize hierarchically metadata compilations")
     @GradleTest
     fun testCommonizeHierarchicallyMetadataCompilations(gradleVersion: GradleVersion) {
-        nativeProject("commonizeHierarchically", gradleVersion) {
+        nativeProject(
+            "commonizeHierarchically",
+            gradleVersion,
+        ) {
             if (HostManager.hostIsMac) {
                 build(":p1:compileIosMainKotlinMetadata") {
                     assertDirectoryInProjectExists("p1/build/classes/kotlin/metadata/iosMain/klib/p1_iosMain")
@@ -62,12 +63,14 @@ open class CommonizerHierarchicalIT : KGPBaseTest() {
     @DisplayName("Commonize hierarchically Klibrary compilations")
     @GradleTest
     fun testCommonizeHierarchicallyKlibraryCompilations(gradleVersion: GradleVersion) {
-        nativeProject("commonizeHierarchically", gradleVersion) {
+        nativeProject(
+            "commonizeHierarchically",
+            gradleVersion,
+        ) {
             if (HostManager.hostIsMac) {
-                build(":p1:iosArm64MainKlibrary", ":p1:iosX64MainKlibrary", ":p1:macosX64MainKlibrary", ":p1:macosArm64MainKLibrary") {
+                build(":p1:iosArm64MainKlibrary", ":p1:iosX64MainKlibrary", ":p1:macosArm64MainKLibrary") {
                     assertDirectoryInProjectExists("p1/build/classes/kotlin/iosArm64/main/klib/p1")
                     assertDirectoryInProjectExists("p1/build/classes/kotlin/iosX64/main/klib/p1")
-                    assertDirectoryInProjectExists("p1/build/classes/kotlin/macosX64/main/klib/p1")
                     assertDirectoryInProjectExists("p1/build/classes/kotlin/macosArm64/main/klib/p1")
                     assertNoDuplicateLibraryWarning()
                 }
@@ -90,7 +93,12 @@ open class CommonizerHierarchicalIT : KGPBaseTest() {
     @GradleTest
     fun testCommonizeHierarchicallyMultiModule(gradleVersion: GradleVersion) {
         nativeProject("commonizeHierarchicallyMultiModule", gradleVersion) {
-            build("assemble") {
+            build(
+                "assemble",
+                // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+                buildOptions = defaultBuildOptions
+                    .disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
+            ) {
                 assertTasksExecuted(":p1:commonizeCInterop")
                 assertTasksExecuted(":p2:commonizeCInterop")
                 assertTasksExecuted(":p3:commonizeCInterop")
@@ -105,22 +113,8 @@ open class CommonizerHierarchicalIT : KGPBaseTest() {
         }
     }
 
-    @DisplayName("Platform dependencies on leaf source sets")
-    @GradleTest
-    fun testPlatformDependenciesOnLeafSourceSets(gradleVersion: GradleVersion) {
-        nativeProject("commonizeHierarchicallyPlatformDependencies", gradleVersion) {
-            build(":checkPlatformDependencies") {
-                val klibPlatform = "${File.separator}klib${File.separator}platform${File.separator}".replace("\\", "\\\\")
-
-                assertTasksExecuted(":commonizeNativeDistribution")
-                assertTasksExecuted(":checkLinuxX64MainPlatformDependencies")
-                assertTasksExecuted(":checkLinuxArm64MainPlatformDependencies")
-                assertOutputContains(Regex(""".*linuxX64Main.*$klibPlatform.*[Pp]osix.*"""))
-                assertOutputContains(Regex(""".*linuxArm64Main.*$klibPlatform.*[Pp]osix.*"""))
-            }
-        }
-    }
-
+    // FIXME: Does "testCommonizationOfNonPlatformShouldWorkOnlyForSupportedTargets" have the same coverage as
+    // "commonizeHierarchicallyPlatformDependencies"? Do we need to add a separate test with only 2 targets one of which is unsupported?
 
     @DisplayName("jvm subproject should not have commonization task")
     @GradleTest

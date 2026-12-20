@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 abstract class A {
     open public fun foo(x: Any) {}
@@ -21,3 +20,6 @@ fun bar(a: A) {
         a.foo("")
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, isExpression, override, smartcast,
+stringLiteral, superExpression */

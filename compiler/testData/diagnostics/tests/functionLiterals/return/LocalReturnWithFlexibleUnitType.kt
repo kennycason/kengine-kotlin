@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: JavaClass.java
 
@@ -18,3 +18,5 @@ fun main() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, javaType, lambdaLiteral */

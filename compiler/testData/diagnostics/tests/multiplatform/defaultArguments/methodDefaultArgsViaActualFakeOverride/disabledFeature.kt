@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: -ProhibitDefaultArgumentsInExpectActualizedByFakeOverride
 // MODULE: m1-common
 // FILE: common.kt
@@ -13,3 +13,5 @@ open class Base {
 }
 
 actual class Foo : Base()
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral */

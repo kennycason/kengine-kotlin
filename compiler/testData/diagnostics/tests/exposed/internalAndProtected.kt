@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 public open class A {
     protected open class B
 }
@@ -9,3 +9,5 @@ public open class C : A() {
         internal open class E : A.B()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, nestedClass */

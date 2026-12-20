@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// IGNORE_BACKEND: JKLIB
 // TARGET_BACKEND: JVM
 // ISSUE: KT-61362, KT-65722
 // DUMP_EXTERNAL_CLASS: J
@@ -28,10 +28,8 @@ public class X extends J {
 
 public class J1<T> {
     public T f = null;
-    public static T s = null;
 
     public T f2 = null;
-    public static T s2 = null;
 }
 
 // FILE: X1.java

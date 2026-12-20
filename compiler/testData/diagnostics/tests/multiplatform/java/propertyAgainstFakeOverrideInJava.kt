@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect class Foo {
@@ -17,3 +18,6 @@ actual typealias Foo = JavaFoo
 // FILE: JavaFoo.java
 public class JavaFoo implements I {
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, getter, integerLiteral, interfaceDeclaration, javaType,
+propertyDeclaration, typeAliasDeclaration */

@@ -2,38 +2,23 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 buildscript {
     dependencies {
-        classpath("com.google.code.gson:gson:2.8.9")
+        classpath(libs.gson)
     }
 }
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
 }
 
 val isNativeBuildToolsProject = rootProject.name == "native-build-tools"
 val isPerformanceProject = rootProject.name == "performance"
 
-if (!isNativeBuildToolsProject) {
-    // The module is shared between the main project and 'native-build-tools',
-    // in which there is no 'jps-compatible' plugin configured.
-    apply(plugin = "jps-compatible")
-}
-
-repositories {
-    mavenCentral()
-}
 
 dependencies {
-    implementation("com.google.code.gson:gson:2.8.9")
-    configurations.all {
-        resolutionStrategy.eachDependency {
-            if (requested.group == "com.google.code.gson" && requested.name == "gson") {
-                useVersion("2.8.9")
-                because("Force using same gson version because of https://github.com/google/gson/pull/1991")
-            }
-        }
-    }
-
+    implementation(kotlinStdlib())
+    implementation(libs.gson)
     implementation(libs.kotlinx.coroutines.core)
 
     // KT-61897: Workaround for https://github.com/gradle/gradle/issues/26358

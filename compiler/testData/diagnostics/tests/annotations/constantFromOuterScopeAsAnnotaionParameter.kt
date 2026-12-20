@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 annotation class Anno(val number: Int)
 
 class Outer {
@@ -9,3 +9,6 @@ class Outer {
         class Nested
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, companionObject, const, integerLiteral, nestedClass,
+objectDeclaration, primaryConstructor, propertyDeclaration */

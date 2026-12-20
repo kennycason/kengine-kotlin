@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE -UNUSED_EXPRESSION
 
 import kotlin.reflect.KClass
@@ -14,5 +15,8 @@ class A {
 }
 
 fun main() {
-    <!DEBUG_INFO_EXPRESSION_TYPE("PsiElement?")!>A().inv<!>
+    A().inv
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, functionDeclaration, getter, interfaceDeclaration,
+intersectionType, nullableType, propertyDeclaration, typeConstraint, typeParameter, vararg */

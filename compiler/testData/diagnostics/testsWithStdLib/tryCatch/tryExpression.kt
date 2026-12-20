@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 
 class ExcA : Exception()
 
@@ -26,9 +26,12 @@ fun test1(): Map<Int, Int> = run {
 }
 
 fun test2(): Map<Int, Int> = run {
-    <!TYPE_MISMATCH!>try {
+    <!RETURN_TYPE_MISMATCH!>try {
         emptyMap()
     } catch (e: ExcA) {
-        <!TYPE_MISMATCH!>mapOf(<!TYPE_MISMATCH!>"" to ""<!>)<!>
+        mapOf("" to "")
     }<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, lambdaLiteral, localFunction, localProperty,
+primaryConstructor, propertyDeclaration, stringLiteral, tryExpression */

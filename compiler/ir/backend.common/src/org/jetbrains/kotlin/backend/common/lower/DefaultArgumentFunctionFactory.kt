@@ -1,46 +1,41 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.backend.common.lower
 
 import org.jetbrains.kotlin.backend.common.CommonBackendContext
-import org.jetbrains.kotlin.backend.common.defaultArgumentsDispatchFunction
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.declarations.buildConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.defaultArgumentsDispatchFunction
+import org.jetbrains.kotlin.ir.defaultArgumentsOriginalFunction
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.impl.IrErrorExpressionImpl
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.utils.*
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.utils.memoryOptimizedMap
+import org.jetbrains.kotlin.utils.memoryOptimizedPlus
 
-abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext) {
+abstract class DefaultArgumentFunctionFactory(
+    val context: CommonBackendContext,
+    val copyOriginalFunctionLocation: Boolean = true,
+) {
 
     protected fun IrFunction.generateDefaultArgumentsFunctionName() =
         Name.identifier("${name}\$default")
 
     protected abstract fun IrFunction.generateDefaultArgumentStubFrom(original: IrFunction, useConstructorMarker: Boolean)
 
-    protected fun IrFunction.copyAttributesFrom(original: IrFunction) {
-        (this as? IrAttributeContainer)?.copyAttributes(original as? IrAttributeContainer)
-    }
-
     protected fun IrFunction.copyReturnTypeFrom(original: IrFunction) {
         returnType = original.returnType.remapTypeParameters(original.classIfConstructor, classIfConstructor)
-    }
-
-    protected fun IrFunction.copyReceiversFrom(original: IrFunction) {
-        dispatchReceiverParameter = original.dispatchReceiverParameter?.copyTo(this)
-        extensionReceiverParameter = original.extensionReceiverParameter?.copyTo(this)
-        contextReceiverParametersCount = original.contextReceiverParametersCount
     }
 
     /**
@@ -52,8 +47,16 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
      */
     protected open fun IrType.hasNullAsUndefinedValue(): Boolean = true
 
+    /**
+     * Annotations of the original function to keep on the generated default stub.
+     *
+     * By default, all of them are kept.
+     * TODO some annotations are needed (e.g. @JvmStatic), others need different values (e.g. @JvmName), the rest are redundant.
+     */
+    protected open fun filterCopiedAnnotations(annotations: List<IrAnnotation>): List<IrAnnotation> = annotations
+
     protected fun IrFunction.copyValueParametersFrom(original: IrFunction) {
-        valueParameters = original.valueParameters.memoryOptimizedMap {
+        parameters = original.parameters.memoryOptimizedMap {
             val newType = it.type.remapTypeParameters(original.classIfConstructor, classIfConstructor)
             val makeNullable = it.defaultValue != null && it.type.hasNullAsUndefinedValue()
             it.copyTo(
@@ -70,6 +73,9 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
             )
         }
     }
+
+    protected open val IrFunction.hasDefaultValues: Boolean
+        get() = parameters.any { it.defaultValue != null }
 
     fun findBaseFunctionWithDefaultArgumentsFor(
         declaration: IrFunction,
@@ -91,7 +97,7 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
                 }
             }
 
-            if (valueParameters.any { it.defaultValue != null }) return this
+            if (hasDefaultValues) return this
 
             return null
         }
@@ -106,11 +112,11 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
         forceSetOverrideSymbols: Boolean,
         visibility: DescriptorVisibility,
         useConstructorMarker: Boolean,
-        copiedAnnotations: List<IrConstructorCall>,
+        copiedAnnotations: List<IrAnnotation>,
     ): IrFunction? {
         if (skipInlineMethods && declaration.isInline) return null
         if (skipExternalMethods && declaration.isExternalOrInheritedFromExternal()) return null
-        if (context.mapping.defaultArgumentsOriginalFunction[declaration] != null) return null
+        if (declaration.defaultArgumentsOriginalFunction != null) return null
         declaration.defaultArgumentsDispatchFunction?.let { return it }
         if (declaration is IrSimpleFunction) {
             // If this is an override of a function with default arguments, produce a fake override of a default stub.
@@ -130,7 +136,7 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
                     useConstructorMarker,
                 ).also { defaultsFunction ->
                     declaration.defaultArgumentsDispatchFunction = defaultsFunction
-                    context.mapping.defaultArgumentsOriginalFunction[defaultsFunction] = declaration
+                    defaultsFunction.defaultArgumentsOriginalFunction = declaration
 
                     if (forceSetOverrideSymbols) {
                         (defaultsFunction as IrSimpleFunction).overriddenSymbols =
@@ -158,7 +164,7 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
         //     }
         // Since this bug causes the metadata serializer to write the "has default value" flag into compiled
         // binaries, it's way too late to fix it. Hence the workaround.
-        if (declaration.valueParameters.any { it.defaultValue != null }) {
+        if (declaration.hasDefaultValues) {
             return generateDefaultsFunctionImpl(
                 declaration,
                 IrDeclarationOrigin.FUNCTION_FOR_DEFAULT_PARAMETER,
@@ -168,7 +174,7 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
                 useConstructorMarker,
             ).also {
                 declaration.defaultArgumentsDispatchFunction = it
-                context.mapping.defaultArgumentsOriginalFunction[it] = declaration
+                it.defaultArgumentsOriginalFunction = declaration
             }
         }
         return null
@@ -179,39 +185,51 @@ abstract class DefaultArgumentFunctionFactory(val context: CommonBackendContext)
         declaration: IrFunction,
         newOrigin: IrDeclarationOrigin,
         newVisibility: DescriptorVisibility,
-        copiedAnnotations: List<IrConstructorCall>,
+        copiedAnnotations: List<IrAnnotation>,
         isFakeOverride: Boolean,
         useConstructorMarker: Boolean,
     ): IrFunction {
         val newFunction = when (declaration) {
             is IrConstructor ->
-                declaration.factory.buildConstructor {
-                    updateFrom(declaration)
-                    origin = newOrigin
-                    isExternal = false
-                    isPrimary = false
-                    isExpect = false
-                    visibility = newVisibility
-                }
+                context.irFactory.stageController.restrictTo(declaration) {
+                    declaration.factory.buildConstructor {
+                        updateFrom(declaration)
+                        origin = newOrigin
+                        isExternal = false
+                        isPrimary = false
+                        isExpect = false
+                        visibility = newVisibility
 
+                        if (!copyOriginalFunctionLocation) {
+                            startOffset = UNDEFINED_OFFSET
+                            endOffset = UNDEFINED_OFFSET
+                        }
+                    }
+                }
             is IrSimpleFunction ->
-                declaration.factory.buildFun {
-                    updateFrom(declaration)
-                    name = declaration.generateDefaultArgumentsFunctionName()
-                    origin = newOrigin
-                    this.isFakeOverride = isFakeOverride
-                    modality = Modality.FINAL
-                    isExternal = false
-                    isTailrec = false
-                    visibility = newVisibility
+                context.irFactory.stageController.restrictTo(declaration) {
+                    declaration.factory.buildFun {
+                        updateFrom(declaration)
+                        name = declaration.generateDefaultArgumentsFunctionName()
+                        origin = newOrigin
+                        this.isFakeOverride = isFakeOverride
+                        modality = Modality.FINAL
+                        isExternal = false
+                        isTailrec = false
+                        visibility = newVisibility
+
+                        if (!copyOriginalFunctionLocation) {
+                            startOffset = UNDEFINED_OFFSET
+                            endOffset = UNDEFINED_OFFSET
+                        }
+                    }
                 }
         }
 
         return newFunction.apply {
             parent = declaration.parent
             generateDefaultArgumentStubFrom(declaration, useConstructorMarker)
-            // TODO some annotations are needed (e.g. @JvmStatic), others need different values (e.g. @JvmName), the rest are redundant.
-            annotations = annotations memoryOptimizedPlus copiedAnnotations
+            annotations = annotations memoryOptimizedPlus filterCopiedAnnotations(copiedAnnotations)
         }
     }
 }

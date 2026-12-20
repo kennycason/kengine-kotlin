@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // See KT-9540 
 
 // all protected should have lower bound that is more permissive than private
@@ -20,3 +20,5 @@ open class Owner {
         protected abstract fun foo(): ProtectedInA
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, nestedClass */

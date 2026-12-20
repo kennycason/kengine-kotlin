@@ -23,7 +23,7 @@ fun box() {
     foo(21)
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:23 box
 // test.kt:6 foo
 // test.kt:5 foo
@@ -86,6 +86,85 @@ fun box() {
 // test.kt:20 foo
 // test.kt:16 foo
 // test.kt:13 foo
+// test.kt:20 foo
+// test.kt:24 box
+
+// EXPECTATIONS NATIVE
+// test.kt:23 box
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:9 foo
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:9 foo
+// test.kt:10 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:17 foo
+// test.kt:18 foo
+// test.kt:19 foo
+// test.kt:20 foo
+// test.kt:9 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:17 foo
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:9 foo
+// test.kt:10 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:17 foo
+// test.kt:18 foo
+// test.kt:19 foo
+// test.kt:20 foo
+// test.kt:17 foo
+// test.kt:19 foo
+// test.kt:20 foo
+// test.kt:8 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:9 foo
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:9 foo
+// test.kt:10 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:17 foo
+// test.kt:18 foo
+// test.kt:19 foo
+// test.kt:20 foo
+// test.kt:9 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:17 foo
+// test.kt:4 foo
+// test.kt:6 foo
+// test.kt:8 foo
+// test.kt:9 foo
+// test.kt:10 foo
+// test.kt:14 foo
+// test.kt:16 foo
+// test.kt:17 foo
+// test.kt:18 foo
+// test.kt:19 foo
+// test.kt:20 foo
+// test.kt:17 foo
+// test.kt:19 foo
+// test.kt:20 foo
+// test.kt:16 foo
+// test.kt:19 foo
 // test.kt:20 foo
 // test.kt:24 box
 
@@ -133,14 +212,69 @@ fun box() {
 
 // EXPECTATIONS WASM
 // test.kt:23 $box (8, 4)
-// test.kt:6 $foo (9, 9, 9, 9, 9, 9, 9)
-// test.kt:8 $foo (8, 18, 14, 8, 8, 8, 8, 8, 8)
-// test.kt:9 $foo (18, 14, 18, 14)
-// test.kt:10 $foo (16, 16, 16, 16)
-// test.kt:14 $foo (9, 9, 9, 9, 9, 9, 9)
-// test.kt:16 $foo (8, 8, 8, 8, 18, 14, 8, 8, 8)
-// test.kt:18 $foo (16, 16, 16, 16, 16, 16, 16, 16)
-// test.kt:13 $foo (4, 4, 4, 4, 4, 4, 4)
-// test.kt:20 $foo (1, 1, 1, 1, 1, 1, 1)
-// test.kt:17 $foo (18, 14, 18, 14)
-// test.kt:24 $box
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8, 18, 14)
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8)
+// test.kt:9 $foo (8, 18, 14)
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8)
+// test.kt:9 $foo (8)
+// test.kt:10 $foo (16)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8)
+// test.kt:17 $foo (8)
+// test.kt:18 $foo (16)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8)
+// test.kt:17 $foo (8, 18, 14)
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8)
+// test.kt:9 $foo (8)
+// test.kt:10 $foo (16)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8)
+// test.kt:17 $foo (8)
+// test.kt:18 $foo (16)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:17 $foo (14)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8, 18, 14)
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8)
+// test.kt:9 $foo (8, 18, 14)
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8)
+// test.kt:9 $foo (8)
+// test.kt:10 $foo (16)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8)
+// test.kt:17 $foo (8)
+// test.kt:18 $foo (16)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8)
+// test.kt:17 $foo (8, 18, 14)
+// test.kt:6 $foo (9)
+// test.kt:8 $foo (8)
+// test.kt:9 $foo (8)
+// test.kt:10 $foo (16)
+// test.kt:14 $foo (9)
+// test.kt:16 $foo (8)
+// test.kt:17 $foo (8)
+// test.kt:18 $foo (16)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:17 $foo (14)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:16 $foo (14)
+// test.kt:13 $foo (12)
+// test.kt:20 $foo (1)
+// test.kt:24 $box (1)

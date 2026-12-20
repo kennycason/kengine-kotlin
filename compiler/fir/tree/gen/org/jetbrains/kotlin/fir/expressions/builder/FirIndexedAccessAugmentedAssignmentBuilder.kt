@@ -22,8 +22,8 @@ import org.jetbrains.kotlin.fir.references.impl.FirStubReference
 
 @FirBuilderDsl
 class FirIndexedAccessAugmentedAssignmentBuilder : FirAnnotationContainerBuilder {
-    override var source: KtSourceElement? = null
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
+    var source: KtSourceElement? = null
+    override val annotations: MutableList<FirAnnotation> = []
     lateinit var lhsGetCall: FirFunctionCall
     lateinit var rhs: FirExpression
     lateinit var operation: FirOperation

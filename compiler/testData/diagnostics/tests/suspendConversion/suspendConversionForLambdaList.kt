@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67264
 // WITH_STDLIB
 
@@ -19,3 +19,6 @@ fun foo() {
         }
     )
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, functionalType, javaFunction, javaType, lambdaLiteral,
+localProperty, propertyDeclaration, suspend */

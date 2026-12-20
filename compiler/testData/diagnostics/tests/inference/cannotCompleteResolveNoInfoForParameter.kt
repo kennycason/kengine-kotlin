@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 package f
 
 class In<in K>
@@ -9,8 +10,10 @@ fun <T, K> g(i: Int, c: Collection<T>, vararg x: In<K>): List<T> {throw Exceptio
 fun <T, K> g(a: Any, l: List<T>, vararg x: In<K>): Collection<T> {throw Exception()}
 
 fun <T> test(l: List<T>) {
-    <!OVERLOAD_RESOLUTION_AMBIGUITY!>f<!>(1, emptyList())
-    <!OVERLOAD_RESOLUTION_AMBIGUITY!>g<!>(1, emptyList(), In<String>(), In<Int>())
+    f(1, <!CANNOT_INFER_PARAMETER_TYPE!>emptyList<!>())
+    g(1, <!CANNOT_INFER_PARAMETER_TYPE!>emptyList<!>(), In<String>(), In<Int>())
 }
 
 fun <T> emptyList(): List<T> {throw Exception()}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, in, integerLiteral, nullableType, typeParameter, vararg */

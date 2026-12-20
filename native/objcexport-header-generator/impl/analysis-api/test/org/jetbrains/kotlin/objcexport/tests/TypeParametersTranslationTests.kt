@@ -1,15 +1,25 @@
+/*
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
+ */
+
 package org.jetbrains.kotlin.objcexport.tests
 
 import org.intellij.lang.annotations.Language
-import org.jetbrains.kotlin.analysis.api.analyze
+import org.jetbrains.kotlin.analysis.api.session.analyze
+import org.jetbrains.kotlin.analysis.api.session.useSiteSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCGenericTypeParameterUsage
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCIdType
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCMethod
 import org.jetbrains.kotlin.backend.konan.objcexport.ObjCProtocolType
+import org.jetbrains.kotlin.export.test.InlineSourceCodeAnalysis
+import org.jetbrains.kotlin.export.test.getClassOrFail
+import org.jetbrains.kotlin.export.test.getFunctionOrFail
+import org.jetbrains.kotlin.export.test.getPropertyOrFail
 import org.jetbrains.kotlin.objcexport.*
-import org.jetbrains.kotlin.objcexport.testUtils.*
+import org.jetbrains.kotlin.objcexport.testUtils.second
 import org.jetbrains.kotlin.psi.KtFile
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -188,8 +198,8 @@ class TypeParametersTranslationTests(
             val foo = analysisSession.getClassOrFail(file, "Foo")
             val bar = analysisSession.getClassOrFail(file, "Bar")
 
-            val fooObjC = translateToObjCClass(foo)
-            val barObjC = translateToObjCClass(bar)
+            val fooObjC = translateToObjCClass(foo)?.objCClass
+            val barObjC = translateToObjCClass(bar)?.objCClass
 
             val initFoo = fooObjC?.members?.first { it.name.startsWith("initWith") } as? ObjCMethod
                 ?: error("no initWith constructor were translate for Foo")
@@ -225,13 +235,13 @@ class TypeParametersTranslationTests(
         analyze(file) {
             with(
                 ObjCExportContext(
-                    analysisSession = this,
+                    analysisSession = useSiteSession,
                     exportSession = KtObjCExportSessionImpl(
                         KtObjCExportConfiguration(),
                         moduleNaming = KtObjCExportModuleNaming.default,
                         moduleClassifier = KtObjCExportModuleClassifier.default,
                         cache = hashMapOf(),
-                        overrides = hashMapOf(),
+                        overrides = hashMapOf()
                     )
                 )
             ) {

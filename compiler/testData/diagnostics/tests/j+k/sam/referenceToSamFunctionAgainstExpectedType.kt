@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE -UNUSED_PARAMETER
 
 // FILE: JSam.java
@@ -17,8 +18,10 @@ public class Inv<T> {
 // FILE: test.kt
 
 fun test(inv: Inv<String>) {
-    val m: ((String) -> String) -> Inv<String> = inv::map
-    take(inv::map)
+    val m: ((String) -> String) -> Inv<String> = inv::<!CANNOT_INFER_PARAMETER_TYPE, INITIALIZER_TYPE_MISMATCH!>map<!>
+    take(inv::<!INAPPLICABLE_CANDIDATE!>map<!>)
 }
 
 fun take(f: ((String) -> String) -> Inv<String>) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, javaType, localProperty, propertyDeclaration */

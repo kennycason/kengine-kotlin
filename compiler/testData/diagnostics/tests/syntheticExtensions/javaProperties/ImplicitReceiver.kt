@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: KotlinFile.kt
 fun JavaClass.foo() {
     useInt(getSomething())
@@ -11,3 +11,5 @@ fun useInt(i: Int) {}
 public class JavaClass {
     public int getSomething() { return 1; }
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, javaFunction, javaProperty, javaType */

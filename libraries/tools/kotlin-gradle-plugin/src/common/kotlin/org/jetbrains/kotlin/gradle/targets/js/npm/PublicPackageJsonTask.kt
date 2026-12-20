@@ -35,9 +35,6 @@ abstract class PublicPackageJsonTask :
     val projectVersion = project.version.toString()
 
     @get:Input
-    abstract val jsIrCompilation: Property<Boolean>
-
-    @get:Input
     abstract val extension: Property<String>
 
     @get:Input
@@ -45,6 +42,9 @@ abstract class PublicPackageJsonTask :
 
     @get:Internal
     abstract val npmProjectMain: Property<String>
+
+    @get:Internal
+    abstract val npmProjectTypes: Property<String>
 
     @get:Internal
     abstract val packageJsonHandlers: ListProperty<Action<PackageJson>>
@@ -85,17 +85,14 @@ abstract class PublicPackageJsonTask :
     @TaskAction
     fun resolve() {
         packageJson(
-            npmProjectName.get(),
-            projectVersion,
-            npmProjectMain.get(),
-            externalDependencies,
-            packageJsonHandlers.get()
+            name = npmProjectName.get(),
+            version = projectVersion,
+            main = npmProjectMain.get(),
+            types = npmProjectTypes.orNull,
+            npmDependencies = externalDependencies,
+            packageJsonHandlers = packageJsonHandlers.get()
         ).let { packageJson ->
             packageJson.main = "${npmProjectName.get()}.${extension.get()}"
-
-            if (jsIrCompilation.get()) {
-                packageJson.types = "${npmProjectName.get()}.d.ts"
-            }
 
             packageJson.apply {
                 listOf(
@@ -112,7 +109,7 @@ abstract class PublicPackageJsonTask :
 
     private fun MutableMap<String, String>.processDependencies() {
         filter { (_, version) ->
-            version.isFileVersion()
+            version.startsWith(NPM_DEP_FILE_VERSION_PREFIX)
         }.forEach { (key, _) ->
             remove(key)
         }

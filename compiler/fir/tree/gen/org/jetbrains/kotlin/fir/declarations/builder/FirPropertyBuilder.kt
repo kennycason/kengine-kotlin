@@ -35,11 +35,13 @@ class FirPropertyBuilder : FirVariableBuilder, FirTypeParametersOwnerBuilder, Fi
     override lateinit var origin: FirDeclarationOrigin
     override var attributes: FirDeclarationAttributes = FirDeclarationAttributes()
     override lateinit var status: FirDeclarationStatus
+    override var isLocal: Boolean by kotlin.properties.Delegates.notNull<Boolean>()
     override lateinit var returnTypeRef: FirTypeRef
     override var receiverParameter: FirReceiverParameter? = null
     override var deprecationsProvider: DeprecationsProvider = UnresolvedDeprecationProvider
     override var containerSource: DeserializedContainerSource? = null
     override var dispatchReceiverType: ConeSimpleKotlinType? = null
+    override val contextParameters: MutableList<FirValueParameter> = []
     override lateinit var name: Name
     override var initializer: FirExpression? = null
     override var delegate: FirExpression? = null
@@ -47,13 +49,11 @@ class FirPropertyBuilder : FirVariableBuilder, FirTypeParametersOwnerBuilder, Fi
     override var getter: FirPropertyAccessor? = null
     override var setter: FirPropertyAccessor? = null
     override var backingField: FirBackingField? = null
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
-    override val contextReceivers: MutableList<FirContextReceiver> = mutableListOf()
+    override val annotations: MutableList<FirAnnotation> = []
     lateinit var symbol: FirPropertySymbol
     var delegateFieldSymbol: FirDelegateFieldSymbol? = null
-    var isLocal: Boolean by kotlin.properties.Delegates.notNull<Boolean>()
     var bodyResolveState: FirPropertyBodyResolveState = FirPropertyBodyResolveState.NOTHING_RESOLVED
-    override val typeParameters: MutableList<FirTypeParameter> = mutableListOf()
+    override val typeParameters: MutableList<FirTypeParameter> = []
 
     override fun build(): FirProperty {
         return FirPropertyImpl(
@@ -63,11 +63,13 @@ class FirPropertyBuilder : FirVariableBuilder, FirTypeParametersOwnerBuilder, Fi
             origin,
             attributes,
             status,
+            isLocal,
             returnTypeRef,
             receiverParameter,
             deprecationsProvider,
             containerSource,
             dispatchReceiverType,
+            contextParameters.toMutableOrEmpty(),
             name,
             initializer,
             delegate,
@@ -76,10 +78,8 @@ class FirPropertyBuilder : FirVariableBuilder, FirTypeParametersOwnerBuilder, Fi
             setter,
             backingField,
             annotations.toMutableOrEmpty(),
-            contextReceivers.toMutableOrEmpty(),
             symbol,
             delegateFieldSymbol,
-            isLocal,
             bodyResolveState,
             typeParameters,
         )
@@ -107,11 +107,13 @@ inline fun buildPropertyCopy(original: FirProperty, init: FirPropertyBuilder.() 
     copyBuilder.origin = original.origin
     copyBuilder.attributes = original.attributes.copy()
     copyBuilder.status = original.status
+    copyBuilder.isLocal = original.isLocal
     copyBuilder.returnTypeRef = original.returnTypeRef
     copyBuilder.receiverParameter = original.receiverParameter
     copyBuilder.deprecationsProvider = original.deprecationsProvider
     copyBuilder.containerSource = original.containerSource
     copyBuilder.dispatchReceiverType = original.dispatchReceiverType
+    copyBuilder.contextParameters.addAll(original.contextParameters)
     copyBuilder.name = original.name
     copyBuilder.initializer = original.initializer
     copyBuilder.delegate = original.delegate
@@ -120,9 +122,7 @@ inline fun buildPropertyCopy(original: FirProperty, init: FirPropertyBuilder.() 
     copyBuilder.setter = original.setter
     copyBuilder.backingField = original.backingField
     copyBuilder.annotations.addAll(original.annotations)
-    copyBuilder.contextReceivers.addAll(original.contextReceivers)
     copyBuilder.delegateFieldSymbol = original.delegateFieldSymbol
-    copyBuilder.isLocal = original.isLocal
     copyBuilder.bodyResolveState = original.bodyResolveState
     copyBuilder.typeParameters.addAll(original.typeParameters)
     return copyBuilder.apply(init).build()

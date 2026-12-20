@@ -99,14 +99,15 @@ open class LiveLiteralTransformer(
     private val usePerFileEnabledFlag: Boolean,
     private val keyVisitor: DurableKeyVisitor,
     context: IrPluginContext,
+    irModule: IrModuleFragment,
     metrics: ModuleMetrics,
     stabilityInferencer: StabilityInferencer,
     featureFlags: FeatureFlags,
-) : AbstractComposeLowering(context, metrics, stabilityInferencer, featureFlags),
+) : AbstractComposeLowering(context, irModule, metrics, stabilityInferencer, featureFlags),
     ModuleLoweringPass {
 
-    override fun lower(module: IrModuleFragment) {
-        module.transformChildrenVoid(this)
+    override fun lower(irModule: IrModuleFragment) {
+        irModule.transformChildrenVoid(this)
     }
 
     private val liveLiteral =
@@ -123,7 +124,7 @@ open class LiveLiteralTransformer(
         getTopLevelClass(ComposeClassIds.NoLiveLiterals)
 
     private fun IrAnnotationContainer.hasNoLiveLiteralsAnnotation(): Boolean = annotations.any {
-        it.symbol.owner == NoLiveLiteralsAnnotation.owner.primaryConstructor
+        it.classSymbol == NoLiveLiteralsAnnotation
     }
 
     private fun <T> enter(key: String, block: () -> T) = keyVisitor.enter(key, block)
@@ -150,7 +151,7 @@ open class LiveLiteralTransformer(
     private fun irLiveLiteralInfoAnnotation(
         key: String,
         offset: Int,
-    ): IrConstructorCall = IrConstructorCallImpl(
+    ): IrAnnotation = IrAnnotationImpl(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         liveLiteralInfoAnnotation.defaultType,
@@ -158,13 +159,13 @@ open class LiveLiteralTransformer(
         typeArgumentsCount = 0,
         constructorTypeArgumentsCount = 0
     ).apply {
-        putValueArgument(0, irConst(key))
-        putValueArgument(1, irConst(offset))
+        arguments[0] = irConst(key)
+        arguments[1] = irConst(offset)
     }
 
     private fun irLiveLiteralFileInfoAnnotation(
         file: String,
-    ): IrConstructorCall = IrConstructorCallImpl(
+    ): IrAnnotation = IrAnnotationImpl(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         liveLiteralFileInfoAnnotation.defaultType,
@@ -172,7 +173,7 @@ open class LiveLiteralTransformer(
         typeArgumentsCount = 0,
         constructorTypeArgumentsCount = 0
     ).apply {
-        putValueArgument(0, irConst(file))
+        arguments[0] = irConst(file)
     }
 
     @OptIn(IrImplementationDetail::class)
@@ -210,7 +211,7 @@ open class LiveLiteralTransformer(
             }.also { fn ->
                 fn.correspondingPropertySymbol = p.symbol
                 val thisParam = clazz.thisReceiver!!.copyTo(fn)
-                fn.dispatchReceiverParameter = thisParam
+                fn.parameters += thisParam
                 fn.body = DeclarationIrBuilder(context, fn.symbol).irBlockBody {
                     +irReturn(irGetField(irGet(thisParam), p.backingField!!))
                 }
@@ -237,7 +238,7 @@ open class LiveLiteralTransformer(
             }.also { fn ->
                 fn.correspondingPropertySymbol = p.symbol
                 val thisParam = clazz.thisReceiver!!.copyTo(fn)
-                fn.dispatchReceiverParameter = thisParam
+                fn.parameters += thisParam
                 fn.body = DeclarationIrBuilder(context, fn.symbol).irBlockBody {
                     +irReturn(irGetField(irGet(thisParam), p.backingField!!))
                 }
@@ -249,7 +250,7 @@ open class LiveLiteralTransformer(
             }.also { fn ->
                 fn.correspondingPropertySymbol = p.symbol
                 val thisParam = clazz.thisReceiver!!.copyTo(fn)
-                fn.dispatchReceiverParameter = thisParam
+                fn.parameters += thisParam
                 val valueParam = fn.addValueParameter("value", stateType)
                 fn.body = DeclarationIrBuilder(context, fn.symbol).irBlockBody {
                     +irSetField(irGet(thisParam), p.backingField!!, irGet(valueParam))
@@ -293,16 +294,13 @@ open class LiveLiteralTransformer(
                     subject = irGet(a),
                     thenPart = irBlock(resultType = stateType) {
                         val liveLiteralCall = irCall(liveLiteral).apply {
-                            putValueArgument(0, irString(key))
-                            putValueArgument(
-                                1,
-                                irGet(
-                                    literalType,
-                                    irGet(thisParam),
-                                    defaultProp.getter!!.symbol
-                                )
+                            arguments[0] = irString(key)
+                            arguments[1] = irGet(
+                                literalType,
+                                irGet(thisParam),
+                                defaultProp.getter!!.symbol
                             )
-                            putTypeArgument(0, literalType)
+                            typeArguments[0] = literalType
                         }
                         val c = irTemporary(liveLiteralCall)
                         +irSet(
@@ -338,7 +336,7 @@ open class LiveLiteralTransformer(
                 /* Continue visiting expression */
             }
         }
-        val (key, success) = keyVisitor.buildPath(
+        val [key, success] = keyVisitor.buildPath(
             prefix = expression.kind.asString,
             pathSeparator = "\$",
             siblingSeparator = "-"
@@ -370,25 +368,30 @@ open class LiveLiteralTransformer(
         // If live literals are enabled, don't do anything
         if (!liveLiteralsEnabled) return expression
 
+        val originalStartOffset = expression.startOffset
+        val originalEndOffset = expression.endOffset
         // create the getter function on the live literals class
         val getter = irLiveLiteralGetter(
             key = key,
             // Move the start/endOffsets to the call of the getter since we don't
             // want to step into <clinit> in the debugger.
-            literalValue = expression.copyWithOffsets(UNDEFINED_OFFSET, UNDEFINED_OFFSET),
+            literalValue = expression.apply {
+                startOffset = UNDEFINED_OFFSET
+                endOffset = UNDEFINED_OFFSET
+            },
             literalType = expression.type,
-            startOffset = expression.startOffset
+            startOffset = originalStartOffset
         )
 
         // return a call to the getter in place of the constant
         return IrCallImpl(
-            expression.startOffset,
-            expression.endOffset,
+            originalStartOffset,
+            originalEndOffset,
             expression.type,
             getter.symbol,
             getter.symbol.owner.typeParameters.size
         ).apply {
-            dispatchReceiver = irGetLiveLiteralsClass(expression.startOffset, expression.endOffset)
+            dispatchReceiver = irGetLiveLiteralsClass(originalStartOffset, originalEndOffset)
         }
     }
 
@@ -432,7 +435,7 @@ open class LiveLiteralTransformer(
                     // the kotlin file class lowering produces, prefixed with `LiveLiterals$`.
                     name = Name.identifier("LiveLiterals${"$"}$shortName")
                 }.also {
-                    it.createParameterDeclarations()
+                    it.createThisReceiverParameter()
 
                     // store the full file path to the file that this class is associated with in an
                     // annotation on the class. This will be used by tooling to associate the keys
@@ -477,7 +480,7 @@ open class LiveLiteralTransformer(
                                 origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
                             }.also { fn ->
                                 val thisParam = it.thisReceiver!!.copyTo(fn)
-                                fn.dispatchReceiverParameter = thisParam
+                                fn.parameters += thisParam
                                 fn.body = DeclarationIrBuilder(context, fn.symbol).irBlockBody {
                                     +irReturn(irGetField(irGet(thisParam), p.backingField!!))
                                 }
@@ -520,107 +523,28 @@ open class LiveLiteralTransformer(
         return aTry
     }
 
-    override fun visitDelegatingConstructorCall(
-        expression: IrDelegatingConstructorCall,
-    ): IrExpression {
-        val owner = expression.symbol.owner
-
-        // annotations are represented as constructor calls in IR, but the parameters need to be
-        // compile-time values only, so we can't transform them at all.
-        if (owner.parentAsClass.isAnnotationClass) return expression
-
-        val name = owner.name.asJvmFriendlyString()
-
-        return enter("call-$name") {
-            expression.dispatchReceiver = enter("\$this") {
-                expression.dispatchReceiver?.transform(this, null)
-            }
-            expression.extensionReceiver = enter("\$\$this") {
-                expression.extensionReceiver?.transform(this, null)
-            }
-
-            for (i in 0 until expression.valueArgumentsCount) {
-                val arg = expression.getValueArgument(i)
-                if (arg != null) {
-                    enter("arg-$i") {
-                        expression.putValueArgument(i, arg.transform(this, null))
-                    }
-                }
-            }
-            expression
-        }
+    override fun visitAnnotation(expression: IrAnnotation): IrExpression {
+        return expression
     }
 
-    override fun visitEnumConstructorCall(expression: IrEnumConstructorCall): IrExpression {
+    override fun visitFunctionAccess(expression: IrFunctionAccessExpression): IrExpression {
         val owner = expression.symbol.owner
         val name = owner.name.asJvmFriendlyString()
 
         return enter("call-$name") {
-            expression.dispatchReceiver = enter("\$this") {
-                expression.dispatchReceiver?.transform(this, null)
-            }
-            expression.extensionReceiver = enter("\$\$this") {
-                expression.extensionReceiver?.transform(this, null)
-            }
-
-            for (i in 0 until expression.valueArgumentsCount) {
-                val arg = expression.getValueArgument(i)
-                if (arg != null) {
-                    enter("arg-$i") {
-                        expression.putValueArgument(i, arg.transform(this, null))
-                    }
+            // The value argument counter is not /technically/ needed, but it preserves 0-indexed labels
+            var valueArgCount = 0
+            for (i in 0 until expression.arguments.size) {
+                val arg = expression.arguments[i]
+                val label = when (expression.symbol.owner.parameters[i].kind) {
+                    IrParameterKind.DispatchReceiver -> $$"$this"
+                    IrParameterKind.ExtensionReceiver -> $$$"$$this"
+                    IrParameterKind.Context,
+                    IrParameterKind.Regular -> "arg-${valueArgCount++}"
                 }
-            }
-            expression
-        }
-    }
-
-    override fun visitConstructorCall(expression: IrConstructorCall): IrExpression {
-        val owner = expression.symbol.owner
-
-        // annotations are represented as constructor calls in IR, but the parameters need to be
-        // compile-time values only, so we can't transform them at all.
-        if (owner.parentAsClass.isAnnotationClass) return expression
-
-        val name = owner.name.asJvmFriendlyString()
-
-        return enter("call-$name") {
-            expression.dispatchReceiver = enter("\$this") {
-                expression.dispatchReceiver?.transform(this, null)
-            }
-            expression.extensionReceiver = enter("\$\$this") {
-                expression.extensionReceiver?.transform(this, null)
-            }
-
-            for (i in 0 until expression.valueArgumentsCount) {
-                val arg = expression.getValueArgument(i)
                 if (arg != null) {
-                    enter("arg-$i") {
-                        expression.putValueArgument(i, arg.transform(this, null))
-                    }
-                }
-            }
-            expression
-        }
-    }
-
-    override fun visitCall(expression: IrCall): IrExpression {
-        val owner = expression.symbol.owner
-        val name = owner.name.asJvmFriendlyString()
-
-        return enter("call-$name") {
-            expression.dispatchReceiver = enter("\$this") {
-                expression.dispatchReceiver?.transform(this, null)
-            }
-            expression.extensionReceiver = enter("\$\$this") {
-                expression.extensionReceiver?.transform(this, null)
-            }
-
-            for (i in 0 until expression.valueArgumentsCount) {
-                val arg = expression.getValueArgument(i)
-                if (arg != null) {
-                    enter("arg-$i") {
-                        expression.putValueArgument(i, arg.transform(this, null))
+                    enter(label) {
+                        expression.arguments[i] = arg.transform(this, null)
                     }
                 }
             }

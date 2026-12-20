@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: test.kt
 
@@ -39,3 +39,5 @@ public interface CallableDescriptor {
     @Nullable
     String getReturnType();
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

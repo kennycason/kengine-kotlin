@@ -32,6 +32,7 @@ abstract class IrTypeVisitor<out R, in D> : IrVisitor<R, D>() {
      */
     open fun visitTypeRecursively(container: IrElement, type: IrType, data: D) {
         visitType(container, type, data)
+        type.annotations.forEach { visitAnnotationUsage(it, data) }
         if (type is IrSimpleType) {
             type.arguments.forEach {
                 if (it is IrTypeProjection) {
@@ -39,6 +40,16 @@ abstract class IrTypeVisitor<out R, in D> : IrVisitor<R, D>() {
                 }
             }
         }
+    }
+
+    open fun visitAnnotationUsage(annotationUsage: IrAnnotation, data: D) {
+        visitElement(annotationUsage, data)
+        visitTypeRecursively(annotationUsage, annotationUsage.type, data)
+    }
+
+    override fun visitDeclaration(declaration: IrDeclarationBase, data: D): R {
+        declaration.annotations.forEach { visitAnnotationUsage(it, data) }
+        return super.visitDeclaration(declaration, data)
     }
 
     override fun visitValueParameter(declaration: IrValueParameter, data: D): R {
@@ -91,14 +102,19 @@ abstract class IrTypeVisitor<out R, in D> : IrVisitor<R, D>() {
         return super.visitVariable(declaration, data)
     }
 
+    override fun visitFile(declaration: IrFile, data: D): R {
+        declaration.annotations.forEach { visitAnnotationUsage(it, data) }
+        return super.visitFile(declaration, data)
+    }
+
     override fun visitExpression(expression: IrExpression, data: D): R {
         visitTypeRecursively(expression, expression.type, data)
         return super.visitExpression(expression, data)
     }
 
     override fun visitMemberAccess(expression: IrMemberAccessExpression<*>, data: D): R {
-        (0 until expression.typeArgumentsCount).forEach {
-            expression.getTypeArgument(it)?.let { type ->
+        for (type in expression.typeArguments) {
+            if (type != null) {
                 visitTypeRecursively(expression, type, data)
             }
         }

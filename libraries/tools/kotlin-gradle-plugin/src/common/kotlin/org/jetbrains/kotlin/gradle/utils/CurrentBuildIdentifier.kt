@@ -34,13 +34,19 @@ internal operator fun CurrentBuildIdentifier.contains(component: ResolvedCompone
 
 /* Implementation */
 
-private class CurrentBuildIdentifierImpl(private val currentBuildIdentifier: BuildIdentifier) : CurrentBuildIdentifier {
+private class CurrentBuildIdentifierImpl(
+    private val currentBuildIdentifier: BuildIdentifier,
+) : CurrentBuildIdentifier {
     override fun contains(project: Project): Boolean {
         return project.currentBuildId() == currentBuildIdentifier
     }
 
     override fun contains(id: ComponentIdentifier): Boolean {
         return id.buildOrNull == currentBuildIdentifier
+    }
+
+    override fun toString(): String {
+        return "CurrentBuildIdentifier(${currentBuildIdentifier.buildPath})"
     }
 
     override fun equals(other: Any?): Boolean {

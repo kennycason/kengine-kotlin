@@ -7,17 +7,11 @@ package org.jetbrains.kotlin.gradle.plugin.sources
 
 import org.gradle.api.NamedDomainObjectFactory
 import org.gradle.api.Project
-import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.Usage
-import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
-import org.jetbrains.kotlin.gradle.plugin.categoryByName
-import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
 import org.jetbrains.kotlin.gradle.plugin.usageByName
-import org.jetbrains.kotlin.gradle.targets.metadata.isKotlinGranularMetadataEnabled
 import org.jetbrains.kotlin.gradle.utils.maybeCreateDependencyScope
 import org.jetbrains.kotlin.gradle.utils.maybeCreateResolvable
-import org.jetbrains.kotlin.gradle.utils.setAttribute
 import java.io.File
 
 internal abstract class KotlinSourceSetFactory<T : KotlinSourceSet> internal constructor(
@@ -38,20 +32,15 @@ internal abstract class KotlinSourceSetFactory<T : KotlinSourceSet> internal con
     }
 
     private fun defineSourceSetConfigurations(project: Project, sourceSet: KotlinSourceSet) = with(project.configurations) {
-        val configurationNames = sourceSet.run {
+        sourceSet.run {
             listOfNotNull(
                 apiConfigurationName,
                 implementationConfigurationName,
                 compileOnlyConfigurationName,
                 runtimeOnlyConfigurationName,
             )
-        }
-        configurationNames.forEach { configurationName ->
-            if (!configurationName.endsWith(METADATA_CONFIGURATION_NAME_SUFFIX)) {
-                maybeCreateDependencyScope(configurationName)
-            } else {
-                maybeCreateResolvable(configurationName)
-            }
+        }.forEach { configurationName ->
+            maybeCreateDependencyScope(configurationName)
         }
     }
 
@@ -82,33 +71,6 @@ internal class DefaultKotlinSourceSetFactory(
     override fun setUpSourceSetDefaults(sourceSet: DefaultKotlinSourceSet) {
         super.setUpSourceSetDefaults(sourceSet)
         sourceSet.resources.srcDir(defaultSourceFolder(project, sourceSet.name, SOURCE_SET_TYPE_RESOURCES))
-
-        val dependencyConfigurationWithMetadata = with(sourceSet) {
-            @Suppress("DEPRECATION")
-            listOf(
-                apiConfigurationName to apiMetadataConfigurationName,
-                implementationConfigurationName to implementationMetadataConfigurationName,
-                compileOnlyConfigurationName to compileOnlyMetadataConfigurationName,
-                null to intransitiveMetadataConfigurationName
-            )
-        }
-
-        dependencyConfigurationWithMetadata.forEach { (configurationName, metadataName) ->
-            project.configurations.maybeCreateResolvable(metadataName).apply {
-                attributes.setAttribute(KotlinPlatformType.attribute, KotlinPlatformType.common)
-                attributes.setAttribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_API))
-                attributes.setAttribute(Category.CATEGORY_ATTRIBUTE, project.categoryByName(Category.LIBRARY))
-                isVisible = false
-
-                if (configurationName != null) {
-                    extendsFrom(project.configurations.maybeCreateDependencyScope(configurationName))
-                }
-
-                if (project.isKotlinGranularMetadataEnabled) {
-                    setAttribute(Usage.USAGE_ATTRIBUTE, project.usageByName(KotlinUsages.KOTLIN_METADATA))
-                }
-            }
-        }
     }
 
     override fun doCreateSourceSet(name: String): DefaultKotlinSourceSet =

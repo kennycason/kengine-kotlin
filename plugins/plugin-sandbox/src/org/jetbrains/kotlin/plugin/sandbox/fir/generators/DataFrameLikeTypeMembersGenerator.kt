@@ -18,12 +18,14 @@ import org.jetbrains.kotlin.fir.plugin.createConstructor
 import org.jetbrains.kotlin.fir.plugin.createMemberProperty
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
-import org.jetbrains.kotlin.plugin.sandbox.fir.*
+import org.jetbrains.kotlin.plugin.sandbox.fir.CallShapeData
+import org.jetbrains.kotlin.plugin.sandbox.fir.DataFrameLikeCallsRefinementExtension
+import org.jetbrains.kotlin.plugin.sandbox.fir.callShapeData
 
 class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGenerationExtension(session) {
 
@@ -53,7 +55,11 @@ class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGen
 
 
     override fun generateConstructors(context: MemberGenerationContext): List<FirConstructorSymbol> {
-        val constructor = createConstructor(context.owner, DataFrameLikeCallsRefinementExtension.Companion.KEY, isPrimary = true) {
+        val constructor = createConstructor(
+            context.owner,
+            DataFrameLikeCallsRefinementExtension.DataFrameLikeCallsRefinementExtensionGeneratorKey,
+            isPrimary = true,
+        ) {
             visibility = Visibilities.Local
         }
         return listOf(constructor.symbol)
@@ -71,7 +77,7 @@ class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGen
     ): FirProperty {
         return createMemberProperty(
             scopeSymbol,
-            DataFrameLikeCallsRefinementExtension.Companion.KEY,
+            DataFrameLikeCallsRefinementExtension.DataFrameLikeCallsRefinementExtensionGeneratorKey,
             propName,
             session.builtinTypes.intType.coneType
         ) {
@@ -81,7 +87,7 @@ class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGen
                     ConeClassLikeLookupTagImpl(DataFrameLikeCallsRefinementExtension.DATAFRAME),
                     arrayOf(
                         ConeClassLikeTypeImpl(
-                            ConeClassLookupTagWithFixedSymbol(tokenSymbol.classId, tokenSymbol),
+                            ConeClassLikeLookupTagWithFixedSymbol(tokenSymbol.classId, tokenSymbol),
                             emptyArray(),
                             isMarkedNullable = false
                         )
@@ -89,6 +95,7 @@ class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGen
                     isMarkedNullable = false
                 )
             }
+            withGeneratedDefaultInitializer()
         }
     }
 
@@ -98,11 +105,12 @@ class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGen
     ): FirProperty {
         return createMemberProperty(
             tokenSymbol,
-            DataFrameLikeCallsRefinementExtension.Companion.KEY,
+            DataFrameLikeCallsRefinementExtension.DataFrameLikeCallsRefinementExtensionGeneratorKey,
             propName,
             session.builtinTypes.intType.coneType
         ) {
             visibility = Visibilities.Local
+            withGeneratedDefaultInitializer()
         }
     }
 
@@ -113,15 +121,18 @@ class DataFrameLikeTypeMembersGenerator(session: FirSession) : FirDeclarationGen
     ): FirProperty {
         return createMemberProperty(
             scopeSymbol,
-            DataFrameLikeCallsRefinementExtension.Companion.KEY,
+            DataFrameLikeCallsRefinementExtension.DataFrameLikeCallsRefinementExtensionGeneratorKey,
             name,
             ConeClassLikeTypeImpl(
-                ConeClassLookupTagWithFixedSymbol(scope, scopeSymbol),
+                ConeClassLikeLookupTagWithFixedSymbol(scope, scopeSymbol),
                 emptyArray(),
                 isMarkedNullable = false
             )
         ) {
+            // Note: we create here a member property with local visibility, and
+            // it does not match common compiler practice (a property has local visibility only if it's a local variable)
             visibility = Visibilities.Local
+            withGeneratedDefaultInitializer()
         }
     }
 }

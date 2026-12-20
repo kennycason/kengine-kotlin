@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 enum class ProtocolState {
   WAITING {
     override fun signal() = ProtocolState.TALKING
@@ -14,3 +14,5 @@ enum class ProtocolState {
 fun box() {
    val x: ProtocolState = ProtocolState.WAITING
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, functionDeclaration, localProperty, propertyDeclaration */

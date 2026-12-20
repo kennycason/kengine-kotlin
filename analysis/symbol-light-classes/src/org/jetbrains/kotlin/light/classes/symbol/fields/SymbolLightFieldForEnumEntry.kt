@@ -1,47 +1,51 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.light.classes.symbol.fields
 
 import com.intellij.psi.*
+import com.intellij.psi.impl.source.PsiImmediateClassType
+import org.jetbrains.annotations.NotNull
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
-import org.jetbrains.kotlin.analysis.api.symbols.pointers.symbolPointerOfType
+import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
+import org.jetbrains.kotlin.asJava.classes.annotateByTypeAnnotationProvider
 import org.jetbrains.kotlin.asJava.classes.cannotModify
-import org.jetbrains.kotlin.asJava.classes.lazyPub
-import org.jetbrains.kotlin.light.classes.symbol.analyzeForLightClasses
 import org.jetbrains.kotlin.light.classes.symbol.annotations.GranularAnnotationsBox
+import org.jetbrains.kotlin.light.classes.symbol.annotations.LightTypeElementWithParent
 import org.jetbrains.kotlin.light.classes.symbol.annotations.SymbolAnnotationsProvider
-import org.jetbrains.kotlin.light.classes.symbol.cachedValue
+import org.jetbrains.kotlin.light.classes.symbol.annotations.SymbolLightSimpleAnnotation
 import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassForClassOrObject
 import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassForEnumEntry
-import org.jetbrains.kotlin.light.classes.symbol.isOriginEquivalentTo
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.InitializedModifiersBox
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightMemberModifierList
-import org.jetbrains.kotlin.light.classes.symbol.nonExistentType
+import org.jetbrains.kotlin.light.classes.symbol.utils.cachedValue
+import org.jetbrains.kotlin.light.classes.symbol.utils.isOriginEquivalentTo
+import org.jetbrains.kotlin.light.classes.symbol.utils.withSymbol
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.utils.addToStdlib.ifTrue
 
 internal class SymbolLightFieldForEnumEntry(
     private val enumEntry: KtEnumEntry,
     private val enumEntryName: String,
+    override val symbolPointer: KaSymbolPointer<KaEnumEntrySymbol>,
     containingClass: SymbolLightClassForClassOrObject,
-) : SymbolLightField(containingClass = containingClass, lightMemberOrigin = null), PsiEnumConstant {
-    internal inline fun <T> withEnumEntrySymbol(crossinline action: KaSession.(KaEnumEntrySymbol) -> T): T =
-        analyzeForLightClasses(ktModule) {
-            action(enumEntry.symbol)
+) : SymbolLightField<KaEnumEntrySymbol>(containingClass = containingClass, lightMemberOrigin = null), PsiEnumConstant {
+    internal inline fun <T> withEnumEntrySymbol(crossinline action: context(KaSession) (KaEnumEntrySymbol) -> T): T =
+        symbolPointer.withSymbol(useSiteModule) {
+            action(it)
         }
 
-    private val _modifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightMemberModifierList(
             containingDeclaration = this,
             modifiersBox = InitializedModifiersBox(PsiModifier.STATIC, PsiModifier.FINAL, PsiModifier.PUBLIC),
             annotationsBox = GranularAnnotationsBox(
                 annotationsProvider = SymbolAnnotationsProvider(
-                    ktModule = ktModule,
-                    annotatedSymbolPointer = enumEntry.symbolPointerOfType<KaEnumEntrySymbol>(),
+                    useSiteModule = useSiteModule,
+                    annotatedSymbolPointer = symbolPointer
                 )
             ),
         )
@@ -50,8 +54,6 @@ internal class SymbolLightFieldForEnumEntry(
     override fun isEquivalentTo(another: PsiElement?): Boolean {
         return super.isEquivalentTo(another) || isOriginEquivalentTo(another)
     }
-
-    override fun getModifierList(): PsiModifierList = _modifierList
 
     override val kotlinOrigin: KtEnumEntry = enumEntry
 
@@ -64,7 +66,7 @@ internal class SymbolLightFieldForEnumEntry(
             SymbolLightClassForEnumEntry(
                 enumConstant = this@SymbolLightFieldForEnumEntry,
                 enumClass = containingClass,
-                ktModule = ktModule,
+                useSiteModule = useSiteModule,
             )
         }
     }
@@ -82,20 +84,18 @@ internal class SymbolLightFieldForEnumEntry(
 
     override fun getName(): String = enumEntryName
 
-    private val _type: PsiType by lazyPub {
-        withEnumEntrySymbol { enumEntrySymbol ->
-            enumEntrySymbol.returnType
-                .asPsiType(
-                    this@SymbolLightFieldForEnumEntry,
-                    allowErrorTypes = true,
-                    forceValueClassResolution = false,
-                    allowNonJvmPlatforms = true,
-                )
-                ?: nonExistentType()
-        }
+    override fun getType(): PsiType {
+        val psiType = PsiImmediateClassType(containingClass, PsiSubstitutor.EMPTY)
+        val typeElement = LightTypeElementWithParent(lightParent = this, psiType)
+        psiType.annotateByTypeAnnotationProvider(
+            annotations = sequenceOf(
+                listOf(SymbolLightSimpleAnnotation(fqName = NotNull::class.java.name, parent = typeElement))
+            )
+        )
+
+        return psiType
     }
 
-    override fun getType(): PsiType = _type
     override fun getInitializer(): PsiExpression? = null
 
     override fun isValid(): Boolean = enumEntry.isValid

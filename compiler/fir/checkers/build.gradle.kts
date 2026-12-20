@@ -1,16 +1,20 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
-    id("generators.checkers.generated-sources")
+    id("generated-sources")
+    id("require-explicit-types")
 }
 
 dependencies {
     api(project(":compiler:fir:providers"))
     api(project(":compiler:fir:semantics"))
     api(project(":compiler:fir:raw-fir:raw-fir.common"))
+    implementation(project(":compiler:fir:diagnostic-renderers"))
     implementation(project(":compiler:frontend.common"))
     implementation(project(":compiler:frontend.common-psi"))
-    implementation(project(":compiler:psi"))
+    implementation(project(":compiler:psi:psi-api"))
+    implementation(project(":compiler:psi:psi-frontend-utils"))
 
     compileOnly(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
     compileOnly(intellijCore())
@@ -22,3 +26,5 @@ sourceSets {
     }
     "test" { none() }
 }
+
+generatedDiagnosticContainersAndCheckerComponents()

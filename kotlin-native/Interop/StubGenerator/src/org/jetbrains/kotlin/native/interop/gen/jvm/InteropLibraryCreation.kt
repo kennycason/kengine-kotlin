@@ -1,60 +1,66 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
- * that can be found in the LICENSE file.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 package org.jetbrains.kotlin.native.interop.gen.jvm
 
-import kotlinx.metadata.klib.*
-import kotlin.metadata.*
-import kotlin.metadata.internal.common.KmModuleFragment
+import org.jetbrains.kotlin.backend.common.IdSignaturesExtractor.ExtractedSignatures
+import org.jetbrains.kotlin.backend.common.includeSignatureIndex
+import org.jetbrains.kotlin.config.KlibAbiCompatibilityLevel
 import org.jetbrains.kotlin.config.KotlinCompilerVersion
-import org.jetbrains.kotlin.konan.file.File
-import org.jetbrains.kotlin.konan.library.impl.KonanLibraryLayoutForWriter
-import org.jetbrains.kotlin.konan.library.impl.KonanLibraryWriterImpl
+import org.jetbrains.kotlin.konan.library.writer.includeBitcode
+import org.jetbrains.kotlin.konan.library.writer.includeNativeIncludedBinaries
+import org.jetbrains.kotlin.konan.library.writer.legacyNativeDependenciesInManifest
+import org.jetbrains.kotlin.konan.library.writer.legacyNativeShortNameInManifest
 import org.jetbrains.kotlin.konan.target.KonanTarget
-import org.jetbrains.kotlin.library.KotlinAbiVersion
+import org.jetbrains.kotlin.library.KLIB_PROPERTY_DEPENDS
+import org.jetbrains.kotlin.library.KlibFormat
 import org.jetbrains.kotlin.library.KotlinLibrary
 import org.jetbrains.kotlin.library.KotlinLibraryVersioning
 import org.jetbrains.kotlin.library.SerializedMetadata
 import org.jetbrains.kotlin.library.impl.BuiltInsPlatform
-import org.jetbrains.kotlin.library.metadata.KlibMetadataVersion
+import org.jetbrains.kotlin.library.uniqueName
+import org.jetbrains.kotlin.library.writer.KlibWriter
+import org.jetbrains.kotlin.library.writer.includeMetadata
+import org.jetbrains.kotlin.util.toCInteropKlibMetadataVersion
+import java.nio.file.Path
 import java.util.*
 
 fun createInteropLibrary(
-    metadata: KlibModuleMetadata,
-    outputPath: String,
-    moduleName: String,
-    nativeBitcodeFiles: List<String>,
-    target: KonanTarget,
-    manifest: Properties,
-    dependencies: List<KotlinLibrary>,
-    nopack: Boolean,
-    shortName: String?,
-    staticLibraries: List<String>
+        serializedMetadata: SerializedMetadata,
+        outputPath: Path,
+        moduleName: String,
+        nativeBitcodeFiles: List<Path>,
+        target: KonanTarget,
+        manifest: Properties,
+        dependencies: List<KotlinLibrary>,
+        nopack: Boolean,
+        shortName: String?,
+        staticLibraries: List<Path>,
+        klibAbiCompatibilityLevel: KlibAbiCompatibilityLevel,
+        topLevelSignatures: ExtractedSignatures,
 ) {
-    val version = KotlinLibraryVersioning(
-            abiVersion = KotlinAbiVersion.CURRENT,
-            compilerVersion = KotlinCompilerVersion.VERSION,
-            metadataVersion = KlibMetadataVersion.INSTANCE.toString(),
-    )
-    val libFile = File(outputPath)
-    val unzippedDir = if (nopack) libFile else org.jetbrains.kotlin.konan.file.createTempDir("klib")
-    val layout = KonanLibraryLayoutForWriter(libFile, unzippedDir, target)
-    KonanLibraryWriterImpl(
-            moduleName,
-            version,
-            listOf(target.visibleName),
-            BuiltInsPlatform.NATIVE,
-            nopack = nopack,
-            shortName = shortName,
-            layout = layout
-    ).apply {
-        val serializedMetadata = metadata.write(ChunkedKlibModuleFragmentWriteStrategy(topLevelClassifierDeclarationsPerFile = 128))
-        addMetadata(SerializedMetadata(serializedMetadata.header, serializedMetadata.fragments, serializedMetadata.fragmentNames))
-        nativeBitcodeFiles.forEach(this::addNativeBitcode)
-        addManifestAddend(manifest)
-        addLinkDependencies(dependencies)
-        staticLibraries.forEach(this::addIncludedBinary)
-        commit()
-    }
+    KlibWriter {
+        format(if (nopack) KlibFormat.Directory else KlibFormat.ZipArchive)
+        manifest {
+            moduleName(moduleName)
+            versions(
+                    KotlinLibraryVersioning(
+                            abiVersion = klibAbiCompatibilityLevel.toAbiVersionForManifest(),
+                            compilerVersion = KotlinCompilerVersion.VERSION,
+                            metadataVersion = klibAbiCompatibilityLevel.toCInteropKlibMetadataVersion(),
+                    )
+            )
+            platformAndTargets(BuiltInsPlatform.NATIVE, target.visibleName)
+            customProperties {
+                this += (manifest - KLIB_PROPERTY_DEPENDS) // Do not propagate the `depends=` property from *.def files, rely on `dependencies` instead.
+            }
+            legacyNativeShortNameInManifest(shortName)
+            legacyNativeDependenciesInManifest(dependencies.map { it.uniqueName })
+        }
+        includeMetadata(serializedMetadata)
+        includeBitcode(target, nativeBitcodeFiles)
+        includeNativeIncludedBinaries(target, staticLibraries)
+        includeSignatureIndex(topLevelSignatures)
+    }.writeTo(outputPath)
 }

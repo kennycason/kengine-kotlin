@@ -64,7 +64,7 @@ class RelocatableCachesTest {
 
         for (i in 0..10) {
             val newSymbol = LookupSymbol(name = "MyClass_$i", scope = "myscope_$i")
-            val newSourcePath = projectRoot.resolve("src/${newSymbol.asRelativePath()}").canonicalFile.invariantSeparatorsPath
+            val newSourcePath = projectRoot.resolve("src/${newSymbol.asRelativePath()}").absoluteFile.invariantSeparatorsPath
             symbols.add(newSymbol)
 
             for (lookedUpSymbol in symbols) {
@@ -85,7 +85,7 @@ class RelocatableCachesTest {
 
     private fun <K, V> MultiMap<K, V>.reversedMultiMap(): MultiMap<K, V> {
         val newMap = MultiMap.createOrderedSet<K, V>()
-        for ((key, values) in entrySet().reversedSet()) {
+        for ([key, values] in entrySet().reversedSet()) {
             newMap.putValues(key, values.reversed())
         }
         return newMap

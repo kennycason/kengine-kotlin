@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 
 class Cell {
@@ -6,6 +7,9 @@ class Cell {
 
 fun box(): String {
     val c = Cell()
-    (c<!NO_SET_METHOD!>[0]<!>)++
+    (<!UNRESOLVED_REFERENCE!>c[0]<!>)++
     return "OK"
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, incrementDecrementExpression, integerLiteral,
+localProperty, operator, propertyDeclaration, stringLiteral */

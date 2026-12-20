@@ -1,9 +1,5 @@
 // ISSUE: KT-60291
 
-// IGNORE_LIGHT_ANALYSIS
-// IGNORE_BACKEND_K1: ANY
-// REASON: red code (see corresponding diagnostic test)
-
 fun box(): String {
     if (true)
         build { setTypeVariable(TargetType()) }

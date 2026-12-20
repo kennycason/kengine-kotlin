@@ -4,5 +4,22 @@ KaTypeParameterType:
   abbreviation: null
   annotations: []
   name: T
-  nullability: NON_NULLABLE
-  symbol: KaTypeParameterSymbol(T)
+  symbol: KaTypeParameterSymbol:
+    anchorPsi: KtTypeParameter
+    annotations: []
+    isActual: false
+    isExpect: false
+    isExternal: false
+    isReified: false
+    location: CLASS
+    modality: FINAL
+    name: T
+    origin: SOURCE
+    psi: KtTypeParameter
+    realPsi: KtTypeParameter
+    upperBounds: []
+    variance: OUT_VARIANCE
+    visibility: LOCAL
+  isMarkedNullable: false
+  isNullable: true
+  hasFlexibleNullability: false

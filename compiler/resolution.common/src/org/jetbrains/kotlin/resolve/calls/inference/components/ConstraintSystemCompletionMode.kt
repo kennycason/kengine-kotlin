@@ -6,19 +6,26 @@
 package org.jetbrains.kotlin.resolve.calls.inference.components
 
 enum class ConstraintSystemCompletionMode(
-    val allLambdasShouldBeAnalyzed: Boolean,
+    // Enabled for FULL and PCLA_POSTPONED_CALL
+    val allPostponedAtomsShouldBeAnalyzed: Boolean,
+    // Enabled for FULL and UNTIL_FIRST_LAMBDA
     val shouldForkPointConstraintsBeResolved: Boolean,
+    // FULL-only
     val fixNotInferredTypeVariablesToErrorType: Boolean,
+    // PARTIAL-only
+    val preventFixingTypeVariablesRelatedToReturnType: Boolean,
 ) {
     FULL(
-        allLambdasShouldBeAnalyzed = true,
+        allPostponedAtomsShouldBeAnalyzed = true,
         shouldForkPointConstraintsBeResolved = true,
         fixNotInferredTypeVariablesToErrorType = true,
+        preventFixingTypeVariablesRelatedToReturnType = false,
     ),
     PCLA_POSTPONED_CALL(
-        allLambdasShouldBeAnalyzed = true,
+        allPostponedAtomsShouldBeAnalyzed = true,
         shouldForkPointConstraintsBeResolved = false,
         fixNotInferredTypeVariablesToErrorType = false,
+        preventFixingTypeVariablesRelatedToReturnType = false,
     ),
 
     /**
@@ -32,16 +39,28 @@ enum class ConstraintSystemCompletionMode(
      * ```
      */
     PARTIAL(
-        allLambdasShouldBeAnalyzed = false,
+        allPostponedAtomsShouldBeAnalyzed = false,
         shouldForkPointConstraintsBeResolved = false,
         fixNotInferredTypeVariablesToErrorType = false,
+        preventFixingTypeVariablesRelatedToReturnType = true,
     ),
+
+    @ExclusiveForOverloadResolutionByLambdaReturnType // Becomes unused in K2 since ELA
     UNTIL_FIRST_LAMBDA(
-        allLambdasShouldBeAnalyzed = false,
+        allPostponedAtomsShouldBeAnalyzed = false,
         /* See testData/diagnostics/tests/inference/inferenceForkRegressionSimple.kt */
         shouldForkPointConstraintsBeResolved = true,
-        // This one is quite questionable, but should not matter too much
-        // because anyway overload ambiguity would be reported for error candidates
-        fixNotInferredTypeVariablesToErrorType = true,
-    ),
+        // We shouldn't do it here because of input type semi-fixing
+        fixNotInferredTypeVariablesToErrorType = false,
+        preventFixingTypeVariablesRelatedToReturnType = false,
+    );
+
+    @OptIn(ExclusiveForOverloadResolutionByLambdaReturnType::class)
+    fun isUntilFirstLambda(): Boolean = this == UNTIL_FIRST_LAMBDA
+
+    @RequiresOptIn(
+        "This mode should be used only for OverloadResolutionByLambdaReturnTypeResolver. " +
+                "Consider using isUntilFirstLambda() if you need just to check this mode."
+    )
+    annotation class ExclusiveForOverloadResolutionByLambdaReturnType
 }

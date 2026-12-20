@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: p/I.java
 
 package p;
@@ -25,3 +26,6 @@ fun test() {
     s.get(0)
     s!!.get(0)
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, flexibleType, functionDeclaration, integerLiteral, javaFunction, javaType,
+localProperty, propertyDeclaration */

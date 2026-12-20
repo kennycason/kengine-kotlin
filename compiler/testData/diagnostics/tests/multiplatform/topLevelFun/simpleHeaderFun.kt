@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect fun foo()
@@ -7,6 +7,4 @@ expect fun foo()
 // FILE: jvm.kt
 actual fun foo() {}
 
-// MODULE: m3-js()()(m1-common)
-// FILE: js.kt
-actual fun foo() {}
+/* GENERATED_FIR_TAGS: actual, expect, functionDeclaration */

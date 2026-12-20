@@ -1,32 +1,35 @@
 KtNameReferenceExpression(35,46): 'invokeLater'
-  KaSuccessCallInfo:
+  KaSimpleCallResolutionSuccess:
     call = KaSimpleFunctionCall:
-      argumentMapping = {
+      contextArgumentMapping = {}
+      contextArguments = []
+      dispatchReceiver = KaExplicitReceiverValue:
+        expression = javax.swing.SwingUtilities
+        isSafeNavigation = false
+        type = kotlin.Unit
+      extensionReceiver = null
+      signature = KaFunctionSignature:
+        receiverType = null
+        returnType = kotlin.Unit
+        symbol = javax/swing/SwingUtilities.invokeLater(doRun: java.lang.Runnable!): kotlin.Unit
+        valueParameters = [
+          KaVariableSignature:
+            name = doRun
+            receiverType = null
+            returnType = java.lang.Runnable!
+            symbol = doRun: java.lang.Runnable!
+            contextParameters = []
+            callableId = null
+        ]
+        contextParameters = []
+        callableId = javax/swing/SwingUtilities.invokeLater
+      typeArgumentsMapping = {}
+      valueArgumentMapping = {
         {  } -> (KaVariableSignature:
-          name = p0
+          name = doRun
           receiverType = null
           returnType = java.lang.Runnable!
-          symbol = p0: java.lang.Runnable!
+          symbol = doRun: java.lang.Runnable!
+          contextParameters = []
           callableId = null)
       }
-      isImplicitInvoke = false
-      partiallyAppliedSymbol = KaPartiallyAppliedSymbol:
-        dispatchReceiver = KaExplicitReceiverValue:
-          expression = javax.swing.SwingUtilities
-          isSafeNavigation = false
-          type = kotlin.Unit
-        extensionReceiver = null
-        signature = KaFunctionSignature:
-          receiverType = null
-          returnType = kotlin.Unit
-          symbol = javax/swing/SwingUtilities.invokeLater(p0: java.lang.Runnable!): kotlin.Unit
-          valueParameters = [
-            KaVariableSignature:
-              name = p0
-              receiverType = null
-              returnType = java.lang.Runnable!
-              symbol = p0: java.lang.Runnable!
-              callableId = null
-          ]
-          callableId = javax/swing/SwingUtilities.invokeLater
-      typeArgumentsMapping = {}

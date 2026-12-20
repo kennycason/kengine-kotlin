@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 class A {
     lateinit var m: Map<String, Int>
@@ -14,3 +13,6 @@ class A {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, forLoop, functionDeclaration, lambdaLiteral, lateinit,
+localProperty, nullableType, propertyDeclaration */

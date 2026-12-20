@@ -5,20 +5,23 @@
 
 package org.jetbrains.kotlin.fir.lightTree.fir
 
+import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.fir.FirModuleData
-import org.jetbrains.kotlin.fir.builder.AbstractRawFirBuilder
+import org.jetbrains.kotlin.fir.builder.Context
 import org.jetbrains.kotlin.fir.builder.DestructuringContext
+import org.jetbrains.kotlin.fir.builder.DestructuringKind
 import org.jetbrains.kotlin.fir.builder.FirAnnotationContainerBuilder
 import org.jetbrains.kotlin.fir.builder.addDestructuringVariables
 import org.jetbrains.kotlin.fir.declarations.FirVariable
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
 import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
+import org.jetbrains.kotlin.fir.expressions.FirBlock
 import org.jetbrains.kotlin.fir.expressions.FirExpression
-import org.jetbrains.kotlin.fir.expressions.FirStatement
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationCallCopy
 import org.jetbrains.kotlin.fir.expressions.builder.buildBlock
 import org.jetbrains.kotlin.fir.generateTemporaryVariable
+import org.jetbrains.kotlin.fir.lightTree.converter.AbstractTreeRawFirBuilder
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.types.FirTypeRef
 import org.jetbrains.kotlin.name.Name
@@ -26,16 +29,18 @@ import org.jetbrains.kotlin.name.SpecialNames
 
 data class DestructuringDeclaration(
     val isVar: Boolean,
+    val kind: DestructuringKind,
     val entries: List<DestructuringEntry>,
     val initializer: FirExpression,
     val source: KtSourceElement,
     val annotations: List<FirAnnotation>,
 ) {
     fun toFirDestructingDeclaration(
-        builder: AbstractRawFirBuilder<*>,
+        builder: AbstractTreeRawFirBuilder<*, *>,
+        context: Context<*>,
         moduleData: FirModuleData,
         tmpVariable: Boolean = true,
-    ): FirExpression {
+    ): FirBlock {
         val baseVariable = generateTemporaryVariable(
             moduleData,
             source,
@@ -43,11 +48,13 @@ data class DestructuringDeclaration(
             initializer,
             extractedAnnotations = annotations
         )
+
         return buildBlock {
-            source = this@DestructuringDeclaration.source
+            source = this@DestructuringDeclaration.source.fakeElement(KtFakeSourceElementKind.DestructuringBlock)
             with(builder) {
                 addDestructuringStatements(
                     statements,
+                    context,
                     moduleData,
                     this@DestructuringDeclaration,
                     baseVariable,
@@ -61,15 +68,23 @@ data class DestructuringDeclaration(
 
 class DestructuringEntry(
     val source: KtSourceElement,
+    val initializerSource: KtSourceElement?,
     val returnTypeRef: FirTypeRef,
     val name: Name,
+    val initializerName: Name?,
+    val isVar: Boolean,
+    val isFullForm: Boolean,
     val annotations: List<FirAnnotationCall>,
 ) {
     @Suppress("EXTENSION_SHADOWED_BY_MEMBER")
     companion object : DestructuringContext<DestructuringEntry> {
         override val DestructuringEntry.returnTypeRef: FirTypeRef get() = returnTypeRef
         override val DestructuringEntry.name: Name get() = name
+        override val DestructuringEntry.initializerName: Name? get() = initializerName
+        override val DestructuringEntry.isVar: Boolean get() = isVar
         override val DestructuringEntry.source: KtSourceElement get() = source
+        override val DestructuringEntry.initializerSource: KtSourceElement? get() = initializerSource
+
         override fun DestructuringEntry.extractAnnotationsTo(target: FirAnnotationContainerBuilder, containerSymbol: FirBasedSymbol<*>) {
             target.annotations += annotations.map {
                 buildAnnotationCallCopy(it) {
@@ -80,23 +95,27 @@ class DestructuringEntry(
     }
 }
 
-fun AbstractRawFirBuilder<*>.addDestructuringStatements(
-    destination: MutableList<FirStatement>,
+fun AbstractTreeRawFirBuilder<*, *>.addDestructuringStatements(
+    destination: MutableList<in FirVariable>,
+    context: Context<*>,
     moduleData: FirModuleData,
     multiDeclaration: DestructuringDeclaration,
     container: FirVariable,
-    tmpVariable: Boolean,
-    forceLocal: Boolean
-
+    isTmpVariable: Boolean,
+    forceLocal: Boolean,
+    configure: (FirVariable) -> Unit = {}
 ) {
-    addDestructuringVariables(
-        destination,
-        DestructuringEntry,
-        moduleData,
-        container,
-        multiDeclaration.entries,
-        multiDeclaration.isVar,
-        tmpVariable,
-        forceLocal
-    )
+    with(DestructuringEntry.Companion) {
+        addDestructuringVariables(
+            destination,
+            context,
+            moduleData,
+            container,
+            entries = multiDeclaration.entries,
+            kind = multiDeclaration.kind,
+            isTmpVariable = isTmpVariable,
+            forceLocal = forceLocal,
+            configure,
+        )
+    }
 }

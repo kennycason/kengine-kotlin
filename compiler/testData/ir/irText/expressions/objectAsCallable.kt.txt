@@ -1,9 +1,9 @@
 val test1: Int
-  field = A.invoke(i = 42)
+  field = invoke(/* <this> = A, */ i = 42)
   get
 
 val test2: Int
-  field = En.X.invoke(i = 42)
+  field = invoke(/* <this> = En.X, */ i = 42)
   get
 
 enum class En : Enum<En> {
@@ -15,12 +15,12 @@ enum class En : Enum<En> {
 
   }
 
-  /* static */ fun valueOf(value: String): En /* Synthetic body for ENUM_VALUEOF */
+  companion fun valueOf(value: String): En /* Synthetic body for ENUM_VALUEOF */
 
-  /* static */ fun values(): Array<En> /* Synthetic body for ENUM_VALUES */
+  companion fun values(): Array<En> /* Synthetic body for ENUM_VALUES */
 
-  /* static */ val entries: EnumEntries<En>
-    get(): EnumEntries<En> /* Synthetic body for ENUM_ENTRIES */
+  companion val entries: EnumEntries<En>
+    companion get(): EnumEntries<En> /* Synthetic body for ENUM_ENTRIES */
 
 }
 

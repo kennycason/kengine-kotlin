@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-557 Wrong type inference near sure extension function
 
 fun <T : Any> T?.sure() : T = this!!
@@ -10,3 +10,6 @@ fun Array<String>.length() : Int {
 fun test(array : Array<String?>?) {
     array?.sure<Array<String?>>().<!UNRESOLVED_REFERENCE_WRONG_RECEIVER!>length<!>()
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, funWithExtensionReceiver, functionDeclaration, integerLiteral, nullableType,
+safeCall, thisExpression, typeConstraint, typeParameter */

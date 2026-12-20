@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57446
 
 fun test1() : suspend (Int) -> Unit = when {
@@ -12,3 +12,5 @@ fun test2() : suspend (Int) -> Unit = when {
 }
 
 suspend fun foo(x: Int) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, suspend, whenExpression */

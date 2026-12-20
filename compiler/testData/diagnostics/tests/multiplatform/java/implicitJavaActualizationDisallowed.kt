@@ -1,7 +1,8 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // MODULE: m1-common
 // FILE: common.kt
 
-expect class <!IMPLICIT_JVM_ACTUALIZATION{JVM}!>Foo<!>() {
+<!NO_ACTUAL_FOR_EXPECT{JVM}!>expect<!> class Foo() {
     fun foo()
 }
 
@@ -12,3 +13,5 @@ public class Foo {
     public void foo() {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, primaryConstructor */

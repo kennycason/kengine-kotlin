@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67933
 
 interface Flow<out T> {
@@ -20,3 +20,6 @@ suspend fun <T> Flow<T>.foo(
     collect(function)
     collect(funInterface)
 }
+
+/* GENERATED_FIR_TAGS: funInterface, funWithExtensionReceiver, functionDeclaration, functionalType, in,
+interfaceDeclaration, nullableType, operator, out, override, samConversion, suspend, typeParameter */

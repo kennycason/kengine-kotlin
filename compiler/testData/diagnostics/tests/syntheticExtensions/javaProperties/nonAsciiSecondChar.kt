@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 public class A {
     public String getS4ClassRepresentation() { return ""; }
@@ -9,3 +8,5 @@ public class A {
 fun foo(a: A) {
     a.s4ClassRepresentation.length
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaProperty, javaType */

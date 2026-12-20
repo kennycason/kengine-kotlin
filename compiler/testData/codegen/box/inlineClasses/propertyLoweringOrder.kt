@@ -1,6 +1,7 @@
 // WITH_STDLIB
 // WORKS_WHEN_VALUE_CLASS
-// LANGUAGE: +ValueClasses
+// IGNORE_BACKEND_MULTI_MODULE: ANY
+// ^^^ Cannot split to two modules due to cyclic import
 // FILE: 1.kt
 
 OPTIONAL_JVM_INLINE_ANNOTATION

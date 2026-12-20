@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun foo(arg: Boolean) {
     val x : Int
     if (arg) {
@@ -19,3 +19,6 @@ fun foo(arg: Boolean) {
         return x.hashCode()
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, ifExpression, integerLiteral, localClass,
+localFunction, localProperty, propertyDeclaration */

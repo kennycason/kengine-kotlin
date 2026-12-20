@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: api.kt
 
 @RequiresOptIn
@@ -23,3 +23,5 @@ fun use2() {
 fun use3() {
     f()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classReference, functionDeclaration */

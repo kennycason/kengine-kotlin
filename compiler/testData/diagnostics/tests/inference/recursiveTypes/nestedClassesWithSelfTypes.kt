@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-61459
 
 interface Alarm {
@@ -21,3 +21,7 @@ abstract class AbstractAlarm<Self : AbstractAlarm<Self, Builder>, Builder : Abst
         final override fun build(): Built = TODO()
     }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, assignment, classDeclaration, functionDeclaration, interfaceDeclaration,
+nestedClass, override, primaryConstructor, propertyDeclaration, stringLiteral, thisExpression, typeConstraint,
+typeParameter */

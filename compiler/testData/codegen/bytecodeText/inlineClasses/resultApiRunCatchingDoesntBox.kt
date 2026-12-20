@@ -1,5 +1,4 @@
 // IGNORE_BACKEND: JVM
-// IGNORE_BACKEND: JVM_IR
 // WITH_STDLIB
 // FILE: test.kt
 fun test() {

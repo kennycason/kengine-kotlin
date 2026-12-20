@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-66279
 
 fun foo() {}
@@ -113,3 +113,6 @@ fun test() {
         return@l Unit
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, functionalType, ifExpression, integerLiteral,
+lambdaLiteral, propertyDeclaration, stringLiteral, typeAliasDeclaration */

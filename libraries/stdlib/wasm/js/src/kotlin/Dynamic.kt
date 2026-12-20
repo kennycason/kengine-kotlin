@@ -3,7 +3,7 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("UNUSED_PARAMETER") // TODO: Remove after bootstrap update
+@file:OptIn(ExperimentalWasmJsInterop::class)
 
 package kotlin.js
 
@@ -46,11 +46,12 @@ private fun jsCatch(f: () -> Unit): JsAny? {
  * For a Dynamic value caught in JS, returns the corresponding [Throwable]
  * if it was thrown from Kotlin, or null otherwise.
  */
+@ExperimentalWasmJsInterop
 public fun JsAny.toThrowableOrNull(): Throwable? {
     val thisAny: Any = this
     if (thisAny is Throwable) return thisAny
     var result: Throwable? = null
-    jsCatch {
+    val _ = jsCatch {
         try {
             jsThrow(this)
         } catch (e: Throwable) {

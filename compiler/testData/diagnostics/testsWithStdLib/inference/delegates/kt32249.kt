@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ISSUE: KT-32249
 
@@ -15,3 +15,7 @@ object Foo {
     val x by wrapper(true)
     val y: Wrapper<Boolean> by wrapper(true)
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, checkNotNullCall, classDeclaration, functionDeclaration, nullableType,
+objectDeclaration, operator, override, primaryConstructor, propertyDeclaration, propertyDelegate, starProjection,
+typeParameter */

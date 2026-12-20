@@ -1,3 +1,5 @@
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: GenericJava.java
 public class GenericJava<F> {
     public java.util.List<F> getFoo() {}
@@ -15,6 +17,9 @@ fun <S> generate(g: suspend Controller<S>.() -> Unit) {}
 fun main() {
     generate {
         yield("")
-        <!DEBUG_INFO_EXPRESSION_TYPE("(kotlin.collections.MutableList<(TypeVariable(S)..TypeVariable(S)?)>..kotlin.collections.List<(TypeVariable(S)..TypeVariable(S)?)>?)")!>gg().foo<!>
+        gg().foo
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, functionalType, javaProperty, javaType,
+lambdaLiteral, nullableType, stringLiteral, suspend, typeParameter, typeWithExtension */

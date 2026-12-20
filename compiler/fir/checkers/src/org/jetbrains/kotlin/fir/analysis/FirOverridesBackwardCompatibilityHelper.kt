@@ -7,17 +7,14 @@ package org.jetbrains.kotlin.fir.analysis
 
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
-import org.jetbrains.kotlin.fir.analysis.checkers.unsubstitutedScope
-import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.analysis.checkers.directOverriddenSymbolsSafe
+import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
+import org.jetbrains.kotlin.fir.declarations.hasAnnotation
 import org.jetbrains.kotlin.fir.declarations.utils.isAbstract
 import org.jetbrains.kotlin.fir.declarations.utils.isFinal
 import org.jetbrains.kotlin.fir.declarations.utils.isInterface
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
-import org.jetbrains.kotlin.fir.scopes.getDirectOverriddenFunctions
-import org.jetbrains.kotlin.fir.scopes.getDirectOverriddenProperties
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.name.ClassId
 
@@ -31,22 +28,22 @@ import org.jetbrains.kotlin.name.ClassId
  *
  * Note that, in case of multi-override, if any super member requires `override`, then the `override` keyword cannot be omitted.
  */
-abstract class FirOverridesBackwardCompatibilityHelper : FirSessionComponent {
+abstract class FirOverridesBackwardCompatibilityHelper : FirComposableSessionComponent<FirOverridesBackwardCompatibilityHelper> {
     private val platformDependentAnnotation = ClassId.fromString("kotlin/internal/PlatformDependent")
 
+    context(context: CheckerContext)
     open fun overrideCanBeOmitted(
-        overriddenMemberSymbols: List<FirCallableSymbol<*>>,
-        context: CheckerContext
+        overriddenMemberSymbols: List<FirCallableSymbol<*>>
     ): Boolean {
         // Members could share the same common interface up in the hierarchy. Hence, we track the visited members to avoid redundant work.
         val visitedSymbols = hashSetOf<FirCallableSymbol<*>>()
-        return overriddenMemberSymbols.all { isPlatformSpecificSymbolThatCanBeImplicitlyOverridden(it, visitedSymbols, context) }
+        return overriddenMemberSymbols.all { isPlatformSpecificSymbolThatCanBeImplicitlyOverridden(it, visitedSymbols) }
     }
 
+    context(context: CheckerContext)
     private fun isPlatformSpecificSymbolThatCanBeImplicitlyOverridden(
         symbol: FirCallableSymbol<*>,
-        visitedSymbols: MutableSet<FirCallableSymbol<*>>,
-        context: CheckerContext
+        visitedSymbols: MutableSet<FirCallableSymbol<*>>
     ): Boolean {
         if (symbol.isFinal) return false
 
@@ -61,24 +58,37 @@ abstract class FirOverridesBackwardCompatibilityHelper : FirSessionComponent {
         additionalCheck(originalMemberSymbol)?.let { return it }
 
         if (!originalMemberSymbol.isAbstract) {
-            val containingClass = originalMemberSymbol.containingClassLookupTag()?.toRegularClassSymbol(context.session)
+            val containingClass = originalMemberSymbol.containingClassLookupTag()?.toRegularClassSymbol()
             if (containingClass?.isInterface == false) {
                 return false
             }
         }
 
-        val scope =
-            symbol.dispatchReceiverClassTypeOrNull()?.toRegularClassSymbol(context.session)?.unsubstitutedScope(context) ?: return false
-        val overriddenSymbols = when (originalMemberSymbol) {
-            is FirNamedFunctionSymbol -> scope.getDirectOverriddenFunctions(originalMemberSymbol)
-            is FirPropertySymbol -> scope.getDirectOverriddenProperties(originalMemberSymbol)
-            else -> return false
-        }
+        val overriddenSymbols = originalMemberSymbol.directOverriddenSymbolsSafe()
         if (overriddenSymbols.isEmpty()) return false
-        return overriddenSymbols.all { isPlatformSpecificSymbolThatCanBeImplicitlyOverridden(it, visitedSymbols, context) }
+        return overriddenSymbols.all { isPlatformSpecificSymbolThatCanBeImplicitlyOverridden(it, visitedSymbols) }
     }
 
     protected open fun additionalCheck(member: FirCallableSymbol<*>): Boolean? = null
+
+    class Composed(
+        override val components: List<FirOverridesBackwardCompatibilityHelper>
+    ) : FirOverridesBackwardCompatibilityHelper(), FirComposableSessionComponent.Composed<FirOverridesBackwardCompatibilityHelper> {
+        context(context: CheckerContext)
+        override fun overrideCanBeOmitted(overriddenMemberSymbols: List<FirCallableSymbol<*>>): Boolean {
+            return components.all { it.overrideCanBeOmitted(overriddenMemberSymbols) }
+        }
+
+        override fun additionalCheck(member: FirCallableSymbol<*>): Boolean? {
+            return components.firstNotNullOfOrNull { it.additionalCheck(member) }
+        }
+    }
+
+    @SessionConfiguration
+    override fun createComposed(components: List<FirOverridesBackwardCompatibilityHelper>): Composed {
+        return Composed(components)
+    }
 }
 
-val FirSession.overridesBackwardCompatibilityHelper: FirOverridesBackwardCompatibilityHelper by FirSession.sessionComponentAccessor()
+val FirSession.overridesBackwardCompatibilityHelper: FirOverridesBackwardCompatibilityHelper
+        by FirSession.sessionComponentAccessorWithDefault(FirDefaultOverridesBackwardCompatibilityHelper)

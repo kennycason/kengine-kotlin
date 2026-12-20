@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-50293
 
@@ -7,6 +8,9 @@ fun main() {
         add("two")
 
         val secondParameter = get(1)
-        println(secondParameter as String)
+        println(secondParameter <!USELESS_CAST!>as String<!>)
     }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, functionDeclaration, integerLiteral, lambdaLiteral, localProperty,
+propertyDeclaration, stringLiteral */

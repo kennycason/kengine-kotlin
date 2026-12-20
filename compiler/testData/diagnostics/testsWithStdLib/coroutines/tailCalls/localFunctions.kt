@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 suspend fun baz() = 1
 suspend fun unit() {}
 
@@ -16,3 +16,5 @@ suspend fun foo() {
         return unit()
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, localFunction, suspend */

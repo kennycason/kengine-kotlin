@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Another {
     @Deprecated("Object")
     companion object {
@@ -31,3 +31,6 @@ fun some() {
     <!DEPRECATION!>Some<!>.use()
     <!DEPRECATION!>Some<!>.Companion.use()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, const, functionDeclaration, integerLiteral, localProperty,
+objectDeclaration, propertyDeclaration, stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: kotlin.kt
 @file:OptIn(kotlin.experimental.ExperimentalObjCName::class)
 

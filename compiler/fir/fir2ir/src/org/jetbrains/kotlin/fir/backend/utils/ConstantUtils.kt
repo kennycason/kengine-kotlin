@@ -8,6 +8,7 @@ package org.jetbrains.kotlin.fir.backend.utils
 import org.jetbrains.kotlin.fir.backend.Fir2IrComponents
 import org.jetbrains.kotlin.fir.backend.Fir2IrConversionScope
 import org.jetbrains.kotlin.fir.backend.Fir2IrVisitor
+import org.jetbrains.kotlin.fir.backend.generators.CallAndReferenceGenerator
 import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.FirLiteralExpression
 import org.jetbrains.kotlin.fir.types.ConeIntegerLiteralType
@@ -36,23 +37,20 @@ fun FirLiteralExpression.getIrConstKind(): IrConstKind = when (kind) {
 fun FirLiteralExpression.toIrConst(irType: IrType): IrConst {
     return convertWithOffsets { startOffset, endOffset ->
         val kind = getIrConstKind()
-
-        val value = (value as? Long)?.let {
-            when (kind) {
-                IrConstKind.Byte -> it.toByte()
-                IrConstKind.Short -> it.toShort()
-                IrConstKind.Int -> it.toInt()
-                IrConstKind.Float -> it.toFloat()
-                IrConstKind.Double -> it.toDouble()
-                else -> it
-            }
-        } ?: value
-        IrConstImpl(
-            startOffset, endOffset,
-            // Strip all annotations (including special annotations such as @EnhancedNullability) from a constant type
-            irType.removeAnnotations(),
-            kind, value
-        )
+        // Strip all annotations (including special annotations such as @EnhancedNullability) from a constant type
+        val type = irType.removeAnnotations()
+        when (kind) {
+            IrConstKind.Boolean -> IrConstImpl.boolean(startOffset, endOffset, type, value as Boolean)
+            IrConstKind.Byte -> IrConstImpl.byte(startOffset, endOffset, type, (value as? UByte)?.toByte() ?: (value as Number).toByte())
+            IrConstKind.Short -> IrConstImpl.short(startOffset, endOffset, type, (value as? UShort)?.toShort() ?: (value as Number).toShort())
+            IrConstKind.Int -> IrConstImpl.int(startOffset, endOffset, type, (value as? UInt)?.toInt() ?: (value as Number).toInt())
+            IrConstKind.Long -> IrConstImpl.long(startOffset, endOffset, type, (value as? ULong)?.toLong() ?: (value as Number).toLong())
+            IrConstKind.Char -> IrConstImpl.char(startOffset, endOffset, type, value as Char)
+            IrConstKind.Float -> IrConstImpl.float(startOffset, endOffset, type, (value as Number).toFloat())
+            IrConstKind.Double -> IrConstImpl.double(startOffset, endOffset, type, (value as Number).toDouble())
+            IrConstKind.String -> IrConstImpl.string(startOffset, endOffset, type, value as String)
+            IrConstKind.Null -> IrConstImpl.constNull(startOffset, endOffset, type)
+        }
     }
 }
 
@@ -78,10 +76,41 @@ private fun ConstantValueKind.toIrConstKind(): IrConstKind = when (this) {
     ConstantValueKind.Error -> throw IllegalArgumentException()
 }
 
-// This method is intended to be used for default values of annotation parameters (compile-time strings, numbers, enum values, KClasses)
-// where they are needed and may produce incorrect results for values that may be encountered outside annotations.
-fun FirExpression.asCompileTimeIrInitializer(components: Fir2IrComponents, expectedType: ConeKotlinType? = null): IrExpressionBody {
-    val visitor = Fir2IrVisitor(components, Fir2IrConversionScope(components.configuration))
-    val expression = visitor.convertToIrExpression(this, expectedType = expectedType)
+/**
+ * This method is intended to be used for default values of annotation parameters (compile-time strings, numbers, enum values, KClasses)
+ * where they are needed and may produce incorrect results for values that may be encountered outside annotations.
+ *
+ *
+ * [CallAndReferenceGenerator] relies on the [Fir2IrVisitor.annotationMode] to properly generate the arguments of call, and it's essential
+ * to pass `annotationMode = true` to it.
+ *
+ * But the problem is that [components] contain the main instance of [CallAndReferenceGenerator], which contains not the visitor
+ * created in this function, but the main visitor.
+ *
+ * So to properly handle this situation, it's required to create a new [CallAndReferenceGenerator] which will store the proper visitor.
+ */
+context(components: Fir2IrComponents)
+fun FirExpression.asCompileTimeIrInitializerForAnnotationParameter(
+    expectedTypeForAnnotationArgument: ConeKotlinType? = null,
+): IrExpressionBody {
+    val componentsWithReplacedCallGenerator = object : Fir2IrComponents by components {
+        override val callGenerator: CallAndReferenceGenerator
+            get() = _callGenerator!!
+
+        var _callGenerator: CallAndReferenceGenerator? = null
+    }
+    val conversionScope = Fir2IrConversionScope(components.configuration)
+    val visitor = Fir2IrVisitor(componentsWithReplacedCallGenerator, conversionScope)
+    componentsWithReplacedCallGenerator._callGenerator = CallAndReferenceGenerator(
+        componentsWithReplacedCallGenerator,
+        visitor,
+        conversionScope
+    )
+    val expression = visitor.withAnnotationMode {
+        visitor.convertToIrExpression(
+            this,
+            expectedType = expectedTypeForAnnotationArgument,
+        )
+    }
     return IrFactoryImpl.createExpressionBody(expression)
 }

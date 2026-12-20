@@ -1,13 +1,12 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// LANGUAGE: +UseCorrectExecutionOrderForVarargArguments
 // WITH_STDLIB
 
 fun foo(vararg x: Unit, y: Any) {}
 
 fun main() {
     foo({  }(), y = {  }())
-    foo(x = *<!REDUNDANT_SPREAD_OPERATOR_IN_NAMED_FORM_IN_FUNCTION!>arrayOf({  }())<!>, y = {  }())
+    foo(x = <!REDUNDANT_SPREAD_OPERATOR_IN_NAMED_FORM_IN_FUNCTION!>*<!>arrayOf({  }()), y = {  }())
     foo(x = arrayOf({  }()), y = {  }())
     foo(*arrayOf({  }()), y = {  }())
 }
@@ -24,3 +23,5 @@ fun main3() {
     // no warning, execution order is already right
     foo3(y = {  }(), x = arrayOf({  }()))
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, lambdaLiteral, vararg */

@@ -7,9 +7,10 @@
 
 package org.jetbrains.kotlin.objcexport
 
+import org.jetbrains.kotlin.analysis.api.export.utilities.isFakeOverride
 import org.jetbrains.kotlin.analysis.api.symbols.*
-import org.jetbrains.kotlin.analysis.api.symbols.markers.KaNamedSymbol
 import org.jetbrains.kotlin.backend.konan.KonanFqNames
+import org.jetbrains.kotlin.backend.konan.mangleIfStdMacro
 import org.jetbrains.kotlin.backend.konan.objcexport.*
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
@@ -27,7 +28,6 @@ internal val KaSymbol.isConstructor: Boolean
 fun ObjCExportContext.translateToObjCMethod(symbol: KaFunctionSymbol): ObjCMethod? {
     if (!analysisSession.isVisibleInObjC(symbol)) return null
     if (symbol.isFakeOverride) return null
-    if (symbol is KaNamedFunctionSymbol && analysisSession.isClone(symbol)) return null
     return buildObjCMethod(symbol)
 }
 
@@ -57,31 +57,41 @@ internal fun ObjCExportContext.buildObjCMethod(
     val selector = getSelector(symbol, bridge)
     val selectors = splitSelector(selector)
     val swiftName = getSwiftName(symbol, bridge)
-    val attributes = mutableListOf<String>()
+
     val returnBridge = bridge.returnBridge
     val comment = analysisSession.translateToObjCComment(symbol, bridge, parameters)
     val throws = analysisSession.getDefinedThrows(symbol).map { it }.toList()
 
-    attributes += symbol.getSwiftPrivateAttribute() ?: swiftNameAttribute(swiftName)
+    val isMethodInstance = bridge.isInstance
 
-    if (returnBridge is MethodBridge.ReturnValue.WithError.ZeroForError && returnBridge.successMayBeZero) {
-        // Method may return zero on success, but
-        // standard Objective-C convention doesn't suppose this happening.
-        // Add non-standard convention hint for Swift:
-        attributes += "swift_error(nonnull_error)" // Means "failure <=> (error != nil)".
+    fun buildAttributes(mangleNameAttribute: (String) -> String = { it }): List<String> {
+        val attributes = mutableListOf<String>()
+        val swiftNameAttribute = symbol.getSwiftPrivateAttribute() ?: swiftNameAttribute(mangleNameAttribute(swiftName))
+        attributes += swiftNameAttribute
+
+        if (returnBridge is MethodBridge.ReturnValue.WithError.ZeroForError && returnBridge.successMayBeZero) {
+            // Method may return zero on success, but
+            // standard Objective-C convention doesn't suppose this happening.
+            // Add non-standard convention hint for Swift:
+            attributes += "swift_error(nonnull_error)" // Means "failure <=> (error != nil)".
+        }
+
+        if (symbol.isConstructor && !analysisSession.isArrayConstructor(symbol)) { // TODO: check methodBridge instead.
+            attributes += "objc_designated_initializer"
+        }
+
+        if (unavailable) {
+            attributes += "unavailable"
+        } else {
+            attributes.addIfNotNull(analysisSession.getObjCDeprecationStatus(symbol))
+        }
+
+        if (this.exportSession.configuration.explicitMethodFamilyName && !symbol.isConstructor && selector.isASpecialName()) {
+            attributes += "objc_method_family(none)"
+        }
+
+        return attributes
     }
-
-    if (symbol.isConstructor && !analysisSession.isArrayConstructor(symbol)) { // TODO: check methodBridge instead.
-        attributes += "objc_designated_initializer"
-    }
-
-    if (unavailable) {
-        attributes += "unavailable"
-    } else {
-        attributes.addIfNotNull(analysisSession.getObjCDeprecationStatus(symbol))
-    }
-
-    val isMethodInstance = if (isExtensionOfMappedObjCType(symbol)) false else bridge.isInstance
 
     return ObjCMethod(
         comment = comment,
@@ -90,12 +100,13 @@ internal fun ObjCExportContext.buildObjCMethod(
         returnType = returnType,
         selectors = selectors,
         parameters = parameters,
-        attributes = attributes,
+        attributes = buildAttributes(),
         extras = objCExportStubExtras {
             throwsAnnotationClassIds = throws
         }
     )
 }
+
 
 /**
  * [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportNamerKt.toValidObjCSwiftIdentifier]
@@ -112,35 +123,39 @@ internal fun KaCallableSymbol.getSwiftPrivateAttribute(): String? =
     if (isRefinedInSwift()) "swift_private" else null
 
 internal fun KaCallableSymbol.isRefinedInSwift(): Boolean = when {
-    // Note: the front-end checker requires all overridden descriptors to be either refined or not refined.
-    //overriddenDescriptors.isNotEmpty() -> overriddenDescriptors.first().isRefinedInSwift() //TODO: implement isRefinedInSwift
     else -> ClassId.topLevel(KonanFqNames.refinesInSwift) in annotations
 }
 
 internal fun ObjCExportContext.getSwiftName(symbol: KaFunctionSymbol, methodBridge: MethodBridge): String {
-    //assert(mapper.isBaseMethod(method)) //TODO: implement isBaseMethod
-    if (symbol is KaNamedSymbol) {
-        anyMethodSwiftNames[symbol.name]?.let { return it }
-    }
 
+    val anyMethodSelector = anyMethodSwiftNames[symbol.name]
     val parameters = valueParametersAssociated(methodBridge, symbol)
     val method = symbol
+
+    if (anyMethodSelector != null && analysisSession.overridesAnyMethod(symbol)) {
+        return anyMethodSelector
+    }
 
     val sb = StringBuilder().apply {
         append(getMangledName(symbol, forSwift = true))
         append("(")
 
-        parameters@ for ((bridge, parameter: KtObjCParameterData?) in parameters) {
+        parameters@ for ([bridge, parameter: KtObjCParameterData?] in parameters) {
             val label = when (bridge) {
                 is MethodBridgeValueParameter.Mapped -> when {
-                    parameter?.isReceiver == true -> "_"
+                    parameter?.isReceiver == true -> {
+                        val objCNameAnnotation = symbol.receiverParameter?.resolveObjCNameAnnotation()
+                        objCNameAnnotation?.swiftName ?: objCNameAnnotation?.objCName ?: "_"
+                    }
                     method is KaPropertySetterSymbol -> when (parameters.size) {
                         1 -> "_"
                         else -> "value"
                     }
                     else -> {
                         if (parameter == null) continue@parameters
-                        else if (parameter.isReceiver) "_" else parameter.name
+                        else if (parameter.isReceiver) "_" else {
+                            parameter.objNameAnnotation?.swiftName ?: parameter.objNameAnnotation?.objCName ?: parameter.name
+                        }
                     }
                 }
                 MethodBridgeValueParameter.ErrorOutParameter -> continue@parameters
@@ -154,9 +169,8 @@ internal fun ObjCExportContext.getSwiftName(symbol: KaFunctionSymbol, methodBrid
         append(")")
     }
 
-    return sb.toString()
+    return sb.toString() //mangle
 }
-
 
 internal object Predefined {
     val anyMethodSelectors = mapOf(
@@ -200,7 +214,7 @@ internal object Predefined {
 /**
  * [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportTranslatorImpl.splitSelector]
  */
-private fun splitSelector(selector: String): List<String> {
+internal fun splitSelector(selector: String): List<String> {
     return if (!selector.endsWith(":")) {
         listOf(selector)
     } else {
@@ -212,26 +226,42 @@ private fun splitSelector(selector: String): List<String> {
 /**
  * [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportNamerImpl.getSelector]
  */
-fun ObjCExportContext.getSelector(symbol: KaFunctionSymbol, methodBridge: MethodBridge): String {
-
-    if (symbol is KaNamedSymbol) {
-        val name = symbol.name
-
-        anyMethodSelectors[name]?.let { return it }
-        objCReservedNameMethodSelectors[name]?.let { return it }
-    }
+fun ObjCExportContext.getSelector(symbol: KaFunctionSymbol, methodBridge: MethodBridge, isPropertyGetter: Boolean = false): String {
 
     val parameters = valueParametersAssociated(methodBridge, symbol)
     val method = symbol
     val sb = StringBuilder()
 
-    sb.append(getMangledName(symbol, forSwift = false))
+    // ObjCExportNamerImpl.getSelector() queries Predefined.anyMethodSelector through the `.name` property
+    // but queries reserved methodSelectors based on getMangledName()'s value. We do the same here.
+    val anyMethodSelector = anyMethodSelectors[symbol.name]
+    val methodName = getMangledName(symbol, forSwift = false)
+    val reservedNameSelector = objCReservedNameMethodSelectors[Name.identifier(methodName)]
 
-    parameters.forEachIndexed { index, (bridge, parameter) ->
+    if (reservedNameSelector != null && parameters.isEmpty()) {
+        /**
+         * We take reserved name only when there are no parameters.
+         * If there is at least one parameter then there will be no conflict with reserved name:
+         * ```kotlin
+         * fun release(param: String) -> "releaseParam"
+         * fun release() -> "release_"
+         * ```
+         */
+        return reservedNameSelector
+    }
+
+    if (anyMethodSelector != null && analysisSession.overridesAnyMethod(symbol)) {
+        return anyMethodSelector
+    }
+
+    parameters.forEachIndexed { index, [bridge, parameter] ->
         val name = when (bridge) {
 
             is MethodBridgeValueParameter.Mapped -> when {
-                parameter?.isReceiver == true -> ""
+                parameter?.isReceiver == true -> {
+                    val objCNameAnnotation = symbol.receiverParameter?.resolveObjCNameAnnotation()
+                    objCNameAnnotation?.objCName ?: ""
+                }
                 method is KaPropertySetterSymbol -> when (parameters.size) {
                     1 -> ""
                     else -> "value"
@@ -241,25 +271,32 @@ fun ObjCExportContext.getSelector(symbol: KaFunctionSymbol, methodBridge: Method
                     else if (parameter.isReceiver) "" else parameter.name.toString()
                 }
             }
-            MethodBridgeValueParameter.ErrorOutParameter -> "error"
+            MethodBridgeValueParameter.ErrorOutParameter -> errorParameterName
             is MethodBridgeValueParameter.SuspendCompletion -> "completionHandler"
         }
 
         if (index == 0) {
-            sb.append(
+            val firstParam = (
                 when {
                     bridge is MethodBridgeValueParameter.ErrorOutParameter -> "AndReturn"
                     bridge is MethodBridgeValueParameter.SuspendCompletion -> "With"
                     method.isConstructor -> "With"
                     else -> ""
                 }
-            )
-            sb.append(name.replaceFirstChar(Char::uppercaseChar))
+                ) + name.replaceFirstChar(Char::uppercaseChar)
+
+            // First parameter, when combined with the method name may require mangling. E.g.: fun N(ULL: Int)
+            sb.append((methodName + firstParam).mangleIfStdMacro())
         } else {
-            sb.append(name)
+            sb.append(name.mangleIfStdMacro())
         }
 
-        sb.append(':')
+        if (!isPropertyGetter) sb.append(':')
+    }
+
+    // No parameters to add to the method name. Mangle and append the method name.
+    if (parameters.isEmpty()) {
+        sb.append(methodName.mangleIfStdMacro())
     }
 
     return sb.toString()
@@ -269,15 +306,22 @@ fun ObjCExportContext.getSelector(symbol: KaFunctionSymbol, methodBridge: Method
  * [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportNamerImpl.getMangledName]
  */
 fun ObjCExportContext.getMangledName(symbol: KaFunctionSymbol, forSwift: Boolean): String {
+    val explicitMethodFamilyName = this.exportSession.configuration.explicitMethodFamilyName
+
     return if (symbol.isConstructor) {
         if (analysisSession.isArrayConstructor(symbol) && !forSwift) "array" else "init"
     } else {
-        getObjCFunctionName(symbol).name(forSwift).handleSpecialNames("do")
+        val name = getObjCFunctionName(symbol).name(forSwift)
+        if (!explicitMethodFamilyName || name == "init" || name.startsWith("initWith")) {
+            name.handleSpecialNames(prefix = "do")
+        } else {
+            name
+        }
     }
 }
 
 internal fun String.startsWithWords(words: String) = this.startsWith(words) &&
-        (this.length == words.length || !this[words.length].isLowerCase())
+    (this.length == words.length || !this[words.length].isLowerCase())
 
 /**
  * [org.jetbrains.kotlin.backend.konan.objcexport.ObjCExportTranslatorImpl.mapReturnType]
@@ -286,7 +330,7 @@ fun ObjCExportContext.mapReturnType(symbol: KaFunctionSymbol, returnBridge: Meth
     return when (returnBridge) {
         MethodBridge.ReturnValue.Suspend,
         MethodBridge.ReturnValue.Void,
-        -> ObjCVoidType
+            -> ObjCVoidType
         MethodBridge.ReturnValue.HashCode -> ObjCPrimitiveType.NSUInteger
         is MethodBridge.ReturnValue.Mapped -> translateToObjCType(symbol.returnType, returnBridge.bridge)
         MethodBridge.ReturnValue.WithError.Success -> ObjCPrimitiveType.BOOL
@@ -307,6 +351,6 @@ fun ObjCExportContext.mapReturnType(symbol: KaFunctionSymbol, returnBridge: Meth
 
         MethodBridge.ReturnValue.Instance.InitResult,
         MethodBridge.ReturnValue.Instance.FactoryResult,
-        -> ObjCInstanceType
+            -> ObjCInstanceType
     }
 }

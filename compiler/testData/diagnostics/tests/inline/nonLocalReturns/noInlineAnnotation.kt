@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -NOTHING_TO_INLINE
 fun main() {
     test {
@@ -9,3 +9,5 @@ fun main() {
 inline fun test(noinline lambda: () -> Unit) {
     lambda()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, inline, lambdaLiteral, noinline */

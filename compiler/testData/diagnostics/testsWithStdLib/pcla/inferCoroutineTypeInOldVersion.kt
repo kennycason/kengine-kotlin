@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +UnrestrictedBuilderInference
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class Builder<T> {
@@ -28,3 +27,6 @@ val extension = build {
 val safeExtension = build {
     safeExtensionAdd("foo")
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, integerLiteral,
+lambdaLiteral, nullableType, propertyDeclaration, stringLiteral, suspend, typeParameter, typeWithExtension */

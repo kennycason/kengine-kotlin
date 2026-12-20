@@ -3,24 +3,34 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests
 
+import org.gradle.api.Project
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.DependencyResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.internal.project.ProjectInternal
 import org.gradle.internal.component.external.model.DefaultModuleComponentSelector
-import org.gradle.kotlin.dsl.project
+import org.jetbrains.kotlin.gradle.cache.kotlinGradleTaskExecutionCache
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.kotlinToolingVersion
 import org.jetbrains.kotlin.gradle.plugin.mpp.internal
+import org.jetbrains.kotlin.gradle.testing.prettyPrinted
 import org.jetbrains.kotlin.gradle.util.applyMultiplatformPlugin
 import org.jetbrains.kotlin.gradle.util.buildProject
 import org.jetbrains.kotlin.gradle.util.enableDependencyVerification
-import org.jetbrains.kotlin.gradle.utils.LazyResolvedConfiguration
-import org.junit.Test
+import org.jetbrains.kotlin.gradle.utils.LazyResolvedConfigurationComponent
+import org.jetbrains.kotlin.gradle.utils.LazyResolvedConfigurationWithArtifacts
+import org.jetbrains.kotlin.gradle.utils.createConsumable
+import org.jetbrains.kotlin.gradle.utils.createResolvable
+import org.jetbrains.kotlin.gradle.utils.groupByNotNullToSet
+import org.jetbrains.kotlin.gradle.utils.resolvedDependenciesByKmpModuleId
+import org.jetbrains.kotlin.gradle.utils.resolvedDependenciesByRequested
+import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.fail
 
 class LazyResolvedConfigurationTest {
@@ -29,7 +39,7 @@ class LazyResolvedConfigurationTest {
     fun `test - creating LazyResolvedConfiguration - will not resolve source configuration`() {
         val project = buildProject()
         val configuration = project.configurations.create("forTest")
-        LazyResolvedConfiguration(configuration)
+        LazyResolvedConfigurationWithArtifacts(configuration)
 
         assertEquals(
             Configuration.State.UNRESOLVED, configuration.state,
@@ -41,10 +51,8 @@ class LazyResolvedConfigurationTest {
     fun `test - okio - getArtifacts`() {
         val project = buildProject {
             enableDependencyVerification(false)
-            repositories.mavenLocal { repo ->
-                repo.mavenContent { it.includeGroupByRegex(".*jetbrains.*") }
-            }
-            repositories.mavenCentral()
+            repositories.kotlinBuildDeps()
+            repositories.mavenCentralCacheRedirector()
             applyMultiplatformPlugin()
         }
 
@@ -61,7 +69,7 @@ class LazyResolvedConfigurationTest {
         val commonMainCompileDependencies = kotlin.metadata().compilations.getByName("commonMain")
             .internal.configurations.compileDependencyConfiguration
 
-        val lazyCommonMainCompileDependencies = LazyResolvedConfiguration(commonMainCompileDependencies)
+        val lazyCommonMainCompileDependencies = LazyResolvedConfigurationWithArtifacts(commonMainCompileDependencies)
 
         assertEquals(
             commonMainCompileDependencies.incoming.resolutionResult.allDependencies,
@@ -105,7 +113,7 @@ class LazyResolvedConfigurationTest {
 
         /* Check okio dependency on linuxX64MainCompile */
         run {
-            val lazyLinuxX64CompileDependencies = LazyResolvedConfiguration(
+            val lazyLinuxX64CompileDependencies = LazyResolvedConfigurationWithArtifacts(
                 kotlin.linuxX64().compilations.getByName("main").internal.configurations.compileDependencyConfiguration
             )
 
@@ -131,7 +139,7 @@ class LazyResolvedConfigurationTest {
         val unresolvedDependency = project.dependencies.create("unresolved:dependency")
         configuration.dependencies.add(unresolvedDependency)
 
-        val lazyConfiguration = LazyResolvedConfiguration(configuration)
+        val lazyConfiguration = LazyResolvedConfigurationWithArtifacts(configuration)
         if (lazyConfiguration.files.toList().isNotEmpty()) fail("Expected no files to be resolved")
         if (lazyConfiguration.resolvedArtifacts.toList().isNotEmpty()) fail("Expected no artifacts to be resolved")
         if (lazyConfiguration.allResolvedDependencies.isNotEmpty()) fail("Expected no resolved dependencies")
@@ -152,13 +160,24 @@ class LazyResolvedConfigurationTest {
     @Test
     fun `test - circular dependency handling`() {
         val project = buildProject()
-        val configuration = project.configurations.create("forTest")
-        configuration.isCanBeConsumed = true
-        // add dependency to itself
-        project.dependencies.add(configuration.name, project.dependencies.project(":", configuration = configuration.name))
-        project.artifacts.add(configuration.name, project.file("artifact.tmp"))
+        val resolvableConfiguration = project.configurations.createResolvable("forTest_resolvable")
+        val consumableConfiguration = project.configurations.createConsumable("forTest_consumable")
 
-        val lazyConfiguration = LazyResolvedConfiguration(configuration)
+        // add dependency from the resolvable configuration to the consumable configuration
+        project.dependencies.add(
+            resolvableConfiguration.name,
+            project.dependencies.project(
+                mapOf("path" to ":", "configuration" to consumableConfiguration.name)
+            )
+        )
+
+        // add dependency from the consumable co to the resolvable configuration
+        resolvableConfiguration.extendsFrom(consumableConfiguration)
+
+        // add artifact onto the consumable configuration
+        project.artifacts.add(consumableConfiguration.name, project.file("artifact.tmp"))
+
+        val lazyConfiguration = LazyResolvedConfigurationWithArtifacts(resolvableConfiguration)
 
         val dependency = lazyConfiguration.allResolvedDependencies.singleOrNull() ?: fail("Expected to have single dependency")
         val id = dependency.resolvedVariant.owner
@@ -172,4 +191,170 @@ class LazyResolvedConfigurationTest {
 
         assertEquals("artifact.tmp", artifactName)
     }
+
+    @Test
+    fun `test - cachingGroupByToNonNullSet`() {
+        val project = buildProject {
+            enableDependencyVerification(false)
+            repositories.mavenCentralCacheRedirector()
+            applyMultiplatformPlugin()
+        }
+
+        val kotlin = project.multiplatformExtension
+        kotlin.jvm()
+        kotlin.linuxX64()
+
+        kotlin.sourceSets.getByName("commonMain").dependencies {
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+        }
+
+        project.evaluate()
+
+        val commonMainCompileDependencies = kotlin.metadata().compilations.getByName("commonMain")
+            .internal.configurations.compileDependencyConfiguration
+
+        val lazyCommonMainCompileDependencies = LazyResolvedConfigurationComponent(commonMainCompileDependencies)
+        val coordinatesMapper = { dependency: DependencyResult ->
+            if (dependency is ResolvedDependencyResult) {
+                val id = dependency.selected.id as ModuleComponentIdentifier
+                "${id.group}:${id.module}"
+            } else null
+        }
+        val variantNameMapper = { dependency: DependencyResult ->
+            if (dependency is ResolvedDependencyResult) {
+                dependency.resolvedVariant.displayName
+            } else null
+        }
+
+        val cache = project.kotlinGradleTaskExecutionCache.get()
+
+        val group = cache.getOrCompute("group") {
+            lazyCommonMainCompileDependencies.groupByNotNullToSet(coordinatesMapper, variantNameMapper)
+        }
+
+        // getting group with the same name but different selectors should return the previously computed group
+        val groupV2 = cache.getOrCompute("group") {
+            lazyCommonMainCompileDependencies.groupByNotNullToSet({ "" }, { "" })
+        }
+        assertSame(
+            group,
+            groupV2
+        )
+
+        assertEquals(
+            mapOf(
+                "org.jetbrains.kotlin:kotlin-stdlib-common" to setOf(
+                    "stdlibCommonElements",
+                ),
+                "org.jetbrains.kotlinx:atomicfu" to setOf(
+                    "metadataApiElements",
+                ),
+                "org.jetbrains.kotlinx:kotlinx-coroutines-core" to setOf(
+                    "metadataApiElements",
+                ),
+            ).prettyPrinted,
+            group.prettyPrinted
+        )
+
+        val reversedGroup = cache.getOrCompute("reversedGroup") {
+            lazyCommonMainCompileDependencies.groupByNotNullToSet(
+                keySelector = variantNameMapper,
+                valueTransform = coordinatesMapper
+            )
+        }
+
+        assertEquals(
+            mapOf(
+                "metadataApiElements" to setOf(
+                    "org.jetbrains.kotlinx:atomicfu",
+                    "org.jetbrains.kotlinx:kotlinx-coroutines-core",
+                ),
+                "stdlibCommonElements" to setOf(
+                    "org.jetbrains.kotlin:kotlin-stdlib-common",
+                ),
+            ).prettyPrinted,
+            reversedGroup.prettyPrinted
+        )
+    }
+
+    @Test
+    fun `test - resolvedDependenciesByKmpModuleId`() {
+        val project = projectWithCoroutinesInCommonMain()
+
+        val resolvedDependencies = project.commonMainCompileDependencies().resolvedDependenciesByKmpModuleId(
+            cache = project.kotlinGradleTaskExecutionCache.get(),
+            projectId = project.path,
+        )
+
+        assertEquals(
+            mapOf(
+                "KmpModuleIdentifier(moduleVersion=org.jetbrains.kotlin:kotlin-stdlib-common, module org.jetbrains.kotlin:kotlin-stdlib-common)" to setOf(
+                    "org.jetbrains.kotlin:kotlin-stdlib-common:1.9.21",
+                ),
+                "KmpModuleIdentifier(moduleVersion=org.jetbrains.kotlinx:atomicfu, module org.jetbrains.kotlinx:atomicfu)" to setOf(
+                    "org.jetbrains.kotlinx:atomicfu:0.23.1",
+                ),
+                "KmpModuleIdentifier(moduleVersion=org.jetbrains.kotlinx:kotlinx-coroutines-core, module org.jetbrains.kotlinx:kotlinx-coroutines-core)" to setOf(
+                    "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0",
+                ),
+            ).prettyPrinted,
+            resolvedDependencies.entries.associate { (kmpModuleId, dependencies) ->
+                kmpModuleId.toString() to dependencies.map { it.toString() }.toSet()
+            }.prettyPrinted
+        )
+    }
+
+    @Test
+    fun `test - resolvedDependenciesByRequested`() {
+        val project = projectWithCoroutinesInCommonMain()
+
+        val resolvedDependencies = project.commonMainCompileDependencies().resolvedDependenciesByRequested(
+            cache = project.kotlinGradleTaskExecutionCache.get(),
+            projectId = project.path,
+        )
+
+        assertEquals(
+            mapOf(
+                "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0" to setOf(
+                    "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0",
+                ),
+                "org.jetbrains.kotlinx:atomicfu:0.23.1" to setOf(
+                    "org.jetbrains.kotlinx:atomicfu:0.23.1",
+                ),
+                "org.jetbrains.kotlin:kotlin-stdlib-common:1.9.21" to setOf(
+                    "org.jetbrains.kotlin:kotlin-stdlib-common:1.9.21",
+                ),
+            ).prettyPrinted,
+            resolvedDependencies.entries.associate { (requested, dependencies) ->
+                requested.toString() to dependencies.map { it.toString() }.toSet()
+            }.prettyPrinted
+        )
+    }
+
+    private fun projectWithCoroutinesInCommonMain(): ProjectInternal {
+        val project = buildProject {
+            enableDependencyVerification(false)
+            repositories.mavenCentralCacheRedirector()
+            applyMultiplatformPlugin()
+        }
+
+        val kotlin = project.multiplatformExtension
+        kotlin.jvm()
+        kotlin.linuxX64()
+
+        kotlin.sourceSets.getByName("commonMain").dependencies {
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+        }
+
+        project.evaluate()
+        return project
+    }
+
+    private fun Project.commonMainCompileDependencies() = LazyResolvedConfigurationComponent(
+        multiplatformExtension
+            .metadata()
+            .compilations
+            .getByName("commonMain")
+            .internal.configurations.compileDependencyConfiguration
+    )
 }

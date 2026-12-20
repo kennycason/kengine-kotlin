@@ -9,23 +9,26 @@ import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.fir.*
+import org.jetbrains.kotlin.fir.caches.getValue
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.utils.equalityBoundTypeOfParameter
 import org.jetbrains.kotlin.fir.declarations.utils.isActual
 import org.jetbrains.kotlin.fir.declarations.utils.isExpect
 import org.jetbrains.kotlin.fir.declarations.utils.isJava
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
 import org.jetbrains.kotlin.fir.resolve.*
-import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
+import org.jetbrains.kotlin.fir.resolve.substitution.asCone
 import org.jetbrains.kotlin.fir.scopes.*
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.symbols.resolvedAnnotationsWithArguments
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.mpp.*
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.calls.mpp.ExpectActualCollectionArgumentsCompatibilityCheckStrategy
 import org.jetbrains.kotlin.resolve.calls.mpp.ExpectActualMatchingContext
 import org.jetbrains.kotlin.resolve.calls.mpp.ExpectActualMatchingContext.AnnotationCallInfo
@@ -40,6 +43,7 @@ import org.jetbrains.kotlin.types.model.SimpleTypeMarker
 import org.jetbrains.kotlin.types.model.TypeSubstitutorMarker
 import org.jetbrains.kotlin.types.model.TypeSystemContext
 import org.jetbrains.kotlin.utils.zipIfSizesAreEqual
+import java.util.concurrent.ConcurrentHashMap
 
 class FirExpectActualMatchingContextImpl private constructor(
     private val actualSession: FirSession,
@@ -69,7 +73,7 @@ class FirExpectActualMatchingContextImpl private constructor(
     override val TypeAliasSymbolMarker.classId: ClassId
         get() = asSymbol().classId
     override val CallableSymbolMarker.callableId: CallableId
-        get() = asSymbol().callableId
+        get() = asSymbol().callableId!!
 
     override val TypeParameterSymbolMarker.parameterName: Name
         get() = asSymbol().name
@@ -90,13 +94,13 @@ class FirExpectActualMatchingContextImpl private constructor(
         get() = asSymbol().resolvedStatus.isCompanion
     override val RegularClassSymbolMarker.isInner: Boolean
         get() = asSymbol().resolvedStatus.isInner
-    override val RegularClassSymbolMarker.isInline: Boolean
-        get() = asSymbol().resolvedStatus.isInline
-    override val RegularClassSymbolMarker.isValue: Boolean
-        get() = asSymbol().resolvedStatus.isInline
-
+    override val RegularClassSymbolMarker.isInlineOrValue: Boolean
+        get() = asSymbol().resolvedStatus.let { it.isInline || it.isValue }
     override val RegularClassSymbolMarker.isFun: Boolean
         get() = asSymbol().resolvedStatus.isFun
+
+    override val RegularClassSymbolMarker.containingClass: ClassLikeSymbolMarker?
+        get() = asSymbol().getContainingClassSymbol()
 
     override val ClassLikeSymbolMarker.typeParameters: List<TypeParameterSymbolMarker>
         get() = asSymbol().typeParameterSymbols
@@ -110,6 +114,33 @@ class FirExpectActualMatchingContextImpl private constructor(
         get() = asSymbol().resolvedStatus.modality
     override val CallableSymbolMarker.visibility: Visibility
         get() = asSymbol().resolvedStatus.visibility
+
+    override val mustUseMatcher: ExpectActualMatchingContext.MustUseMatcher = object : ExpectActualMatchingContext.MustUseMatcher {
+        override fun matches(
+            expectCallable: CallableSymbolMarker,
+            actualCallable: CallableSymbolMarker,
+            containingExpectClass: RegularClassSymbolMarker?,
+        ): Boolean = actualSession.mustUseReturnValueStatusComponent.isExpectActualIgnorabilityCompatible(
+            actualSession,
+            expectCallable.asSymbol(),
+            actualCallable.asSymbol(),
+            containingExpectClass?.asSymbol()
+        )
+    }
+
+    override val equalityBoundMatcher: ExpectActualMatchingContext.EqualityBoundMatcher =
+        object : ExpectActualMatchingContext.EqualityBoundMatcher {
+            override fun matches(
+                expectSimpleFunction: CallableSymbolMarker,
+                actualSimpleFunction: CallableSymbolMarker,
+                substitutorMarker: TypeSubstitutorMarker,
+            ): Boolean {
+                val expectEqualityBound = (expectSimpleFunction.asSymbol() as? FirNamedFunctionSymbol)?.equalityBoundTypeOfParameter
+                val actualEqualityBound = (actualSimpleFunction.asSymbol() as? FirNamedFunctionSymbol)?.equalityBoundTypeOfParameter
+
+                return areCompatibleExpectActualTypes(expectEqualityBound, actualEqualityBound)
+            }
+        }
 
     override val CallableSymbolMarker.isExpect: Boolean
         get() = asSymbol().resolvedStatus.isExpect
@@ -139,6 +170,9 @@ class FirExpectActualMatchingContextImpl private constructor(
     override val PropertySymbolMarker.setter: FunctionSymbolMarker?
         get() = asSymbol().setterSymbol
 
+    override val PropertySymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
+        get() = asSymbol().contextParameterSymbols
+
     override fun createExpectActualTypeParameterSubstitutor(
         expectActualTypeParameters: List<Pair<TypeParameterSymbolMarker, TypeParameterSymbolMarker>>,
         parentSubstitutor: TypeSubstitutorMarker?,
@@ -147,7 +181,7 @@ class FirExpectActualMatchingContextImpl private constructor(
         return createExpectActualTypeParameterSubstitutor(
             expectActualTypeParameters as List<Pair<FirTypeParameterSymbol, FirTypeParameterSymbol>>,
             actualSession,
-            parentSubstitutor as ConeSubstitutor?
+            parentSubstitutor?.asCone()
         )
     }
 
@@ -181,8 +215,8 @@ class FirExpectActualMatchingContextImpl private constructor(
 
             for (name in scope.getClassifierNames()) {
                 scope.processClassifiersByName(name) {
-                    // We should skip nested classes from supertypes here
-                    if (it is FirRegularClassSymbol && it.classId.parentClassId == symbol.classId) {
+                    // We should skip nested class like declarations from supertypes here
+                    if (it is FirClassLikeSymbol<*> && it.classId.outerClassId == symbol.classId) {
                         add(it)
                     }
                 }
@@ -253,17 +287,17 @@ class FirExpectActualMatchingContextImpl private constructor(
     }
 
     override fun RegularClassSymbolMarker.collectEnumEntryNames(): List<Name> {
-        return asSymbol().fir.collectEnumEntries().map { it.name }
+        return asSymbol().fir.collectEnumEntries(actualSession).map { it.name }
     }
 
     override fun RegularClassSymbolMarker.collectEnumEntries(): List<DeclarationSymbolMarker> {
-        return asSymbol().fir.collectEnumEntries().map { it.symbol }
+        return asSymbol().fir.collectEnumEntries(actualSession).map { it.symbol }
     }
 
     override val CallableSymbolMarker.dispatchReceiverType: SimpleTypeMarker?
         get() = asSymbol().dispatchReceiverType
     override val CallableSymbolMarker.extensionReceiverType: KotlinTypeMarker?
-        get() = asSymbol().resolvedReceiverTypeRef?.coneType
+        get() = asSymbol().resolvedReceiverType
     override val CallableSymbolMarker.extensionReceiverTypeRef: TypeRefMarker?
         get() = asSymbol().resolvedReceiverTypeRef
     override val CallableSymbolMarker.returnType: KotlinTypeMarker
@@ -290,6 +324,9 @@ class FirExpectActualMatchingContextImpl private constructor(
 
     override val FunctionSymbolMarker.valueParameters: List<ValueParameterSymbolMarker>
         get() = asSymbol().valueParameterSymbols
+
+    override val FunctionSymbolMarker.contextParameters: List<ValueParameterSymbolMarker>
+        get() = asSymbol().contextParameterSymbols
 
     override val ValueParameterSymbolMarker.isVararg: Boolean
         get() = asSymbol().isVararg
@@ -336,8 +373,8 @@ class FirExpectActualMatchingContextImpl private constructor(
                 return false
             }
         }
-        val actualizedExpectType = (expectType as ConeKotlinType).actualize()
-        val actualizedActualType = (actualType as ConeKotlinType).actualize()
+        val actualizedExpectType = expectType.asCone().actualize()
+        val actualizedActualType = actualType.asCone().actualize()
 
         if (parameterOfAnnotationComparisonMode && actualizedExpectType is ConeClassLikeType && actualizedExpectType.isArrayType &&
             actualizedActualType is ConeClassLikeType && actualizedActualType.isArrayType
@@ -436,7 +473,7 @@ class FirExpectActualMatchingContextImpl private constructor(
         }
         val symbol = asSymbol()
         val classSymbol = containingExpectClass.asSymbol()
-        if (symbol !is FirConstructorSymbol && symbol.dispatchReceiverType?.classId != classSymbol.classId) {
+        if (symbol !is FirConstructorSymbol && symbol.dispatchReceiverType.let { it != null && it.classId != classSymbol.classId }) {
             return true
         }
         return symbol.isSubstitutionOrIntersectionOverride
@@ -447,6 +484,9 @@ class FirExpectActualMatchingContextImpl private constructor(
 
     override val CallableSymbolMarker.hasStableParameterNames: Boolean
         get() = asSymbol().rawStatus.hasStableParameterNames
+
+    override val CallableSymbolMarker.shouldMatchByParameterNames: Boolean
+        get() = false
 
     override val CallableSymbolMarker.isJavaField: Boolean
         get() = this is FirFieldSymbol && this.fir.unwrapFakeOverrides().isJava
@@ -468,8 +508,7 @@ class FirExpectActualMatchingContextImpl private constructor(
         return areFirAnnotationsEqual(
             expectAnnotation.getFirAnnotation(),
             actualAnnotation.getFirAnnotation(),
-            collectionArgumentsCompatibilityCheckStrategy,
-            actualSession
+            collectionArgumentsCompatibilityCheckStrategy
         )
     }
 
@@ -483,7 +522,10 @@ class FirExpectActualMatchingContextImpl private constructor(
             get() = getAnnotationClass()?.getRetention(actualSession) == AnnotationRetention.SOURCE
 
         override val isOptIn: Boolean
-            get() = getAnnotationClass()?.hasAnnotation(OptInNames.REQUIRES_OPT_IN_CLASS_ID, actualSession) ?: false
+            get() = getAnnotationClass().hasAnnotation(OptInNames.REQUIRES_OPT_IN_CLASS_ID, actualSession)
+
+        override val isOptionalExpectation: Boolean
+            get() = getAnnotationClass().hasAnnotation(StandardClassIds.Annotations.OptionalExpectation, actualSession)
 
         private fun getAnnotationClass(): FirRegularClassSymbol? =
             getAnnotationConeType()?.toRegularClassSymbol(actualSession)
@@ -527,7 +569,7 @@ class FirExpectActualMatchingContextImpl private constructor(
     ) {
         if (containingExpectClassSymbol == null || containingActualClassSymbol == null) return
 
-        for ((incompatibility, actualSymbols) in actualSymbolsByIncompatibility.entries) {
+        for ([incompatibility, actualSymbols] in actualSymbolsByIncompatibility.entries) {
             for (actualSymbol in actualSymbols) {
                 containingActualClassSymbol.asSymbol().addMemberExpectForActualMapping(
                     expectSymbol.asSymbol(),
@@ -544,12 +586,10 @@ class FirExpectActualMatchingContextImpl private constructor(
         expectClassSymbol: FirRegularClassSymbol, compatibility: ExpectActualMatchingCompatibility,
     ) {
         check(allowedWritingMemberExpectForActualMapping) { "Writing memberExpectForActual is not allowed in this context" }
-        val fir = fir
-        val expectForActualMap = fir.memberExpectForActual ?: mutableMapOf()
-        fir.memberExpectForActual = expectForActualMap
+        val expectForActualMap = actualSession.expectActualMappingStorage.cache.getValue(this)
 
-        val expectToCompatibilityMap = expectForActualMap.asMutableMap()
-            .computeIfAbsent(actualMember to expectClassSymbol) { mutableMapOf() }
+        val expectToCompatibilityMap = expectForActualMap
+            .computeIfAbsent(actualMember to expectClassSymbol) { ConcurrentHashMap() }
 
         /*
         Don't report when value is overwritten, because it's the case for actual inner classes:
@@ -560,10 +600,8 @@ class FirExpectActualMatchingContextImpl private constructor(
         }
         Can be fixed after KT-61361.
          */
-        expectToCompatibilityMap.asMutableMap()[expectMember] = compatibility
+        expectToCompatibilityMap[expectMember] = compatibility
     }
-
-    private fun <K, V> Map<K, V>.asMutableMap(): MutableMap<K, V> = this as MutableMap
 
     override val checkClassScopesForAnnotationCompatibility: Boolean = true
 
@@ -576,7 +614,7 @@ class FirExpectActualMatchingContextImpl private constructor(
         actualClass: RegularClassSymbolMarker,
         actualMember: DeclarationSymbolMarker,
     ): Map<FirBasedSymbol<*>, ExpectActualMatchingCompatibility> {
-        val mapping = actualClass.asSymbol().fir.memberExpectForActual
+        val mapping = actualSession.expectActualMappingStorage.cache.getValueIfComputed(actualClass.asSymbol())
         return mapping?.get(actualMember to expectClass) ?: emptyMap()
     }
 
@@ -624,11 +662,11 @@ class FirExpectActualMatchingContextImpl private constructor(
             expectDelegatedTypeRef is FirUserTypeRef && actualDelegatedTypeRef is FirUserTypeRef -> {
                 val expectQualifier = expectDelegatedTypeRef.qualifier
                 val actualQualifier = actualDelegatedTypeRef.qualifier
-                for ((expectPart, actualPart) in expectQualifier.zipIfSizesAreEqual(actualQualifier).orEmpty()) {
+                for ([expectPart, actualPart] in expectQualifier.zipIfSizesAreEqual(actualQualifier).orEmpty()) {
                     val expectPartTypeArguments = expectPart.typeArgumentList.typeArguments
                     val actualPartTypeArguments = actualPart.typeArgumentList.typeArguments
                     val zippedArgs = expectPartTypeArguments.zipIfSizesAreEqual(actualPartTypeArguments).orEmpty()
-                    for ((expectTypeArgument, actualTypeArgument) in zippedArgs) {
+                    for ([expectTypeArgument, actualTypeArgument] in zippedArgs) {
                         if (expectTypeArgument !is FirTypeProjectionWithVariance || actualTypeArgument !is FirTypeProjectionWithVariance) {
                             continue
                         }
@@ -651,10 +689,18 @@ class FirExpectActualMatchingContextImpl private constructor(
 
                 val expectParams = expectDelegatedTypeRef.parameters
                 val actualParams = actualDelegatedTypeRef.parameters
-                for ((expectParam, actualParam) in expectParams.zipIfSizesAreEqual(actualParams).orEmpty()) {
+                for ([expectParam, actualParam] in expectParams.zipIfSizesAreEqual(actualParams).orEmpty()) {
                     checkAnnotationsOnTypeRefAndArgumentsImpl(
                         expectContainingSymbol, actualContainingSymbol,
                         expectParam.returnTypeRef, actualParam.returnTypeRef, checker
+                    )
+                }
+                val expectContextParameters = expectDelegatedTypeRef.contextParameterTypeRefs
+                val actualContextParameters = actualDelegatedTypeRef.contextParameterTypeRefs
+                for ([expectParam, actualParam] in expectContextParameters.zipIfSizesAreEqual(actualContextParameters).orEmpty()) {
+                    checkAnnotationsOnTypeRefAndArgumentsImpl(
+                        expectContainingSymbol, actualContainingSymbol,
+                        expectParam, actualParam, checker
                     )
                 }
             }

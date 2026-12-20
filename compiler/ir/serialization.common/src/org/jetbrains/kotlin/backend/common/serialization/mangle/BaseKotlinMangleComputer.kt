@@ -5,7 +5,9 @@
 
 package org.jetbrains.kotlin.backend.common.serialization.mangle
 
+import org.jetbrains.kotlin.ir.symbols.IrSymbol
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.types.model.*
 
 /**
@@ -27,6 +29,10 @@ abstract class BaseKotlinMangleComputer<Declaration, Type, TypeParameter, ValueP
     protected val builder: StringBuilder,
     protected val mode: MangleMode,
     protected val allowOutOfScopeTypeParameters: Boolean = false,
+    // FIXME: Use effective variance by default (i.e. in regular Klibs), according to the Klib spec.
+    // NOTE: If we start using effective variance instead of declared variance, we must take into account
+    // binary compatibility implications.
+    private val useEffectiveTypeVariances: Boolean
 ) : KotlinMangleComputer<Declaration>
         where Declaration : Any,
               Type : KotlinTypeMarker,
@@ -109,11 +115,13 @@ abstract class BaseKotlinMangleComputer<Declaration, Type, TypeParameter, ValueP
         builder.appendName(name)
     }
 
-    protected abstract fun getContextReceiverTypes(function: FunctionDeclaration): List<Type>
+    protected abstract fun getContextParameters(function: FunctionDeclaration): List<ValueParameter>
 
-    protected abstract fun getExtensionReceiverParameterType(function: FunctionDeclaration): Type?
+    protected abstract fun getExtensionReceiverParameter(function: FunctionDeclaration): ValueParameter?
 
-    protected abstract fun getValueParameters(function: FunctionDeclaration): List<ValueParameter>
+    protected abstract fun getRegularParameters(function: FunctionDeclaration): List<ValueParameter>
+
+    protected abstract fun getCompanionExtensionName(function: FunctionDeclaration): String?
 
     protected abstract fun getReturnType(function: FunctionDeclaration): Type?
 
@@ -167,19 +175,28 @@ abstract class BaseKotlinMangleComputer<Declaration, Type, TypeParameter, ValueP
             builder.appendSignature(MangleConstant.STATIC_MEMBER_MARK)
         }
 
+        val companionExtensionClassName = getCompanionExtensionName(this)
+        if (companionExtensionClassName != null) {
+            builder.appendSignature(MangleConstant.COMPANION_EXTENSION_MARK)
+            builder.appendSignature(MangleConstant.EXTENSION_RECEIVER_PREFIX)
+            builder.appendSignature(companionExtensionClassName)
+        }
+
         platformSpecificFunctionMarks().forEach { builder.appendSignature(it) }
 
-        getContextReceiverTypes(this).forEach {
-            builder.appendSignature(MangleConstant.CONTEXT_RECEIVER_PREFIX)
-            mangleType(builder, it, session)
+        val contextParameters = getContextParameters(this)
+        if (contextParameters.isNotEmpty()) {
+            contextParameters.collectForMangler(builder, MangleConstant.VALUE_PARAMETERS) {
+                mangleValueParameter(this, it, session)
+            }
         }
 
-        getExtensionReceiverParameterType(this)?.let {
+        getExtensionReceiverParameter(this)?.let {
             builder.appendSignature(MangleConstant.EXTENSION_RECEIVER_PREFIX)
-            mangleType(builder, it, session)
+            mangleValueParameter(builder, it, session)
         }
 
-        getValueParameters(this).collectForMangler(builder, MangleConstant.VALUE_PARAMETERS) {
+        getRegularParameters(this).collectForMangler(builder, MangleConstant.VALUE_PARAMETERS) {
             appendSignature(
                 makePlatformSpecificFunctionNameMangleComputer(this@mangleSignature)
                     .computePlatformSpecificValueParameterPrefix(it)
@@ -262,17 +279,23 @@ abstract class BaseKotlinMangleComputer<Declaration, Type, TypeParameter, ValueP
 
     protected fun mangleTypeArguments(tBuilder: StringBuilder, type: Type, declarationSiteSession: Session) =
         with(getTypeSystemContext(declarationSiteSession)) {
-            val typeArguments = type.getArguments().zip(type.typeConstructor().getParameters())
+            val typeArguments = type.getArguments()
             if (typeArguments.isEmpty()) return
+
+            val typeParameters = if (useEffectiveTypeVariances) type.typeConstructor().getParameters() else null
             @Suppress("UNUSED_DESTRUCTURED_PARAMETER_ENTRY")
-            typeArguments.collectForMangler(tBuilder, MangleConstant.TYPE_ARGUMENTS) { (typeArgument, typeParameter) ->
+            typeArguments.withIndex().collectForMangler(tBuilder, MangleConstant.TYPE_ARGUMENTS) { [index, typeArgument] ->
                 when {
                     typeArgument.isStarProjection() -> appendSignature(MangleConstant.STAR_MARK)
                     else -> {
-                        // FIXME: Use effective variance here according to the klib spec: `org.jetbrains.kotlin.types.AbstractTypeChecker.effectiveVariance(typeParameter.getVariance(), typeArgument.getVariance())`
-                        // NOTE: If we start using effective variance instead of declared variance, we must take into account
-                        // binary compatibility implications.
-                        val variance = typeArgument.getVariance()
+                        val variance = if (useEffectiveTypeVariances) {
+                            val typeParameter = typeParameters!![index]
+                            AbstractTypeChecker.effectiveVariance(
+                                typeParameter.getVariance(), typeArgument.getVariance()
+                            ) ?: typeArgument.getVariance()
+                        } else {
+                            typeArgument.getVariance()
+                        }
                         if (variance != TypeVariance.INV) {
                             appendSignature(variance.presentation)
                             appendSignature(MangleConstant.VARIANCE_SEPARATOR)

@@ -3,7 +3,3 @@ public final class CodeFragment {
     public method <init>(): void
     public final static method run(p0: Foo): void
 }
-
-public final class ContextKt
-
-public final class Foo

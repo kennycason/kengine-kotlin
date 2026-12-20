@@ -47,7 +47,7 @@ internal fun deserializeTarget(parameters: CommonizerParameters, target: Commoni
 internal fun commonizeTarget(
     parameters: CommonizerParameters,
     inputs: TargetDependent<CirTreeRoot?>,
-    output: CommonizerTarget
+    output: CommonizerTarget,
 ): CirRootNode? {
     val availableTrees = inputs.filterNonNull()
     /* Nothing to merge */
@@ -84,12 +84,17 @@ internal fun commonizeTarget(
 internal fun serializeTarget(
     parameters: CommonizerParameters,
     commonized: CirRootNode,
-    outputTarget: SharedCommonizerTarget
+    outputTarget: SharedCommonizerTarget,
 ): Unit = parameters.logger.progress(outputTarget, "Serialized target") {
     CirTreeSerializer.serializeSingleTarget(commonized, commonized.indexOfCommon, parameters.statsCollector) { metadataModule ->
         val libraryName = metadataModule.name
         val serializedMetadata = with(metadataModule.write(ChunkedKlibModuleFragmentWriteStrategy())) {
-            SerializedMetadata(header, fragments, fragmentNames)
+            SerializedMetadata(
+                header,
+                fragments,
+                fragmentNames,
+                metadataVersion.toArray()
+            )
         }
         val manifestData = parameters.manifestProvider[outputTarget].buildManifest(libraryName)
         parameters.resultsConsumer.consume(

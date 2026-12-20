@@ -5,14 +5,15 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
-#include "GCStatistics.hpp"
+#include "gc/GCStatistics.hpp"
 #include "ManuallyScoped.hpp"
 #include "ObjectData.hpp"
 #include "concurrent/ParallelProcessor.hpp"
-#include "ThreadRegistry.hpp"
+#include "mm/ThreadRegistry.hpp"
 #include "Utils.hpp"
 
 namespace kotlin::gc::mark {
@@ -69,7 +70,7 @@ private:
  * Parallel mark dispatcher.
  * Mark can be performed on one or more threads.
  * Each threads wanting to participate have to execute an appropriate run- routine when ready to mark.
- * There must be exactly one executor of a `runMainInSTW()`.
+ * There must be exactly one executor of a `markInSTW()`.
  *
  * Mark workers are able to balance work between each other through sharing/stealing.
  */
@@ -113,19 +114,18 @@ public:
         }
     };
 
-    ParallelMark(bool mutatorsCooperate);
+    explicit ParallelMark(bool mutatorsCooperate);
 
-    void beginMarkingEpoch(gc::GCHandle gcHandle);
-    void endMarkingEpoch();
+    void setupBeforeSTW(gc::GCHandle gcHandle);
 
     /** To be run by a single "main" GC thread during STW. */
-    void runMainInSTW();
+    void markInSTW();
 
     /**
      * To be run by mutator threads that would like to participate in mark.
      * Will wait for STW detection by a "main" routine.
      */
-    void runOnMutator(mm::ThreadData& mutatorThread);
+    void markOnMutator(mm::ThreadData& mutatorThread);
 
     /**
      * To be run by auxiliary GC threads.
@@ -163,6 +163,7 @@ private:
     void completeMutatorsRootSet(MarkTraits::MarkQueue& markQueue);
     void tryCollectRootSet(mm::ThreadData& thread, ParallelProcessor::Worker& markQueue);
     void parallelMark(ParallelProcessor::Worker& worker);
+    void endMarkingEpoch();
 
     std::optional<ParallelProcessor::Worker> createWorker();
 
@@ -178,6 +179,24 @@ private:
 
     std::mutex workerCreationMutex_;
     std::atomic<std::size_t> activeWorkersCount_ = 0;
+};
+
+class ParallelMarkThreadData : private Pinned {
+public:
+    ParallelMarkThreadData(ParallelMark& markDispatcher, mm::ThreadData& threadData) noexcept;
+
+    void onSuspendForGC() noexcept;
+
+    bool tryLockRootSet() noexcept;
+    void publish() noexcept;
+    bool published() const noexcept;
+    void clearMarkFlags() noexcept;
+
+private:
+    ParallelMark& markDispatcher_;
+    mm::ThreadData& threadData_;
+    std::atomic<bool> rootSetLocked_ = false;
+    std::atomic<bool> published_ = false;
 };
 
 } // namespace kotlin::gc::mark

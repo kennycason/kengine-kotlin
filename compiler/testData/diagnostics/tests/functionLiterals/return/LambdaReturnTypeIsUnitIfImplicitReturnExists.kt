@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-63563
 
 fun foo(x: () -> Any) = x()
@@ -20,3 +20,5 @@ fun main2() {
     }
 }
 
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, functionalType, ifExpression, integerLiteral,
+lambdaLiteral, nullableType, stringLiteral, typeParameter */

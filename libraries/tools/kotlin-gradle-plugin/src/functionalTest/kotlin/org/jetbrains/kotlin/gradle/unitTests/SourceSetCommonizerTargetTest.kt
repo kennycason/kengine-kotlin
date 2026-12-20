@@ -4,7 +4,7 @@
  */
 
 /* Associate compilations are not yet supported by the IDE. KT-34102 */
-@file:Suppress("invisible_reference", "invisible_member", "FunctionName", "DuplicatedCode")
+@file:Suppress("invisible_reference", "invisible_member", "DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.unitTests
 
@@ -38,6 +38,7 @@ class SourceSetCommonizerTargetTest {
     @Test
     fun `linux macos`() {
         kotlin.linuxX64("linux")
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         kotlin.macosX64("macos")
 
         val commonMain = kotlin.sourceSets.getByName("commonMain")
@@ -60,6 +61,7 @@ class SourceSetCommonizerTargetTest {
     @Test
     fun `nativeMain linux macos`() {
         kotlin.linuxX64("linux")
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         kotlin.macosX64("macos")
 
         val commonMain = kotlin.sourceSets.getByName("commonMain")
@@ -119,7 +121,9 @@ class SourceSetCommonizerTargetTest {
     @Test
     fun `nativeMain iosMain linux macos iosX64 iosArm64`() {
         kotlin.linuxX64("linux")
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         kotlin.macosX64("macos")
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         kotlin.iosX64("iosX64")
         kotlin.iosArm64("iosArm64")
 
@@ -174,6 +178,7 @@ class SourceSetCommonizerTargetTest {
     @Test
     fun `nativeMain linux macos jvm`() {
         kotlin.linuxX64("linux")
+        @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
         kotlin.macosX64("macos")
         kotlin.jvm("jvm")
 
@@ -213,8 +218,7 @@ class SourceSetCommonizerTargetTest {
         val nativeMain = kotlin.sourceSets.create("nativeMain")
 
         listOf(linux1, linux2).forEach { target ->
-            @Suppress("DEPRECATION")
-            target.compilations.getByName("main").source(nativeMain)
+            target.compilations.getByName("main").defaultSourceSet.dependsOn(nativeMain)
         }
 
         assertEquals(

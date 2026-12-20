@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface Base
@@ -14,3 +14,6 @@ fun <T, R : Base> bar(f: (T) -> Inv<R>, p: Int = 4) {}
 fun test() {
     bar(::foo)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, functionalType, integerLiteral,
+interfaceDeclaration, nullableType, stringLiteral, typeConstraint, typeParameter */

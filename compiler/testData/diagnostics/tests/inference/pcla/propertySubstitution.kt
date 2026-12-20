@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 interface FirJavaClass2 {
@@ -43,3 +43,7 @@ fun foo(firJavaClass: FirJavaClass2, enhancement: FirSignatureEnhancement2) {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, assignment, classDeclaration, equalityExpression, funWithExtensionReceiver,
+functionDeclaration, functionalType, getter, inline, interfaceDeclaration, lambdaLiteral, lateinit, localProperty,
+nullableType, propertyDeclaration, propertyWithExtensionReceiver, safeCall, smartcast, thisExpression, typeWithExtension */

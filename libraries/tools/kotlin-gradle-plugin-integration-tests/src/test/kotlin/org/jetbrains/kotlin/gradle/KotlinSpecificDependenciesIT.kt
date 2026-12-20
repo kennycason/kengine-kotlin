@@ -12,6 +12,7 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.extension.ExtensionContext
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.*
+import org.junit.jupiter.params.support.ParameterDeclarations
 import java.nio.file.Path
 import java.util.*
 import java.util.stream.Stream
@@ -74,13 +75,14 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @JsGradlePluginTests
     @DisplayName("JS: kotlin-stdlib dependency is added by default")
     @GradleTest
+    @TestMetadata("kotlin-js-plugin-project")
     fun testStdlibByDefaultJs(gradleVersion: GradleVersion) {
         project(
             "kotlin-js-plugin-project",
             gradleVersion,
         ) {
             buildGradleKts.modify { it.lines().filter { "html" !in it }.joinToString("\n") }
-            kotlinSourcesDir().resolve("Main.kt").modify { "fun f() = listOf(1, 2, 3).joinToString()" }
+            kotlinSourcesDir("jsMain").resolve("Main.kt").modify { "fun f() = listOf(1, 2, 3).joinToString()" }
             removeDependencies(buildGradleKts)
 
             checkTaskCompileClasspath(
@@ -94,13 +96,14 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @JsGradlePluginTests
     @DisplayName("JS: kotlin-stdlib dependency is not added when disabled via properties")
     @GradleTest
+    @TestMetadata("kotlin-js-plugin-project")
     fun testStdlibDisabledJs(gradleVersion: GradleVersion) {
         project(
             "kotlin-js-plugin-project",
             gradleVersion,
         ) {
             buildGradleKts.modify { it.lines().filter { "html" !in it }.joinToString("\n") }
-            kotlinSourcesDir().resolve("Main.kt").modify { "fun f() = listOf(1, 2, 3).joinToString()" }
+            kotlinSourcesDir("jsMain").resolve("Main.kt").modify { "fun f() = listOf(1, 2, 3).joinToString()" }
             removeDependencies(buildGradleKts)
 
             gradleProperties.appendText(
@@ -124,14 +127,15 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     fun testStdlibDefaultAndroid(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        jdkVersion: JdkVersions.ProvidedJdk
+        jdkVersion: JdkVersions.ProvidedJdk,
     ) {
         project(
             "AndroidLibraryKotlinProject",
             gradleVersion,
-            buildOptions = defaultBuildOptions.copy(
-                androidVersion = agpVersion,
-            ),
+            buildOptions = defaultBuildOptions
+                .copy(
+                    androidVersion = agpVersion,
+                ),
             buildJdk = jdkVersion.location
         ) {
             removeDependencies(buildGradle)
@@ -149,14 +153,15 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     fun testStdlibDisabledAndroid(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        jdkVersion: JdkVersions.ProvidedJdk
+        jdkVersion: JdkVersions.ProvidedJdk,
     ) {
         project(
             "AndroidLibraryKotlinProject",
             gradleVersion,
-            buildOptions = defaultBuildOptions.copy(
-                androidVersion = agpVersion,
-            ),
+            buildOptions = defaultBuildOptions
+                .copy(
+                    androidVersion = agpVersion,
+                ),
             buildJdk = jdkVersion.location
         ) {
             removeDependencies(buildGradle)
@@ -368,10 +373,11 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @AndroidGradlePluginTests
     @DisplayName("Android: Kotlin test single dependency in unit tests")
     @GradleAndroidTest
+    @AndroidTestVersions(maxVersion = TestVersions.AGP.AGP_813)
     fun kotlinTestSingleDependencyAndroidUnitTests(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        jdkVersion: JdkVersions.ProvidedJdk
+        jdkVersion: JdkVersions.ProvidedJdk,
     ) {
         project(
             "AndroidLibraryKotlinProject",
@@ -397,7 +403,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     fun kotlinTestSingleDependencyAndroidUiTests(
         gradleVersion: GradleVersion,
         agpVersion: String,
-        jdkVersion: JdkVersions.ProvidedJdk
+        jdkVersion: JdkVersions.ProvidedJdk,
     ) {
         project(
             "AndroidLibraryKotlinProject",
@@ -429,13 +435,14 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @JsGradlePluginTests
     @DisplayName("JS: Kotlin test single dependency")
     @GradleTest
+    @TestMetadata("kotlin-js-plugin-project")
     fun kotlinTestSingleDependencyJs(gradleVersion: GradleVersion) {
         project(
             "kotlin-js-plugin-project",
             gradleVersion,
         ) {
             assertKotlinTestDependency(
-                listOf("testImplementation"),
+                listOf("jsTestImplementation"),
                 mapOf("compileTestKotlinJs" to listOf("kotlin-test-js")),
                 isBuildGradleKts = true
             )
@@ -453,16 +460,6 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
                     "compileTestKotlinJvm" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}.jar", "kotlin-test-junit"),
                     "compileTestKotlinJs" to listOf("kotlin-test-js")
                 ),
-                mapOf(
-                    "commonTestImplementationDependenciesMetadata" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-
-                    /*
-                    implementation, api and compileOnly scoped metadata configurations are deprecated and report the same dependencies.
-                    The IDE does not rely on which exact configuration returned the dependencies.
-                    */
-                    "commonTestApiDependenciesMetadata" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-                    "commonTestCompileOnlyDependenciesMetadata" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-                ),
                 isBuildGradleKts = true
             )
         }
@@ -479,12 +476,6 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
                     "compileTestKotlinJvm" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}.jar", "kotlin-test-junit"),
                     "compileTestKotlinJs" to listOf("kotlin-test-js")
                 ),
-                mapOf(
-                    "commonTestApiDependenciesMetadata" to listOf("!kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-                    "commonTestCompileOnlyDependenciesMetadata" to listOf("!kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-                    "jvmAndJsTestApiDependenciesMetadata" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-                    "jvmAndJsTestCompileOnlyDependenciesMetadata" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}-all"),
-                ),
                 isBuildGradleKts = true
             )
         }
@@ -500,9 +491,6 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
                 mapOf(
                     "compileTestKotlinJvm" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}.jar", "kotlin-test-junit"),
                 ),
-                mapOf(
-                    "commonTestImplementationDependenciesMetadata" to listOf("kotlin-test-${defaultBuildOptions.kotlinVersion}-all")
-                ),
                 isBuildGradleKts = true
             )
         }
@@ -515,7 +503,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @ArgumentsSource(GradleAndTestFrameworksArgumentsProvider::class)
     fun testFrameworkSelectionJvm(
         gradleVersion: GradleVersion,
-        testFramework: Pair<String, String>
+        testFramework: Pair<String, String>,
     ) {
         project("simpleProject", gradleVersion) {
             removeDependencies(buildGradle)
@@ -538,7 +526,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @ArgumentsSource(GradleAndTestFrameworksArgumentsProvider::class)
     fun testFrameworkSelectionMppJvm(
         gradleVersion: GradleVersion,
-        testFramework: Pair<String, String>
+        testFramework: Pair<String, String>,
     ) {
         project("jvm-and-js-hmpp", gradleVersion) {
             removeDependencies(buildGradleKts)
@@ -562,7 +550,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @ArgumentsSource(GradleAndTestFrameworksArgumentsProvider::class)
     fun testFrameworkSelectionMppCommon(
         gradleVersion: GradleVersion,
-        testFramework: Pair<String, String>
+        testFramework: Pair<String, String>,
     ) {
         project("jvm-and-js-hmpp", gradleVersion) {
             removeDependencies(buildGradleKts)
@@ -663,9 +651,6 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     @JvmGradlePluginTests
     @DisplayName("KT-65271: Don't mutate dependency after it is being finalized")
     @GradleTest
-    @GradleTestVersions(
-        additionalVersions = [TestVersions.Gradle.G_8_6]
-    )
     @TestMetadata("kt-65271-test-suite-with-kotlin-test-dependency")
     fun testDontMutateDependencyAfterItIsFinalized(gradleVersion: GradleVersion) {
         project("kt-65271-test-suite-with-kotlin-test-dependency", gradleVersion) {
@@ -679,7 +664,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
         configurationsToAddDependency: List<String>,
         classpathElementsExpectedByTask: Map<String, List<String>>,
         filesExpectedByConfiguration: Map<String, List<String>> = emptyMap(),
-        isBuildGradleKts: Boolean = false
+        isBuildGradleKts: Boolean = false,
     ) {
         val buildFile = if (isBuildGradleKts) buildGradleKts else buildGradle
         removeDependencies(buildFile)
@@ -712,7 +697,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
         configurationName: String,
         checkModulesInResolutionResult: List<String> = emptyList(),
         checkModulesNotInResolutionResult: List<String> = emptyList(),
-        isBuildGradleKts: Boolean
+        isBuildGradleKts: Boolean,
     ) {
         val expression = """configurations["$configurationName"].toList()"""
         checkPrintedItems(
@@ -729,16 +714,12 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
         taskPath: String,
         checkModulesInClasspath: List<String> = emptyList(),
         checkModulesNotInClasspath: List<String> = emptyList(),
-        isBuildGradleKts: Boolean = false
+        isBuildGradleKts: Boolean = false,
     ) {
         val subproject = taskPath.substringBeforeLast(":").takeIf { it.isNotEmpty() && it != taskPath }
         val taskName = taskPath.removePrefix(subproject.orEmpty())
-        val taskClass = if (isBuildGradleKts) {
-            "org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompileTool<*>"
-        } else {
-            "org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompileTool<?>"
-        }
-        val expression = """(tasks.getByName("$taskName") as $taskClass).libraries.toList()"""
+        val taskClass = "org.jetbrains.kotlin.gradle.tasks.KotlinCompileTool"
+        val expression = """(tasks.getByName("$taskName") as $taskClass).libraries"""
         checkPrintedItems(subproject, taskPath, expression, checkModulesInClasspath, checkModulesNotInClasspath, isBuildGradleKts)
     }
 
@@ -748,7 +729,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
         itemsExpression: String,
         checkAnyItemsContains: List<String>,
         checkNoItemContains: List<String>,
-        isBuildGradleKts: Boolean
+        isBuildGradleKts: Boolean,
     ) {
         val printingTaskName = "printItems${UUID.randomUUID()}"
         val buildFile = if (subproject != null) {
@@ -757,13 +738,18 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
             if (isBuildGradleKts) buildGradleKts else buildGradle
         }
 
-        buildFile.appendText(
-            """
+        val defineKeyword = if (isBuildGradleKts) "val" else "def"
 
-            tasks.register("$printingTaskName") {
+        buildFile.appendText(
+            $$"""
+
+            tasks.register("$$printingTaskName") {
                 if ("transformDependenciesMetadata" in tasks.names) dependsOn("transformDependenciesMetadata")
+                $$defineKeyword taskName = "$$printingTaskName"
+                $$defineKeyword value = $$itemsExpression
                 doLast {
-                    println("###$printingTaskName " + $itemsExpression)
+                    $$defineKeyword items = value.toList()
+                    println("###${taskName} ${items}")
                 }
             }
             """.trimIndent()
@@ -786,7 +772,7 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
     }
 
     private fun removeDependencies(
-        buildGradleFile: Path
+        buildGradleFile: Path,
     ) {
         buildGradleFile.modify {
             it.lines()
@@ -799,9 +785,10 @@ class KotlinSpecificDependenciesIT : KGPBaseTest() {
 
     internal class GradleAndTestFrameworksArgumentsProvider : GradleArgumentsProvider() {
         override fun provideArguments(
-            context: ExtensionContext
+            parameters: ParameterDeclarations,
+            context: ExtensionContext,
         ): Stream<out Arguments> {
-            val gradleVersions = super.provideArguments(context).map { it.get().first() as GradleVersion }.toList()
+            val gradleVersions = super.provideArguments(parameters, context).map { it.get().first() as GradleVersion }.toList()
             return testFrameworks
                 .flatMap { testFramework ->
                     gradleVersions.map { it to testFramework }

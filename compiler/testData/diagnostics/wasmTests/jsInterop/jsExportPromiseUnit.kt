@@ -1,10 +1,7 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-57192
-// FIR_IDENTICAL
 // OPT_IN: kotlin.js.ExperimentalJsExport
-// Promise<Unit> wrongly raised:
-// K1: NON_EXPORTABLE_TYPE
-// K1,K2: UPPER_BOUND_VIOLATED
-// IGNORE_BACKEND: WASM
+// OPT_IN: kotlin.js.ExperimentalWasmJsInterop
 
 import kotlin.js.Promise
 
@@ -12,7 +9,7 @@ import kotlin.js.Promise
 fun fooJsNumber(p: Promise<JsNumber>): Promise<JsNumber>? = p
 
 @JsExport
-fun fooUnitReturn(): Promise<Unit>? = null
+fun fooUnitReturn(): Promise<<!UPPER_BOUND_VIOLATED!>Unit<!>>? = null
 
 @JsExport
-fun fooUnitArgument(p: Promise<Unit>) = p.hashCode()
+fun fooUnitArgument(p: Promise<<!UPPER_BOUND_VIOLATED!>Unit<!>>) = p.hashCode()

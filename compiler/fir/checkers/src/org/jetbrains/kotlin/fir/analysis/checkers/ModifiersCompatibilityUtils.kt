@@ -6,24 +6,25 @@
 package org.jetbrains.kotlin.fir.analysis.checkers
 
 import org.jetbrains.kotlin.KtRealSourceElementKind
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.isEnabled
 import org.jetbrains.kotlin.fir.types.FirTypeProjection
 import org.jetbrains.kotlin.resolve.Compatibility
 import org.jetbrains.kotlin.resolve.compatibility
 
 
+context(reporter: DiagnosticReporter, context: CheckerContext)
 internal fun checkCompatibilityType(
     firstModifier: FirModifier<*>,
     secondModifier: FirModifier<*>,
-    reporter: DiagnosticReporter,
     reportedNodes: MutableSet<FirModifier<*>>,
-    owner: FirElement?,
-    context: CheckerContext
+    owner: FirElement?
 ) {
     val firstModifierToken = firstModifier.token
     val secondModifierToken = secondModifier.token
@@ -32,15 +33,14 @@ internal fun checkCompatibilityType(
         }
         Compatibility.REPEATED ->
             if (reportedNodes.add(secondModifier)) {
-                reporter.reportOn(secondModifier.source, FirErrors.REPEATED_MODIFIER, secondModifierToken, context)
+                reporter.reportOn(secondModifier.source, FirErrors.REPEATED_MODIFIER, secondModifierToken)
             }
         Compatibility.REDUNDANT -> {
             reporter.reportOn(
                 secondModifier.source,
                 FirErrors.REDUNDANT_MODIFIER,
                 secondModifierToken,
-                firstModifierToken,
-                context
+                firstModifierToken
             )
         }
         Compatibility.REVERSE_REDUNDANT -> {
@@ -48,8 +48,7 @@ internal fun checkCompatibilityType(
                 firstModifier.source,
                 FirErrors.REDUNDANT_MODIFIER,
                 firstModifierToken,
-                secondModifierToken,
-                context
+                secondModifierToken
             )
         }
         Compatibility.DEPRECATED -> {
@@ -57,18 +56,19 @@ internal fun checkCompatibilityType(
                 firstModifier.source,
                 FirErrors.DEPRECATED_MODIFIER_PAIR,
                 firstModifierToken,
-                secondModifierToken,
-                context
+                secondModifierToken
             )
             reporter.reportOn(
                 secondModifier.source,
                 FirErrors.DEPRECATED_MODIFIER_PAIR,
                 secondModifierToken,
-                firstModifierToken,
-                context
+                firstModifierToken
             )
         }
-        Compatibility.INCOMPATIBLE, Compatibility.COMPATIBLE_FOR_CLASSES_ONLY -> {
+        Compatibility.INLINE_VALUE_ALLOWED if (LanguageFeature.ExplicitInlineValueClassesSyntax.isEnabled()) -> {
+            return
+        }
+        Compatibility.INCOMPATIBLE, Compatibility.COMPATIBLE_FOR_CLASSES_ONLY, Compatibility.INLINE_VALUE_ALLOWED -> {
             if (compatibilityType == Compatibility.COMPATIBLE_FOR_CLASSES_ONLY && owner is FirClass) {
                 return
             }
@@ -77,8 +77,7 @@ internal fun checkCompatibilityType(
                     firstModifier.source,
                     FirErrors.INCOMPATIBLE_MODIFIERS,
                     firstModifierToken,
-                    secondModifierToken,
-                    context
+                    secondModifierToken
                 )
             }
             if (reportedNodes.add(secondModifier)) {
@@ -86,30 +85,29 @@ internal fun checkCompatibilityType(
                     secondModifier.source,
                     FirErrors.INCOMPATIBLE_MODIFIERS,
                     secondModifierToken,
-                    firstModifierToken,
-                    context
+                    firstModifierToken
                 )
             }
         }
     }
 }
 
+context(reporter: DiagnosticReporter, context: CheckerContext)
 private fun checkModifiersCompatibility(
     owner: FirElement,
     modifierList: FirModifierList,
-    reporter: DiagnosticReporter,
     reportedNodes: MutableSet<FirModifier<*>>,
-    context: CheckerContext,
 ) {
     val modifiers = modifierList.modifiers
-    for ((secondIndex, secondModifier) in modifiers.withIndex()) {
+    for ([secondIndex, secondModifier] in modifiers.withIndex()) {
         for (firstIndex in 0..<secondIndex) {
-            checkCompatibilityType(modifiers[firstIndex], secondModifier, reporter, reportedNodes, owner, context)
+            checkCompatibilityType(modifiers[firstIndex], secondModifier, reportedNodes, owner)
         }
     }
 }
 
-fun checkModifiersCompatibility(typeArgument: FirTypeProjection, context: CheckerContext, reporter: DiagnosticReporter) {
+context(context: CheckerContext, reporter: DiagnosticReporter)
+fun checkModifiersCompatibility(typeArgument: FirTypeProjection) {
     val source = typeArgument.source?.takeIf { it.kind is KtRealSourceElementKind } ?: return
     val modifierList = source.getModifierList() ?: return
 
@@ -117,5 +115,5 @@ fun checkModifiersCompatibility(typeArgument: FirTypeProjection, context: Checke
     // therefore, a track of nodes with already reported errors should be kept
     val reportedNodes = hashSetOf<FirModifier<*>>()
 
-    checkModifiersCompatibility(typeArgument, modifierList, reporter, reportedNodes, context)
+    checkModifiersCompatibility(typeArgument, modifierList, reportedNodes)
 }

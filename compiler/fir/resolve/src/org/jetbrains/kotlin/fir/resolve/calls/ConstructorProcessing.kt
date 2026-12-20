@@ -5,58 +5,58 @@
 
 package org.jetbrains.kotlin.fir.resolve.calls
 
-import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.fir.FirSession
-import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.SessionAndScopeSessionHolder
 import org.jetbrains.kotlin.fir.declarations.FirClassLikeDeclaration
-import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
+import org.jetbrains.kotlin.fir.declarations.FirMemberDeclaration
 import org.jetbrains.kotlin.fir.declarations.utils.isInner
 import org.jetbrains.kotlin.fir.resolve.BodyResolveComponents
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.CallInfo
-import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.providers.impl.FirTypeCandidateCollector
 import org.jetbrains.kotlin.fir.resolve.providers.impl.FirTypeCandidateCollector.TypeCandidate
-import org.jetbrains.kotlin.fir.resolve.scope
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
-import org.jetbrains.kotlin.fir.scopes.CallableCopyTypeCalculator
+import org.jetbrains.kotlin.fir.resolve.toResolvedSymbolOrigin
 import org.jetbrains.kotlin.fir.scopes.FirScope
 import org.jetbrains.kotlin.fir.scopes.impl.FirDefaultStarImportingScope
-import org.jetbrains.kotlin.fir.scopes.impl.TypeAliasConstructorsSubstitutingScope
-import org.jetbrains.kotlin.fir.scopes.scopeForClass
-import org.jetbrains.kotlin.fir.symbols.impl.*
-import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.scopes.scopeForConstructors
+import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassifierSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirFunctionSymbol
 import org.jetbrains.kotlin.fir.whileAnalysing
 import org.jetbrains.kotlin.resolve.calls.tower.CandidateApplicability
 
-private operator fun <T> Pair<T, *>?.component1(): T? = this?.first
-private operator fun <T> Pair<*, T>?.component2(): T? = this?.second
+internal enum class ConstructorFilter {
+    OnlyInner,
+    OnlyNested,
+    Both;
 
-internal enum class ConstructorFilter(val acceptInner: Boolean, val acceptNested: Boolean) {
-    OnlyInner(acceptInner = true, acceptNested = false),
-    OnlyNested(acceptInner = false, acceptNested = true),
-    Both(acceptInner = true, acceptNested = true),
+    fun accepts(memberDeclaration: FirMemberDeclaration): Boolean {
+        return when (this) {
+            Both -> true
+            OnlyInner -> memberDeclaration.isInner
+            OnlyNested -> !memberDeclaration.isInner
+        }
+    }
 }
 
 private fun FirScope.processConstructorsByName(
     callInfo: CallInfo,
-    session: FirSession,
     bodyResolveComponents: BodyResolveComponents,
     constructorFilter: ConstructorFilter,
     processor: (FirCallableSymbol<*>) -> Unit,
 ) {
-    val (matchedClassifierSymbol, substitutor) = getFirstClassifierOrNull(callInfo, constructorFilter, session, bodyResolveComponents)
+    val [matchedClassifierSymbol, substitutor] = getFirstClassifierOrNull(callInfo, constructorFilter, bodyResolveComponents.session, bodyResolveComponents)
         ?: return
     val matchedClassSymbol = matchedClassifierSymbol as? FirClassLikeSymbol<*> ?: return
 
-    processConstructors(
-        matchedClassSymbol,
-        substitutor!!,
-        processor,
-        session,
-        bodyResolveComponents,
-        constructorFilter,
-        callInfo.typeArguments,
-    )
+    context(bodyResolveComponents) {
+        processConstructors(
+            matchedClassSymbol,
+            substitutor!!,
+            processor,
+        )
+    }
 
     processSyntheticConstructors(
         matchedClassSymbol,
@@ -67,13 +67,12 @@ private fun FirScope.processConstructorsByName(
 
 internal fun FirScope.processFunctionsAndConstructorsByName(
     callInfo: CallInfo,
-    session: FirSession,
     bodyResolveComponents: BodyResolveComponents,
     constructorFilter: ConstructorFilter,
     processor: (FirCallableSymbol<*>) -> Unit
 ) {
     processConstructorsByName(
-        callInfo, session, bodyResolveComponents,
+        callInfo, bodyResolveComponents,
         constructorFilter,
         processor
     )
@@ -92,13 +91,8 @@ private fun FirScope.getFirstClassifierOrNull(
     fun process(symbol: FirClassifierSymbol<*>, substitutor: ConeSubstitutor) {
         val classifierDeclaration = symbol.fir
         if (classifierDeclaration is FirClassLikeDeclaration) {
-            val acceptedByFilter = when (classifierDeclaration.isInner) {
-                true -> constructorFilter.acceptInner
-                false -> constructorFilter.acceptNested
-            }
-
-            if (acceptedByFilter) {
-                collector.processCandidate(symbol, substitutor)
+            if (constructorFilter.accepts(classifierDeclaration)) {
+                collector.processCandidate(symbol, substitutor, this@getFirstClassifierOrNull.toResolvedSymbolOrigin())
             }
         }
     }
@@ -126,65 +120,16 @@ private fun processSyntheticConstructors(
     }
 }
 
+context(c: SessionAndScopeSessionHolder)
 private fun processConstructors(
     matchedSymbol: FirClassLikeSymbol<*>,
     substitutor: ConeSubstitutor,
     processor: (FirFunctionSymbol<*>) -> Unit,
-    session: FirSession,
-    bodyResolveComponents: BodyResolveComponents,
-    constructorFilter: ConstructorFilter,
-    typeArguments: List<FirTypeProjection>,
 ) {
-    whileAnalysing(session, matchedSymbol.fir) {
-        val scope = when (matchedSymbol) {
-            is FirTypeAliasSymbol -> {
-                val type = matchedSymbol.resolvedExpandedTypeRef.coneTypeUnsafe<ConeClassLikeType>().fullyExpandedType(session)
-                val basicScope = type.scope(
-                    session,
-                    bodyResolveComponents.scopeSession,
-                    CallableCopyTypeCalculator.DoNothing,
-                    requiredMembersPhase = FirResolvePhase.STATUS,
-                )
-
-                val outerType = bodyResolveComponents.outerClassManager.outerType(type)
-
-                if (basicScope != null) {
-                    TypeAliasConstructorsSubstitutingScope(
-                        matchedSymbol,
-                        basicScope,
-                        outerType,
-                        abbreviation = matchedSymbol.constructType(
-                            Array(typeArguments.size) { typeArguments[it].toConeTypeProjection() },
-                        ),
-                    )
-                } else {
-                    null
-                }
-            }
-            is FirClassSymbol -> {
-                @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-                val firClass = matchedSymbol.fir as FirClass
-                when (firClass.classKind) {
-                    ClassKind.INTERFACE -> null
-                    else -> firClass.scopeForClass(
-                        substitutor,
-                        session,
-                        bodyResolveComponents.scopeSession,
-                        firClass.symbol.toLookupTag(),
-                        memberRequiredPhase = FirResolvePhase.STATUS,
-                    )
-                }
-            }
-        }
-
+    whileAnalysing(c.session, matchedSymbol.fir) {
+        val scope = matchedSymbol.fir.scopeForConstructors(substitutor, null)
         scope?.processDeclaredConstructors {
-            val shouldProcess = when (it.fir.isInner) {
-                true -> constructorFilter.acceptInner
-                false -> constructorFilter.acceptNested
-            }
-            if (shouldProcess) {
-                processor(it)
-            }
+            processor(it)
         }
     }
 }

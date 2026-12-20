@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ISSUE: KT-35896
 
@@ -13,3 +13,6 @@ fun <T1, T2, S> bar(list: T2, fn: (S) -> B<T1, T2>) {}
 fun <K> foo(list: Inv<K>) {
     bar(list, ::Foo)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, functionalType, interfaceDeclaration,
+nullableType, primaryConstructor, typeParameter */

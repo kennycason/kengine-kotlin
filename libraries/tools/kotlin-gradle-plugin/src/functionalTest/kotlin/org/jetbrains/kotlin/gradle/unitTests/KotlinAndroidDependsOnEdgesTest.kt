@@ -3,7 +3,7 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName", "DuplicatedCode")
+@file:Suppress("DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.unitTests
 
@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
 import org.jetbrains.kotlin.gradle.util.androidLibrary
 import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
+import org.jetbrains.kotlin.gradle.util.configureDefaults
 import org.jetbrains.kotlin.gradle.util.kotlin
 import org.jetbrains.kotlin.tooling.core.withClosure
 import kotlin.test.Test
@@ -31,10 +32,11 @@ class KotlinAndroidDependsOnEdgesTest {
 
         /* Arbitrary minimal Android setup */
         val android = project.extensions.getByName("android") as LibraryExtension
-        android.compileSdk = 31
+        android.configureDefaults()
 
         /* Minimal MPP setup */
         val kotlin = project.kotlinExtension as KotlinMultiplatformExtension
+        @Suppress("DEPRECATION")
         kotlin.androidTarget("android")
 
         /* Force evaluation */
@@ -71,10 +73,11 @@ class KotlinAndroidDependsOnEdgesTest {
 
         /* Arbitrary minimal Android setup */
         val android = project.extensions.getByName("android") as LibraryExtension
-        android.compileSdk = 31
+        android.configureDefaults()
 
         /* Custom MPP setup */
         val kotlin = project.kotlinExtension as KotlinMultiplatformExtension
+        @Suppress("DEPRECATION")
         kotlin.androidTarget("android")
         kotlin.sourceSets.apply {
             val jvmMain = create("jvmMain") {
@@ -119,10 +122,12 @@ class KotlinAndroidDependsOnEdgesTest {
                 compileSdk = 31
             }
             kotlin {
+                @Suppress("DEPRECATION")
                 androidTarget()
             }
         }.evaluate()
 
+        @Suppress("DEPRECATION")
         val androidCompilations = project.multiplatformExtension.androidTarget().compilations
 
         assertEquals(

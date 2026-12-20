@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package o
 
 fun foo(): String? {
@@ -8,3 +8,5 @@ fun foo(): String? {
 fun <R, D> accept(v: JV<R, D>): R? = null
 
 open class JV<R, D>()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, primaryConstructor, typeParameter */

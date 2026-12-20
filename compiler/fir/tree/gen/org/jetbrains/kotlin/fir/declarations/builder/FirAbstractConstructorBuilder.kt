@@ -33,11 +33,12 @@ interface FirAbstractConstructorBuilder : FirFunctionBuilder {
     abstract override var origin: FirDeclarationOrigin
     abstract override var attributes: FirDeclarationAttributes
     abstract override var status: FirDeclarationStatus
+    abstract override var isLocal: Boolean
     abstract override var returnTypeRef: FirTypeRef
     abstract override var deprecationsProvider: DeprecationsProvider
     abstract override var containerSource: DeserializedContainerSource?
     abstract override var dispatchReceiverType: ConeSimpleKotlinType?
-    abstract override val contextReceivers: MutableList<FirContextReceiver>
+    abstract override val contextParameters: MutableList<FirValueParameter>
     abstract override val valueParameters: MutableList<FirValueParameter>
     abstract override var body: FirBlock?
     abstract val typeParameters: MutableList<FirTypeParameterRef>

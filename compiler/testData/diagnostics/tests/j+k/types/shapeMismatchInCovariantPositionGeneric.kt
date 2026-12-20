@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: k.kt
 
 interface G<T>
@@ -18,3 +18,5 @@ interface J extends K<String> {
     SubG<String, G<String>> bar();
     SubG<String, G<String>> baz();
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, nullableType, typeParameter */

@@ -7,7 +7,7 @@ package org.jetbrains.kotlin.analysis.low.level.api.fir.providers
 
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
-import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getFirResolveSession
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.getResolutionFacade
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.resolveToFirSymbol
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.getContainingFile
@@ -60,13 +60,13 @@ internal class LLFirIdePredicateBasedProvider(
 
         return annotatedDeclarations
             .asSequence()
-            .mapNotNull { it.findFirDeclaration() }
+            .mapNotNull { it.findFirDeclarationForLookupPredicate() }
             .filter { matches(predicate, it) }
             .map { it.symbol }
             .toList()
     }
 
-    private fun KtElement.findFirDeclaration(): FirDeclaration? {
+    private fun KtElement.findFirDeclarationForLookupPredicate(): FirDeclaration? {
         if (this !is KtDeclaration) return null
 
         if (this !is KtClassLikeDeclaration &&
@@ -75,9 +75,15 @@ internal class LLFirIdePredicateBasedProvider(
             this !is KtProperty
         ) return null
 
+        // LookupPredicates should never match local declarations, so we filter them early
+        if (KtPsiUtil.isLocal(this)) return null
+
+        // The annotations resolver searches the whole resolution scope, but, as in the compiler, compiler plugins should only see
+        // declarations of the use-site module, not of its dependencies (including `dependsOn` modules)
         val moduleForFile = projectStructureProvider.getModule(this, session.ktModule)
-        val sessionForFile = moduleForFile.getFirResolveSession(project)
-        return this.resolveToFirSymbol(sessionForFile).fir
+        if (moduleForFile != session.ktModule) return null
+
+        return this.resolveToFirSymbol(moduleForFile.getResolutionFacade(project)).fir
     }
 
     override fun getOwnersOfDeclaration(declaration: FirDeclaration): List<FirBasedSymbol<*>>? {
@@ -229,7 +235,7 @@ private inline fun FirFile.forEachElementWithContainers(
 
             element.acceptChildren(
                 visitor = this,
-                data = if (element is FirDeclaration) data.add(element.symbol) else data
+                data = if (element is FirDeclaration) data.adding(element.symbol) else data
             )
         }
     }

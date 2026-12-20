@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_EXPRESSION
 
 import kotlin.reflect.KProperty
@@ -26,8 +27,8 @@ class PropertyHolder {
     @Deprecated("text")
     var name = "String"
 
-    val valDelegate by <!DEPRECATION!>Delegate()<!>
-    var varDelegate by <!DEPRECATION, DEPRECATION!>Delegate()<!>
+    val valDelegate by <!DEPRECATION!>Delegate<!>()
+    var varDelegate by <!DEPRECATION, DEPRECATION!>Delegate<!>()
 
     // no deprecation caused by access to itself
     @Deprecated("text")
@@ -81,3 +82,7 @@ fun literals() {
     PropertyHolder::test1
     PropertyHolder::<!DEPRECATION!>name<!>
 }
+
+/* GENERATED_FIR_TAGS: assignment, callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+integerLiteral, localProperty, operator, primaryConstructor, propertyDeclaration, propertyDelegate, setter,
+starProjection, stringLiteral */

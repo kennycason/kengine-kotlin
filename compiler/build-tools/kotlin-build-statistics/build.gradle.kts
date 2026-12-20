@@ -1,11 +1,8 @@
-import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as GradleKotlinVersion
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
-
 description = "Kotlin Build Report Common"
 
 plugins {
+    id("common-configuration")
     kotlin("jvm")
-    id("jps-compatible")
     id("gradle-plugin-compiler-dependency-configuration")
 }
 
@@ -19,15 +16,12 @@ dependencies {
     compileOnly(intellijCore())
     implementation(project(":compiler:build-tools:kotlin-build-tools-api"))
     implementation(commonDependency("com.google.code.gson:gson"))
-    testApi(kotlinStdlib())
 }
 
 sourceSets {
     "main" { projectDefault() }
-    "test" { projectDefault() }
+    "test" { none() }
 }
-
-projectTest(jUnitMode = JUnitMode.JUnit5, parallel = true)
 
 publish()
 

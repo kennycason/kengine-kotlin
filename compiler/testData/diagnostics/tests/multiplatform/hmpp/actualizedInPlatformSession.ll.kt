@@ -1,11 +1,10 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: common
-// TARGET_PLATFORM: Common
 expect class Foo() {
     fun foo()
 }
 
 // MODULE: intermediate()()(common)
-// TARGET_PLATFORM: Common
 expect open class Base() {}
 
 actual class <!NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS!>Foo<!> : Base() {
@@ -15,3 +14,5 @@ actual class <!NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS!>Foo<!> : Base() {
 actual open class Base {
     fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, primaryConstructor */

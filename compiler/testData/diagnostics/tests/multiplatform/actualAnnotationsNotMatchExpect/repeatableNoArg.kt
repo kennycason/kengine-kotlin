@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // MODULE: m1-common
 // FILE: common.kt
@@ -21,3 +21,5 @@ actual fun oneMoreOnExpect() {}
 @AnnNoArg
 @AnnNoArg
 actual fun oneMoreOnActual() {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, expect, functionDeclaration */

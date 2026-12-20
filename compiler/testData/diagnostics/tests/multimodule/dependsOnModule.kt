@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +MultiPlatformProjects
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 // MODULE: m1
@@ -54,3 +55,5 @@ fun test3() {
     inst.a()
     inst.B()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, localProperty, propertyDeclaration */

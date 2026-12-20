@@ -233,15 +233,6 @@ interface KotlinCompilerPluginSupportPlugin : Plugin<Project> {
      */
     fun getPluginArtifact(): SubpluginArtifact
 
-    /**
-     * Retrieves the Maven coordinates of the legacy Kotlin/Native-specific compiler plugin associated with this supplemental Gradle plugin.
-     *
-     * It's used only if Gradle is configured not to use the Kotlin/Native embeddable compiler JAR file.
-     * (with `kotlin.native.useEmbeddableCompilerJar=false` project property).
-     *
-     * Otherwise, [getPluginArtifact] is used by default.
-     */
-    fun getPluginArtifactForNative(): SubpluginArtifact? = null
 }
 
 /**
@@ -259,11 +250,3 @@ open class SubpluginArtifact(val groupId: String, val artifactId: String, val ve
  * @suppress this class should not be a part of KGP-API
  */
 class JetBrainsSubpluginArtifact(artifactId: String) : SubpluginArtifact(groupId = "org.jetbrains.kotlin", artifactId = artifactId)
-
-/**
- * @suppress
- * Marker interface left here for backward compatibility with older plugin versions.
- * Remove once minimal supported Gradle version will use Kotlin 1.7+.
- */
-@Deprecated(level = DeprecationLevel.HIDDEN, message = "")
-interface KotlinGradleSubplugin

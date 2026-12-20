@@ -43,11 +43,4 @@ interface IncrementalSyncTask : Task {
     @get:OutputDirectory
     val destinationDirectory: Property<File>
 
-    /**
-     * @suppress
-     */
-    @get:Internal
-    @Deprecated("Use destinationDirectory with Provider API", ReplaceWith("destinationDirectory.get()"))
-    val destinationDir: File
-        get() = destinationDirectory.get()
 }

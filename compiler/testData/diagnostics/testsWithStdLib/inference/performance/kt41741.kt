@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // WITH_STDLIB
 // DIAGNOSTICS: -UNUSED_PARAMETER -CAST_NEVER_SUCCEEDS -UNUSED_VARIABLE
@@ -35,3 +35,8 @@ fun main(x: List<Instance>) {
         Simple.ListSimple(EnumMap<Format, List<Instance>>(Format::class.java), ::LinkedList)
     ) { it.format } // Internal Error occurred while analyzing this expression
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, classReference, enumDeclaration, enumEntry, flexibleType,
+funWithExtensionReceiver, functionDeclaration, functionalType, javaCallableReference, javaFunction, javaType,
+lambdaLiteral, localProperty, nullableType, outProjection, primaryConstructor, propertyDeclaration, samConversion,
+typeConstraint, typeParameter */

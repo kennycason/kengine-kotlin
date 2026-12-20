@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T> {
     fun yield(t: T): Boolean = true
 }
@@ -21,3 +21,6 @@ fun foo(
 }
 
 fun twoBooleans(x: Boolean, y: Boolean) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral,
+localProperty, nullableType, propertyDeclaration, suspend, typeParameter, typeWithExtension */

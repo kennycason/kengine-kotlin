@@ -13,19 +13,16 @@ import org.jetbrains.kotlin.fir.backend.Fir2IrConversionScope
 import org.jetbrains.kotlin.fir.backend.toIrType
 import org.jetbrains.kotlin.fir.builder.buildPackageDirective
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.builder.FirFileBuilder
 import org.jetbrains.kotlin.fir.declarations.builder.buildFile
-import org.jetbrains.kotlin.fir.declarations.utils.classId
-import org.jetbrains.kotlin.fir.declarations.utils.isInline
-import org.jetbrains.kotlin.fir.extensions.FirExtensionApiInternals
-import org.jetbrains.kotlin.fir.extensions.declarationGenerators
-import org.jetbrains.kotlin.fir.extensions.extensionService
-import org.jetbrains.kotlin.fir.extensions.generatedDeclarationsSymbolProvider
-import org.jetbrains.kotlin.fir.resolve.providers.FirSymbolProvider
-import org.jetbrains.kotlin.fir.resolve.providers.impl.FirCachingCompositeSymbolProvider
-import org.jetbrains.kotlin.fir.resolve.providers.impl.FirStdlibBuiltinSyntheticFunctionInterfaceProvider
-import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
+import org.jetbrains.kotlin.fir.declarations.utils.isExpect
+import org.jetbrains.kotlin.fir.declarations.utils.isInlineOrValue
+import org.jetbrains.kotlin.fir.resolve.providers.impl.syntheticFunctionInterfacesSymbolProvider
+import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
@@ -38,13 +35,15 @@ import org.jetbrains.kotlin.ir.symbols.IrValueSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrValueParameterSymbolImpl
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.name.*
 
+context(c: Fir2IrComponents)
 internal fun IrDeclarationParent.declareThisReceiverParameter(
-    c: Fir2IrComponents,
     thisType: IrType,
     thisOrigin: IrDeclarationOrigin,
+    kind: IrParameterKind,
     startOffset: Int = this.startOffset,
     endOffset: Int = this.endOffset,
     name: Name = SpecialNames.THIS,
@@ -55,6 +54,7 @@ internal fun IrDeclarationParent.declareThisReceiverParameter(
         startOffset = startOffset,
         endOffset = endOffset,
         origin = thisOrigin,
+        kind = kind,
         name = name,
         type = thisType,
         isAssignable = isAssignable,
@@ -69,6 +69,19 @@ internal fun IrDeclarationParent.declareThisReceiverParameter(
     }
 }
 
+context(c: Fir2IrComponents)
+internal fun IrClass.setThisReceiver(typeParameters: List<FirTypeParameterRef>) {
+    val typeArguments = typeParameters.map {
+        val typeParameter = c.classifierStorage.getIrTypeParameterSymbol(it.symbol, ConversionTypeOrigin.DEFAULT)
+        IrSimpleTypeImpl(typeParameter, hasQuestionMark = false, emptyList(), emptyList())
+    }
+    thisReceiver = declareThisReceiverParameter(
+        kind = IrParameterKind.DispatchReceiver,
+        thisType = IrSimpleTypeImpl(symbol, false, typeArguments, emptyList()),
+        thisOrigin = IrDeclarationOrigin.INSTANCE_RECEIVER
+    )
+}
+
 fun Fir2IrComponents.createSafeCallConstruction(
     receiverVariable: IrVariable,
     receiverVariableSymbol: IrValueSymbol,
@@ -80,28 +93,39 @@ fun Fir2IrComponents.createSafeCallConstruction(
     val resultType = expressionOnNotNull.type.makeNullable()
     return IrBlockImpl(startOffset, endOffset, resultType, IrStatementOrigin.SAFE_CALL).apply {
         statements += receiverVariable
-        statements += IrWhenImpl(startOffset, endOffset, resultType).apply {
-            val condition = IrCallImplWithShape(
-                startOffset, endOffset, builtins.booleanType,
-                builtins.eqeqSymbol,
-                valueArgumentsCount = 2,
-                typeArgumentsCount = 0,
-                contextParameterCount = 0,
-                hasDispatchReceiver = false,
-                hasExtensionReceiver = false,
-                origin = IrStatementOrigin.EQEQ
-            ).apply {
-                putValueArgument(0, IrGetValueImpl(startOffset, endOffset, receiverVariableSymbol))
-                putValueArgument(1, IrConstImpl.constNull(startOffset, endOffset, builtins.nothingNType))
-            }
-            branches += IrBranchImpl(
-                condition, IrConstImpl.constNull(startOffset, endOffset, builtins.nothingNType)
-            )
-            branches += IrElseBranchImpl(
-                IrConstImpl.boolean(startOffset, endOffset, builtins.booleanType, true),
-                expressionOnNotNull
-            )
+        statements += createWhenForSafeFall(resultType, receiverVariableSymbol, expressionOnNotNull)
+    }
+}
+
+fun Fir2IrComponents.createWhenForSafeFall(
+    resultType: IrType,
+    receiverVariableSymbol: IrValueSymbol,
+    expressionOnNotNull: IrExpression,
+): IrWhenImpl {
+    val startOffset = expressionOnNotNull.startOffset
+    val endOffset = expressionOnNotNull.endOffset
+
+    return IrWhenImpl(startOffset, endOffset, resultType).apply {
+        val condition = IrCallImplWithShape(
+            startOffset, endOffset, builtins.booleanType,
+            builtins.eqeqSymbol,
+            valueArgumentsCount = 2,
+            typeArgumentsCount = 0,
+            contextParameterCount = 0,
+            hasDispatchReceiver = false,
+            hasExtensionReceiver = false,
+            origin = IrStatementOrigin.EQEQ
+        ).apply {
+            arguments[0] = IrGetValueImpl(startOffset, endOffset, receiverVariableSymbol)
+            arguments[1] = IrConstImpl.constNull(startOffset, endOffset, builtins.nothingNType)
         }
+        branches += IrBranchImpl(
+            condition, IrConstImpl.constNull(startOffset, endOffset, builtins.nothingNType)
+        )
+        branches += IrElseBranchImpl(
+            IrConstImpl.boolean(startOffset, endOffset, builtins.booleanType, true),
+            expressionOnNotNull
+        )
     }
 }
 
@@ -121,27 +145,21 @@ fun Fir2IrConversionScope.createTemporaryVariableForSafeCallConstruction(
     createTemporaryVariable(receiverExpression, "safe_receiver")
 
 fun Fir2IrComponents.computeValueClassRepresentation(klass: FirRegularClass): ValueClassRepresentation<IrSimpleType>? {
-    require((klass.valueClassRepresentation != null) == klass.isInline) {
-        "Value class has no representation: ${klass.render()}"
+    val valueClassRepresentation = klass.valueClassRepresentation
+    if (valueClassRepresentation == null) {
+        require(!klass.isInlineOrValue || klass.isExpect) {
+            "Value class has no representation: ${klass.render()}"
+        }
+        return null
     }
-    return klass.valueClassRepresentation?.mapUnderlyingType {
-        it.toIrType(this) as? IrSimpleType ?: error("Value class underlying type is not a simple type: ${klass.render()}")
+    /*
+     * In debugger annotations on the primary constructor (or parameters/their types in it) of a value class might be not resolved yet,
+     * so it's required to call lazy resolve to resolve them (and so underlying type in the valueClassRepresentation).
+     */
+    klass.primaryConstructorIfAny(session)?.lazyResolveToPhase(FirResolvePhase.ANNOTATION_ARGUMENTS)
+    return valueClassRepresentation.mapUnderlyingType {
+        it.toIrType() as? IrSimpleType ?: error("Value class underlying type is not a simple type: ${klass.render()}")
     }
-}
-
-@OptIn(FirExtensionApiInternals::class)
-fun FirSession.createFilesWithGeneratedDeclarations(): List<FirFile> {
-    val symbolProvider = generatedDeclarationsSymbolProvider ?: return emptyList()
-    val declarationGenerators = extensionService.declarationGenerators
-
-    return createSyntheticFiles(
-        this@createFilesWithGeneratedDeclarations.moduleData,
-        "__GENERATED DECLARATIONS__.kt",
-        FirDeclarationOrigin.Synthetic.PluginFile,
-        symbolProvider,
-        topLevelClasses = declarationGenerators.flatMap { it.topLevelClassIdsCache.getValue() }.groupBy { it.packageFqName },
-        topLevelCallables = declarationGenerators.flatMap { it.topLevelCallableIdsCache.getValue() }.groupBy { it.packageName },
-    )
 }
 
 const val generatedBuiltinsDeclarationsFileName: String = "__GENERATED BUILTINS DECLARATIONS__.kt"
@@ -154,44 +172,35 @@ fun FirSession.createFilesWithBuiltinsSyntheticDeclarationsIfNeeded(): List<FirF
     ) {
         return emptyList()
     }
-    val symbolProvider =
-        (symbolProvider as FirCachingCompositeSymbolProvider).providers.filterIsInstance<FirStdlibBuiltinSyntheticFunctionInterfaceProvider>()
-            .single()
+    val symbolProvider = syntheticFunctionInterfacesSymbolProvider
 
-    return createSyntheticFiles(
-        this@createFilesWithBuiltinsSyntheticDeclarationsIfNeeded.moduleData,
-        generatedBuiltinsDeclarationsFileName,
-        FirDeclarationOrigin.Synthetic.Builtins,
-        symbolProvider,
-        topLevelClasses = symbolProvider.generatedClasses.map { it.classId }.groupBy { it.packageFqName },
-        topLevelCallables = emptyMap(),
-    )
+    return symbolProvider.generatedClassIds.groupBy { it.packageFqName }.map { [packageFqName, classIds] ->
+        createSyntheticFirFileForFir2Ir(
+            fileName = generatedBuiltinsDeclarationsFileName,
+            packageFqName = packageFqName,
+            fileModuleData = moduleData,
+            fileOrigin = FirDeclarationOrigin.Synthetic.Builtins,
+        ) {
+            declarations += classIds.mapNotNull { symbolProvider.getClassLikeSymbolByClassId(it)?.fir }
+        }
+    }
 }
 
-private fun createSyntheticFiles(
-    fileModuleData: FirModuleData,
+fun createSyntheticFirFileForFir2Ir(
     fileName: String,
+    packageFqName: FqName,
+    fileModuleData: FirModuleData,
     fileOrigin: FirDeclarationOrigin,
-    symbolProvider: FirSymbolProvider,
-    topLevelClasses: Map<FqName, List<ClassId>>,
-    topLevelCallables: Map<FqName, List<CallableId>>,
-): List<FirFile> {
-    return buildList {
-        for (packageFqName in (topLevelClasses.keys + topLevelCallables.keys)) {
-            this += buildFile {
-                origin = fileOrigin
-                moduleData = fileModuleData
-                packageDirective = buildPackageDirective {
-                    this.packageFqName = packageFqName
-                }
-                name = fileName
-                declarations += topLevelCallables.getOrDefault(packageFqName, emptyList())
-                    .flatMap { symbolProvider.getTopLevelCallableSymbols(packageFqName, it.callableName) }
-                    .map { it.fir }
-                declarations += topLevelClasses.getOrDefault(packageFqName, emptyList())
-                    .mapNotNull { symbolProvider.getClassLikeSymbolByClassId(it)?.fir }
-            }
+    init: FirFileBuilder.() -> Unit,
+): FirFile {
+    return buildFile {
+        origin = fileOrigin
+        moduleData = fileModuleData
+        packageDirective = buildPackageDirective {
+            this.packageFqName = packageFqName
         }
+        name = fileName
+        init()
     }
 }
 

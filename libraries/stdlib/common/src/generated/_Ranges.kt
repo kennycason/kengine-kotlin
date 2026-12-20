@@ -1,10 +1,11 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 @file:kotlin.jvm.JvmMultifileClass
 @file:kotlin.jvm.JvmName("RangesKt")
+@file:Suppress("REDUNDANT_CALL_OF_CONVERSION_METHOD")
 
 package kotlin.ranges
 
@@ -20,6 +21,8 @@ import kotlin.random.*
  * Returns the first element.
  * 
  * @throws NoSuchElementException if the progression is empty.
+ * 
+ * @sample samples.collections.Collections.Elements.first
  */
 @SinceKotlin("1.7")
 public fun IntProgression.first(): Int {
@@ -32,6 +35,8 @@ public fun IntProgression.first(): Int {
  * Returns the first element.
  * 
  * @throws NoSuchElementException if the progression is empty.
+ * 
+ * @sample samples.collections.Collections.Elements.first
  */
 @SinceKotlin("1.7")
 public fun LongProgression.first(): Long {
@@ -44,6 +49,8 @@ public fun LongProgression.first(): Long {
  * Returns the first element.
  * 
  * @throws NoSuchElementException if the progression is empty.
+ * 
+ * @sample samples.collections.Collections.Elements.first
  */
 @SinceKotlin("1.7")
 public fun CharProgression.first(): Char {
@@ -151,7 +158,7 @@ public fun CharProgression.lastOrNull(): Char? {
 /**
  * Returns a random element from this range.
  * 
- * @throws IllegalArgumentException if this range is empty.
+ * @throws NoSuchElementException if this range is empty.
  */
 @SinceKotlin("1.3")
 @kotlin.internal.InlineOnly
@@ -162,7 +169,7 @@ public inline fun IntRange.random(): Int {
 /**
  * Returns a random element from this range.
  * 
- * @throws IllegalArgumentException if this range is empty.
+ * @throws NoSuchElementException if this range is empty.
  */
 @SinceKotlin("1.3")
 @kotlin.internal.InlineOnly
@@ -173,7 +180,7 @@ public inline fun LongRange.random(): Long {
 /**
  * Returns a random element from this range.
  * 
- * @throws IllegalArgumentException if this range is empty.
+ * @throws NoSuchElementException if this range is empty.
  */
 @SinceKotlin("1.3")
 @kotlin.internal.InlineOnly
@@ -184,7 +191,7 @@ public inline fun CharRange.random(): Char {
 /**
  * Returns a random element from this range using the specified source of randomness.
  * 
- * @throws IllegalArgumentException if this range is empty.
+ * @throws NoSuchElementException if this range is empty.
  */
 @SinceKotlin("1.3")
 public fun IntRange.random(random: Random): Int {
@@ -198,7 +205,7 @@ public fun IntRange.random(random: Random): Int {
 /**
  * Returns a random element from this range using the specified source of randomness.
  * 
- * @throws IllegalArgumentException if this range is empty.
+ * @throws NoSuchElementException if this range is empty.
  */
 @SinceKotlin("1.3")
 public fun LongRange.random(random: Random): Long {
@@ -212,7 +219,7 @@ public fun LongRange.random(random: Random): Long {
 /**
  * Returns a random element from this range using the specified source of randomness.
  * 
- * @throws IllegalArgumentException if this range is empty.
+ * @throws NoSuchElementException if this range is empty.
  */
 @SinceKotlin("1.3")
 public fun CharRange.random(random: Random): Char {
@@ -764,170 +771,204 @@ public inline operator fun LongRange.contains(value: Short): Boolean {
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Int.downTo(to: Byte): IntProgression {
     return IntProgression.fromClosedRange(this, to.toInt(), -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Long.downTo(to: Byte): LongProgression {
     return LongProgression.fromClosedRange(this, to.toLong(), -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Byte.downTo(to: Byte): IntProgression {
     return IntProgression.fromClosedRange(this.toInt(), to.toInt(), -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Short.downTo(to: Byte): IntProgression {
     return IntProgression.fromClosedRange(this.toInt(), to.toInt(), -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Char.downTo(to: Char): CharProgression {
     return CharProgression.fromClosedRange(this, to, -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Int.downTo(to: Int): IntProgression {
     return IntProgression.fromClosedRange(this, to, -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Long.downTo(to: Int): LongProgression {
     return LongProgression.fromClosedRange(this, to.toLong(), -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Byte.downTo(to: Int): IntProgression {
     return IntProgression.fromClosedRange(this.toInt(), to, -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Short.downTo(to: Int): IntProgression {
     return IntProgression.fromClosedRange(this.toInt(), to, -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Int.downTo(to: Long): LongProgression {
     return LongProgression.fromClosedRange(this.toLong(), to, -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Long.downTo(to: Long): LongProgression {
     return LongProgression.fromClosedRange(this, to, -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Byte.downTo(to: Long): LongProgression {
     return LongProgression.fromClosedRange(this.toLong(), to, -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Short.downTo(to: Long): LongProgression {
     return LongProgression.fromClosedRange(this.toLong(), to, -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Int.downTo(to: Short): IntProgression {
     return IntProgression.fromClosedRange(this, to.toInt(), -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Long.downTo(to: Short): LongProgression {
     return LongProgression.fromClosedRange(this, to.toLong(), -1L)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Byte.downTo(to: Short): IntProgression {
     return IntProgression.fromClosedRange(this.toInt(), to.toInt(), -1)
 }
 
 /**
- * Returns a progression from this value down to the specified [to] value with the step -1.
+ * Returns a progression from this value down to and including the specified [to] value with the step -1.
  * 
  * The [to] value should be less than or equal to `this` value.
  * If the [to] value is greater than `this` value the returned progression is empty.
+ * 
+ * @sample samples.ranges.Ranges.downTo
  */
 public infix fun Short.downTo(to: Short): IntProgression {
     return IntProgression.fromClosedRange(this.toInt(), to.toInt(), -1)

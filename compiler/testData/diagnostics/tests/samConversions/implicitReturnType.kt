@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-52691
 
 fun test() = compose(C1())
@@ -15,3 +14,6 @@ class C2 : FunInterface {
 fun interface FunInterface : () -> Unit
 
 fun compose(funInterfaces: FunInterface) = funInterfaces
+
+/* GENERATED_FIR_TAGS: classDeclaration, funInterface, functionDeclaration, functionalType, interfaceDeclaration,
+operator, override */

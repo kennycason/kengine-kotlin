@@ -7,7 +7,6 @@ package org.jetbrains.kotlin.backend.common.lower.loops
 
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.builtins.PrimitiveType
-import org.jetbrains.kotlin.ir.builders.createTmpVariable
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrReturnTarget
@@ -19,21 +18,24 @@ import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.superTypes
+import org.jetbrains.kotlin.ir.util.isNullable
+import org.jetbrains.kotlin.ir.util.isSubtypeOfClass
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.util.OperatorNameConventions
 
 /** Return the negated value if the expression is const, otherwise call unaryMinus(). */
 internal fun IrExpression.negate(): IrExpression {
-    return when (val value = (this as? IrConst)?.value as? Number) {
-        is Int -> IrConstImpl(startOffset, endOffset, type, IrConstKind.Int, -value)
-        is Long -> IrConstImpl(startOffset, endOffset, type, IrConstKind.Long, -value)
+    return when ((this as? IrConst)?.kind) {
+        IrConstKind.Int -> IrConstImpl.int(startOffset, endOffset, type, -(value as Int))
+        IrConstKind.Long -> IrConstImpl.long(startOffset, endOffset, type, -(value as Long))
         else -> {
             // This expression's type could be Nothing from an exception throw, in which case the unary minus function will not exist.
             if (type.isNothing()) return this
 
             val unaryMinusFun = type.getClass()!!.functions.single {
                 it.name == OperatorNameConventions.UNARY_MINUS &&
-                        it.valueParameters.isEmpty()
+                        it.hasShape(dispatchReceiver = true)
             }
             IrCallImpl(
                 startOffset, endOffset, unaryMinusFun.returnType,
@@ -48,14 +50,14 @@ internal fun IrExpression.negate(): IrExpression {
 
 /** Return `this - 1` if the expression is const, otherwise call dec(). */
 internal fun IrExpression.decrement(): IrExpression {
-    return when (val thisValue = (this as? IrConst)?.value) {
-        is Int -> IrConstImpl(startOffset, endOffset, type, IrConstKind.Int, thisValue - 1)
-        is Long -> IrConstImpl(startOffset, endOffset, type, IrConstKind.Long, thisValue - 1)
-        is Char -> IrConstImpl(startOffset, endOffset, type, IrConstKind.Char, thisValue - 1)
+    return when ((this as? IrConst)?.kind) {
+        IrConstKind.Int -> IrConstImpl.int(startOffset, endOffset, type, value as Int - 1)
+        IrConstKind.Long -> IrConstImpl.long(startOffset, endOffset, type, value as Long - 1)
+        IrConstKind.Char -> IrConstImpl.char(startOffset, endOffset, type, value as Char - 1)
         else -> {
             val decFun = type.getClass()!!.functions.single {
                 it.name == OperatorNameConventions.DEC &&
-                        it.valueParameters.isEmpty()
+                        it.hasShape(dispatchReceiver = true)
             }
             IrCallImpl(
                 startOffset, endOffset, type,
@@ -89,7 +91,7 @@ internal val IrExpression.constLongValue: Long?
         type.isUByte() -> (value as? Number)?.toLong()?.toUByte()?.toLong()
         type.isUShort() -> (value as? Number)?.toLong()?.toUShort()?.toLong()
         type.isUInt() -> (value as? Number)?.toLong()?.toUInt()?.toLong()
-        type.isChar() -> (value as? Char)?.code?.toLong()
+        kind == IrConstKind.Char -> (value as? Char)?.code?.toLong()
         else -> (value as? Number)?.toLong()
     }
 
@@ -106,7 +108,13 @@ internal fun DeclarationIrBuilder.createTemporaryVariableIfNecessary(
     isMutable: Boolean = false
 ): Pair<IrVariable?, IrExpression> =
     if (expression.canHaveSideEffects) {
-        scope.createTmpVariable(expression, nameHint = nameHint, irType = irType, isMutable = isMutable).let { Pair(it, irGet(it)) }
+        scope.createTemporaryVariable(
+            expression,
+            nameHint = nameHint,
+            irType = irType,
+            isMutable = isMutable,
+            inventUniqueName = false
+        ).let { Pair(it, irGet(it)) }
     } else {
         Pair(null, expression)
     }
@@ -127,7 +135,13 @@ internal fun DeclarationIrBuilder.createLoopTemporaryVariableIfNecessary(
     isMutable: Boolean = false
 ): Pair<IrVariable?, IrExpression> =
     if (expression.canChangeValueDuringExecution) {
-        scope.createTmpVariable(expression, nameHint = nameHint, irType = irType, isMutable = isMutable).let { Pair(it, irGet(it)) }
+        scope.createTemporaryVariable(
+            expression,
+            nameHint = nameHint,
+            irType = irType,
+            isMutable = isMutable,
+            inventUniqueName = false,
+        ).let { Pair(it, irGet(it)) }
     } else {
         Pair(null, expression)
     }
@@ -145,7 +159,7 @@ internal fun IrExpression.castIfNecessary(targetClass: IrClass) =
                 PrimitiveType.BYTE -> IrConstImpl.byte(startOffset, endOffset, targetType, longOrSmallerValue!!.toByte())
                 PrimitiveType.SHORT -> IrConstImpl.short(startOffset, endOffset, targetType, longOrSmallerValue!!.toShort())
                 PrimitiveType.INT -> IrConstImpl.int(startOffset, endOffset, targetType, longOrSmallerValue!!.toInt())
-                PrimitiveType.LONG -> IrConstImpl.long(startOffset, endOffset, targetType, longOrSmallerValue!!.toLong())
+                PrimitiveType.LONG -> IrConstImpl.long(startOffset, endOffset, targetType, longOrSmallerValue!!)
                 PrimitiveType.FLOAT -> {
                     val floatValue = when (val value = value) {
                         is Float -> value
@@ -193,7 +207,7 @@ private fun IrExpression.makeIrCallConversionToTargetClass(
     val numberCastFunctionName = Name.identifier("to${targetClass.name}")
     val castFun = sourceClass.functions.singleOrNull {
         it.name == numberCastFunctionName &&
-                it.dispatchReceiverParameter != null && it.extensionReceiverParameter == null && it.valueParameters.isEmpty()
+                it.hasShape(dispatchReceiver = true)
     } ?: error("Internal error: cannot convert ${sourceClass.name} to ${targetClass.name}: ${render()}")
 
     return IrCallImpl(

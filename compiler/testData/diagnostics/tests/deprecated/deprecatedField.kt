@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: JavaClass.java
 public class JavaClass {
@@ -12,3 +12,5 @@ fun use(j: JavaClass) {
     j.<!DEPRECATION!>deprecatedField<!>
     j.regularField
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaProperty, javaType */

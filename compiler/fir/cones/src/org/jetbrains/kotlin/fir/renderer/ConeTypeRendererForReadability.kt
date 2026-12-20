@@ -6,21 +6,25 @@
 package org.jetbrains.kotlin.fir.renderer
 
 import org.jetbrains.kotlin.builtins.StandardNames
+import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnostic
 import org.jetbrains.kotlin.fir.types.ConeDefinitelyNotNullType
 import org.jetbrains.kotlin.fir.types.ConeFlexibleType
-import org.jetbrains.kotlin.fir.types.ConeIntegerLiteralType
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
-import org.jetbrains.kotlin.renderer.replacePrefixesInTypeRepresentations
-import org.jetbrains.kotlin.renderer.typeStringsDifferOnlyInNullability
+import org.jetbrains.kotlin.fir.types.ConeSimpleKotlinType
+import org.jetbrains.kotlin.fir.types.ConeTypeProjection
+import org.jetbrains.kotlin.fir.types.getConstructor
+import org.jetbrains.kotlin.fir.types.lookupTagIfAny
+import org.jetbrains.kotlin.renderer.renderFlexibleMutabilityOrArrayElementVarianceType
 import org.jetbrains.kotlin.types.model.TypeConstructorMarker
+import java.text.MessageFormat
 
 open class ConeTypeRendererForReadability(
-    private val preRenderedConstructors: Map<TypeConstructorMarker, String>? = null,
+    private val preRenderedConstructors: Map<TypeConstructorMarker, String?>? = null,
     private val idRendererCreator: () -> ConeIdRenderer,
-) : ConeTypeRenderer(ConeAttributeRenderer.ForReadability) {
+) : ConeTypeRendererForDebugInfo(coneAttributeRendererForReadability = ConeAttributeRenderer.None) {
     constructor(
         builder: StringBuilder,
-        preRenderedConstructors: Map<TypeConstructorMarker, String>? = null,
+        preRenderedConstructors: Map<TypeConstructorMarker, String?>? = null,
         idRendererCreator: () -> ConeIdRenderer,
     ) : this(preRenderedConstructors, idRendererCreator) {
         this.builder = builder
@@ -47,67 +51,60 @@ open class ConeTypeRendererForReadability(
     }
 
     private fun renderBound(bound: ConeKotlinType): String {
-        val renderer = ConeTypeRendererForReadability(StringBuilder(), preRenderedConstructors, idRendererCreator)
-        renderer.render(bound)
-        return renderer.builder.toString()
+        return with(newRenderer()) {
+            render(bound)
+            builder.toString()
+        }
+    }
+
+    private fun newRenderer(): ConeTypeRendererForReadability {
+        return ConeTypeRendererForReadability(StringBuilder(), preRenderedConstructors, idRendererCreator)
     }
 
     private fun renderFlexibleTypeCompact(lowerRendered: String, upperRendered: String): String? {
-        if (typeStringsDifferOnlyInNullability(lowerRendered, upperRendered)) {
-            if (upperRendered.startsWith("(")) {
-                // the case of complex type, e.g. (() -> Unit)?
-                return "($lowerRendered)!"
-            }
-            return "$lowerRendered!"
+        // More precise handling of different cases inside typeStringsDifferOnlyInNullability
+        when {
+            lowerRendered == upperRendered.replace("?", "") -> return upperRendered.replace("?", "!")
+            upperRendered.endsWith("?") && ("$lowerRendered?") == upperRendered -> return "$lowerRendered!"
+            "($lowerRendered)?" == upperRendered -> return "($lowerRendered)!"
         }
 
-        val kotlinCollectionsPrefix = (StandardNames.COLLECTIONS_PACKAGE_FQ_NAME.asString() + ".").takeIf { lowerRendered.startsWith(it) } ?: ""
-        val mutablePrefix = "Mutable"
-        // java.util.List<Foo> -> (Mutable)List<Foo!>!
-        val simpleCollection = replacePrefixesInTypeRepresentations(
+        return renderFlexibleMutabilityOrArrayElementVarianceType(
             lowerRendered,
-            kotlinCollectionsPrefix + mutablePrefix,
             upperRendered,
-            kotlinCollectionsPrefix,
-            "$kotlinCollectionsPrefix($mutablePrefix)"
+            { (StandardNames.COLLECTIONS_PACKAGE_FQ_NAME.asString() + ".").takeIf { lowerRendered.startsWith(it) } ?: "" },
+            { (StandardNames.BUILT_INS_PACKAGE_FQ_NAME.asString() + ".").takeIf { lowerRendered.startsWith(it) } ?: "" },
         )
-        if (simpleCollection != null) return simpleCollection
-        // java.util.Map.Entry<Foo, Bar> -> (Mutable)Map.(Mutable)Entry<Foo!, Bar!>!
-        val mutableEntry = replacePrefixesInTypeRepresentations(
-            lowerRendered,
-            kotlinCollectionsPrefix + "MutableMap.MutableEntry",
-            upperRendered,
-            kotlinCollectionsPrefix + "Map.Entry",
-            "$kotlinCollectionsPrefix(Mutable)Map.(Mutable)Entry"
-        )
-        if (mutableEntry != null) return mutableEntry
-
-        val kotlinPrefix = (StandardNames.BUILT_INS_PACKAGE_FQ_NAME.asString() + ".").takeIf { lowerRendered.startsWith(it) } ?: ""
-        // Foo[] -> Array<(out) Foo!>!
-        val array = replacePrefixesInTypeRepresentations(
-            lowerRendered = lowerRendered,
-            lowerPrefix = kotlinPrefix + "Array<",
-            upperRendered = upperRendered,
-            upperPrefix = kotlinPrefix + "Array<out ",
-            foldedPrefix = kotlinPrefix + "Array<(out) "
-        )
-        if (array != null) return array
-        return null
     }
 
-    override fun render(type: ConeIntegerLiteralType) {
-        render(type.getApproximatedType())
-    }
-
-    override fun ConeKotlinType.renderAttributes() {
-        renderNonCompilerAttributes()
-    }
-
-    override fun renderConstructor(constructor: TypeConstructorMarker) {
+    override fun renderSimpleType(type: ConeSimpleKotlinType, nullabilityMarker: String) {
+        val constructor = type.getConstructor()
         preRenderedConstructors?.get(constructor)?.let {
-            builder.append(it)
+            val formatted = MessageFormat.format(it, *type.typeArguments.map { renderTypeArgument(it) }.toTypedArray(), nullabilityMarker)
+            builder.append(formatted)
             return
         }
-        super.renderConstructor(constructor)
+
+        super.renderSimpleType(type, nullabilityMarker)
+    }
+
+    private fun renderTypeArgument(typeArgument: ConeTypeProjection): String {
+        return with(newRenderer()) {
+            typeArgument.render()
+            builder.toString()
+        }
+    }
+
+    override fun couldBenefitFromParenthesizing(projection: ConeTypeProjection): Boolean {
+        val constructor = (projection as? ConeKotlinType)?.lookupTagIfAny
+
+        return when {
+            constructor != null && preRenderedConstructors?.get(constructor)?.contains(" ") == true -> true
+            else -> super.couldBenefitFromParenthesizing(projection)
+        }
+    }
+
+    override fun renderDiagnostic(diagnostic: ConeDiagnostic, prefix: String, suffix: String): String {
+        return "??? (${diagnostic.readableDescriptionAsTypeConstructor})"
     }
 }

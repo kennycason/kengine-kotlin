@@ -6,6 +6,8 @@
 package org.jetbrains.kotlin.fir.resolve.calls
 
 import org.jetbrains.kotlin.KtSourceElement
+import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.fir.SessionHolder
 import org.jetbrains.kotlin.fir.declarations.FirAnonymousFunction
 import org.jetbrains.kotlin.fir.declarations.FirFunction
 import org.jetbrains.kotlin.fir.declarations.FirTypeParameter
@@ -13,20 +15,21 @@ import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.FirNamedArgumentExpression
 import org.jetbrains.kotlin.fir.expressions.FirSmartCastExpression
+import org.jetbrains.kotlin.fir.isDisabled
+import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.ConeTypeVariable
 import org.jetbrains.kotlin.resolve.ForbiddenNamedArgumentsTarget
+import org.jetbrains.kotlin.resolve.calls.inference.isError
 import org.jetbrains.kotlin.resolve.calls.inference.model.ConstraintSystemError
 import org.jetbrains.kotlin.resolve.calls.tower.ApplicabilityDetail
 import org.jetbrains.kotlin.resolve.calls.tower.CandidateApplicability
 import org.jetbrains.kotlin.resolve.calls.tower.CandidateApplicability.*
 import org.jetbrains.kotlin.resolve.calls.tower.isSuccess
 import org.jetbrains.kotlin.types.EmptyIntersectionTypeKind
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
 
 abstract class ResolutionDiagnostic(val applicability: CandidateApplicability)
 
@@ -36,13 +39,36 @@ abstract class InapplicableArgumentDiagnostic : ResolutionDiagnostic(INAPPLICABL
 
 class MixingNamedAndPositionArguments(override val argument: FirExpression) : InapplicableArgumentDiagnostic()
 
-class InferredEmptyIntersectionDiagnostic(
+class InferredEmptyIntersectionDiagnostic private constructor(
     val incompatibleTypes: Collection<ConeKotlinType>,
     val causingTypes: Collection<ConeKotlinType>,
     val typeVariable: ConeTypeVariable,
     val kind: EmptyIntersectionTypeKind,
-    val isError: Boolean
-) : ResolutionDiagnostic(INAPPLICABLE)
+    val isError: Boolean,
+    applicability: CandidateApplicability,
+) : ResolutionDiagnostic(applicability) {
+    companion object {
+        context(sessionHolder: SessionHolder)
+        operator fun invoke(
+            incompatibleTypes: Collection<ConeKotlinType>,
+            causingTypes: Collection<ConeKotlinType>,
+            typeVariable: ConeTypeVariable,
+            kind: EmptyIntersectionTypeKind,
+        ): InferredEmptyIntersectionDiagnostic {
+            val isError = kind.isError(sessionHolder.session.languageVersionSettings)
+            val isInapplicable = isError || LanguageFeature.FixApplicabilityOfEmptyIntersection.isDisabled()
+
+            return InferredEmptyIntersectionDiagnostic(
+                incompatibleTypes,
+                causingTypes,
+                typeVariable,
+                kind,
+                isError,
+                if (isInapplicable) INAPPLICABLE else RESOLVED_LOW_PRIORITY
+            )
+        }
+    }
+}
 
 class TooManyArguments(
     val argument: FirExpression,
@@ -53,7 +79,7 @@ class NamedArgumentNotAllowed(
     val argument: FirExpression,
     val function: FirFunction,
     val forbiddenNamedArgumentsTarget: ForbiddenNamedArgumentsTarget
-) : ResolutionDiagnostic(INAPPLICABLE_ARGUMENTS_MAPPING_ERROR)
+) : ResolutionDiagnostic(INAPPLICABLE)
 
 class ArgumentPassedTwice(
     override val argument: FirNamedArgumentExpression,
@@ -89,6 +115,15 @@ class WrongNumberOfTypeArguments(
 
 object UnsuccessfulCallableReferenceArgument : ResolutionDiagnostic(INAPPLICABLE)
 
+object UnsuccessfulContextSensitiveResolutionArgument : ResolutionDiagnostic(INAPPLICABLE)
+
+/**
+ * Wrapper for [ResolutionDiagnostic]s coming from expansions of nested collection literals.
+ *
+ * They are skipped during reporting since they are reported for CL candidate itself already.
+ */
+class UnsuccessfulCollectionLiteralArgument(applicability: CandidateApplicability) : ResolutionDiagnostic(applicability)
+
 object ErrorTypeInArguments : ResolutionDiagnostic(INAPPLICABLE)
 
 object HiddenCandidate : ResolutionDiagnostic(HIDDEN)
@@ -114,17 +149,30 @@ class InapplicableWrongReceiver(
     val actualType: ConeKotlinType? = null,
 ) : ResolutionDiagnostic(INAPPLICABLE_WRONG_RECEIVER)
 
+object ReceiverIsNotAClass : ResolutionDiagnostic(INAPPLICABLE_WRONG_RECEIVER)
+
 class DynamicReceiverExpectedButWasNonDynamic(
     val actualType: ConeKotlinType,
 ) : ResolutionDiagnostic(INAPPLICABLE_WRONG_RECEIVER)
 
 object NoCompanionObject : ResolutionDiagnostic(K2_NO_COMPANION_OBJECT)
 
-class InapplicableNullableReceiver(val actualType: ConeKotlinType) : ResolutionDiagnostic(UNSAFE_CALL)
+/**
+ * This is an auxiliary diagnostic that is only stored in common invoke receivers and replaced with [InvokeOnHiddenCompanionObject]
+ * in the `invoke` candidate (if needed).
+ */
+object InvokeReceiverNoCompanionObject : ResolutionDiagnostic(RESOLVED)
 
+object InvokeOnHiddenCompanionObject : ResolutionDiagnostic(HIDDEN)
+
+class InapplicableUnsafeReceiver(val actualType: ConeKotlinType) : ResolutionDiagnostic(UNSAFE_CALL)
+
+@OnlyForDefaultLanguageFeatureDisabled(LanguageFeature.DisableCompatibilityModeForNewInference, LanguageFeature.EnumEntries)
 object LowerPriorityToPreserveCompatibilityDiagnostic : ResolutionDiagnostic(RESOLVED_NEED_PRESERVE_COMPATIBILITY)
 
 object LowerPriorityForDynamic : ResolutionDiagnostic(RESOLVED_LOW_PRIORITY)
+
+object LowerPriorityForNumericClassConversion : ResolutionDiagnostic(RESOLVED_LOW_PRIORITY)
 
 object CandidateChosenUsingOverloadResolutionByLambdaAnnotation : ResolutionDiagnostic(RESOLVED)
 
@@ -136,6 +184,10 @@ class ArgumentTypeMismatch(
     val actualType: ConeKotlinType,
     val argument: FirExpression,
     val isMismatchDueToNullability: Boolean,
+    // We use argument checking mechanism for return statements of lambdas, too.
+    // Thus, to report proper RETURN_TYPE_MISMATCH we preserve a reference to the lambda
+    val anonymousFunctionIfReturnExpression: FirAnonymousFunction? = null,
+    val systemHadContradiction: Boolean = false,
 ) : ResolutionDiagnostic(if (isMismatchDueToNullability) UNSAFE_CALL else INAPPLICABLE)
 
 class UnitReturnTypeLambdaContradictsExpectedType(
@@ -163,18 +215,24 @@ class NotFunctionAsOperator(val symbol: FirBasedSymbol<*>) : ResolutionDiagnosti
 
 class DslScopeViolation(val calleeSymbol: FirBasedSymbol<*>) : ResolutionDiagnostic(RESOLVED_WITH_ERROR)
 
+class ReceiverShadowedByContextParameter(
+    val calleeSymbol: FirBasedSymbol<*>,
+    val isDispatchOfMemberExtension: Boolean,
+    val compatibleContextParameters: List<FirValueParameterSymbol>
+) : ResolutionDiagnostic(RESOLVED_WITH_ERROR)
+
 class MultipleContextReceiversApplicableForExtensionReceivers : ResolutionDiagnostic(INAPPLICABLE)
 
 object NoReceiverAllowed : ResolutionDiagnostic(INAPPLICABLE)
 
-class NoApplicableValueForContextReceiver(
-    val expectedContextReceiverType: ConeKotlinType
+class NoContextArgument(
+    val symbol: FirValueParameterSymbol,
 ) : ResolutionDiagnostic(INAPPLICABLE)
 
 object UnsupportedContextualDeclarationCall : ResolutionDiagnostic(INAPPLICABLE)
 
-class AmbiguousValuesForContextReceiverParameter(
-    val expectedContextReceiverType: ConeKotlinType,
+class AmbiguousContextArgument(
+    val symbol: FirValueParameterSymbol,
 ) : ResolutionDiagnostic(INAPPLICABLE)
 
 object ResolutionResultOverridesOtherToPreserveCompatibility : ResolutionDiagnostic(RESOLVED)
@@ -194,9 +252,17 @@ class AmbiguousInterceptedSymbol(val pluginNames: List<String>) : ResolutionDiag
 
 class MissingInnerClassConstructorReceiver(val candidateSymbol: FirRegularClassSymbol) : ResolutionDiagnostic(INAPPLICABLE)
 
+class ImplicitPropertyTypeMakesBehaviorOrderDependant(val candidateSymbol: FirPropertySymbol) : ResolutionDiagnostic(RESOLVED)
+
 @OptIn(ApplicabilityDetail::class)
 val Collection<ResolutionDiagnostic>.allSuccessful: Boolean get() = all { it.applicability.isSuccess }
 val Collection<ResolutionDiagnostic>.anyUnsuccessful: Boolean get() = !allSuccessful
 
 @OptIn(ApplicabilityDetail::class)
-val ResolutionDiagnostic.isSuccess get() = applicability.isSuccess
+val ResolutionDiagnostic.isSuccess: Boolean get() = applicability.isSuccess
+
+class InaccessibleOuterClassReceiver(val symbol: FirClassSymbol<*>) : ResolutionDiagnostic(INAPPLICABLE)
+
+object InaccessibleFromClassHeader : ResolutionDiagnostic(INAPPLICABLE)
+
+object UnsupportedCompanionBlockMemberCall : ResolutionDiagnostic(INAPPLICABLE)

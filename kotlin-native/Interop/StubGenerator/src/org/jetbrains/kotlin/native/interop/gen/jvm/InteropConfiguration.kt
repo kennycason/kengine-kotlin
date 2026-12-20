@@ -17,13 +17,13 @@
 package org.jetbrains.kotlin.native.interop.gen.jvm
 
 import org.jetbrains.kotlin.konan.target.KonanTarget
-import org.jetbrains.kotlin.native.interop.indexer.CompilationWithPCH
+import org.jetbrains.kotlin.native.interop.indexer.Compilation
 
 /**
  * Describes the native library and the options for adjusting the Kotlin API to be generated for this library.
  */
 class InteropConfiguration(
-        val library: CompilationWithPCH,
+        val library: Compilation,
         val pkgName: String,
         val excludedFunctions: Set<String>,
         val excludedMacros: Set<String>,
@@ -34,10 +34,40 @@ class InteropConfiguration(
         val allowedOverloadsForCFunctions: Set<String>,
         val disableDesignatedInitializerChecks: Boolean,
         val disableExperimentalAnnotation: Boolean,
-        val target: KonanTarget
+        val target: KonanTarget,
+        val cCallMode: CCallMode,
+        val headerMode: Boolean = false,
 )
 
 enum class KotlinPlatform {
     JVM,
     NATIVE
+}
+
+/**
+ * The Kotlin function for a C function is emitted with instructions to the Kotlin/Native compiler
+ * on how to generate a call to this function.
+ *
+ * Such an instruction is an annotation that can be `@CCall(id)` or `@CCall.Direct(name)`.
+ * The [CCallMode] controls which to emit.
+ *
+ * If a requested flavor is not available, it is not emitted.
+ *
+ * See [KT-79751](https://youtrack.jetbrains.com/issue/KT-79751) for more details.
+ */
+enum class CCallMode {
+    /**
+     * Emit only `@CCall`.
+     */
+    INDIRECT,
+
+    /**
+     * Emit both `@CCall` and `@CCall.Direct`.
+     */
+    BOTH,
+
+    /**
+     * Emit only `@CCall.Direct`.
+     */
+    DIRECT,
 }

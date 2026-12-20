@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-54894
 class Foo<out T>(val baz: Baz<T>)
 
@@ -11,3 +11,6 @@ class Bar {
 }
 
 typealias Baz<T> = (@UnsafeVariance T) -> Unit
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, nullableType, out, primaryConstructor,
+propertyDeclaration, starProjection, typeAliasDeclaration, typeAliasDeclarationWithTypeParameter, typeParameter */

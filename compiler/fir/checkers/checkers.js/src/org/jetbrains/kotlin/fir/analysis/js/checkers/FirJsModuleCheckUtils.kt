@@ -13,11 +13,12 @@ import org.jetbrains.kotlin.fir.FirSessionComponent
 import org.jetbrains.kotlin.fir.NoMutableState
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.checkers.getAnnotationStringParameter
+import org.jetbrains.kotlin.fir.analysis.checkers.getContainingFile
 import org.jetbrains.kotlin.fir.analysis.diagnostics.js.FirJsErrors
 import org.jetbrains.kotlin.fir.declarations.hasAnnotation
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.js.config.ModuleKind
 import org.jetbrains.kotlin.name.JsStandardClassIds
-import org.jetbrains.kotlin.serialization.js.ModuleKind
 
 @NoMutableState
 class FirJsModuleKind(val moduleKind: ModuleKind) : FirSessionComponent
@@ -27,10 +28,9 @@ private val FirSession.jsModuleKindComponent: FirJsModuleKind? by FirSession.nul
 private val FirSession.jsModuleKind: ModuleKind?
     get() = jsModuleKindComponent?.moduleKind
 
+context(context: CheckerContext, reporter: DiagnosticReporter)
 internal fun checkJsModuleUsage(
     callee: FirBasedSymbol<*>,
-    context: CheckerContext,
-    reporter: DiagnosticReporter,
     source: AbstractKtSourceElement?
 ) {
     val moduleKind = context.session.jsModuleKind ?: return
@@ -43,22 +43,22 @@ internal fun checkJsModuleUsage(
             calleeContainingFile?.symbol?.getAnnotationStringParameter(JsStandardClassIds.Annotations.JsModule, calleeSession) != null
 
     val callToNonModule = calleeRoot.hasAnnotation(JsStandardClassIds.Annotations.JsNonModule, calleeSession) ||
-            calleeContainingFile?.symbol?.hasAnnotation(JsStandardClassIds.Annotations.JsNonModule, calleeSession) == true
+            calleeContainingFile?.symbol.hasAnnotation(JsStandardClassIds.Annotations.JsNonModule, calleeSession)
 
     when (moduleKind) {
         ModuleKind.UMD -> {
             if (!callToNonModule && callToModule || callToNonModule && !callToModule) {
-                reporter.reportOn(source, FirJsErrors.CALL_FROM_UMD_MUST_BE_JS_MODULE_AND_JS_NON_MODULE, context)
+                reporter.reportOn(source, FirJsErrors.CALL_FROM_UMD_MUST_BE_JS_MODULE_AND_JS_NON_MODULE)
             }
         }
         ModuleKind.PLAIN -> {
             if (!callToNonModule && callToModule) {
-                reporter.reportOn(source, FirJsErrors.CALL_TO_JS_MODULE_WITHOUT_MODULE_SYSTEM, callee, context)
+                reporter.reportOn(source, FirJsErrors.CALL_TO_JS_MODULE_WITHOUT_MODULE_SYSTEM, callee)
             }
         }
         else -> {
             if (!callToModule && callToNonModule) {
-                reporter.reportOn(source, FirJsErrors.CALL_TO_JS_NON_MODULE_WITH_MODULE_SYSTEM, callee, context)
+                reporter.reportOn(source, FirJsErrors.CALL_TO_JS_NON_MODULE_WITH_MODULE_SYSTEM, callee)
             }
         }
     }

@@ -4,7 +4,6 @@
 // ISSUE: KT-69024
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 // FILE: expected.kt
 
 package a
@@ -25,15 +24,16 @@ package a
 
 actual annotation class A(actual val x: Int)
 
-// MODULE: common2
-// TARGET_PLATFORM: Common
+// MODULE: common2(common)
 // FILE: common2.kt
 
 package usage
 
 import a.B
 
-@B("OK")
+const val s = "OK"
+
+@B(s)
 @B.C(true)
 fun ok() = "OK"
 

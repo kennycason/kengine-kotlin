@@ -16,15 +16,19 @@ internal interface Caller<out M : Member?> {
     val parameterTypes: List<Type>
 
     fun checkArguments(args: Array<*>) {
-        if (arity != args.size) {
-            throw IllegalArgumentException("Callable expects $arity arguments, but ${args.size} were provided.")
+        checkArguments(args.size)
+    }
+
+    fun checkArguments(argsCount: Int) {
+        if (arity != argsCount) {
+            throw IllegalArgumentException("Callable expects $arity arguments, but $argsCount were provided.")
         }
     }
 
     fun call(args: Array<*>): Any?
 
     /**
-     * @see [CallerImpl.Method.BoundStatic.isCallByToValueClassMangledMethod]
+     * @see [CallerImpl.Method.Static.isCallByToValueClassMangledMethod]
      */
     val isBoundInstanceCallWithValueClasses: Boolean
         get() = false
@@ -32,8 +36,3 @@ internal interface Caller<out M : Member?> {
 
 internal val Caller<*>.arity: Int
     get() = parameterTypes.size
-
-/**
- * A marker interface that signifies that this caller has a "bound receiver" object which should be used as the dispatch receiver instance.
- */
-interface BoundCaller

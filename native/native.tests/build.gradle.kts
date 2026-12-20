@@ -1,87 +1,123 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-inputs-check")
 }
 
 dependencies {
     // Reexport these dependencies to every user of nativeTest()
-    testApi(kotlinStdlib())
-    testApi(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testApi(intellijCore())
-    testApi(commonDependency("commons-lang:commons-lang"))
-    testApi(commonDependency("org.jetbrains.teamcity:serviceMessages"))
-    testApi(project(":kotlin-compiler-runner-unshaded"))
-    testApi(projectTests(":compiler:tests-common"))
-    testApi(projectTests(":compiler:tests-integration"))
-    testApi(projectTests(":compiler:tests-common-new"))
-    testApi(projectTests(":compiler:test-infrastructure"))
-    testApi(project(":native:kotlin-native-utils"))
-    testApi(project(":native:executors"))
+    testFixturesApi(kotlinStdlib())
+    testFixturesApi(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
+    testFixturesApi(intellijCore())
+    testFixturesApi(commonDependency("org.apache.commons:commons-lang3"))
+    testFixturesApi(commonDependency("org.jetbrains.teamcity:serviceMessages"))
+    testFixturesApi(project(":kotlin-compiler-runner-unshaded"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(testFixtures(project(":compiler:tests-integration")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure")))
+    testFixturesApi(project(":native:kotlin-native-utils"))
+    testFixturesApi(project(":native:executors"))
+    testFixturesApi(project(":native:binary-options"))
 
-    testImplementation(projectTests(":generators:test-generator"))
-    testImplementation(project(":compiler:ir.serialization.native"))
-    testImplementation(project(":compiler:fir:native"))
-    testImplementation(project(":kotlin-util-klib-abi"))
-    testImplementation(project(":native:swift:swift-export-standalone"))
-    testImplementation(projectTests(":kotlin-util-klib-abi"))
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesImplementation(testFixtures(project(":generators:test-generator")))
+    testFixturesImplementation(project(":compiler:container"))
+    testFixturesImplementation(project(":compiler:ir.serialization.native"))
+    testFixturesImplementation(project(":compiler:fir:fir-native"))
+    testFixturesImplementation(project(":core:compiler.common.native"))
+    testFixturesImplementation(project(":kotlin-util-klib-abi"))
+    testFixturesImplementation(project(":kotlin-util-klib-metadata"))
+    testFixturesImplementation(project(":native:swift:swift-export-standalone"))
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesImplementation(libs.junit.jupiter.api)
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testImplementation(commonDependency("org.jetbrains.kotlinx", "kotlinx-metadata-klib"))
-    testImplementation(libs.kotlinx.coroutines.core) { isTransitive = false }
+    testImplementation(project(":kotlinx-metadata-klib"))
+    testFixturesImplementation(libs.kotlinx.coroutines.core) { isTransitive = false }
 
-    testRuntimeOnly(commonDependency("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil"))
+    testFixturesApi(project(":compiler:cli:cli-native-klib"))
+    testRuntimeOnly(libs.intellij.fastutil)
+    testImplementation(testFixtures(project(":native:native.tests:klib-compatibility")))
+    if (kotlinBuildProperties.isKotlinNativeEnabled.get()) {
+        testImplementation(project(":native:cli-native"))
+    }
 }
 
 sourceSets {
     "main" { none() }
-    "test" {
-        projectDefault()
-        generatedTestDir()
-    }
+    "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
-testsJar {}
+projectTests {
+    testData(isolated, "testData")
+    testData(project(":compiler").isolated, "testData")
+    testData(project(":kotlin-test").isolated, "common/src/test/kotlin")
 
-// Tasks that run different sorts of tests. Most frequent use case: running specific tests at TeamCity.
-val infrastructureTest = nativeTest("infrastructureTest", "infrastructure")
-val codegenBoxTest = nativeTest("codegenBoxTest", "codegen & !frontend-fir")
-val codegenBoxK2Test = nativeTest("codegenBoxK2Test", "codegen & frontend-fir")
-val stdlibTest = nativeTest("stdlibTest", "stdlib")
-val kotlinTestLibraryTest = nativeTest("kotlinTestLibraryTest", "kotlin-test")
-val partialLinkageTest = nativeTest("partialLinkageTest", "partial-linkage")
-val cinteropTest = nativeTest("cinteropTest", "cinterop")
-val debuggerTest = nativeTest("debuggerTest", "debugger")
-val cachesTest = nativeTest("cachesTest", "caches")
-val klibTest = nativeTest("klibTest", "klib")
-val standaloneTest = nativeTest("standaloneTest", "standalone")
-val gcTest = nativeTest("gcTest", "gc")
-
-val testTags = findProperty("kotlin.native.tests.tags")?.toString()
-// Note: arbitrary JUnit tag expressions can be used in this property.
-// See https://junit.org/junit5/docs/current/user-guide/#running-tests-tag-expressions
-val test by nativeTest(
-    "test",
-    testTags,
-    requirePlatformLibs = true,
-    defineJDKEnvVariables = listOf(
-        JdkMajorVersion.JDK_1_8,  // required in CompilerOutputTest via AbstractCliTest.getNormalizedCompilerOutput
-        JdkMajorVersion.JDK_11_0, // required in CompilerOutputTest via AbstractCliTest.getNormalizedCompilerOutput
-        JdkMajorVersion.JDK_17_0, // required in CompilerOutputTest via AbstractCliTest.getNormalizedCompilerOutput
-        JdkMajorVersion.JDK_21_0,
-    )
-) {
-    options {
-        // See [org.jetbrains.kotlin.konan.test.KlibCrossCompilationIdentityTest.FULL_CROSS_DIST_ENABLED_PROPERTY]
-        // See also kotlin-native/build-tools/src/main/kotlin/org/jetbrains/kotlin/nativeFullCrossDist.kt
-        systemProperty(
-            "kotlin.native.internal.fullCrossDistEnabled",
-            kotlinBuildProperties.getOrNull("kotlin.native.pathToDarwinDist") != null
+    // From StdlibTest
+    val stdlibPath = project(":kotlin-stdlib").isolated.projectDirectory
+    tasks.withType<Test>().configureEach {
+        jvmArgumentProviders.add(
+            objects.newInstance<SystemPropertyClasspathProvider>().apply {
+                property = "kotlin.test.stdlib.tests.path"
+                classpath.from(stdlibPath.dir("test"))
+            }
         )
+        jvmArgumentProviders.add(
+            objects.newInstance<SystemPropertyClasspathProvider>().apply {
+                property = "kotlin.test.stdlib.common-tests.path"
+                classpath.from(stdlibPath.dir("common/test"))
+            }
+        )
+        jvmArgumentProviders.add(
+            objects.newInstance<SystemPropertyClasspathProvider>().apply {
+                property = "kotlin.test.stdlib.wasm-tests.path"
+                classpath.from(stdlibPath.dir("native-wasm/test"))
+            }
+        )
+        if (kotlinBuildProperties.isKotlinNativeEnabled.get()) {
+            jvmArgumentProviders.add(
+                objects.newInstance<SystemPropertyClasspathProvider>().apply {
+                    property = "kotlin.test.native.runtime.tests.path"
+                    classpath.from(project(":kotlin-native:runtime").isolated.projectDirectory.dir("test"))
+                }
+            )
+        }
     }
-}
+    // Tasks that run different sorts of tests. Most frequent use case: running specific tests at TeamCity.
+    nativeTestTask("infrastructureTest", "infrastructure")
+    nativeTestTask("stdlibTest", "stdlib")
+    nativeTestTask("kotlinTestLibraryTest", "kotlin-test")
+    nativeTestTask("partialLinkageTest", "partial-linkage")
+    nativeTestTask("cinteropTest", "cinterop")
+    nativeTestTask("debuggerTest", "debugger")
+    nativeTestTask("cachesTest", "caches")
+    nativeTestTask("klibTest", "klib")
+    nativeTestTask("standaloneTest", "standalone")
+    nativeTestTask("gcTest", "gc")
 
-val generateTests by generator("org.jetbrains.kotlin.generators.tests.GenerateNativeTestsKt") {
-    javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_11_0))
-    dependsOn(":compiler:generateTestData")
+    nativeTestTask(
+        "test",
+        requirePlatformLibs = true,
+        defineJDKEnvVariables = listOf(
+            JdkMajorVersion.JDK_1_8,  // required in CompilerOutputTest via AbstractCliTest.getNormalizedCompilerOutput
+            JdkMajorVersion.JDK_11_0, // required in CompilerOutputTest via AbstractCliTest.getNormalizedCompilerOutput
+            JdkMajorVersion.JDK_17_0, // required in CompilerOutputTest via AbstractCliTest.getNormalizedCompilerOutput
+            JdkMajorVersion.JDK_21_0,
+        )
+    ) {
+        options {
+            // See [org.jetbrains.kotlin.konan.test.KlibCrossCompilationIdentityTest.FULL_CROSS_DIST_ENABLED_PROPERTY]
+            // See also kotlin-native/build-tools/src/main/kotlin/org/jetbrains/kotlin/nativeFullCrossDist.kt
+            systemProperty(
+                "kotlin.native.internal.fullCrossDistEnabled",
+                kotlinBuildProperties.stringProperty("kotlin.native.pathToDarwinDist").orNull != null
+            )
+        }
+    }
+
+    testGenerator("org.jetbrains.kotlin.generators.tests.GenerateNativeTestsKt", generateTestsInBuildDirectory = true) {
+        javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_11_0))
+    }
 }

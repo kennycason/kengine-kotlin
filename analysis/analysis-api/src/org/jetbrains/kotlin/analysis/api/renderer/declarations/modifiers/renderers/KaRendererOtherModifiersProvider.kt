@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,11 +7,13 @@ package org.jetbrains.kotlin.analysis.api.renderer.declarations.modifiers.render
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.KaSpi
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.lexer.KtModifierKeywordToken
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.types.Variance
 
+@KaSpi
 @KaExperimentalApi
 public interface KaRendererOtherModifiersProvider {
     public fun getOtherModifiers(analysisSession: KaSession, symbol: KaDeclarationSymbol): List<KtModifierKeywordToken>
@@ -59,6 +61,7 @@ public interface KaRendererOtherModifiersProvider {
 
                 if (symbol is KaPropertySymbol) {
                     if (symbol.isOverride) add(KtTokens.OVERRIDE_KEYWORD)
+                    if (symbol.isExternal) add(KtTokens.EXTERNAL_KEYWORD)
                 }
 
                 if (symbol is KaValueParameterSymbol) {
@@ -72,9 +75,17 @@ public interface KaRendererOtherModifiersProvider {
                     if (symbol.isLateInit) add(KtTokens.LATEINIT_KEYWORD)
                 }
 
+                if (symbol is KaLocalVariableSymbol) {
+                    if (symbol.isLateInit) add(KtTokens.LATEINIT_KEYWORD)
+                }
+
                 if (symbol is KaNamedClassSymbol) {
                     if (symbol.isExternal) add(KtTokens.EXTERNAL_KEYWORD)
-                    if (symbol.isInline) add(KtTokens.INLINE_KEYWORD)
+                    if (symbol.isInline) {
+                        add(KtTokens.INLINE_KEYWORD)
+                    } else if (symbol.isValue) {
+                        add(KtTokens.VALUE_KEYWORD)
+                    }
                     if (symbol.isData) add(KtTokens.DATA_KEYWORD)
                     if (symbol.isFun) add(KtTokens.FUN_KEYWORD)
                     if (symbol.isInner) add(KtTokens.INNER_KEYWORD)
@@ -92,7 +103,3 @@ public interface KaRendererOtherModifiersProvider {
         }
     }
 }
-
-@KaExperimentalApi
-@Deprecated("Use 'KaRendererOtherModifiersProvider' instead", ReplaceWith("KaRendererOtherModifiersProvider"))
-public typealias KtRendererOtherModifiersProvider = KaRendererOtherModifiersProvider

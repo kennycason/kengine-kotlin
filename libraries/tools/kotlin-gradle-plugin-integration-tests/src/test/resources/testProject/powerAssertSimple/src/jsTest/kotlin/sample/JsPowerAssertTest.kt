@@ -34,11 +34,9 @@ class JsPowerAssertTest {
             expected = """
                 unknown persons: [Person(firstName=John, lastName=Doe), Person(firstName=Jane, lastName=Doe)]
                 require(Person.UNKNOWN.size == 1) { "unknown persons: ${"$"}{Person.UNKNOWN}" }
-                        |      |       |    |
-                        |      |       |    false
-                        |      |       2
-                        |      [Person(firstName=John, lastName=Doe), Person(firstName=Jane, lastName=Doe)]
-                        Person.Companion
+                               |       |    |
+                               |       2    false
+                               [Person(firstName=John, lastName=Doe), Person(firstName=Jane, lastName=Doe)]
                 
             """.trimIndent(),
         )

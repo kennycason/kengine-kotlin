@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-41308, KT-47830
 
 fun main() {
@@ -8,3 +8,6 @@ fun main() {
         yieldAll(outputList)
     }
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration */

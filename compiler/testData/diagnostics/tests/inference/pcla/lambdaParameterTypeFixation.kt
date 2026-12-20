@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T> {
     fun yield(t: T): Boolean = true
 }
@@ -15,3 +15,7 @@ fun foo() {
 }
 
 fun <R, F : Controller<in R>> bar(f: F, x: R, b: (R) -> Unit) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, inProjection, lambdaLiteral, localProperty,
+nullableType, propertyDeclaration, stringLiteral, suspend, thisExpression, typeConstraint, typeParameter,
+typeWithExtension */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 
 // FILE: Inv2.java
@@ -23,7 +24,10 @@ fun <K, T> addElementToSlice(
 ) {
     val a = select(JavaSet.get(slice, key), JavaSet.newIdentityHashSet())
 
-    <!DEBUG_INFO_EXPRESSION_TYPE("(kotlin.collections.MutableCollection<T>..kotlin.collections.Collection<T>?)")!>a<!>
+    a
 
     a.add(element)
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, localProperty, nullableType,
+propertyDeclaration, typeParameter */

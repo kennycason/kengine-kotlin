@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNREACHABLE_CODE
 
 fun test() {
@@ -6,5 +7,8 @@ fun test() {
     } else {
         if (true) return else return
     }
-    <!DEBUG_INFO_SMARTCAST!>x<!>.and(1) // unsafe call
+    x.and(1) // unsafe call
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, ifExpression, integerLiteral, localProperty,
+nullableType, propertyDeclaration, smartcast */

@@ -6,6 +6,7 @@
 package org.jetbrains.kotlin.gradle.unitTests
 
 import org.gradle.api.Project
+import org.gradle.api.Task
 import org.gradle.api.artifacts.Configuration
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.Usage
@@ -13,7 +14,8 @@ import org.gradle.api.component.ComponentWithVariants
 import org.gradle.api.file.FileCollection
 import org.gradle.api.internal.component.SoftwareComponentInternal
 import org.gradle.api.internal.project.ProjectInternal
-import org.gradle.kotlin.dsl.project
+import org.gradle.api.tasks.bundling.Jar
+import org.gradle.api.tasks.bundling.Zip
 import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
@@ -27,15 +29,15 @@ import org.jetbrains.kotlin.gradle.targets.NON_PACKED_KLIB_VARIANT_NAME
 import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTargetAttribute
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget
 import org.jetbrains.kotlin.gradle.targets.js.toAttribute
+import org.jetbrains.kotlin.gradle.tasks.CInteropProcess
+import org.jetbrains.kotlin.gradle.tasks.Kotlin2JsCompile
+import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 import org.jetbrains.kotlin.gradle.tasks.configuration.BaseKotlinCompileConfig.Companion.CLASSES_SECONDARY_VARIANT_NAME
 import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
 import org.jetbrains.kotlin.gradle.util.enableDefaultJsDomApiDependency
 import org.jetbrains.kotlin.gradle.util.enableDefaultStdlibDependency
-import org.jetbrains.kotlin.gradle.util.enableNonPackedKlibsUsage
 import org.jetbrains.kotlin.gradle.util.enableSecondaryJvmClassesVariant
 import org.jetbrains.kotlin.gradle.util.osVariantSeparatorsPathString
-import org.jetbrains.kotlin.gradle.utils.setAttribute
-import org.jetbrains.kotlin.test.util.JUnit4Assertions.assertTrue
 import kotlin.test.*
 
 class MultiplatformSecondaryOutgoingVariantsTest {
@@ -85,62 +87,7 @@ class MultiplatformSecondaryOutgoingVariantsTest {
 
         project.evaluate()
 
-        project.assertJvmClassesVariants(
-            expectedArtifactsSize = 1,
-            isJavaCompilationEnabled = false,
-        )
-    }
-
-    @Test
-    fun shouldAddSecondaryJvmClassesVariantForJvmApiConfigurationsWithJavaEnabled() {
-        val project = buildProjectWithMPPAndJvmClassesVariant {
-            with(multiplatformExtension) {
-                jvm {
-                    withJava()
-                }
-                applyDefaultHierarchyTemplate()
-            }
-        }
-
-        project.evaluate()
-
-        project.assertJvmClassesVariants(expectedArtifactsSize = 2, isJavaCompilationEnabled = true)
-    }
-
-    @Test
-    fun shouldAddSecondaryJvmClassesVariantForJvmApiConfigurationsWithJavaEnabledAndJavaLibraryPluginApplied() {
-        val project = buildProjectWithMPPAndJvmClassesVariant {
-            plugins.apply("java-library")
-
-            with(multiplatformExtension) {
-                jvm {
-                    withJava()
-                }
-                applyDefaultHierarchyTemplate()
-            }
-        }
-
-        project.evaluate()
-
-        project.assertJvmClassesVariants(expectedArtifactsSize = 2, isJavaCompilationEnabled = true)
-    }
-
-    @Test
-    fun shouldAddSecondaryJvmClassesVariantForJvmApiConfigurationsWithJavaTestFixturesApplied() {
-        val project = buildProjectWithMPPAndJvmClassesVariant {
-            plugins.apply("java-test-fixtures")
-
-            with(multiplatformExtension) {
-                jvm {
-                    withJava()
-                }
-                applyDefaultHierarchyTemplate()
-            }
-        }
-
-        project.evaluate()
-
-        project.assertJvmClassesVariants(expectedArtifactsSize = 2, isJavaCompilationEnabled = true)
+        project.assertJvmClassesVariants(expectedArtifactsSize = 2)
     }
 
     @Test
@@ -160,15 +107,6 @@ class MultiplatformSecondaryOutgoingVariantsTest {
     }
 
     @Test
-    fun nonPackedKlibsUsageMayBeDisabled() {
-        val project = buildKmpProjectWithKlibTargets(preApplyCode = { project.enableNonPackedKlibsUsage(false) })
-        val apiConfigurations = project.getKlibApiConfigurations()
-        project.assertKlibWithoutNonPackedVariant(apiConfigurations)
-        val runtimeConfigurations = project.getKlibRuntimeConfigurations()
-        project.assertKlibWithoutNonPackedVariant(runtimeConfigurations)
-    }
-
-    @Test
     fun shouldAddNonPackedKlibVariantByDefaultForKlibTargets() {
         val project = buildKmpProjectWithKlibTargets()
         val apiConfigurations = project.getKlibApiConfigurations()
@@ -180,14 +118,6 @@ class MultiplatformSecondaryOutgoingVariantsTest {
     @Test
     fun klibPackagingAttributeIsNotPublished() {
         val project = buildKmpProjectWithKlibTargets {
-            plugins.apply("maven-publish")
-        }
-        project.assertKlibPackagingAttributeNotPublished()
-    }
-
-    @Test
-    fun klibPackagingAttributeIsNotPublishedWhenNonPackedKlibsAreNotUsed() {
-        val project = buildKmpProjectWithKlibTargets(preApplyCode = { project.enableNonPackedKlibsUsage(false) }) {
             plugins.apply("maven-publish")
         }
         project.assertKlibPackagingAttributeNotPublished()
@@ -209,7 +139,6 @@ class MultiplatformSecondaryOutgoingVariantsTest {
         val project = buildKmpProjectWithKlibTargets(projectBuilder = { withName("app") }, preApplyCode = {
             enableDefaultStdlibDependency(false)
             enableDefaultJsDomApiDependency(false)
-            enableNonPackedKlibsUsage(true)
         })
         val configurations = project.configurations
         for (target in project.multiplatformExtension.targets) {
@@ -218,16 +147,16 @@ class MultiplatformSecondaryOutgoingVariantsTest {
             val myResolvable = configurations.resolvable("${target.name}Resolvable") {
                 it.extendsFrom(myDependencyScope)
                 it.attributes {
-                    it.setAttribute(KotlinPlatformType.attribute, target.platformType)
+                    it.attributes.attribute(KotlinPlatformType.attribute, target.platformType)
                     if (target is KotlinNativeTarget) {
-                        it.setAttribute(KotlinNativeTarget.konanTargetAttribute, target.konanTarget.name)
+                        it.attributes.attribute(KotlinNativeTarget.konanTargetAttribute, target.konanTarget.name)
                     }
                     if (target.platformType == KotlinPlatformType.wasm && target is KotlinJsIrTarget) {
                         val wasmType = target.wasmTargetType?.toAttribute()
                             ?: error("Wasm type attribute expected to be set for $target")
-                        it.setAttribute(KotlinWasmTargetAttribute.wasmTargetAttribute, wasmType)
+                        it.attributes.attribute(KotlinWasmTargetAttribute.wasmTargetAttribute, wasmType)
                     }
-                    it.setAttribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage::class.java, KotlinUsages.KOTLIN_API))
+                    it.attributes.attribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage::class.java, KotlinUsages.KOTLIN_API))
                 }
             }.get()
 
@@ -244,6 +173,58 @@ class MultiplatformSecondaryOutgoingVariantsTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun testConsumableConfigurationProducerTasksWhenNonPackedKlibsAreUsed() {
+        val project = buildKmpProjectWithKlibTargets()
+        val consumableConfigurations = (project.getKlibApiConfigurations() + project.getKlibRuntimeConfigurations())
+            .associateBy { it.name }
+        @Suppress("DuplicatedCode")
+        run {
+            assertEquals(6, consumableConfigurations.size)
+            consumableConfigurations.assertProducerTasks("jsApiElements", project.tasks.getByName("jsJar") as Jar)
+            consumableConfigurations.assertProducerTasks("jsRuntimeElements", project.tasks.getByName("jsJar") as Jar)
+            consumableConfigurations.assertProducerTasks("wasmJsApiElements", project.tasks.getByName("wasmJsJar") as Jar)
+            consumableConfigurations.assertProducerTasks("wasmWasiApiElements", project.tasks.getByName("wasmWasiJar") as Jar)
+        }
+        val jsCompileTask = project.tasks.getByName("compileKotlinJs") as Kotlin2JsCompile
+        consumableConfigurations.assertSecondaryKlibVariantProducerTasks("jsApiElements", jsCompileTask)
+        consumableConfigurations.assertSecondaryKlibVariantProducerTasks("jsRuntimeElements", jsCompileTask)
+
+        val wasmJsCompileTask = project.tasks.getByName("compileKotlinWasmJs") as Kotlin2JsCompile
+        consumableConfigurations.assertSecondaryKlibVariantProducerTasks("wasmJsApiElements", wasmJsCompileTask)
+
+        val wasmWasiCompileTask = project.tasks.getByName("compileKotlinWasmWasi") as Kotlin2JsCompile
+        consumableConfigurations.assertSecondaryKlibVariantProducerTasks("wasmWasiApiElements", wasmWasiCompileTask)
+
+        val compiledKlibPackagingTask = project.tasks.getByName("linuxX64Klib") as Zip
+        val cinteropKlibPackagingTask = project.tasks.getByName("linuxX64Cinterop-dummyKlib") as Zip
+        consumableConfigurations.assertProducerTasks("linuxX64ApiElements", compiledKlibPackagingTask, cinteropKlibPackagingTask)
+        consumableConfigurations.assertProducerTasks("linuxX64CInteropApiElements", cinteropKlibPackagingTask)
+
+        val compileKlibTask = project.tasks.getByName("compileKotlinLinuxX64") as KotlinNativeCompile
+        val cinteropProcessTask = project.tasks.getByName("cinteropDummyLinuxX64") as CInteropProcess
+        consumableConfigurations.assertSecondaryKlibVariantProducerTasks("linuxX64ApiElements", compileKlibTask, cinteropProcessTask)
+        consumableConfigurations.assertSecondaryKlibVariantProducerTasks("linuxX64CInteropApiElements", cinteropProcessTask)
+
+        compiledKlibPackagingTask.assertProducerTasks(compileKlibTask)
+        cinteropKlibPackagingTask.assertProducerTasks(cinteropProcessTask)
+    }
+
+    private fun Task.assertProducerTasks(vararg tasks: Task) {
+        assertEquals<Set<Task>>(tasks.toSet(), taskDependencies.getDependencies(null))
+    }
+
+    private fun Map<String, Configuration>.assertProducerTasks(configurationName: String, vararg tasks: Task) {
+        val buildDependencyTasks = getValue(configurationName).artifacts.buildDependencies.getDependencies(null)
+        assertEquals<Set<Task>>(tasks.toSet(), buildDependencyTasks)
+    }
+
+    private fun Map<String, Configuration>.assertSecondaryKlibVariantProducerTasks(configurationName: String, vararg tasks: Task) {
+        val buildDependencyTasks =
+            getValue(configurationName).outgoing.variants.getByName(NON_PACKED_KLIB_VARIANT_NAME).artifacts.buildDependencies.getDependencies(null)
+        assertEquals<Set<Task>>(tasks.toSet(), buildDependencyTasks)
     }
 
     /**
@@ -437,9 +418,8 @@ class MultiplatformSecondaryOutgoingVariantsTest {
     }
 
     private fun Project.assertJvmClassesVariants(
-        expectedArtifactsSize: Int = 1,
+        expectedArtifactsSize: Int = 2,
         apiConfigurations: List<Configuration> = jvmApiConfigurations,
-        isJavaCompilationEnabled: Boolean = false,
     ) {
         assertTrue(apiConfigurations.isNotEmpty())
 
@@ -454,13 +434,11 @@ class MultiplatformSecondaryOutgoingVariantsTest {
             assertNotNull(kotlinClasses)
             assertTrue(kotlinClasses.buildDependencies.getDependencies(null).size >= 1)
 
-            if (isJavaCompilationEnabled) {
-                val javaClasses = classesVariant.artifacts.find {
-                    it.file.path.endsWith("build/classes/java/main".osVariantSeparatorsPathString)
-                }
-                assertNotNull(javaClasses)
-                assertTrue(javaClasses.buildDependencies.getDependencies(null).size >= 1)
+            val javaClasses = classesVariant.artifacts.find {
+                it.file.path.endsWith("build/classes/java/jvmMain".osVariantSeparatorsPathString)
             }
+            assertNotNull(javaClasses)
+            assertTrue(javaClasses.buildDependencies.getDependencies(null).size >= 1)
         }
     }
 

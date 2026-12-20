@@ -6,20 +6,14 @@
 package org.jetbrains.kotlin.ir.util
 
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
-import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
-import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
-import org.jetbrains.kotlin.ir.irAttribute
+import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
+import org.jetbrains.kotlin.ir.declarations.IrFactory
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedContainerSource
 import org.jetbrains.kotlin.types.KotlinType
-
-/**
- * A lazy initialization of IR information about functions, such as bodies, declared in this class.
- * Null if the class doesn't contain IR info that can be deserialized.
- * The boolean return value of Lazy class indicates whether the deserialization was successful.
- */
-var IrClass.deserializedIr: Lazy<Boolean>? by irAttribute(followAttributeOwner = false)
 
 open class StubGeneratorExtensions {
     open fun computeExternalDeclarationOrigin(descriptor: DeclarationDescriptor): IrDeclarationOrigin? = null
@@ -38,15 +32,6 @@ open class StubGeneratorExtensions {
     // as the old backend assumes for external declarations. Hence, we need to
     // intercept and supply "fake" deserialized sources.
     open fun getContainerSource(descriptor: DeclarationDescriptor): DeserializedContainerSource? = null
-
-    // Extension point for the JVM Debugger IDEA plug-in: to replace accesses
-    // to private properties _without_ accessor implementations, the fragment
-    // compiler needs to predict the compilation output for properties.
-    // To do this, we need to know whether the property accessors have explicit
-    // bodies, information that is _not_ present in the IR structure, but _is_
-    // available in the corresponding PSI. See `CodeFragmentCompiler` in the
-    // plug-in for the implementation.
-    open fun isAccessorWithExplicitImplementation(accessor: IrSimpleFunction): Boolean = false
 
     open fun isPropertyWithPlatformField(descriptor: PropertyDescriptor): Boolean = false
 
@@ -67,15 +52,13 @@ open class StubGeneratorExtensions {
         companion object Instance : EnhancedNullability()
     }
 
-    open val irDeserializationEnabled: Boolean = false
+    open fun generateFlexibleNullabilityAnnotation(): IrAnnotation? = null
 
-    open fun generateFlexibleNullabilityAnnotationCall(): IrConstructorCall? = null
+    open fun generateFlexibleMutabilityAnnotation(): IrAnnotation? = null
 
-    open fun generateFlexibleMutabilityAnnotationCall(): IrConstructorCall? = null
+    open fun generateEnhancedNullabilityAnnotation(): IrAnnotation? = null
 
-    open fun generateEnhancedNullabilityAnnotationCall(): IrConstructorCall? = null
-
-    open fun generateRawTypeAnnotationCall(): IrConstructorCall? = null
+    open fun generateRawTypeAnnotation(): IrAnnotation? = null
 
     companion object {
         @JvmField

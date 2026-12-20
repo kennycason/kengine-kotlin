@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,57 +8,80 @@ package org.jetbrains.kotlin.analysis.low.level.api.fir.compile
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
 import org.jetbrains.kotlin.KtFakeSourceElementKind
-import org.jetbrains.kotlin.analysis.api.compile.CodeFragmentCapturedValue
-import org.jetbrains.kotlin.analysis.low.level.api.fir.api.LLFirResolveSession
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
+import org.jetbrains.kotlin.analysis.api.compile.KaCodeFragmentCapturedValue
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.LLResolutionFacade
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.resolveToFirSymbol
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.containingKtFileIfAny
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.errorWithFirSpecificEntries
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.parentsCodeFragmentAware
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirSession
-import org.jetbrains.kotlin.fir.analysis.checkers.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.utils.SCRIPT_RECEIVER_NAME_PREFIX
 import org.jetbrains.kotlin.fir.declarations.utils.isInline
 import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.labelName
+import org.jetbrains.kotlin.fir.extensions.captureValueInAnalyze
+import org.jetbrains.kotlin.fir.generatedContextParameterName
 import org.jetbrains.kotlin.fir.references.FirSuperReference
 import org.jetbrains.kotlin.fir.references.FirThisReference
 import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
 import org.jetbrains.kotlin.fir.resolve.defaultType
+import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
-import org.jetbrains.kotlin.fir.types.FirResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.FirTypeRef
+import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.resolvedType
-import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.visitors.FirDefaultVisitorVoid
+import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.psi
-import org.jetbrains.kotlin.psi.*
+import org.jetbrains.kotlin.psi.KtCodeFragment
+import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtFunction
 import java.util.*
 
+@KaImplementationDetail
 class CodeFragmentCapturedSymbol(
-    val value: CodeFragmentCapturedValue,
+    val value: KaCodeFragmentCapturedValue,
     val symbol: FirBasedSymbol<*>,
     val typeRef: FirTypeRef,
-    val contextReceiverNumber: Int = -1
 )
 
-data class CodeFragmentCapturedId(val symbol: FirBasedSymbol<*>, val contextReceiverNumber: Int = -1)
+@KaImplementationDetail
+data class CodeFragmentCapturedId(val symbol: FirBasedSymbol<*>)
 
+@KaImplementationDetail
+class InlineLambdaArgument(val expr: FirExpression, val stackRollbackDepth: Int)
+
+@KaImplementationDetail
 object CodeFragmentCapturedValueAnalyzer {
-    fun analyze(resolveSession: LLFirResolveSession, codeFragment: FirCodeFragment): CodeFragmentCapturedValueData {
-        val selfSymbols = CodeFragmentDeclarationCollector().apply { codeFragment.accept(this) }.symbols.toSet()
-        val capturedVisitor = CodeFragmentCapturedValueVisitor(resolveSession, selfSymbols)
+    fun analyze(
+        resolutionFacade: LLResolutionFacade,
+        codeFragment: FirCodeFragment,
+        inlineLambdaArgumentsToDepth: Map<FirValueParameterSymbol, InlineLambdaArgument>,
+    ): CodeFragmentCapturedValueData {
+        val selfSymbols = CodeFragmentDeclarationCollector().apply {
+            codeFragment.accept(this)
+            inlineLambdaArgumentsToDepth.values.map { it.expr }.forEach { inlineLambdaArgumentExpr ->
+                inlineLambdaArgumentExpr.accept(this)
+            }
+        }.symbols.toSet()
+        val capturedVisitor = CodeFragmentCapturedValueVisitor(resolutionFacade, selfSymbols, inlineLambdaArgumentsToDepth)
         codeFragment.accept(capturedVisitor)
-        return CodeFragmentCapturedValueData(capturedVisitor.values, capturedVisitor.files)
+        return CodeFragmentCapturedValueData(capturedVisitor.values, capturedVisitor.files, selfSymbols)
     }
 }
 
-class CodeFragmentCapturedValueData(val symbols: List<CodeFragmentCapturedSymbol>, val files: List<KtFile>)
+@KaImplementationDetail
+class CodeFragmentCapturedValueData(
+    val symbols: List<CodeFragmentCapturedSymbol>,
+    val files: List<KtFile>,
+    val selfSymbols: Set<FirBasedSymbol<*>>,
+)
 
 private class CodeFragmentDeclarationCollector : FirDefaultVisitorVoid() {
     private val collectedSymbols = mutableListOf<FirBasedSymbol<*>>()
@@ -76,8 +99,9 @@ private class CodeFragmentDeclarationCollector : FirDefaultVisitorVoid() {
 }
 
 private class CodeFragmentCapturedValueVisitor(
-    private val resolveSession: LLFirResolveSession,
+    private val resolutionFacade: LLResolutionFacade,
     private val selfSymbols: Set<FirBasedSymbol<*>>,
+    private val inlineLambdaParametersMapping: Map<FirValueParameterSymbol, InlineLambdaArgument>,
 ) : FirDefaultVisitorVoid() {
     private val collectedMappings = LinkedHashMap<CodeFragmentCapturedId, CodeFragmentCapturedSymbol>()
     private val collectedFiles = LinkedHashSet<KtFile>()
@@ -91,9 +115,23 @@ private class CodeFragmentCapturedValueVisitor(
         get() = collectedFiles.toList()
 
     private val session: FirSession
-        get() = resolveSession.useSiteFirSession
+        get() = resolutionFacade.useSiteFirSession
+
+    private var depth = 0
 
     override fun visitElement(element: FirElement) {
+        if (element is FirPropertyAccessExpression) {
+            val symbol = element.toResolvedCallableSymbol() as? FirValueParameterSymbol
+            val inlineLambdaArgument = inlineLambdaParametersMapping[symbol]
+            if (inlineLambdaArgument != null) {
+                val oldDepth = depth
+                depth = inlineLambdaArgument.stackRollbackDepth
+                visitElement(inlineLambdaArgument.expr)
+                depth = oldDepth
+                return
+            }
+        }
+
         processElement(element)
 
         val lhs = (element as? FirVariableAssignment)?.lValue?.toResolvedCallableSymbol(session)
@@ -110,9 +148,11 @@ private class CodeFragmentCapturedValueVisitor(
 
     private fun processElement(element: FirElement) {
         if (element is FirExpression) {
-            val symbol = element.resolvedType.toSymbol(session)
-            if (symbol != null) {
-                registerFile(symbol)
+            element.resolvedType.forEachType { type ->
+                val symbol = type.toSymbol(session)
+                if (symbol != null) {
+                    registerFileIfRequired(symbol)
+                }
             }
         }
 
@@ -121,49 +161,68 @@ private class CodeFragmentCapturedValueVisitor(
                 val symbol = (element.superTypeRef as? FirResolvedTypeRef)?.toRegularClassSymbol(session)
                 if (symbol != null && symbol !in selfSymbols) {
                     val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                    val capturedValue = CodeFragmentCapturedValue.SuperClass(symbol.classId, isCrossingInlineBounds)
+                    val capturedValue = KaCodeFragmentCapturedValue.SuperClass(symbol.classId, isCrossingInlineBounds, depth)
                     register(CodeFragmentCapturedSymbol(capturedValue, symbol, element.superTypeRef))
                 }
             }
             is FirThisReference -> {
-                val contextReceiverNumber = element.contextReceiverNumber
                 val symbol = element.boundSymbol
-                if (symbol != null && symbol !in selfSymbols) {
+                if (symbol != null && (symbol as FirBasedSymbol<*>?) !in selfSymbols) {
+                    fun registerClassSymbolIfNotObject(classSymbol: FirClassSymbol<*>) {
+                        if (classSymbol.classKind != ClassKind.OBJECT) {
+                            val isCrossingInlineBounds = isCrossingInlineBounds(element, classSymbol)
+                            val capturedValue = KaCodeFragmentCapturedValue.ContainingClass(classSymbol.classId, isCrossingInlineBounds, depth)
+                            val typeRef = buildResolvedTypeRef { coneType = classSymbol.defaultType() }
+                            register(CodeFragmentCapturedSymbol(capturedValue, classSymbol, typeRef))
+                        }
+                    }
+
                     when (symbol) {
                         is FirClassSymbol<*> -> {
-                            if (symbol.classKind != ClassKind.OBJECT) {
+                            registerClassSymbolIfNotObject(symbol)
+                        }
+                        is FirReceiverParameterSymbol -> {
+                            if (symbol.captureValueInAnalyze) {
+                                val receiverParameter = symbol.fir
+                                val containingSymbol = receiverParameter.containingDeclarationSymbol
                                 val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                                val capturedValue = CodeFragmentCapturedValue.ContainingClass(symbol.classId, isCrossingInlineBounds)
-                                val typeRef = buildResolvedTypeRef { coneType = symbol.defaultType() }
-                                register(CodeFragmentCapturedSymbol(capturedValue, symbol, typeRef, contextReceiverNumber))
+                                val typeRef = receiverParameter.typeRef
+
+                                val scriptReceiverParam = receiverParameter as? FirScriptReceiverParameter
+                                val capturedValue =
+                                    if (scriptReceiverParam != null && !scriptReceiverParam.isBaseClassReceiver
+                                        && containingSymbol is FirScriptSymbol
+                                    ) {
+                                        // Script implicit receivers are compiled as JVM constructor parameters named "$script_receiver_N"
+                                        // where N is the receiver's index in FirScript.receivers.
+                                        val receiverIndex = containingSymbol.fir.receivers.indexOfFirst { it === scriptReceiverParam }
+                                        KaCodeFragmentCapturedValue.Local(
+                                            Name.identifier("${SCRIPT_RECEIVER_NAME_PREFIX}_$receiverIndex"),
+                                            isMutated = false,
+                                            isCrossingInlineBounds,
+                                            depth,
+                                        )
+                                    } else {
+                                        val labelName = element.labelName
+                                            ?: (containingSymbol as? FirAnonymousFunctionSymbol)?.label?.name
+                                            ?: (containingSymbol as? FirCallableSymbol)?.name?.asString()
+                                            ?: errorWithFirSpecificEntries(
+                                                "Unexpected containing declaration for receiver parameter: ${containingSymbol::class.simpleName}",
+                                                fir = receiverParameter,
+                                            )
+                                        KaCodeFragmentCapturedValue.ExtensionReceiver(
+                                            labelName, isCrossingInlineBounds, depth
+                                        )
+                                    }
+
+                                register(
+                                    CodeFragmentCapturedSymbol(capturedValue, receiverParameter.symbol, typeRef)
+                                )
                             }
                         }
-                        is FirFunctionSymbol<*>, is FirPropertySymbol -> {
-                            @Suppress("USELESS_IS_CHECK") // Smart-cast is not applied from a 'when' condition in K1
-                            require(symbol is FirCallableSymbol<*>)
-
-                            if (contextReceiverNumber >= 0) {
-                                val contextReceiver = symbol.resolvedContextReceivers[contextReceiverNumber]
-                                val labelName = contextReceiver.labelName
-                                if (labelName != null) {
-                                    val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                                    val capturedValue = CodeFragmentCapturedValue
-                                        .ContextReceiver(contextReceiverNumber, labelName, isCrossingInlineBounds)
-                                    register(
-                                        CodeFragmentCapturedSymbol(capturedValue, symbol, contextReceiver.typeRef, contextReceiverNumber)
-                                    )
-                                }
-                            } else {
-                                val labelName = element.labelName
-                                    ?: (symbol as? FirAnonymousFunctionSymbol)?.label?.name
-                                    ?: symbol.name.asString()
-
-                                val typeRef = symbol.receiverParameter?.typeRef ?: error("Receiver parameter not found")
-                                val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                                val capturedValue = CodeFragmentCapturedValue.ExtensionReceiver(labelName, isCrossingInlineBounds)
-                                register(CodeFragmentCapturedSymbol(capturedValue, symbol, typeRef, contextReceiverNumber))
-                            }
-                        }
+                        is FirTypeAliasSymbol, is FirTypeParameterSymbol -> errorWithFirSpecificEntries(
+                            message = "Unexpected FirThisOwnerSymbol ${symbol::class.simpleName}", fir = symbol.fir
+                        )
                     }
                 }
             }
@@ -187,45 +246,44 @@ private class CodeFragmentCapturedValueVisitor(
         when (symbol) {
             is FirValueParameterSymbol -> {
                 val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                val capturedValue = CodeFragmentCapturedValue.Local(symbol.name, isMutated, isCrossingInlineBounds)
+                val name = symbol.generatedContextParameterName ?: symbol.name
+                val capturedValue = KaCodeFragmentCapturedValue.Local(name, isMutated, isCrossingInlineBounds, depth)
                 register(CodeFragmentCapturedSymbol(capturedValue, symbol, symbol.resolvedReturnTypeRef))
             }
-            is FirPropertySymbol -> {
-                if (symbol.isLocal) {
-                    val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                    val capturedValue = when {
-                        symbol.isForeignValue -> CodeFragmentCapturedValue.ForeignValue(symbol.name, isCrossingInlineBounds)
-                        symbol.hasDelegate -> CodeFragmentCapturedValue.LocalDelegate(symbol.name, isMutated, isCrossingInlineBounds)
-                        else -> CodeFragmentCapturedValue.Local(symbol.name, isMutated, isCrossingInlineBounds)
-                    }
-                    register(CodeFragmentCapturedSymbol(capturedValue, symbol, symbol.resolvedReturnTypeRef))
-                } else {
-                    // Property call generation depends on complete backing field resolution (Fir2IrLazyProperty.backingField)
-                    symbol.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+            is FirLocalPropertySymbol -> {
+                val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
+                val capturedValue = when {
+                    symbol.isForeignValue -> KaCodeFragmentCapturedValue.ForeignValue(symbol.name, isCrossingInlineBounds, depth)
+                    symbol.hasDelegate -> KaCodeFragmentCapturedValue.LocalDelegate(symbol.name, isMutated, isCrossingInlineBounds, depth)
+                    else -> KaCodeFragmentCapturedValue.Local(symbol.name, isMutated, isCrossingInlineBounds, depth)
                 }
+                register(CodeFragmentCapturedSymbol(capturedValue, symbol, symbol.resolvedReturnTypeRef))
+            }
+            is FirRegularPropertySymbol -> {
+                // Property call generation depends on complete backing field resolution (Fir2IrLazyProperty.backingField)
+                symbol.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+                registerFileIfRequired(symbol)
             }
             is FirBackingFieldSymbol -> {
                 val propertyName = symbol.propertySymbol.name
                 val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-                val capturedValue = CodeFragmentCapturedValue.BackingField(propertyName, isMutated, isCrossingInlineBounds)
+                val capturedValue = KaCodeFragmentCapturedValue.BackingField(propertyName, isMutated, isCrossingInlineBounds, depth)
                 register(CodeFragmentCapturedSymbol(capturedValue, symbol, symbol.resolvedReturnTypeRef))
             }
             is FirNamedFunctionSymbol -> {
-                if (symbol.isLocal) {
-                    registerFile(symbol)
-                }
+                registerFileIfRequired(symbol)
             }
         }
 
         if (symbol.callableId == StandardClassIds.Callables.coroutineContext) {
             val isCrossingInlineBounds = isCrossingInlineBounds(element, symbol)
-            val capturedValue = CodeFragmentCapturedValue.CoroutineContext(isCrossingInlineBounds)
+            val capturedValue = KaCodeFragmentCapturedValue.CoroutineContext(isCrossingInlineBounds, depth)
             register(CodeFragmentCapturedSymbol(capturedValue, symbol, symbol.resolvedReturnTypeRef))
         }
     }
 
     private fun register(mapping: CodeFragmentCapturedSymbol) {
-        val id = CodeFragmentCapturedId(mapping.symbol, mapping.contextReceiverNumber)
+        val id = CodeFragmentCapturedId(mapping.symbol)
         val previousMapping = collectedMappings[id]
 
         if (previousMapping != null) {
@@ -241,14 +299,32 @@ private class CodeFragmentCapturedValueVisitor(
         }
 
         collectedMappings[id] = mapping
-        registerFile(mapping.symbol)
+        registerFileIfRequired(mapping.symbol)
     }
 
-    private fun registerFile(symbol: FirBasedSymbol<*>) {
+    private val FirFunctionSymbol<*>.isAnnotatedWithNonLiteralJvmName: Boolean
+        get() {
+            val jvmNameAnnotation = annotations.getAnnotationByClassId(StandardClassIds.Annotations.jvmName, session) ?: return false
+
+            lazyResolveToPhase(FirResolvePhase.ANNOTATION_ARGUMENTS)
+
+            val argument = jvmNameAnnotation.argumentMapping.mapping[Name.identifier("name")]
+            return argument != null && argument !is FirLiteralExpression
+        }
+
+    private val FirFunctionSymbol<*>.hasAnnotationArgumentShouldBeEvaluated: Boolean
+        get() {
+            return isAnnotatedWithNonLiteralJvmName
+        }
+
+    private fun registerFileIfRequired(symbol: FirBasedSymbol<*>) {
         val needsRegistration = when (symbol) {
             is FirRegularClassSymbol -> symbol.isLocal
             is FirAnonymousObjectSymbol -> true
-            is FirNamedFunctionSymbol -> symbol.callableId.isLocal
+            is FirNamedFunctionSymbol -> symbol.isLocal || symbol.hasAnnotationArgumentShouldBeEvaluated
+            is FirPropertySymbol ->
+                symbol.getterSymbol?.hasAnnotationArgumentShouldBeEvaluated == true
+                        || symbol.setterSymbol?.hasAnnotationArgumentShouldBeEvaluated == true
             else -> false
         }
 
@@ -273,7 +349,7 @@ private class CodeFragmentCapturedValueVisitor(
             }
 
             if (elementInBetween is KtFunction) {
-                val symbolInBetween = elementInBetween.resolveToFirSymbol(resolveSession)
+                val symbolInBetween = elementInBetween.resolveToFirSymbol(resolutionFacade)
                 if (symbolInBetween is FirCallableSymbol<*> && !symbolInBetween.isInline) {
                     return true
                 }

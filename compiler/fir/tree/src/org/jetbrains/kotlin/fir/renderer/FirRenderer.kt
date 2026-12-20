@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.fir.contracts.FirContractDescription
 import org.jetbrains.kotlin.fir.contracts.FirEffectDeclaration
 import org.jetbrains.kotlin.fir.contracts.description.ConeContractRenderer
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.utils.isDelegatedProperty
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.impl.FirElseIfTrueCondition
 import org.jetbrains.kotlin.fir.expressions.impl.FirExpressionStub
@@ -22,6 +23,9 @@ import org.jetbrains.kotlin.fir.expressions.impl.FirLazyDelegatedConstructorCall
 import org.jetbrains.kotlin.fir.expressions.impl.FirUnitExpression
 import org.jetbrains.kotlin.fir.isCatchParameter
 import org.jetbrains.kotlin.fir.references.*
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.RenderingInternals
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
 import org.jetbrains.kotlin.name.StandardClassIds
@@ -31,27 +35,30 @@ import org.jetbrains.kotlin.utils.addToStdlib.applyIf
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 import java.util.*
 
+@OptIn(DirectDeclarationsAccess::class, RenderingInternals::class)
 class FirRenderer(
     builder: StringBuilder = StringBuilder(),
     override val annotationRenderer: FirAnnotationRenderer? = FirAnnotationRenderer(),
     override val bodyRenderer: FirBodyRenderer? = FirBodyRenderer(),
     override val callArgumentsRenderer: FirCallArgumentsRenderer? = FirCallArgumentsRenderer(),
+    override val contextArgumentRenderer: FirContextArgumentRenderer? = FirContextArgumentRenderer(),
     override val classMemberRenderer: FirClassMemberRenderer? = FirClassMemberRenderer(),
     override val contractRenderer: ConeContractRenderer? = ConeContractRenderer(),
     override val declarationRenderer: FirDeclarationRenderer? = FirDeclarationRenderer(),
     override val idRenderer: ConeIdRenderer = ConeIdRendererForDebugging(),
-    override val modifierRenderer: FirModifierRenderer? = FirAllModifierRenderer(),
+    override val modifierRenderer: FirModifierRenderer? = FirAllModifierRenderer(FirModifierRenderer.StaticPolicy.Default),
     override val packageDirectiveRenderer: FirPackageDirectiveRenderer? = null,
     override val propertyAccessorRenderer: FirPropertyAccessorRenderer? = FirPropertyAccessorRenderer(),
     override val resolvePhaseRenderer: FirResolvePhaseRenderer? = null,
     override val typeRenderer: ConeTypeRenderer = ConeTypeRendererForDebugging(),
     override val referencedSymbolRenderer: FirSymbolRenderer = FirSymbolRenderer(),
-    override val valueParameterRenderer: FirValueParameterRenderer? = FirValueParameterRenderer(),
+    override val callableSignatureRenderer: FirCallableSignatureRenderer? = FirCallableSignatureRenderer(),
     override val errorExpressionRenderer: FirErrorExpressionRenderer? = FirErrorExpressionOnlyErrorRenderer(),
     override val resolvedNamedReferenceRenderer: FirResolvedNamedReferenceRenderer = FirResolvedNamedReferenceRendererWithLabel(),
     override val resolvedQualifierRenderer: FirResolvedQualifierRenderer = FirResolvedQualifierRendererWithLabel(),
     override val getClassCallRenderer: FirGetClassCallRenderer = FirGetClassCallRendererForDebugging(),
-    private val lineBreakAfterContextReceivers: Boolean = true,
+    override val supertypeRenderer: FirSupertypeRenderer? = FirSupertypeRenderer(),
+    private val lineBreakAfterContextParameters: Boolean = true,
     private val renderFieldAnnotationSeparately: Boolean = true,
     private val renderVarargTypes: Boolean = false,
 ) : FirRendererComponents {
@@ -65,6 +72,8 @@ class FirRenderer(
             bodyRenderer = null,
             propertyAccessorRenderer = null,
             callArgumentsRenderer = FirCallNoArgumentsRenderer(),
+            lineBreakAfterContextParameters = false,
+            declarationRenderer = FirDeclarationRendererWithSpecificAttributes(setOf("EqualityBoundType"))
         )
 
         fun withResolvePhase(): FirRenderer = FirRenderer(
@@ -82,8 +91,8 @@ class FirRenderer(
             bodyRenderer = null,
             propertyAccessorRenderer = null,
             callArgumentsRenderer = FirCallNoArgumentsRenderer(),
-            modifierRenderer = FirPartialModifierRenderer(),
-            valueParameterRenderer = FirValueParameterRendererForReadability(),
+            modifierRenderer = FirPartialModifierRenderer(FirModifierRenderer.StaticPolicy.Default),
+            callableSignatureRenderer = FirCallableSignatureRendererForReadability(),
             declarationRenderer = FirDeclarationRenderer("local "),
         )
     }
@@ -92,6 +101,7 @@ class FirRenderer(
         annotationRenderer?.components = this
         bodyRenderer?.components = this
         callArgumentsRenderer?.components = this
+        contextArgumentRenderer?.components = this
         classMemberRenderer?.components = this
         contractRenderer?.components = this
         declarationRenderer?.components = this
@@ -103,11 +113,12 @@ class FirRenderer(
         typeRenderer.builder = builder
         typeRenderer.idRenderer = idRenderer
         referencedSymbolRenderer.components = this
-        valueParameterRenderer?.components = this
+        callableSignatureRenderer?.components = this
         errorExpressionRenderer?.components = this
         resolvedNamedReferenceRenderer.components = this
         resolvedQualifierRenderer.components = this
         getClassCallRenderer.components = this
+        supertypeRenderer?.components = this
     }
 
     fun renderElementAsString(element: FirElement, trim: Boolean = false): String {
@@ -134,13 +145,6 @@ class FirRenderer(
         annotationRenderer?.render(annotationContainer)
     }
 
-    fun renderSupertypes(regularClass: FirRegularClass) {
-        if (regularClass.superTypeRefs.isNotEmpty()) {
-            print(" : ")
-            renderSeparated(regularClass.superTypeRefs, visitor)
-        }
-    }
-
     private fun Variance.renderVariance() {
         label.let {
             print(it)
@@ -150,13 +154,13 @@ class FirRenderer(
         }
     }
 
-    private fun renderContexts(contextReceivers: List<FirContextReceiver>) {
-        if (contextReceivers.isEmpty()) return
+    private fun renderContexts(contextParameters: List<FirValueParameter>, lineBreakAfter: Boolean = lineBreakAfterContextParameters) {
+        if (contextParameters.isEmpty()) return
         print("context(")
-        renderSeparated(contextReceivers, visitor)
+        renderSeparated(contextParameters, visitor)
         print(")")
 
-        if (lineBreakAfterContextReceivers) {
+        if (lineBreakAfter) {
             printer.newLine()
         } else {
             print(" ")
@@ -194,6 +198,10 @@ class FirRenderer(
         print("|")
     }
 
+    private fun renderPhaseAndAttributes(declaration: FirDeclaration) {
+        declarationRenderer?.renderPhaseAndAttributes(declaration) ?: resolvePhaseRenderer?.render(declaration)
+    }
+
     inner class Visitor internal constructor() : FirVisitorVoid() {
 
         override fun visitElement(element: FirElement) {
@@ -202,7 +210,7 @@ class FirRenderer(
 
         override fun visitFile(file: FirFile) {
             printer.print("FILE: ")
-            resolvePhaseRenderer?.render(file)
+            renderPhaseAndAttributes(file)
             printer.println(file.name)
 
             printer.pushIndent()
@@ -216,7 +224,7 @@ class FirRenderer(
         override fun visitScript(script: FirScript) {
             annotationRenderer?.render(script)
             printer.print("SCRIPT: ")
-            declarationRenderer?.renderPhaseAndAttributes(script) ?: resolvePhaseRenderer?.render(script)
+            renderPhaseAndAttributes(script)
             printer.println(script.name)
 
             printer.pushIndent()
@@ -240,10 +248,49 @@ class FirRenderer(
             printer.popIndent()
         }
 
+        override fun visitReplSnippet(replSnippet: FirReplSnippet) {
+            annotationRenderer?.render(replSnippet)
+            printer.print("REPL_SNIPPET: ")
+            renderPhaseAndAttributes(replSnippet)
+            printer.println(replSnippet.name)
+            printer.pushIndent()
+            replSnippet.receivers.forEach {
+                it.accept(this)
+                printer.newLine()
+            }
+
+            replSnippet.snippetClass.accept(this)
+            printer.popIndent()
+        }
+
         override fun visitScriptReceiverParameter(scriptReceiverParameter: FirScriptReceiverParameter) {
-            print("<script receiver parameter>: ")
+            renderPhaseAndAttributes(scriptReceiverParameter)
             annotationRenderer?.render(scriptReceiverParameter)
+            print("<script receiver parameter>: ")
             scriptReceiverParameter.typeRef.accept(this)
+        }
+
+        override fun visitReplDeclarationReference(replDeclarationReference: FirReplDeclarationReference) {
+            print("<repl declaration reference>: ")
+            referencedSymbolRenderer.printReference(replDeclarationReference.symbol)
+        }
+
+        override fun visitReplPropertyInitializer(replPropertyInitializer: FirReplPropertyInitializer) {
+            print("<repl property initializer: ")
+            referencedSymbolRenderer.printReference(replPropertyInitializer.propertySymbol)
+            print("> = ")
+            replPropertyInitializer.initializer.accept(this)
+        }
+
+        override fun visitReplPropertyDelegate(replPropertyDelegate: FirReplPropertyDelegate) {
+            print("<repl property delegate: ")
+            referencedSymbolRenderer.printReference(replPropertyDelegate.propertySymbol)
+            print("> = ")
+            replPropertyDelegate.delegate.accept(this)
+        }
+
+        override fun visitReplExpressionReference(replExpressionReference: FirReplExpressionReference) {
+            print("REPL_EXPRESSION_REF")
         }
 
         override fun visitCodeFragment(codeFragment: FirCodeFragment) {
@@ -260,7 +307,7 @@ class FirRenderer(
         }
 
         override fun visitCallableDeclaration(callableDeclaration: FirCallableDeclaration) {
-            renderContexts(callableDeclaration.contextReceivers)
+            renderContexts(callableDeclaration.contextParameters)
             annotationRenderer?.render(callableDeclaration)
             if (callableDeclaration is FirProperty) {
                 val backingField = callableDeclaration.backingField
@@ -272,39 +319,31 @@ class FirRenderer(
                 }
             }
             visitMemberDeclaration(callableDeclaration)
-            val receiverParameter = callableDeclaration.receiverParameter
             if (callableDeclaration !is FirProperty || callableDeclaration.isCatchParameter != true) {
                 print(" ")
             }
+
+            val receiverParameter = callableDeclaration.receiverParameter
             if (receiverParameter != null) {
-                annotationRenderer?.render(receiverParameter, AnnotationUseSiteTarget.RECEIVER)
-                receiverParameter.typeRef.accept(this)
+                renderReceiverParameter(receiverParameter, isExplicit = false)
                 print(".")
             }
             when (callableDeclaration) {
-                is FirSimpleFunction -> {
+                is FirNamedFunction -> {
                     idRenderer.renderCallableId(callableDeclaration.symbol.callableId)
                 }
                 is FirVariable -> {
-                    idRenderer.renderCallableId(callableDeclaration.symbol.callableId)
+                    idRenderer.renderCallableId(callableDeclaration.symbol.callableIdForRendering)
                 }
                 else -> {}
             }
 
             if (callableDeclaration is FirFunction) {
-                valueParameterRenderer?.renderParameters(callableDeclaration.valueParameters)
+                callableSignatureRenderer?.renderParameters(callableDeclaration.valueParameters)
             }
-            print(": ")
-            callableDeclaration.returnTypeRef.accept(this)
+            callableSignatureRenderer?.renderReturnTypePrefix()
+            callableSignatureRenderer?.renderCallableType(callableDeclaration)
             contractRenderer?.render(callableDeclaration)
-        }
-
-        override fun visitContextReceiver(contextReceiver: FirContextReceiver) {
-            contextReceiver.customLabelName?.let {
-                print(it.asString() + "@")
-            }
-
-            contextReceiver.typeRef.accept(this)
         }
 
         override fun visitTypeParameterRef(typeParameterRef: FirTypeParameterRef) {
@@ -343,10 +382,10 @@ class FirRenderer(
         }
 
         override fun visitRegularClass(regularClass: FirRegularClass) {
-            renderContexts(regularClass.contextReceivers)
+            renderContexts(regularClass.contextParameters)
             annotationRenderer?.render(regularClass)
             visitMemberDeclaration(regularClass)
-            renderSupertypes(regularClass)
+            supertypeRenderer?.renderSupertypes(regularClass)
             classMemberRenderer?.render(regularClass)
         }
 
@@ -377,18 +416,16 @@ class FirRenderer(
 
         override fun visitProperty(property: FirProperty) {
             visitVariable(property)
-            if (property.isLocal) return
+            if (property.symbol is FirLocalPropertySymbol && !property.isDelegatedProperty) return
             propertyAccessorRenderer?.render(property)
         }
 
         override fun visitErrorProperty(errorProperty: FirErrorProperty) {
-            print("<ERROR PROPERTY: ${errorProperty.diagnostic.reason}>")
-            printer.newLine()
+            visitProperty(errorProperty)
         }
 
         override fun visitErrorFunction(errorFunction: FirErrorFunction) {
-            print("<ERROR FUNCTION: ${errorFunction.diagnostic.reason}>")
-            printer.newLine()
+            visitFunction(errorFunction)
         }
 
         override fun visitBackingField(backingField: FirBackingField) {
@@ -396,26 +433,34 @@ class FirRenderer(
         }
 
         override fun visitReceiverParameter(receiverParameter: FirReceiverParameter) {
-            print("<explicit receiver parameter>: ")
-            annotationRenderer?.render(receiverParameter)
+            renderReceiverParameter(receiverParameter, isExplicit = true)
+        }
+
+        fun renderReceiverParameter(receiverParameter: FirReceiverParameter, isExplicit: Boolean) {
+            renderPhaseAndAttributes(receiverParameter)
+
+            if (isExplicit) {
+                annotationRenderer?.render(receiverParameter)
+                print("<explicit receiver parameter>: ")
+            } else {
+                annotationRenderer?.render(receiverParameter, AnnotationUseSiteTarget.RECEIVER)
+            }
+
             receiverParameter.typeRef.accept(this)
         }
 
-        override fun visitSimpleFunction(simpleFunction: FirSimpleFunction) {
-            visitCallableDeclaration(simpleFunction)
-            bodyRenderer?.render(simpleFunction)
-            if (simpleFunction.body == null) {
-                printer.newLine()
-            }
+        override fun visitNamedFunction(namedFunction: FirNamedFunction) {
+            visitFunction(namedFunction)
         }
 
         override fun visitConstructor(constructor: FirConstructor) {
+            renderContexts(constructor.contextParameters)
             annotationRenderer?.render(constructor)
             modifierRenderer?.renderModifiers(constructor)
             declarationRenderer?.render(constructor)
 
             constructor.typeParameters.renderTypeParameters()
-            valueParameterRenderer?.renderParameters(constructor.valueParameters)
+            callableSignatureRenderer?.renderParameters(constructor.valueParameters)
             print(": ")
             constructor.returnTypeRef.accept(this)
             val body = constructor.body
@@ -423,6 +468,7 @@ class FirRenderer(
             if (body == null) {
                 bodyRenderer?.renderDelegatedConstructor(delegatedConstructor)
             }
+            contractRenderer?.render(constructor)
             bodyRenderer?.renderBody(body, listOfNotNull<FirStatement>(delegatedConstructor))
         }
 
@@ -434,7 +480,7 @@ class FirRenderer(
             annotationRenderer?.render(propertyAccessor)
             modifierRenderer?.renderModifiers(propertyAccessor)
             declarationRenderer?.render(propertyAccessor)
-            valueParameterRenderer?.renderParameters(propertyAccessor.valueParameters)
+            callableSignatureRenderer?.renderParameters(propertyAccessor.valueParameters)
             print(": ")
             propertyAccessor.returnTypeRef.accept(this)
             contractRenderer?.render(propertyAccessor)
@@ -447,13 +493,14 @@ class FirRenderer(
         }
 
         override fun visitAnonymousFunction(anonymousFunction: FirAnonymousFunction) {
+            renderContexts(anonymousFunction.contextParameters, lineBreakAfter = false)
             annotationRenderer?.render(anonymousFunction)
             modifierRenderer?.renderModifiers(anonymousFunction)
             declarationRenderer?.render(anonymousFunction)
             print(" ")
             val receiverParameter = anonymousFunction.receiverParameter
             if (receiverParameter != null) {
-                receiverParameter.typeRef.accept(this)
+                renderReceiverParameter(receiverParameter, isExplicit = false)
                 print(".")
             }
             print("<anonymous>")
@@ -463,7 +510,7 @@ class FirRenderer(
             ) {
                 print("(<no-parameters>)")
             }
-            valueParameterRenderer?.renderParameters(anonymousFunction.valueParameters)
+            callableSignatureRenderer?.renderParameters(anonymousFunction.valueParameters)
             print(": ")
             anonymousFunction.returnTypeRef.accept(this)
             print(" <inline=${anonymousFunction.inlineStatus}")
@@ -475,22 +522,25 @@ class FirRenderer(
         }
 
         override fun visitFunction(function: FirFunction) {
-            valueParameterRenderer?.renderParameters(function.valueParameters)
-            declarationRenderer?.render(function)
+            visitCallableDeclaration(function)
             bodyRenderer?.render(function)
+            if (function.body == null) {
+                printer.newLine()
+            }
         }
 
         override fun visitAnonymousInitializer(anonymousInitializer: FirAnonymousInitializer) {
-            resolvePhaseRenderer?.render(anonymousInitializer)
+            renderPhaseAndAttributes(anonymousInitializer)
             annotationRenderer?.render(anonymousInitializer)
             print("init")
             bodyRenderer?.renderBody(anonymousInitializer.body)
         }
 
         override fun visitDanglingModifierList(danglingModifierList: FirDanglingModifierList) {
-            resolvePhaseRenderer?.render(danglingModifierList)
+            renderPhaseAndAttributes(danglingModifierList)
             annotationRenderer?.render(danglingModifierList)
-            print("<DANGLING MODIFIER: ${danglingModifierList.diagnostic.reason}>")
+            renderContexts(danglingModifierList.contextParameters)
+            print(typeRenderer.renderDiagnostic(danglingModifierList.diagnostic, prefix = "<DANGLING MODIFIER: ", suffix = ">"))
         }
 
         override fun visitBlock(block: FirBlock) {
@@ -500,8 +550,7 @@ class FirRenderer(
         override fun visitTypeAlias(typeAlias: FirTypeAlias) {
             annotationRenderer?.render(typeAlias)
             visitMemberDeclaration(typeAlias)
-            print(" = ")
-            typeAlias.expandedTypeRef.accept(this)
+            supertypeRenderer?.renderTypeAliasExpansion(typeAlias)
             printer.newLine()
         }
 
@@ -512,7 +561,7 @@ class FirRenderer(
         private fun renderTypeParameter(typeParameter: FirTypeParameter, forOuterTypeRef: Boolean = false) {
             annotationRenderer?.render(typeParameter)
             modifierRenderer?.renderModifiers(typeParameter)
-            resolvePhaseRenderer?.render(typeParameter)
+            renderPhaseAndAttributes(typeParameter)
             typeParameter.variance.renderVariance()
 
             if (!forOuterTypeRef) {
@@ -536,7 +585,10 @@ class FirRenderer(
 
         override fun visitSafeCallExpression(safeCallExpression: FirSafeCallExpression) {
             safeCallExpression.receiver.accept(this)
-            print("?.{ ")
+            when (safeCallExpression.kind) {
+                FirSafeCallKind.NullSafe -> print("?.{ ")
+                FirSafeCallKind.ErrorSafe -> print("|.{ ")
+            }
             safeCallExpression.selector.accept(this)
             print(" }")
         }
@@ -546,7 +598,7 @@ class FirRenderer(
         }
 
         override fun visitValueParameter(valueParameter: FirValueParameter) {
-            valueParameterRenderer?.renderParameter(valueParameter)
+            callableSignatureRenderer?.renderParameter(valueParameter)
         }
 
         override fun visitImport(import: FirImport) {
@@ -562,7 +614,7 @@ class FirRenderer(
             print("^")
             val target = returnExpression.target
             val labeledElement = target.labeledElement
-            if (labeledElement is FirSimpleFunction) {
+            if (labeledElement is FirNamedFunction) {
                 print("${labeledElement.name}")
             } else {
                 val labelName = target.labelName
@@ -572,6 +624,15 @@ class FirRenderer(
             }
             print(" ")
             returnExpression.result.accept(this)
+        }
+
+        override fun visitNumericClassConversion(numericClassConversion: FirNumericClassConversion) {
+            annotationRenderer?.render(numericClassConversion)
+            print("NumericConversion<")
+            print(numericClassConversion.resolvedType)
+            print(">(")
+            numericClassConversion.originalExpression.accept(this)
+            print(")")
         }
 
         override fun visitWhenBranch(whenBranch: FirWhenBranch) {
@@ -592,7 +653,7 @@ class FirRenderer(
             if (subjectVariable != null) {
                 subjectVariable.accept(this)
             } else {
-                whenExpression.subject?.accept(this)
+                whenExpression.subjectVariable?.initializer?.accept(this)
             }
             printer.println(") {")
             printer.pushIndent()
@@ -757,17 +818,22 @@ class FirRenderer(
             print(")")
         }
 
-        override fun visitSamConversionExpression(samConversionExpression: FirSamConversionExpression) {
-            val expression = samConversionExpression.expression
+        override fun visitFunctionTypeConversionExpression(functionTypeConversionExpression: FirFunctionTypeConversionExpression) {
+            val expression = functionTypeConversionExpression.expression
+
+            val kind = when (functionTypeConversionExpression.kind) {
+                FirFunctionConversionKind.Sam -> "SAM"
+                is FirFunctionConversionKind.BetweenFunctionTypes -> "FConversion"
+            }
 
             if (expression is FirAnonymousFunctionExpression && expression.isTrailingLambda) {
-                print("<L> = SAM(")
+                print("<L> = $kind(")
                 expression.anonymousFunction.accept(this)
                 print(")")
                 return
             }
 
-            print("SAM(")
+            print("$kind(")
             expression.accept(this)
             print(")")
         }
@@ -793,6 +859,7 @@ class FirRenderer(
 
         override fun visitDelegatedConstructorCall(delegatedConstructorCall: FirDelegatedConstructorCall) {
             if (delegatedConstructorCall !is FirLazyDelegatedConstructorCall) {
+                contextArgumentRenderer?.renderContextArguments(delegatedConstructorCall)
                 val dispatchReceiver = delegatedConstructorCall.dispatchReceiver
                 if (dispatchReceiver != null) {
                     dispatchReceiver.accept(this)
@@ -828,20 +895,24 @@ class FirRenderer(
 
         override fun visitTypeRef(typeRef: FirTypeRef) {
             annotationRenderer?.render(typeRef)
+            if (typeRef.customRenderer) {
+                print(typeRef.toString())
+                return
+            }
             visitElement(typeRef)
         }
 
         override fun visitErrorTypeRef(errorTypeRef: FirErrorTypeRef) {
             annotationRenderer?.render(errorTypeRef)
-            print("<ERROR TYPE REF: ${errorTypeRef.diagnostic.reason}>")
+            print(typeRenderer.renderDiagnostic(errorTypeRef.diagnostic, prefix = "<ERROR TYPE REF: ", suffix = ">"))
         }
 
         override fun visitImplicitTypeRef(implicitTypeRef: FirImplicitTypeRef) {
             print("<implicit>")
         }
 
-        override fun visitTypeRefWithNullability(typeRefWithNullability: FirTypeRefWithNullability) {
-            if (typeRefWithNullability.isMarkedNullable) {
+        override fun visitUnresolvedTypeRef(unresolvedTypeRef: FirUnresolvedTypeRef) {
+            if (unresolvedTypeRef.isMarkedNullable) {
                 print("?")
             }
         }
@@ -849,13 +920,13 @@ class FirRenderer(
         override fun visitDynamicTypeRef(dynamicTypeRef: FirDynamicTypeRef) {
             annotationRenderer?.render(dynamicTypeRef)
             print("<dynamic>")
-            visitTypeRefWithNullability(dynamicTypeRef)
+            visitUnresolvedTypeRef(dynamicTypeRef)
         }
 
         override fun visitFunctionTypeRef(functionTypeRef: FirFunctionTypeRef) {
-            if (functionTypeRef.contextReceiverTypeRefs.isNotEmpty()) {
+            if (functionTypeRef.contextParameterTypeRefs.isNotEmpty()) {
                 print("context(")
-                renderSeparated(functionTypeRef.contextReceiverTypeRefs, visitor)
+                renderSeparated(functionTypeRef.contextParameterTypeRefs, visitor)
                 print(")")
             }
 
@@ -868,7 +939,7 @@ class FirRenderer(
             }
 
             printer.print("(")
-            for ((index, parameter) in functionTypeRef.parameters.withIndex()) {
+            for ([index, parameter] in functionTypeRef.parameters.withIndex()) {
                 if (index > 0) {
                     printer.print(", ")
                 }
@@ -883,7 +954,23 @@ class FirRenderer(
             print(" -> ")
             functionTypeRef.returnTypeRef.accept(this)
             print(" )")
-            visitTypeRefWithNullability(functionTypeRef)
+            visitUnresolvedTypeRef(functionTypeRef)
+        }
+
+        override fun visitUnionTypeRef(unionTypeRef: FirUnionTypeRef) {
+            val markedNullable = unionTypeRef.isMarkedNullable
+
+            if (markedNullable) print("(")
+
+            var isFirst = true
+            for (typeRef in unionTypeRef.types) {
+                if (!isFirst) print(" | ")
+                isFirst = false
+
+                typeRef.accept(this)
+            }
+
+            if (markedNullable) print(")?")
         }
 
         @OptIn(AllowedToUsedOnlyInK1::class)
@@ -891,6 +978,7 @@ class FirRenderer(
             typeRenderer.renderAsPossibleFunctionType(
                 resolvedTypeRef.coneType,
                 l@{
+                    if (it is ConeFlexibleType) return@l null
                     val classId = it.classId ?: return@l null
                     FunctionTypeKindExtractor.Default.getFunctionalClassKind(classId.packageFqName, classId.shortClassName.asString())
                 }
@@ -899,11 +987,7 @@ class FirRenderer(
 
         override fun visitUserTypeRef(userTypeRef: FirUserTypeRef) {
             annotationRenderer?.render(userTypeRef)
-            if (userTypeRef.customRenderer) {
-                print(userTypeRef.toString())
-                return
-            }
-            for ((index, qualifier) in userTypeRef.qualifier.withIndex()) {
+            for ([index, qualifier] in userTypeRef.qualifier.withIndex()) {
                 if (index != 0) {
                     print(".")
                 }
@@ -914,7 +998,7 @@ class FirRenderer(
                     print(">")
                 }
             }
-            visitTypeRefWithNullability(userTypeRef)
+            visitUnresolvedTypeRef(userTypeRef)
         }
 
         override fun visitTypeProjection(typeProjection: FirTypeProjection) {
@@ -941,18 +1025,18 @@ class FirRenderer(
         }
 
         override fun visitErrorNamedReference(errorNamedReference: FirErrorNamedReference) {
-            print("<${errorNamedReference.diagnostic.reason}>#")
+            print(typeRenderer.renderDiagnostic(errorNamedReference.diagnostic, prefix = "<", suffix = ">#"))
         }
 
         override fun visitBackingFieldReference(backingFieldReference: FirBackingFieldReference) {
             print("F|")
-            print(backingFieldReference.resolvedSymbol.fir.propertySymbol.callableId)
+            print(backingFieldReference.resolvedSymbol.fir.propertySymbol.callableIdForRendering)
             print("|")
         }
 
         override fun visitDelegateFieldReference(delegateFieldReference: FirDelegateFieldReference) {
             print("D|")
-            print(delegateFieldReference.resolvedSymbol.callableId)
+            print(delegateFieldReference.resolvedSymbol.callableIdForRendering)
             print("|")
         }
 
@@ -968,6 +1052,10 @@ class FirRenderer(
             visitResolvedNamedReference(resolvedCallableReference)
         }
 
+        override fun visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference: FirPropertyWithExplicitBackingFieldResolvedNamedReference) {
+            visitResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference)
+        }
+
         override fun visitThisReference(thisReference: FirThisReference) {
             print("this")
             val labelName = thisReference.labelName
@@ -975,7 +1063,7 @@ class FirRenderer(
             when {
                 symbol != null -> {
                     print("@R|")
-                    referencedSymbolRenderer.printReference(symbol)
+                    referencedSymbolRenderer.printReference(symbol as FirBasedSymbol<*>)
                     print("|")
                 }
                 labelName != null -> print("@$labelName#")
@@ -993,6 +1081,8 @@ class FirRenderer(
         }
 
         private fun visitQualifiedAccessExpressionReceivers(qualifiedAccess: FirQualifiedAccessExpression) {
+            contextArgumentRenderer?.renderContextArguments(qualifiedAccess)
+
             val explicitReceiver = qualifiedAccess.explicitReceiver
             val dispatchReceiver = qualifiedAccess.dispatchReceiver
             val extensionReceiver = qualifiedAccess.extensionReceiver
@@ -1036,12 +1126,16 @@ class FirRenderer(
 
         override fun visitCallableReferenceAccess(callableReferenceAccess: FirCallableReferenceAccess) {
             annotationRenderer?.render(callableReferenceAccess)
+            contextArgumentRenderer?.renderContextArguments(callableReferenceAccess)
             callableReferenceAccess.explicitReceiver?.accept(this)
-            if (callableReferenceAccess.hasQuestionMarkAtLHS && callableReferenceAccess.explicitReceiver !is FirResolvedQualifier) {
+            if (callableReferenceAccess.hasQuestionMarkAtLhs && callableReferenceAccess.explicitReceiver !is FirResolvedQualifier) {
                 print("?")
             }
             print("::")
             callableReferenceAccess.calleeReference.accept(this)
+            callableReferenceAccess.errorArgumentList?.let {
+                callArgumentsRenderer?.renderArguments(it.arguments)
+            }
         }
 
         override fun visitQualifiedAccessExpression(qualifiedAccessExpression: FirQualifiedAccessExpression) {
@@ -1049,6 +1143,18 @@ class FirRenderer(
             visitQualifiedAccessExpressionReceivers(qualifiedAccessExpression)
             qualifiedAccessExpression.calleeReference.accept(this)
             qualifiedAccessExpression.typeArguments.renderTypeArguments()
+        }
+
+        override fun visitQualifiedErrorAccessExpression(qualifiedErrorAccessExpression: FirQualifiedErrorAccessExpression) {
+            errorExpressionRenderer?.renderDiagnostic(qualifiedErrorAccessExpression.diagnostic)
+            annotationRenderer?.render(qualifiedErrorAccessExpression)
+            qualifiedErrorAccessExpression.receiver.accept(this)
+            print('.')
+            qualifiedErrorAccessExpression.selector.accept(this)
+        }
+
+        override fun visitSuperReceiverExpression(superReceiverExpression: FirSuperReceiverExpression) {
+            visitQualifiedAccessExpression(superReceiverExpression)
         }
 
         override fun visitPropertyAccessExpression(propertyAccessExpression: FirPropertyAccessExpression) {
@@ -1149,10 +1255,10 @@ class FirRenderer(
             print(")")
         }
 
-        override fun visitArrayLiteral(arrayLiteral: FirArrayLiteral) {
-            annotationRenderer?.render(arrayLiteral)
-            print("<implicitArrayOf>")
-            visitCall(arrayLiteral)
+        override fun visitCollectionLiteral(collectionLiteral: FirCollectionLiteral) {
+            annotationRenderer?.render(collectionLiteral)
+            print("<collectionLiteralCall>")
+            visitCall(collectionLiteral)
         }
 
         override fun visitThrowExpression(throwExpression: FirThrowExpression) {

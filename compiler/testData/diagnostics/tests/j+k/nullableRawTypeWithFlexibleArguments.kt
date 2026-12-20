@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: test/Editor.java
 package test;
@@ -43,3 +44,5 @@ private fun test(
 ) {
     editor.onTargetSelected(helper.findRunTarget())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaType */

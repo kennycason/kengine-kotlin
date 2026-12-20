@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57568
 
 fun <T, K> T.convert(): K = null!!
@@ -10,3 +10,5 @@ fun of(size: ULong) {
 fun of(size: Int) {}
 
 fun of(size: Long) {}
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, funWithExtensionReceiver, functionDeclaration, nullableType, typeParameter */

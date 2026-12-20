@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 public enum A {
     ENTRY,
@@ -14,3 +15,6 @@ fun main() {
     val c2: String? = c.ENTRY
     val c3: String? = A.ANOTHER.ENTRY
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaProperty, javaType, localProperty, nullableType,
+propertyDeclaration */

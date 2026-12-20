@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 fun foo() {
@@ -6,3 +6,6 @@ fun foo() {
 }
 
 fun <K> materialize(): K = TODO()
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, localProperty, nullableType, propertyDeclaration,
+typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class A<!CONFLICTING_OVERLOADS!>(x: String = "", y: String = "")<!> {
@@ -26,3 +26,6 @@ class Outer {
 
     <!CONFLICTING_OVERLOADS!>fun B(x: Int)<!> {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nestedClass, primaryConstructor, secondaryConstructor,
+stringLiteral */

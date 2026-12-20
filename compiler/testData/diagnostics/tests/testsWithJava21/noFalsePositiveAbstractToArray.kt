@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-60770
 
 // Should be no ABSTRACT_MEMBER_NOT_IMPLEMENTED
@@ -46,3 +46,6 @@ class B<F> : List<F> {
         throw UnsupportedOperationException()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, nullableType, operator, override,
+propertyDeclaration, typeParameter */

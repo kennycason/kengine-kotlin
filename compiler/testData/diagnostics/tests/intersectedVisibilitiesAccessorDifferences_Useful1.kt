@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-66717
 
 abstract class C<T> {
@@ -18,6 +19,9 @@ abstract class D : C<String>(), I<String> {
 
 fun main() {
     object : D() {
-        override val x: String = "42"
+        override <!VAR_OVERRIDDEN_BY_VAL!>val<!> x: String = "42"
     }.foo("1")
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, assignment, classDeclaration, functionDeclaration, getter,
+interfaceDeclaration, nullableType, override, propertyDeclaration, stringLiteral, typeParameter */

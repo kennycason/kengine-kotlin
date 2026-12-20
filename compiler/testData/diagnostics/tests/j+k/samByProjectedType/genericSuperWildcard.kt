@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // FILE: EventListener.java
 public interface EventListener<E> {
@@ -24,3 +24,7 @@ fun main() {
         x -> x checkType { _<String>() }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+inProjection, infix, javaFunction, javaType, lambdaLiteral, nullableType, samConversion, typeParameter,
+typeWithExtension */

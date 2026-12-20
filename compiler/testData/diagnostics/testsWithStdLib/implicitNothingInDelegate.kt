@@ -1,9 +1,10 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 // WITH_REFLECT
 
 import kotlin.reflect.KProperty
 
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@Suppress(<!ERROR_SUPPRESSION!>"INVISIBLE_REFERENCE"<!>, "INVISIBLE_MEMBER")
 public operator fun <V, V1 : V> Map<in String, @kotlin.internal.Exact V>.getValue(thisRef: Any?, property: KProperty<*>): V1 = null!!
 
 val m2: Map<String, *>  = mapOf("baz" to "bat")
@@ -17,3 +18,7 @@ fun foo() {
     println(baz) // kotlin.KotlinNothingValueException
     println(bar)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, checkNotNullCall, funWithExtensionReceiver, functionDeclaration, getter,
+inProjection, localProperty, nullableType, operator, propertyDeclaration, propertyDelegate, starProjection,
+stringLiteral, typeConstraint, typeParameter */

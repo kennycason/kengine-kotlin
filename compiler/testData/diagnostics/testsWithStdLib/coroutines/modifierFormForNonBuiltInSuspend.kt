@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
+// LANGUAGE: -ParseLambdaWithSuspendModifier
 
 fun <R> suspend(block: suspend () -> R): suspend () -> R = block
 
@@ -74,3 +74,6 @@ fun bar() {
         println()
     })
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, callableReference, classDeclaration, functionDeclaration, functionalType,
+infix, lambdaLiteral, localProperty, nullableType, propertyDeclaration, suspend, typeParameter */

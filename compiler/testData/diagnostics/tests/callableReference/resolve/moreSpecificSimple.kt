@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 interface IA
@@ -11,3 +11,7 @@ fun test() {
     val extFun = IB::extFun
     checkSubtype<IB.() -> Unit>(extFun)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, interfaceDeclaration, localProperty, nullableType, propertyDeclaration, typeParameter,
+typeWithExtension */

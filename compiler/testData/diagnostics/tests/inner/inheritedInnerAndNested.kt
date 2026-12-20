@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -DEBUG_INFO_MISSING_UNRESOLVED
 // ISSUE: KT-65333
 
@@ -58,7 +59,7 @@ fun test() {
     B().<!UNRESOLVED_REFERENCE!>Inner<!>().box() // should be an error
     B.Inner().box()
     C().Inner().box()
-    C.<!RESOLUTION_TO_CLASSIFIER!>Inner<!>().box() // should be an error
+    C.<!INNER_CLASS_CONSTRUCTOR_NO_RECEIVER!>Inner<!>().<!UNRESOLVED_REFERENCE!>box<!>() // should be an error
     D.Inner().box()
     E.Inner().box()
     F.Inner().box()
@@ -66,3 +67,6 @@ fun test() {
     H.<!UNRESOLVED_REFERENCE!>Inner<!>().box() // should be an error
     I.Inner().box()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, inner, javaFunction, javaType, nestedClass,
+objectDeclaration, stringLiteral */

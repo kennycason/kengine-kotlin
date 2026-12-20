@@ -12,17 +12,19 @@ import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
+import org.jetbrains.kotlin.fir.analysis.checkers.classKind
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
-import org.jetbrains.kotlin.fir.analysis.checkers.getContainingClassSymbol
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
-import org.jetbrains.kotlin.fir.containingClassForStaticMemberAttr
+import org.jetbrains.kotlin.fir.containingClassLookupTag
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.isEnumClass
-import org.jetbrains.kotlin.fir.declarations.utils.isNonLocal
 import org.jetbrains.kotlin.fir.declarations.utils.visibility
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.isEnabled
 import org.jetbrains.kotlin.fir.references.toResolvedBaseSymbol
 import org.jetbrains.kotlin.fir.references.toResolvedNamedFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
@@ -72,9 +74,10 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
     // See related discussions:
     // https://youtrack.jetbrains.com/issue/KT-6054
     // https://youtrack.jetbrains.com/issue/KT-11769
-    override fun check(expression: FirQualifiedAccessExpression, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirQualifiedAccessExpression) {
         // If the feature for proper analysis is enabled, FirEnumEntryInitializationChecker will report all errors
-        if (context.languageVersionSettings.supportsFeature(ProperUninitializedEnumEntryAccessAnalysis)) return
+        if (ProperUninitializedEnumEntryAccessAnalysis.isEnabled()) return
         val source = expression.source ?: return
         if (source.kind is KtFakeSourceElementKind) return
 
@@ -85,8 +88,8 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
 
         // Local enum class are prohibited
         // So report error on access of local enum entry
-        if (enumClassSymbol.visibility == Visibilities.Local) {
-            reporter.reportOn(source, FirErrors.UNINITIALIZED_ENUM_ENTRY, calleeSymbol as FirEnumEntrySymbol, context)
+        if (enumClassSymbol.visibility == Visibilities.Local && calleeSymbol is FirEnumEntrySymbol) {
+            reporter.reportOn(source, FirErrors.UNINITIALIZED_ENUM_ENTRY, calleeSymbol)
         }
 
         // An accessed context within the enum class of interest. We should look up until either enum members or enum entries are found,
@@ -107,11 +110,13 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
         }
         if (!isInsideCorrespondingEnum) return
 
+        @OptIn(DirectDeclarationsAccess::class)
         val declarationSymbols = enumClassSymbol.declarationSymbols
         val enumMemberProperties = declarationSymbols.filterIsInstance<FirPropertySymbol>()
         val enumInitBlocks = declarationSymbols.filterIsInstance<FirAnonymousInitializerSymbol>()
         val enumEntries = declarationSymbols.filterIsInstance<FirEnumEntrySymbol>()
         val enumEntriesInitBlocks = enumEntries.flatAssociateBy {
+            @OptIn(DirectDeclarationsAccess::class)
             it.initializerObjectSymbol?.declarationSymbols?.filterIsInstance<FirAnonymousInitializerSymbol>().orEmpty()
         }
 
@@ -121,8 +126,8 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
             //     INSTANCE(EnumCompanion2.foo())
             //   }
             // find an accessed context within the same enum class.
-            it.getContainingClassSymbol() == enumClassSymbol || it.symbol in enumEntriesInitBlocks
-        }?.symbol ?: return
+            it.getContainingClassSymbol() == enumClassSymbol || it in enumEntriesInitBlocks
+        } ?: return
 
         // When checking enum member properties, accesses to enum entries in lazy delegation is legitimate, e.g.,
         //   enum JvmTarget(...) {
@@ -134,8 +139,7 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
         //   }
         val containingDeclarationForAccess = context.containingDeclarations.lastOrNull {
             when (it) {
-                // for members of local classes `isNonLocal` returns `false`
-                is FirCallableDeclaration -> it.isNonLocal || it.dispatchReceiverType != null
+                is FirCallableSymbol -> !it.isLocal || it.dispatchReceiverType != null
                 else -> false
             }
         }
@@ -177,7 +181,7 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
                     }
                 }
                 if (precedingEntry == correspondingEnumEntry) {
-                    reporter.reportOn(source, FirErrors.UNINITIALIZED_ENUM_ENTRY, calleeEnumEntry, context)
+                    reporter.reportOn(source, FirErrors.UNINITIALIZED_ENUM_ENTRY, calleeEnumEntry)
                 }
             }
 
@@ -193,7 +197,7 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
                      *   }
                      * }
                      */
-                    reporter.reportOn(source, FirErrors.UNINITIALIZED_ENUM_ENTRY, calleeEnumEntry, context)
+                    reporter.reportOn(source, FirErrors.UNINITIALIZED_ENUM_ENTRY, calleeEnumEntry)
                 }
 
                 in enumEntries -> {
@@ -249,13 +253,13 @@ object FirUninitializedEnumChecker : FirQualifiedAccessExpressionChecker(MppChec
             return lazyCallArgument.anonymousFunction
         }
 
-    private fun FirDeclaration.isEnumEntryInitializer(): Boolean {
+    private fun FirBasedSymbol<*>.isEnumEntryInitializer(): Boolean {
         val containingClassSymbol = when (this) {
-            is FirConstructor -> {
+            is FirConstructorSymbol -> {
                 if (!isPrimary) return false
-                (containingClassForStaticMemberAttr as? ConeClassLookupTagWithFixedSymbol)?.symbol
+                (this.containingClassLookupTag() as? ConeClassLikeLookupTagWithFixedSymbol)?.symbol
             }
-            is FirAnonymousInitializer -> {
+            is FirAnonymousInitializerSymbol -> {
                 containingDeclarationSymbol as? FirClassSymbol
             }
             else -> null

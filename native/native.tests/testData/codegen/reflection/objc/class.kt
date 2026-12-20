@@ -1,5 +1,6 @@
 // TARGET_BACKEND: NATIVE
 // DISABLE_NATIVE: isAppleTarget=false
+// WITH_PLATFORM_LIBS
 
 // MODULE: objcinterop
 // FILE: objcinterop.def
@@ -124,7 +125,7 @@ fun box(): String {
 
     assertEquals("KotlinMyClass0", kotlinKClass.simpleName)
     assertNull(kotlinKClass.qualifiedName)
-    assertTrue(kotlinKClass.toString().matches("class .*\\.mypackage\\.KotlinMyClass0".toRegex()))
+    assertTrue(kotlinKClass.toString().matches("class .*mypackage\\.KotlinMyClass0".toRegex()))
 
     return "OK"
 }

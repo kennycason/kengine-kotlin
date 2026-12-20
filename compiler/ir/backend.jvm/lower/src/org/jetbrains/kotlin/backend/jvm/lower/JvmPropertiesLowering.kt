@@ -8,13 +8,12 @@ package org.jetbrains.kotlin.backend.jvm.lower
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
 import org.jetbrains.kotlin.backend.jvm.getRequiresMangling
 import org.jetbrains.kotlin.backend.jvm.hasMangledReturnType
-import org.jetbrains.kotlin.backend.jvm.ir.eraseTypeParameters
-import org.jetbrains.kotlin.backend.jvm.ir.needsAccessor
+import org.jetbrains.kotlin.backend.jvm.ir.accessorShouldBeUsed
+import org.jetbrains.kotlin.backend.jvm.ir.shouldKeepAccessor
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
@@ -31,7 +30,6 @@ import org.jetbrains.kotlin.ir.expressions.IrFieldAccessExpression
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetFieldImpl
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.classifierOrNull
-import org.jetbrains.kotlin.ir.types.isSubtypeOfClass
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
@@ -39,15 +37,15 @@ import org.jetbrains.kotlin.load.java.JvmAbi
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.utils.addIfNotNull
 
-@PhaseDescription(
-    name = "Properties",
-    description = "Move fields and accessors for properties to their classes, " +
-            "replace calls to default property accessors with field accesses, " +
-            "remove unused accessors and create synthetic methods for property annotations"
-)
+/**
+ * Moves fields and accessors for properties to their classes, replaces calls to default property accessors with field accesses,
+ * removes unused accessors and creates synthetic methods for property annotations.
+ */
 internal class JvmPropertiesLowering(
     private val backendContext: JvmBackendContext
 ) : IrElementTransformerVoidWithContext(), FileLoweringPass {
+    val uninitializedPropertyAccessExceptionThrower = JvmUninitializedPropertyAccessExceptionThrower(backendContext.symbols)
+
     override fun lower(irFile: IrFile) {
         irFile.accept(this, null)
     }
@@ -63,7 +61,7 @@ internal class JvmPropertiesLowering(
         val property = simpleFunction.correspondingPropertySymbol?.owner ?: return super.visitCall(expression)
         expression.transformChildrenVoid()
 
-        if (shouldSubstituteAccessorWithField(property, simpleFunction) ||
+        if (!property.accessorShouldBeUsed(simpleFunction) ||
             isDefaultAccessorForCompanionPropertyBackingFieldOnCurrentClass(property, simpleFunction)
         ) {
             backendContext.createIrBuilder(currentScope!!.scope.scopeOwnerSymbol, expression.startOffset, expression.endOffset).apply {
@@ -102,7 +100,7 @@ internal class JvmPropertiesLowering(
             irSetField(
                 patchFieldAccessReceiver(expression, irProperty),
                 backingField,
-                expression.getValueArgument(0)!!
+                expression.arguments.last()!!,
             )
         )
     }
@@ -117,7 +115,7 @@ internal class JvmPropertiesLowering(
                 +irIfNull(
                     expression.type,
                     irGet(tmpVal),
-                    backendContext.throwUninitializedPropertyAccessException(this, backingField.name.asString()),
+                    uninitializedPropertyAccessExceptionThrower.build(this, backingField.name.asString()),
                     irGet(tmpVal)
                 )
             }
@@ -143,7 +141,7 @@ internal class JvmPropertiesLowering(
     private fun IrBuilderWithScope.patchReceiver(expression: IrFieldAccessExpression): IrExpression =
         if (expression.symbol.owner.isStatic && expression.receiver != null) {
             irBlock {
-                +expression.receiver!!.coerceToUnit(context.irBuiltIns, backendContext.typeSystem)
+                +expression.receiver!!.coerceToUnit(context.irBuiltIns)
                 expression.receiver = null
                 +expression
             }
@@ -161,17 +159,14 @@ internal class JvmPropertiesLowering(
             }
 
             if (!declaration.isConst) {
-                declaration.getter?.takeIf { !shouldSubstituteAccessorWithField(declaration, it) }?.let { add(it) }
-                declaration.setter?.takeIf { !shouldSubstituteAccessorWithField(declaration, it) }?.let { add(it) }
+                declaration.getter?.takeIf { declaration.shouldKeepAccessor(it) }?.let { add(it) }
+                declaration.setter?.takeIf { declaration.shouldKeepAccessor(it) }?.let { add(it) }
             }
 
             if (!declaration.isFakeOverride && declaration.annotations.isNotEmpty()) {
                 add(createSyntheticMethodForAnnotations(declaration))
             }
         }
-
-    private fun shouldSubstituteAccessorWithField(property: IrProperty, accessor: IrSimpleFunction?): Boolean =
-        accessor != null && !property.needsAccessor(accessor)
 
     private fun createSyntheticMethodForAnnotations(declaration: IrProperty): IrSimpleFunction =
         backendContext.createSyntheticMethodForProperty(
@@ -201,17 +196,13 @@ internal class JvmPropertiesLowering(
             this.returnType = returnType
             this.visibility = visibility
         }.apply {
-            if (!isStatic) {
-                dispatchReceiverParameter = declaration.getter?.dispatchReceiverParameter?.let {
+            parameters = declaration.getter?.parameters?.mapNotNull {
+                when (it.kind) {
                     // Synthetic methods don't get generic type signatures anyway, so not exactly useful to preserve type parameters.
-                    it.copyTo(this, type = it.type.eraseTypeParameters())
+                    IrParameterKind.DispatchReceiver -> if (!isStatic) it.copyTo(this, type = it.type.eraseTypeParameters()) else null
+                    else -> it.copyTo(this, type = it.type.eraseTypeParameters(), kind = IrParameterKind.Regular)
                 }
-            }
-            valueParameters = listOfNotNull(
-                declaration.getter?.extensionReceiverParameter?.let {
-                    it.copyTo(this, type = it.type.eraseTypeParameters())
-                }
-            )
+            } ?: emptyList()
             parent = declaration.parent
             metadata = declaration.metadata
         }
@@ -224,13 +215,13 @@ internal class JvmPropertiesLowering(
                 isStatic = false, returnType = irBuiltIns.anyNType, visibility = DescriptorVisibilities.PRIVATE
             )
 
-        private fun JvmBackendContext.computeSyntheticMethodName(property: IrProperty, suffix: String): String {
+        fun JvmBackendContext.computeSyntheticMethodName(property: IrProperty, suffix: String): String {
             val baseName =
                 if (config.languageVersionSettings.supportsFeature(LanguageFeature.UseGetterNameForPropertyAnnotationsMethodOnJvm)) {
                     val getter = property.getter
                     if (getter != null) {
                         val needsMangling =
-                            getter.extensionReceiverParameter?.type?.getRequiresMangling(includeInline = true, includeMFVC = false) == true ||
+                            getter.nonDispatchParameters.any { it.type.getRequiresMangling() } ||
                                     (config.functionsWithInlineClassReturnTypesMangled && getter.hasMangledReturnType)
                         val mangled = if (needsMangling) inlineClassReplacements.getReplacementFunction(getter) else null
                         defaultMethodSignatureMapper.mapFunctionName(mangled ?: getter)

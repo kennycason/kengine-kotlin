@@ -5,72 +5,157 @@
 
 package org.jetbrains.kotlin.scripting.compiler.plugin.services
 
-import com.intellij.mock.MockProject
-import com.intellij.openapi.util.Disposer
+import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.config.disableStandardScriptDefinition
+import org.jetbrains.kotlin.config.scriptingHostConfiguration
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent
-import org.jetbrains.kotlin.scripting.compiler.plugin.definitions.CliScriptDefinitionProvider
-import org.jetbrains.kotlin.scripting.compiler.plugin.definitions.CliScriptConfigurationsProvider
+import org.jetbrains.kotlin.scripting.compiler.plugin.configureScriptDefinitions
+import org.jetbrains.kotlin.scripting.compiler.plugin.definitions.*
+import org.jetbrains.kotlin.scripting.compiler.plugin.fir.scriptCompilationComponent
+import org.jetbrains.kotlin.scripting.compiler.plugin.impl.collectAndResolveScriptAnnotationsViaFir
+import org.jetbrains.kotlin.scripting.compiler.plugin.impl.convertToFirViaLightTree
+import org.jetbrains.kotlin.scripting.compiler.plugin.impl.convertToFirViaPsi
+import org.jetbrains.kotlin.scripting.compiler.plugin.impl.createScriptAnnotationResolutionSession
+import org.jetbrains.kotlin.scripting.compiler.plugin.impl.refineAllForK2
+import org.jetbrains.kotlin.scripting.configuration.ScriptingConfigurationKeys
+import org.jetbrains.kotlin.scripting.definitions.ScriptConfigurationsProvider
 import org.jetbrains.kotlin.scripting.definitions.ScriptDefinition
 import org.jetbrains.kotlin.scripting.definitions.ScriptDefinitionProvider
-import org.jetbrains.kotlin.scripting.definitions.ScriptDefinitionsSource
-import org.jetbrains.kotlin.scripting.definitions.ScriptConfigurationsProvider
+import org.jetbrains.kotlin.scripting.resolve.KtFileScriptSource
+import kotlin.script.experimental.api.*
+import kotlin.script.experimental.host.ScriptingHostConfiguration
+import kotlin.script.experimental.host.with
+import kotlin.script.experimental.jvm.defaultJvmScriptingHostConfiguration
 
 class FirScriptDefinitionProviderService(
     session: FirSession,
-    private val makeDefaultDefinitionProvider: () -> ScriptDefinitionProvider,
-    private val makeDefaultConfigurationProvider: () -> ScriptConfigurationsProvider
+    getDefaultHostConfiguration: () -> ScriptingHostConfiguration,
 ) : FirExtensionSessionComponent(session) {
 
-    // TODO: get rid of project-based implementation, write and use own singleton in K2
+    @Deprecated("The host configuration based provider should be used instead")
+    var definitionProvider: ScriptDefinitionProvider? = null
 
-    private var _definitionProvider: ScriptDefinitionProvider? = null
-    var definitionProvider: ScriptDefinitionProvider?
-        get() = synchronized(this) {
-            if (_definitionProvider == null) _definitionProvider = makeDefaultDefinitionProvider()
-            _definitionProvider
-        }
-        set(value) { synchronized(this) { _definitionProvider = value} }
+    @Deprecated("The host configuration based cache should be used instead")
+    var configurationProvider: ScriptConfigurationsProvider? = null
 
-    private var _configurationProvider: ScriptConfigurationsProvider? = null
-    var configurationProvider: ScriptConfigurationsProvider?
-        get() = synchronized(this) {
-            if (_configurationProvider == null) _configurationProvider = makeDefaultConfigurationProvider()
-            _configurationProvider
+    private val defaultHostConfiguration: ScriptingHostConfiguration by lazy { getDefaultHostConfiguration() }
+
+    // host configuration owns the script definitions and (optionally) refined configurations cache
+    // if not configured via scriptCompilationComponent, the properly configured default should be provided by the plugin registrar
+    val hostConfiguration: ScriptingHostConfiguration
+        get() = session.scriptCompilationComponent?.hostConfiguration
+            ?: defaultHostConfiguration
+
+    private val compilationConfigurationProvider: ScriptCompilationConfigurationProvider
+        get() = hostConfiguration.get(ScriptingHostConfiguration.scriptCompilationConfigurationProvider)
+            ?: error("ScriptCompilationConfigurationProvider is not configured in the host configuration")
+
+    private val refinedCompilationConfigurationCache: ScriptRefinedCompilationConfigurationCache?
+        get() = hostConfiguration.get(
+            ScriptingHostConfiguration.scriptRefinedCompilationConfigurationsCache
+        )
+
+    fun getDefaultConfiguration(): ResultWithDiagnostics<ScriptCompilationConfiguration> {
+        @Suppress("DEPRECATION")
+        return definitionProvider?.getDefaultDefinition()?.compilationConfiguration?.asSuccess()
+            ?: compilationConfigurationProvider.getDefaultCompilationConfiguration()
+    }
+
+    fun getBaseConfiguration(sourceCode: SourceCode): ResultWithDiagnostics<ScriptCompilationConfiguration>? {
+        @Suppress("DEPRECATION")
+        return definitionProvider?.let { it.findDefinition(sourceCode)?.compilationConfiguration?.asSuccess() }
+            ?: compilationConfigurationProvider.findBaseCompilationConfiguration(sourceCode)
+    }
+
+    fun getRefinedConfiguration(sourceCode: SourceCode): ResultWithDiagnostics<ScriptCompilationConfiguration>? {
+        // if the cache is not configured, returns base configuration. This is used for accessing configuration during refinement, see collectAndResolveScriptAnnotationsViaFir
+        val hostBasedCache = refinedCompilationConfigurationCache ?: return getBaseConfiguration(sourceCode)
+        return hostBasedCache.getRefinedCompilationConfiguration(sourceCode) ?: run {
+            if (sourceCode is KtFileScriptSource) {
+                @Suppress("DEPRECATION")
+                configurationProvider?.getScriptCompilationConfiguration(sourceCode)?.let {
+                    when (it) {
+                        is ResultWithDiagnostics.Success -> it.value.configuration?.asSuccess()
+                        is ResultWithDiagnostics.Failure -> it
+                    }
+                }
+            } else null
+        } ?: run {
+            getBaseConfiguration(sourceCode)?.onSuccess {
+                (it.refineAllForK2(
+                    sourceCode,
+                    hostConfiguration
+                ) { script, configuration ->
+                    // the script's own session cannot be used: the script file would be recorded in it twice
+                    collectAndResolveScriptAnnotationsViaFir(
+                        script, configuration, hostConfiguration,
+                        getSessionForAnnotationResolution = { _, _ -> createScriptAnnotationResolutionSession(session, hostConfiguration) },
+                        convertToFir = if (script is KtFileScriptSource) SourceCode::convertToFirViaPsi
+                        else SourceCode::convertToFirViaLightTree,
+                        tolerateInvalidAnnotations = script is KtFileScriptSource,
+                    )
+                }).also { refined ->
+                    hostBasedCache.storeRefinedCompilationConfiguration(sourceCode, refined)
+                }
+            }
         }
-        set(value) { synchronized(this) { _configurationProvider = value} }
+    }
 
     companion object {
         fun getFactory(
-            definitions: List<ScriptDefinition>,
-            definitionSources: List<ScriptDefinitionsSource>,
-            definitionProvider: ScriptDefinitionProvider? = null,
-            configurationProvider: ScriptConfigurationsProvider? = null
+            getDefaultHostConfiguration: () -> ScriptingHostConfiguration
         ): Factory {
-            val makeDefinitionsProvider = definitionProvider?.let { { it } }
-                ?: {
-                    CliScriptDefinitionProvider().also {
+            return Factory { session -> FirScriptDefinitionProviderService(session, getDefaultHostConfiguration) }
+        }
+
+        fun getFactory(compilerConfiguration: CompilerConfiguration): Factory = getFactory {
+            (compilerConfiguration.scriptingHostConfiguration as? ScriptingHostConfiguration)
+                ?: defaultJvmScriptingHostConfiguration.with {
+                    configureScriptDefinitions(
+                        compilerConfiguration,
+                        defaultJvmScriptingHostConfiguration,
+                        compilerConfiguration::class.java.classLoader
+                    )
+                    val definitionSources = compilerConfiguration.getList(ScriptingConfigurationKeys.SCRIPT_DEFINITIONS_SOURCES)
+                    val definitions = compilerConfiguration.getList(ScriptingConfigurationKeys.SCRIPT_DEFINITIONS)
+                    if (definitionSources.isNotEmpty() || definitions.isNotEmpty()) {
+                        // TODO: rewrite to direct implementation of ScriptCompilationConfigurationProvider (KT-83970)
+                        val scriptDefinitionProvider = CliScriptDefinitionProvider(
+                            compilerConfiguration.disableStandardScriptDefinition
+                        ).also {
+                            it.setScriptDefinitionsSources(definitionSources)
+                            it.setScriptDefinitions(definitions)
+                        }
+                        scriptCompilationConfigurationProvider(
+                            ScriptCompilationConfigurationProviderOverDefinitionProvider(scriptDefinitionProvider)
+                        )
+                        scriptRefinedCompilationConfigurationsCache(ScriptRefinedCompilationConfigurationCacheImpl())
+                    }
+                }
+        }
+
+        @Deprecated("Use other getFactory methods. This one left only for transitional compatibility")
+        fun getFactory(
+            definitions: List<ScriptDefinition>,
+            @Suppress("DEPRECATION") //KT-82551
+            definitionSources: List<org.jetbrains.kotlin.scripting.definitions.ScriptDefinitionsSource>,
+            definitionProvider: ScriptDefinitionProvider? = null,
+            @Suppress("unused") configurationProvider: ScriptConfigurationsProvider? = null,
+        ): Factory = getFactory {
+            defaultJvmScriptingHostConfiguration.with {
+                val scriptDefinitionProvider = definitionProvider
+                    ?: CliScriptDefinitionProvider().also {
                         it.setScriptDefinitionsSources(definitionSources)
                         it.setScriptDefinitions(definitions)
                     }
-                }
-
-            val makeConfigurationProvider = configurationProvider?.let { { it } }
-                ?: {
-                    // TODO: check if memory can leak in MockProject (probably not too important, since currently the providers are set externaly in important cases)
-                    CliScriptConfigurationsProvider(
-                        MockProject(
-                            null,
-                            Disposer.newDisposable(
-                                "Disposable for project of ${CliScriptConfigurationsProvider::class.simpleName} created by" +
-                                        " ${FirScriptDefinitionProviderService::class.simpleName}"
-                            ),
-                        ),
-                    )
-                }
-
-            return Factory { session -> FirScriptDefinitionProviderService(session, makeDefinitionsProvider, makeConfigurationProvider) }
+                scriptCompilationConfigurationProvider(
+                    ScriptCompilationConfigurationProviderOverDefinitionProvider(scriptDefinitionProvider)
+                )
+                scriptRefinedCompilationConfigurationsCache(ScriptRefinedCompilationConfigurationCacheImpl())
+            }
         }
+
     }
 }
 

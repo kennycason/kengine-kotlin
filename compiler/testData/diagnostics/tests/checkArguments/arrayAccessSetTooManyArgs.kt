@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class A {
@@ -5,6 +6,9 @@ class A {
     operator fun set(x: String, value: Int) {}
 
     fun d(x: Int) {
-        this["", 1] = <!TOO_MANY_ARGUMENTS!>1<!>
+        this["", <!TOO_MANY_ARGUMENTS!>1<!>] = 1
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, operator, stringLiteral,
+thisExpression */

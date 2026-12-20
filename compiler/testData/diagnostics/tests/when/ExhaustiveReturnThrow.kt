@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (POSITIVE)
  *
@@ -13,12 +14,15 @@ enum class Direction {
 }
 
 fun foo(dir: Direction): Int {
-    <!DEBUG_INFO_IMPLICIT_EXHAUSTIVE!>when (dir) {
+    when (dir) {
         Direction.NORTH -> return 1
         Direction.SOUTH -> throw AssertionError("!!!")
         Direction.WEST  -> return 3
         Direction.EAST  -> return 4
-    }<!>
+    }
     // Error: Unreachable code. Return is not required.
-    <!UNREACHABLE_CODE!>if (dir == Direction.SOUTH) return 2<!>
+    if (dir == Direction.SOUTH) return 2
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+smartcast, stringLiteral, whenExpression, whenWithSubject */

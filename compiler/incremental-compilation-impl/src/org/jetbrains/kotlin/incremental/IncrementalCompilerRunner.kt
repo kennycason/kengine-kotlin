@@ -1,17 +1,6 @@
 /*
- * Copyright 2010-2017 JetBrains s.r.o.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- * http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.incremental
@@ -21,33 +10,40 @@ import org.jetbrains.kotlin.build.GeneratedFile
 import org.jetbrains.kotlin.build.report.BuildReporter
 import org.jetbrains.kotlin.build.report.debug
 import org.jetbrains.kotlin.build.report.info
-import org.jetbrains.kotlin.build.report.metrics.BuildAttribute
+import org.jetbrains.kotlin.build.report.metrics.*
 import org.jetbrains.kotlin.build.report.metrics.BuildAttribute.*
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
-import org.jetbrains.kotlin.build.report.metrics.measure
 import org.jetbrains.kotlin.build.report.warn
-import org.jetbrains.kotlin.cli.common.*
+import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
-import org.jetbrains.kotlin.compilerRunner.MessageCollectorToOutputItemsCollectorAdapter
+import org.jetbrains.kotlin.cli.jvm.plugins.PluginsLoader
+import org.jetbrains.kotlin.compilerRunner.OutputItemsCollector
 import org.jetbrains.kotlin.compilerRunner.OutputItemsCollectorImpl
 import org.jetbrains.kotlin.compilerRunner.toGeneratedFile
 import org.jetbrains.kotlin.config.LanguageVersion
 import org.jetbrains.kotlin.config.Services
+import org.jetbrains.kotlin.incremental.ChangedFiles.DeterminableFiles
 import org.jetbrains.kotlin.incremental.components.ExpectActualTracker
+import org.jetbrains.kotlin.incremental.components.ICFileMappingTracker
 import org.jetbrains.kotlin.incremental.components.LookupTracker
-import org.jetbrains.kotlin.incremental.parsing.classesFqNames
+import org.jetbrains.kotlin.incremental.dirtyFiles.DirtyFilesContainer
+import org.jetbrains.kotlin.incremental.dirtyFiles.DirtyFilesProvider
+import org.jetbrains.kotlin.incremental.multiproject.EmptyModulesApiHistory
+import org.jetbrains.kotlin.incremental.multiproject.ModulesApiHistory
+import org.jetbrains.kotlin.incremental.snapshots.ConfigurationInputsMap
+import org.jetbrains.kotlin.incremental.snapshots.librarySetAddedSentinel
+import org.jetbrains.kotlin.incremental.snapshots.librarySetRemovedSentinel
 import org.jetbrains.kotlin.incremental.storage.BasicFileToPathConverter
 import org.jetbrains.kotlin.incremental.storage.FileLocations
+import org.jetbrains.kotlin.incremental.storage.FileToPathConverter
 import org.jetbrains.kotlin.incremental.util.BufferingMessageCollector
 import org.jetbrains.kotlin.incremental.util.ExceptionLocation
 import org.jetbrains.kotlin.incremental.util.reportException
-import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmMetadataVersion
+import org.jetbrains.kotlin.metadata.deserialization.MetadataVersion
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.progress.CompilationCanceledStatus
 import org.jetbrains.kotlin.util.removeSuffixIfPresent
-import org.jetbrains.kotlin.utils.toMetadataVersion
+import org.jetbrains.kotlin.util.toMetadataVersion
 import java.io.File
 import java.nio.file.Files
 
@@ -55,9 +51,9 @@ abstract class IncrementalCompilerRunner<
         Args : CommonCompilerArguments,
         CacheManager : IncrementalCachesManager<*>,
         >(
-    private val workingDir: File,
+    protected val workingDir: File,
     cacheDirName: String,
-    protected val reporter: BuildReporter<GradleBuildTime, GradleBuildPerformanceMetric>,
+    protected val reporter: BuildReporter<BuildTimeMetric, BuildPerformanceMetric>,
     protected val buildHistoryFile: File?,
 
     /**
@@ -73,17 +69,25 @@ abstract class IncrementalCompilerRunner<
     private val outputDirs: Collection<File>?,
 
     /**
+     * Kotlin source files extensions. Set can be extended, usually for scripting purposes
+     */
+    protected val kotlinSourceFilesExtensions: Set<String> = DEFAULT_KOTLIN_SOURCE_FILES_EXTENSIONS,
+
+    /**
      * Various options. Boolean flags, both stable and experimental, should be added there.
      * Non-trivial configuration should NOT be added there.
      */
     protected val icFeatures: IncrementalCompilationFeatures,
+
+    private val compilationCanceledStatus: CompilationCanceledStatus? = null,
+    private val pluginsLoader: PluginsLoader?,
 ) {
 
+    protected open val lookupTrackerDelegate: LookupTracker = LookupTracker.DO_NOTHING
     protected val cacheDirectory = File(workingDir, cacheDirName)
-    private val dirtySourcesSinceLastTimeFile = File(workingDir, DIRTY_SOURCES_FILE_NAME)
     protected val lastBuildInfoFile = File(workingDir, LAST_BUILD_INFO_FILE_NAME)
     private val abiSnapshotFile = File(workingDir, ABI_SNAPSHOT_FILE_NAME)
-    protected open val kotlinSourceFilesExtensions: Set<String> = DEFAULT_KOTLIN_SOURCE_FILES_EXTENSIONS
+    internal val dirtyFilesProvider: DirtyFilesProvider = DirtyFilesProvider(workingDir, kotlinSourceFilesExtensions, reporter)
 
     /**
      * Creates an instance of [IncrementalCompilationContext] that holds common incremental compilation context mostly required for [CacheManager]
@@ -92,42 +96,81 @@ abstract class IncrementalCompilerRunner<
         fileLocations: FileLocations?,
         transaction: CompilationTransaction,
         fragmentContext: FragmentContext? = null,
+        compilerGeneratedSyntheticSources: MutableSet<File> = mutableSetOf(),
     ) = IncrementalCompilationContext(
-        pathConverterForSourceFiles = fileLocations?.getRelocatablePathConverterForSourceFiles() ?: BasicFileToPathConverter,
-        pathConverterForOutputFiles = fileLocations?.getRelocatablePathConverterForOutputFiles() ?: BasicFileToPathConverter,
+        pathConverterForSourceFiles = fileLocations?.getRelocatablePathConverterForSourceFiles(compilerGeneratedSyntheticSources)
+            ?: BasicFileToPathConverter,
+        pathConverterForOutputFiles = fileLocations?.getRelocatablePathConverterForOutputFiles(compilerGeneratedSyntheticSources)
+            ?: BasicFileToPathConverter,
         transaction = transaction,
         reporter = reporter,
         trackChangesInLookupCache = shouldTrackChangesInLookupCache,
+        trackLibrarySetChanges = shouldTrackLibrarySetChanges,
         storeFullFqNamesInLookupCache = shouldStoreFullFqNamesInLookupCache,
         icFeatures = icFeatures,
         fragmentContext = fragmentContext,
+        compilerGeneratedSyntheticSources = compilerGeneratedSyntheticSources,
     )
 
     protected abstract val shouldTrackChangesInLookupCache: Boolean
+
+    /**
+     * Whether this runner needs the IC layer to maintain its own snapshot of the library set on the classpath.
+     * True for runners that use the build-history-files-based IC approach (JS/Wasm); false for runners using
+     * the classpath-snapshot-based approach (JVM), which has its own library change detection.
+     */
+    protected open val shouldTrackLibrarySetChanges: Boolean = false
 
     protected abstract val shouldStoreFullFqNamesInLookupCache: Boolean
 
     protected abstract fun createCacheManager(icContext: IncrementalCompilationContext, args: Args): CacheManager
     protected abstract fun destinationDir(args: Args): File
 
+    /**
+     * The set of library files (JARs, KLIBs, or class directories) the IC layer snapshots on its own,
+     * so that library changes are detected even when the build system passes [ChangedFiles.DeterminableFiles.ToBeComputed].
+     *
+     * Only called when [shouldTrackLibrarySetChanges] is true; subclasses that flip that flag must override this.
+     */
+    protected open fun classpathForLibrarySetSnapshot(args: Args): List<File> =
+        error("classpathForLibrarySetSnapshot must be overridden when shouldTrackLibrarySetChanges is true")
+
+    /**
+     * The multi-project module info corresponding to the libraries returned by [classpathForLibrarySetSnapshot].
+     * Used to derive stable, path-independent identities for local-module libraries; external libraries fall back
+     * to a content-hash identity.
+     */
+    protected open val modulesApiHistory: ModulesApiHistory get() = EmptyModulesApiHistory
+
     fun compile(
         allSourceFiles: List<File>,
         args: Args,
         messageCollector: MessageCollector,
-        changedFiles: ChangedFiles?, // When not-null, changes are provided by the build system; otherwise, the IC will need to track them
+        changedFiles: ChangedFiles,
         fileLocations: FileLocations? = null, // Must be not-null if the build system needs to support build cache relocatability
-    ): ExitCode = reporter.measure(GradleBuildTime.INCREMENTAL_COMPILATION_DAEMON) {
-        val result = when (val result = tryCompileIncrementally(allSourceFiles, changedFiles, args, fileLocations, messageCollector)) {
+        configurationInputs: ConfigurationInputs? = null,
+    ): ExitCode = reporter.measure(INCREMENTAL_COMPILATION_DAEMON) {
+        reporter.debug {
+            "Source changes: $changedFiles"
+        }
+        if (configurationInputs != null) {
+            reporter.debug {
+                "Configuration inputs: $configurationInputs"
+            }
+        }
+        val hashedConfigurationInputs = configurationInputs?.computeHashedConfigurationInputs()
+        val trackChangedFiles = changedFiles is DeterminableFiles.ToBeComputed
+        val result = when (val result = tryCompileIncrementally(allSourceFiles, changedFiles, args, fileLocations, messageCollector, hashedConfigurationInputs)) {
             is ICResult.Completed -> {
                 reporter.debug { "Incremental compilation completed" }
                 result.exitCode
             }
             is ICResult.RequiresRebuild -> {
-                reporter.info { "Non-incremental compilation will be performed: ${result.reason}" }
+                reporter.info { "Non-incremental compilation will be performed: ${result.reason.readableString}" }
                 reporter.addAttribute(result.reason)
 
                 compileNonIncrementally(
-                    result.reason, allSourceFiles, args, fileLocations, trackChangedFiles = changedFiles == null, messageCollector
+                    result.reason, allSourceFiles, args, fileLocations, trackChangedFiles = trackChangedFiles, messageCollector, hashedConfigurationInputs
                 )
             }
             is ICResult.Failed -> {
@@ -139,14 +182,14 @@ abstract class IncrementalCompilerRunner<
                     |    ${result.reason.readableString}: ${result.cause.stackTraceToString().removeSuffixIfPresent("\n")}
                     |    Falling back to non-incremental compilation (reason = ${result.reason})
                     |    To help us fix this issue, please file a bug at https://youtrack.jetbrains.com/issues/KT with the above stack trace.
-                    |    (Be sure to search for the above exception in existing issues first to avoid filing duplicated bugs.)             
+                    |    (Be sure to search for the above exception in existing issues first to avoid filing duplicated bugs.)
                     """.trimMargin()
                 }
                 // TODO: Collect the stack trace too
                 reporter.addAttribute(result.reason)
 
                 compileNonIncrementally(
-                    result.reason, allSourceFiles, args, fileLocations, trackChangedFiles = changedFiles == null, messageCollector
+                    result.reason, allSourceFiles, args, fileLocations, trackChangedFiles = trackChangedFiles, messageCollector, hashedConfigurationInputs
                 )
             }
         }
@@ -183,14 +226,16 @@ abstract class IncrementalCompilerRunner<
      */
     private fun tryCompileIncrementally(
         allSourceFiles: List<File>,
-        changedFiles: ChangedFiles?,
+        changedFiles: ChangedFiles,
         args: Args,
         fileLocations: FileLocations?,
         messageCollector: MessageCollector,
+        hashedConfigurationInputs: HashedConfigurationInputs?,
     ): ICResult {
         if (changedFiles is ChangedFiles.Unknown) {
             return ICResult.RequiresRebuild(UNKNOWN_CHANGES_IN_GRADLE_INPUTS)
         }
+        changedFiles as? DeterminableFiles ?: error("Expected $changedFiles to be an instance of DeterminableFiles")
 
         val fragmentContext = if (!icFeatures.enableUnsafeIncrementalCompilationForMultiplatform) { //see KT-62686
             FragmentContext.fromCompilerArguments(args)
@@ -202,17 +247,27 @@ abstract class IncrementalCompilerRunner<
             val icContext = createIncrementalCompilationContext(
                 fileLocations,
                 transaction,
-                fragmentContext
+                fragmentContext,
             )
             val caches = createCacheManager(icContext, args).also {
                 // this way we make the transaction to be responsible for closing the caches manager
                 transaction.cachesManager = it
             }
 
+            // Detect compiler argument changes — force full rebuild if args changed since last build
+            if (hashedConfigurationInputs != null) {
+                when (val state = caches.inputsCache.configurationInputsMap.checkConfigurationState(hashedConfigurationInputs)) {
+                    is ConfigurationInputsMap.ConfigurationState.RequiresRebuild -> {
+                        return ICResult.RequiresRebuild(state.reason)
+                    }
+                    ConfigurationInputsMap.ConfigurationState.UpToDate -> {}
+                }
+            }
+
             fun compile(): ICResult {
                 // Step 1: Get changed files
-                val knownChangedFiles: ChangedFiles.Known = try {
-                    getChangedFiles(changedFiles as ChangedFiles.Known?, allSourceFiles, caches)
+                val knownChangedFiles: DeterminableFiles.Known = try {
+                    getChangedFiles(changedFiles, allSourceFiles, args, caches)
                 } catch (e: Throwable) {
                     return ICResult.Failed(IC_FAILED_TO_GET_CHANGED_FILES, e)
                 }
@@ -221,7 +276,7 @@ abstract class IncrementalCompilerRunner<
 
                 // Step 2: Compute files to recompile
                 val compilationMode = try {
-                    reporter.measure(GradleBuildTime.IC_CALCULATE_INITIAL_DIRTY_SET) {
+                    reporter.measure(IC_CALCULATE_INITIAL_DIRTY_SET) {
                         calculateSourcesToCompile(caches, knownChangedFiles, args, messageCollector, classpathAbiSnapshot ?: emptyMap())
                     }
                 } catch (e: Throwable) {
@@ -266,6 +321,9 @@ abstract class IncrementalCompilerRunner<
 
             compile().also { icResult ->
                 if (icResult is ICResult.Completed && icResult.exitCode == ExitCode.OK) {
+                    if (hashedConfigurationInputs != null) {
+                        caches.inputsCache.configurationInputsMap.updateHash(hashedConfigurationInputs)
+                    }
                     transaction.markAsSuccessful()
                 }
             }
@@ -279,8 +337,9 @@ abstract class IncrementalCompilerRunner<
         fileLocations: FileLocations?,
         trackChangedFiles: Boolean, // Whether we need to track changes to the source files or the build system already handles it
         messageCollector: MessageCollector,
+        hashedConfigurationInputs: HashedConfigurationInputs?
     ): ExitCode {
-        reporter.measure(GradleBuildTime.CLEAR_OUTPUT_ON_REBUILD) {
+        reporter.measure(CLEAR_OUTPUT_ON_REBUILD) {
             val mainOutputDirs = setOf(destinationDir(args), workingDir)
             val outputDirsToClean = outputDirs?.also {
                 check(it.containsAll(mainOutputDirs)) { "outputDirs is missing classesDir and workingDir: $it" }
@@ -289,23 +348,38 @@ abstract class IncrementalCompilerRunner<
             reporter.debug { "Cleaning ${outputDirsToClean.size} output directories" }
             cleanOrCreateDirectories(outputDirsToClean)
         }
-        val icContext = createIncrementalCompilationContext(fileLocations, NonRecoverableCompilationTransaction())
+        val icContext = createIncrementalCompilationContext(
+            fileLocations,
+            NonRecoverableCompilationTransaction(),
+        )
         return createCacheManager(icContext, args).use { caches ->
             if (trackChangedFiles) {
                 caches.inputsCache.sourceSnapshotMap.compareAndUpdate(allSourceFiles)
             }
+            // Refresh the library-set snapshot on rebuild too, so that the next incremental build sees
+            // an accurate baseline and doesn't treat all classpath entries as "new" again.
+            caches.inputsCache.librarySetSnapshotMap?.compareAndUpdate(
+                classpathForLibrarySetSnapshot(args),
+                modulesApiHistory.modulesInfo,
+            )
             val abiSnapshotData = if (icFeatures.withAbiSnapshot) {
                 AbiSnapshotData(snapshot = AbiSnapshotImpl(mutableMapOf()), classpathAbiSnapshot = getClasspathAbiSnapshot(args))
             } else null
 
-            compileImpl(icContext, CompilationMode.Rebuild(rebuildReason), allSourceFiles, args, caches, abiSnapshotData, messageCollector)
+            val exitCode = compileImpl(icContext, CompilationMode.Rebuild(rebuildReason), allSourceFiles, args, caches, abiSnapshotData, messageCollector)
+            if (exitCode == ExitCode.OK) {
+                if (hashedConfigurationInputs != null) {
+                    caches.inputsCache.configurationInputsMap.updateHash(hashedConfigurationInputs)
+                }
+            }
+            exitCode
         }
     }
 
     private class AbiSnapshotData(val snapshot: AbiSnapshot, val classpathAbiSnapshot: Map<String, AbiSnapshot>)
 
     private fun getClasspathAbiSnapshot(args: Args): Map<String, AbiSnapshot> {
-        return reporter.measure(GradleBuildTime.SET_UP_ABI_SNAPSHOTS) {
+        return reporter.measure(SET_UP_ABI_SNAPSHOTS) {
             setupJarDependencies(args, reporter)
         }
     }
@@ -319,33 +393,72 @@ abstract class IncrementalCompilerRunner<
         outputDirs.toSet().forEach {
             when {
                 it.isDirectory -> it.deleteDirectoryContents()
-                it.isFile -> "Expected a directory but found a regular file: ${it.path}"
+
+                it.isFile -> {
+                    // KT-88538: suppressing for now to avoid potential breaking changes
+                    @Suppress("RETURN_VALUE_NOT_USED_COERCION")
+                    "Expected a directory but found a regular file: ${it.path}"
+                }
                 else -> it.createDirectory()
             }
         }
     }
 
     private fun getChangedFiles(
-        changedFiles: ChangedFiles.Known?,
+        changedFiles: DeterminableFiles,
         allSourceFiles: List<File>,
+        args: Args,
         caches: CacheManager,
-    ): ChangedFiles.Known {
-        return when {
-            changedFiles == null -> caches.inputsCache.sourceSnapshotMap.compareAndUpdate(allSourceFiles)
-            changedFiles.forDependencies -> {
-                val moreChangedFiles = caches.inputsCache.sourceSnapshotMap.compareAndUpdate(allSourceFiles)
-                ChangedFiles.Known(
-                    modified = changedFiles.modified + moreChangedFiles.modified,
-                    removed = changedFiles.removed + moreChangedFiles.removed
-                )
+    ): DeterminableFiles.Known {
+        val sourceLevelChanges: DeterminableFiles.Known = when (changedFiles) {
+            is DeterminableFiles.ToBeComputed -> caches.inputsCache.sourceSnapshotMap.compareAndUpdate(allSourceFiles)
+            is DeterminableFiles.Known -> {
+                if (changedFiles.forDependencies) {
+                    val moreChangedFiles = caches.inputsCache.sourceSnapshotMap.compareAndUpdate(allSourceFiles)
+                    DeterminableFiles.Known(
+                        modified = changedFiles.modified + moreChangedFiles.modified,
+                        removed = changedFiles.removed + moreChangedFiles.removed
+                    )
+                } else {
+                    changedFiles
+                }
             }
-            else -> changedFiles
         }
+
+        // Library set snapshotting runs in both branches for runners that opted in via shouldTrackLibrarySetChanges.
+        // SourcesChanges only models source changes; library changes flow through this separate, path-independent
+        // snapshot map so that dirtyFiles/getClasspathChanges can pick up rebuilt local modules (via history files)
+        // and any change to an external library (which has no history file → full rebuild).
+        val librarySetSnapshotMap = caches.inputsCache.librarySetSnapshotMap ?: return sourceLevelChanges
+        val librarySetChanges = librarySetSnapshotMap.compareAndUpdate(
+            classpathForLibrarySetSnapshot(args),
+            modulesApiHistory.modulesInfo,
+        )
+        if (librarySetChanges.modifiedFiles.isEmpty() &&
+            librarySetChanges.addedKeys.isEmpty() &&
+            librarySetChanges.removedKeys.isEmpty()
+        ) {
+            return sourceLevelChanges
+        }
+        // Removed and added library identities can't be expressed as real Files (we store no path for them
+        // in the removed case, and we deliberately do not want the added case to flow through the normal
+        // modified-jar pipeline since the library's own history would only contain a partial delta).
+        // We carry both as sentinel Files; getClasspathChanges recognizes the sentinel prefixes and treats
+        // them as "the classpath set changed" → ChangesEither.Unknown → full rebuild, which is the only
+        // sound answer for any library add/remove in the history-files-based IC pipeline.
+        // Anyway, the history files-based approach does not have any solution for changes in dependencies
+        // with no history files other than rebuild.
+        val removedLibrarySentinels = librarySetChanges.removedKeys.map { librarySetRemovedSentinel(it) }
+        val addedLibrarySentinels = librarySetChanges.addedKeys.map { librarySetAddedSentinel(it) }
+        return DeterminableFiles.Known(
+            modified = sourceLevelChanges.modified + librarySetChanges.modifiedFiles + addedLibrarySentinels,
+            removed = sourceLevelChanges.removed + removedLibrarySentinels,
+        )
     }
 
     protected abstract fun calculateSourcesToCompile(
         caches: CacheManager,
-        changedFiles: ChangedFiles.Known,
+        changedFiles: DeterminableFiles.Known,
         args: Args,
         messageCollector: MessageCollector,
         classpathAbiSnapshots: Map<String, AbiSnapshot>,
@@ -353,20 +466,10 @@ abstract class IncrementalCompilerRunner<
 
     protected open fun setupJarDependencies(
         args: Args,
-        reporter: BuildReporter<GradleBuildTime, GradleBuildPerformanceMetric>,
+        reporter: BuildReporter<BuildTimeMetric, BuildPerformanceMetric>,
     ): Map<String, AbiSnapshot> = emptyMap()
 
-    protected fun initDirtyFiles(dirtyFiles: DirtyFilesContainer, changedFiles: ChangedFiles.Known) {
-        dirtyFiles.add(changedFiles.modified, "was modified since last time")
-        dirtyFiles.add(changedFiles.removed, "was removed since last time")
-
-        if (dirtySourcesSinceLastTimeFile.exists()) {
-            val files = dirtySourcesSinceLastTimeFile.readLines().map(::File)
-            dirtyFiles.add(files, "was not compiled last time")
-        }
-    }
-
-    protected sealed class CompilationMode {
+    sealed class CompilationMode {
         class Incremental(val dirtyFiles: DirtyFilesContainer) : CompilationMode()
         class Rebuild(val reason: BuildAttribute) : CompilationMode()
     }
@@ -388,14 +491,18 @@ abstract class IncrementalCompilerRunner<
         args: Args,
         lookupTracker: LookupTracker,
         expectActualTracker: ExpectActualTracker,
+        fileMappingTracker: ICFileMappingTracker,
         caches: CacheManager,
         dirtySources: Set<File>,
         isIncremental: Boolean,
+        compilationCanceledStatus: CompilationCanceledStatus,
     ): Services.Builder =
         Services.Builder().apply {
             register(LookupTracker::class.java, lookupTracker)
             register(ExpectActualTracker::class.java, expectActualTracker)
-            register(CompilationCanceledStatus::class.java, EmptyCompilationCanceledStatus)
+            register(CompilationCanceledStatus::class.java, compilationCanceledStatus)
+            register(ICFileMappingTracker::class.java, fileMappingTracker)
+            pluginsLoader?.let { register(PluginsLoader::class.java, it) }
         }
 
     protected abstract fun runCompiler(
@@ -437,13 +544,13 @@ abstract class IncrementalCompilerRunner<
     protected open fun performWorkAfterCompilation(compilationMode: CompilationMode, exitCode: ExitCode, caches: CacheManager) {}
 
     private fun collectSizeMetrics() {
-        reporter.measure(GradleBuildTime.CALCULATE_OUTPUT_SIZE) {
+        reporter.measure(CALCULATE_OUTPUT_SIZE) {
             reporter.addMetric(
-                GradleBuildPerformanceMetric.SNAPSHOT_SIZE,
+                SNAPSHOT_SIZE,
                 (buildHistoryFile?.length() ?: 0) + lastBuildInfoFile.length() + abiSnapshotFile.length()
             )
             reporter.addMetric(
-                GradleBuildPerformanceMetric.CACHE_DIRECTORY_SIZE,
+                CACHE_DIRECTORY_SIZE,
                 cacheDirectory.walk().filter { it.isFile }.sumOf { it.length() })
         }
     }
@@ -471,18 +578,31 @@ abstract class IncrementalCompilerRunner<
         var exitCode = ExitCode.OK
 
         // TODO: ideally we should read arguments not here but at earlier stages
-        val jvmMetadataVersionFromLanguageVersion =
-            LanguageVersion.fromVersionString(args.languageVersion)?.toMetadataVersion() ?: JvmMetadataVersion.INSTANCE
+        val metadataVersionFromLanguageVersion =
+            LanguageVersion.fromVersionString(args.languageVersion)?.toMetadataVersion() ?: MetadataVersion.INSTANCE
 
         while (dirtySources.any() || runWithNoDirtyKotlinSources(caches)) {
             val complementaryFiles = caches.platformCache.getComplementaryFilesRecursive(dirtySources)
             dirtySources.addAll(complementaryFiles)
+            dirtySources.addAll(caches.compilerPluginFilesCache.getSourceFilesReferencedByPlugins())
+            val sourceFilesPreviouslyGeneratedByPlugins = caches.compilerPluginFilesCache.getSourceFilesGeneratedByPlugins()
+            dirtySources.addAll(sourceFilesPreviouslyGeneratedByPlugins)
             caches.platformCache.markDirty(dirtySources)
             caches.inputsCache.removeOutputForSourceFiles(dirtySources)
+            caches.compilerPluginFilesCache.removeOutputsGeneratedByPlugins()
 
-            val lookupTracker = LookupTrackerImpl(getLookupTrackerDelegate())
+            val lookupTracker = LookupTrackerImpl(lookupTrackerDelegate)
             val expectActualTracker = ExpectActualTrackerImpl()
-            val (sourcesToCompile, removedKotlinSources) = dirtySources.partition { it.exists() && allKotlinSources.contains(it) }
+
+            val outputItemsCollector = OutputItemsCollectorImpl()
+            val forwardingOutputItemsCollector =
+                ForwardingOutputItemsCollector(outputItemsCollector, addSourceFileGeneratedForPluginAction = {
+                    icContext.compilerGeneratedSyntheticSources.add(it)
+                })
+            val transactionOutputsRegistrar = TransactionOutputsRegistrar(transaction, forwardingOutputItemsCollector)
+            val fileMappingTracker = ICFileMappingTrackerImpl(transactionOutputsRegistrar)
+
+            val [sourcesToCompile, removedKotlinSources] = dirtySources.partition { it.exists() && allKotlinSources.contains(it) }
 
             icContext.fragmentContext?.let {
                 if (it.dirtySetTouchesNonLeafFragments(sourcesToCompile)) {
@@ -491,34 +611,42 @@ abstract class IncrementalCompilerRunner<
             }
 
             val services = makeServices(
-                args, lookupTracker, expectActualTracker, caches,
-                dirtySources.toSet(), compilationMode is CompilationMode.Incremental
+                args, lookupTracker, expectActualTracker, fileMappingTracker, caches,
+                dirtySources.toSet(),
+                compilationMode is CompilationMode.Incremental,
+                compilationCanceledStatus ?: EmptyCompilationCanceledStatus
             ).build()
 
             args.reportOutputFiles = true
-            val outputItemsCollector = OutputItemsCollectorImpl()
-            val transactionOutputsRegistrar = TransactionOutputsRegistrar(transaction, outputItemsCollector)
             val bufferingMessageCollector = BufferingMessageCollector()
-            val messageCollectorAdapter =
-                MessageCollectorToOutputItemsCollectorAdapter(bufferingMessageCollector, transactionOutputsRegistrar)
 
-            val compiledSources = reporter.measure(GradleBuildTime.COMPILATION_ROUND) {
+            val compiledSources = reporter.measure(COMPILATION_ROUND) {
                 runCompiler(
-                    sourcesToCompile, args, caches, services, messageCollectorAdapter,
+                    sourcesToCompile, args, caches, services, bufferingMessageCollector,
                     allKotlinSources, compilationMode is CompilationMode.Incremental
                 )
-            }.let { (ec, compiled) ->
+            }.let { [ec, compiled] ->
                 exitCode = ec
                 compiled
             }
+            icContext.compilerGeneratedSyntheticSources.clear()
+            icContext.compilerGeneratedSyntheticSources.addAll(sourceFilesPreviouslyGeneratedByPlugins)
+            icContext.compilerGeneratedSyntheticSources.addAll(outputItemsCollector.sourceFileGeneratedForPlugin)
 
             dirtySources.addAll(compiledSources)
             allDirtySources.addAll(dirtySources)
-            val text = allDirtySources.joinToString(separator = System.getProperty("line.separator")) { it.normalize().absolutePath }
-            transaction.writeText(dirtySourcesSinceLastTimeFile.toPath(), text)
+            dirtyFilesProvider.cachedHistory.store(transaction, allDirtySources)
+
+            outputItemsCollector.outputs.firstOrNull { !it.outputFile.exists() }?.let { brokenOutput ->
+                reporter.warn { "Expected output item, but file doesn't exist: ${brokenOutput.outputFile}" }
+                reporter.reportCompileIteration(compilationMode is CompilationMode.Incremental, compiledSources, exitCode)
+                bufferingMessageCollector.forward(originalMessageCollector)
+                check(exitCode != ExitCode.OK) { "Expected compiler error, but got exitCode=$exitCode" }
+                break
+            }
 
             val generatedFiles = outputItemsCollector.outputs.map {
-                it.toGeneratedFile(jvmMetadataVersionFromLanguageVersion)
+                it.toGeneratedFile(metadataVersionFromLanguageVersion)
             }
             if (compilationMode is CompilationMode.Incremental) {
                 // todo: feels dirty, can this be refactored?
@@ -532,19 +660,25 @@ abstract class IncrementalCompilerRunner<
             }
 
             reporter.reportCompileIteration(compilationMode is CompilationMode.Incremental, compiledSources, exitCode)
-            bufferingMessageCollector.flush(originalMessageCollector)
+            bufferingMessageCollector.forward(originalMessageCollector)
 
             if (exitCode != ExitCode.OK) break
 
-            transaction.deleteFile(dirtySourcesSinceLastTimeFile.toPath())
+            dirtyFilesProvider.cachedHistory.clear(withTransaction = transaction)
 
             val changesCollector = ChangesCollector()
-            reporter.measure(GradleBuildTime.IC_UPDATE_CACHES) {
+            reporter.measure(IC_UPDATE_CACHES) {
                 caches.platformCache.updateComplementaryFiles(dirtySources, expectActualTracker)
                 caches.inputsCache.registerOutputForSourceFiles(generatedFiles)
                 caches.lookupCache.update(lookupTracker, sourcesToCompile, removedKotlinSources)
+                caches.recordCompilerPluginFilesCaches(outputItemsCollector)
                 updateCaches(services, caches, generatedFiles, changesCollector)
             }
+
+            reporter.measure(IC_GEN_COMPILER_REF_INDEX) {
+                generateCompilerRefIndexIfNeeded(services, icContext.pathConverterForSourceFiles, compilationMode)
+            }
+
             if (compilationMode is CompilationMode.Rebuild) {
                 if (icFeatures.withAbiSnapshot) {
                     abiSnapshotData!!.snapshot.protos.putAll(changesCollector.protoDataChanges())
@@ -552,10 +686,13 @@ abstract class IncrementalCompilerRunner<
                 break
             }
 
-            val (dirtyLookupSymbols, dirtyClassFqNames, forceRecompile) = changesCollector.getChangedAndImpactedSymbols(
-                listOf(caches.platformCache),
-                reporter
-            )
+            (
+                val dirtyLookupSymbols, val dirtyClassFqNames = dirtyClassesFqNames, val forceRecompile = dirtyClassesFqNamesForceRecompile
+            ) =
+                changesCollector.getChangedAndImpactedSymbols(
+                    listOf(caches.platformCache),
+                    reporter
+                )
             val compiledInThisIterationSet = sourcesToCompile.toHashSet()
 
             val forceToRecompileFiles = mapClassesFqNamesToFiles(listOf(caches.platformCache), forceRecompile, reporter)
@@ -573,6 +710,14 @@ abstract class IncrementalCompilerRunner<
                 if (!compiledInThisIterationSet.containsAll(forceToRecompileFiles)) {
                     addAll(forceToRecompileFiles)
                 }
+                if (icFeatures.enableMonotonousIncrementalCompileSetExpansion) {
+                    if (dirtySources.isNotEmpty()) {
+                        // At this point we have determined that some new source files need to be recompiled,
+                        // and we can add previously compiled files to the dirtySources set for logical consistency.
+                        // (Take note that outer loop triggers compilation steps while there are not-yet-recompiled affected files.)
+                        addAll(compiledInThisIterationSet)
+                    }
+                }
             }
 
             buildDirtyLookupSymbols.addAll(dirtyLookupSymbols)
@@ -587,7 +732,7 @@ abstract class IncrementalCompilerRunner<
         }
 
         if (exitCode == ExitCode.OK) {
-            reporter.measure(GradleBuildTime.STORE_BUILD_INFO) {
+            reporter.measure(STORE_BUILD_INFO) {
                 BuildInfo.write(icContext, currentBuildInfo, lastBuildInfoFile)
 
                 //write abi snapshot
@@ -607,31 +752,11 @@ abstract class IncrementalCompilerRunner<
         return exitCode
     }
 
-    open fun getLookupTrackerDelegate(): LookupTracker = LookupTracker.DO_NOTHING
-
-    protected fun getRemovedClassesChanges(
-        caches: IncrementalCachesManager<*>,
-        changedFiles: ChangedFiles.Known,
-    ): DirtyData {
-        val removedClasses = HashSet<String>()
-        val dirtyFiles = changedFiles.modified.filterTo(HashSet()) { it.isKotlinFile(kotlinSourceFilesExtensions) }
-        val removedFiles = changedFiles.removed.filterTo(HashSet()) { it.isKotlinFile(kotlinSourceFilesExtensions) }
-
-        val existingClasses = classesFqNames(dirtyFiles)
-        val previousClasses = caches.platformCache
-            .classesFqNamesBySources(dirtyFiles + removedFiles)
-            .map { it.asString() }
-
-        for (fqName in previousClasses) {
-            if (fqName !in existingClasses) {
-                removedClasses.add(fqName)
-            }
-        }
-
-        val changesCollector = ChangesCollector()
-        removedClasses.forEach { changesCollector.collectSignature(FqName(it), areSubclassesAffected = true) }
-        return changesCollector.getChangedAndImpactedSymbols(listOf(caches.platformCache), reporter)
-    }
+    protected open fun generateCompilerRefIndexIfNeeded(
+        services: Services,
+        sourceFilesPathConverter: FileToPathConverter,
+        compilationMode: CompilationMode,
+    ): Unit = Unit
 
     open fun runWithNoDirtyKotlinSources(caches: CacheManager): Boolean = false
 
@@ -642,7 +767,7 @@ abstract class IncrementalCompilerRunner<
         dirtyData: DirtyData,
     ) {
         if (buildHistoryFile == null) return
-        reporter.measure(GradleBuildTime.IC_WRITE_HISTORY_FILE) {
+        reporter.measure(IC_WRITE_HISTORY_FILE) {
             val prevDiffs = BuildDiffsStorage.readFromFile(buildHistoryFile, reporter)?.buildDiffs ?: emptyList()
             val newDiff = if (compilationMode is CompilationMode.Incremental) {
                 BuildDifference(currentBuildInfo.startTS, true, dirtyData)
@@ -659,50 +784,11 @@ abstract class IncrementalCompilerRunner<
         const val DIRTY_SOURCES_FILE_NAME = "dirty-sources.txt"
         const val LAST_BUILD_INFO_FILE_NAME = "last-build.bin"
         const val ABI_SNAPSHOT_FILE_NAME = "abi-snapshot.bin"
+        const val BUILD_HISTORY_FILE_NAME = "build-history.bin"
     }
 
     private object EmptyCompilationCanceledStatus : CompilationCanceledStatus {
         override fun checkCanceled() {
-        }
-    }
-
-    protected fun reportPerformanceData(defaultPerformanceManager: CommonCompilerPerformanceManager) {
-        defaultPerformanceManager.getMeasurementResults().forEach {
-            when (it) {
-                is CompilerInitializationMeasurement -> reporter.addTimeMetricMs(GradleBuildTime.COMPILER_INITIALIZATION, it.milliseconds)
-                is CodeAnalysisMeasurement -> {
-                    reporter.addTimeMetricMs(GradleBuildTime.CODE_ANALYSIS, it.milliseconds)
-                    it.lines?.apply {
-                        reporter.addMetric(GradleBuildPerformanceMetric.ANALYZED_LINES_NUMBER, this.toLong())
-                        if (it.milliseconds > 0) {
-                            reporter.addMetric(GradleBuildPerformanceMetric.ANALYSIS_LPS, this * 1000 / it.milliseconds)
-                        }
-                    }
-                }
-                is CodeGenerationMeasurement -> {
-                    reporter.addTimeMetricMs(GradleBuildTime.CODE_GENERATION, it.milliseconds)
-                    it.lines?.apply {
-                        reporter.addMetric(GradleBuildPerformanceMetric.CODE_GENERATED_LINES_NUMBER, this.toLong())
-                        if (it.milliseconds > 0) {
-                            reporter.addMetric(GradleBuildPerformanceMetric.CODE_GENERATION_LPS, this * 1000 / it.milliseconds)
-                        }
-                    }
-                }
-                is IRMeasurement -> {
-                    when (it.kind) {
-                        IRMeasurement.Kind.TRANSLATION -> reportIrMeasurements(it, GradleBuildTime.IR_TRANSLATION, GradleBuildPerformanceMetric.IR_TRANSLATION_LINES_NUMBER)
-                        IRMeasurement.Kind.LOWERING -> reportIrMeasurements(it, GradleBuildTime.IR_LOWERING, GradleBuildPerformanceMetric.IR_LOWERING_LINES_NUMBER)
-                        IRMeasurement.Kind.GENERATION -> reportIrMeasurements(it, GradleBuildTime.IR_GENERATION, GradleBuildPerformanceMetric.IR_GENERATION_LINES_NUMBER)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun reportIrMeasurements(it: IRMeasurement, timeMetric: GradleBuildTime, lineMetric: GradleBuildPerformanceMetric) {
-        reporter.addTimeMetricMs(timeMetric, it.milliseconds)
-        it.lines?.also {
-            reporter.addMetric(lineMetric, it.toLong())
         }
     }
 }
@@ -711,18 +797,59 @@ abstract class IncrementalCompilerRunner<
 fun extractKotlinSourcesFromFreeCompilerArguments(
     compilerArguments: CommonCompilerArguments,
     kotlinFilenameExtensions: Set<String>,
+    includeJavaSources: Boolean, // Java files should be passed too to the incremental JVM compiler so that it could track changes in Java sources
 ): List<File> {
-    val dotExtensions = kotlinFilenameExtensions.map { ".$it" }
+    val kotlinDotExtensions = kotlinFilenameExtensions.map { ".$it" }
     val freeArgs = arrayListOf<String>()
     val allKotlinFiles = arrayListOf<File>()
     for (arg in compilerArguments.freeArgs) {
         val file = File(arg)
-        if (file.isFile && dotExtensions.any { ext -> file.path.endsWith(ext, ignoreCase = true) }) {
+        if (!file.isFile) {
+            freeArgs.add(arg)
+            continue
+        }
+
+        if (kotlinDotExtensions.any { ext -> file.path.endsWith(ext, ignoreCase = true) }) {
+            // a kotlin source file
             allKotlinFiles.add(file)
+        } else if (includeJavaSources && file.path.endsWith(".java", ignoreCase = true)) {
+            // a java source file
+            allKotlinFiles.add(file)
+            freeArgs.add(arg)
         } else {
+            // an unknown file
             freeArgs.add(arg)
         }
     }
     compilerArguments.freeArgs = freeArgs
     return allKotlinFiles
+}
+
+private class ForwardingOutputItemsCollector(
+    val collector: OutputItemsCollector,
+    private val addAction: (Collection<File>, File) -> Unit = { _, _ -> },
+    private val addSourceReferencedByCompilerPluginAction: (File) -> Unit = { _ -> },
+    private val addOutputFileGeneratedForPluginAction: (File) -> Unit = { _ -> },
+    private val addSourceFileGeneratedForPluginAction: (File) -> Unit = { _ -> },
+) : OutputItemsCollector {
+    override fun add(sourceFiles: Collection<File>, outputFile: File) {
+        collector.add(sourceFiles, outputFile)
+        addAction(sourceFiles, outputFile)
+    }
+
+    override fun addSourceReferencedByCompilerPlugin(sourceFile: File) {
+        collector.addSourceReferencedByCompilerPlugin(sourceFile)
+        addSourceReferencedByCompilerPluginAction(sourceFile)
+    }
+
+    override fun addOutputFileGeneratedForPlugin(outputFile: File) {
+        collector.addOutputFileGeneratedForPlugin(outputFile)
+        addOutputFileGeneratedForPluginAction(outputFile)
+    }
+
+    override fun addSourceFileGeneratedForPlugin(sourceFile: File) {
+        collector.addSourceFileGeneratedForPlugin(sourceFile)
+        addSourceFileGeneratedForPluginAction(sourceFile)
+    }
+
 }

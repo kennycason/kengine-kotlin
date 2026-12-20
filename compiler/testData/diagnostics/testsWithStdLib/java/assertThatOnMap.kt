@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: AbstractMapAssert.java
 
 import java.util.Map;
@@ -34,3 +33,6 @@ public class Assertions {
 fun <S : Map<*,*>> S?.must() {
     Assertions.assertThat(this).isNotNull
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, funWithExtensionReceiver, functionDeclaration, javaFunction, javaProperty,
+nullableType, starProjection, thisExpression, typeConstraint, typeParameter */

@@ -43,27 +43,48 @@ the Kotlin IntelliJ IDEA plugin:
      - License: BSD ([license/third_party/asm_license.txt][asm])
      - Origin: Derived from ASM: a very small and fast Java bytecode manipulation framework, Copyright (c) 2000-2011 INRIA, France Telecom
 
+ - Path: dependencies/protobuf/protobuf-patches/src/main/java/com/google/protobuf/CodedInputStream.java
+     - License: BSD ([license/third_party/protobuf_license.txt][protobuf])
+     - Origin: Derived from Protocol Buffers, Copyright 2008, Google Inc.
+
  - Path: js/js.ast
      - License: BSD ([license/third_party/dart_LICENSE.txt][dart])
      - Origin: Originally part of the Dart compiler, (c) 2011 the Dart Project Authors,
 
- - Path: js/js.inliner/src/org/jetbrains/kotlin/js/inline/FunctionInlineMutator.kt
-     - License: BSD ([license/third_party/dart_LICENSE.txt][dart])
-     - Origin: Originally part of the Dart compiler, (c) 2011 the Dart Project Authors,
-
- - Path: js/js.parser/src/com/google
+ - Path: js/js.parser/src/org/jetbrains/kotlin/js/parser/ErrorReporter.java
       - License: Netscape Public License 1.1 ([license/third_party/rhino_LICENSE.txt][rhino])
       - Origin: Originally part of GWT, (C) 2007-08 Google Inc., distributed under the Apache 2 license. The code
         is derived from Rhino, (C) 1997-1999 Netscape Communications Corporation, distributed under the
         Netscape Public License.
 
- - Path: js/js.translator/qunit/qunit.js
-      - License: MIT ([license/third_party/qunit_license.txt][qunit])
-      - Origin: QUnit, Copyright (c) 2012 John Resig, Jörn Zaefferer,
+ - Path: js/js.parser/src/org/jetbrains/kotlin/js/parser/parserExceptions.kt
+      - License: Netscape Public License 1.1 ([license/third_party/rhino_LICENSE.txt][rhino])
+      - Origin: Originally part of GWT, (C) 2007-08 Google Inc., distributed under the Apache 2 license. The code
+        is derived from Rhino, (C) 1997-1999 Netscape Communications Corporation, distributed under the
+        Netscape Public License.
+
+ - Path: js/js.parser/src/main/antlr
+      - License: MIT ([license/third_party/antlr_js_grammar_license.txt][antlr_js_grammar])
+      - Origin: Derived from ANTLR grammars examples repository, Copyright (c) 2014 Bart Kiers, Alexandre Vitorelli,
+        Copyright (c) 2017-2020 Ivan Kochurkin, Copyright (c) 2018 Juan Alvarez, Copyright (c) 2019 Student Main.
+
+ - Path: js/js.parser/src/org/jetbrains/kotlin/js/parser/antlr/JavaScriptLexerBase.kt
+      - License: MIT ([license/third_party/antlr_js_grammar_license.txt][antlr_js_grammar])
+      - Origin: Derived from ANTLR grammars examples repository, Copyright (c) 2014 Bart Kiers, Alexandre Vitorelli,
+        Copyright (c) 2017-2020 Ivan Kochurkin, Copyright (c) 2018 Juan Alvarez, Copyright (c) 2019 Student Main.
+
+ - Path: js/js.parser/src/org/jetbrains/kotlin/js/parser/antlr/JavaScriptParserBase.kt
+      - License: MIT ([license/third_party/antlr_js_grammar_license.txt][antlr_js_grammar])
+      - Origin: Derived from ANTLR grammars examples repository, Copyright (c) 2014 Bart Kiers, Alexandre Vitorelli,
+        Copyright (c) 2017-2020 Ivan Kochurkin, Copyright (c) 2018 Juan Alvarez, Copyright (c) 2019 Student Main.
 
  - Path: libraries/stdlib/src/kotlin/collections
       - License: Apache 2 ([license/third_party/gwt_license.txt][gwt])
       - Origin: Derived from GWT, (C) 2007-08 Google Inc.
+
+ - Path: libraries/stdlib/src/kotlin/time
+      - License: 3-clause BSD license ([license/third_party/threetenbp_license.txt][threetenbp])
+      - Origin: Copyright (c) 2007-present, Stephen Colebourne & Michael Nascimento Santos
 
  - Path: libraries/stdlib/js/src/kotlin/UnsignedJs.kt
       - License: Apache 2 ([license/third_party/guava_license.txt][guava])
@@ -89,17 +110,13 @@ the Kotlin IntelliJ IDEA plugin:
       - License: Apache 2 ([license/third_party/gwt_license.txt][gwt])
       - Origin: Derived from GWT, (C) 2007-08 Google Inc.
 
- - Path: libraries/stdlib/js/runtime/longJs.kt
+ - Path: libraries/stdlib/js/runtime/boxedLong.kt
       - License: Apache 2 ([license/third_party/closure-compiler_LICENSE.txt][closure-compiler])
       - Origin: Google Closure Library, Copyright 2009 The Closure Library Authors
 
  - Path: libraries/stdlib/js/src/kotlin/js/math.polyfills.kt
       - License: Boost Software License 1.0 ([license/third_party/boost_LICENSE.txt][boost])
       - Origin: Derived from boost special math functions, Copyright Eric Ford & Hubert Holin 2001.
-
- - Path: libraries/stdlib/wasm/internal/kotlin/wasm/internal/Number2String.kt
-      - License: Apache 2 ([license/third_party/assemblyscript_license.txt][assemblyscript])
-      - Origin: Derived from assemblyscript standard library
 
  - Path: libraries/tools/kotlin-power-assert
       - License: Apache 2 ([license/third_party/power_assert_license.txt][power-assert])
@@ -137,10 +154,6 @@ the Kotlin IntelliJ IDEA plugin:
       - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
       - Origin: Derived from JetPack Compose compiler plugin code, Copyright 2019 The Android Open Source Project
 
- - Path: libraries/stdlib/wasm/src/kotlin/text/FloatingPointConverter.kt
-   - License: MIT ([license/third_party/asmble_license.txt][asmble])
-   - Origin: Copyright (C) 2018 Chad Retz
-
  - Path: libraries/stdlib/wasm/src/kotlin/math/fdlibm/
    - License: SUN ([license/third_party/sun_license.txt][sun])
    - Origin: Copyright (C) 1993 by Sun Microsystems, Inc.
@@ -148,6 +161,34 @@ the Kotlin IntelliJ IDEA plugin:
  - Path: kotlin-native/runtime/src/main/cpp/Utils.cpp
    - License: Boost Software License 1.0 ([license/third_party/boost_LICENSE.txt][boost])
    - Origin: Derived from boost hash functions, Copyright 2005-2014 Daniel James
+
+ - Path: kotlin-native/libclangext/src/main/cpp/ClangExt.cpp
+   - License: Boost Software License 1.0 ([license/third_party/boost_LICENSE.txt][boost])
+   - Origin: Derived from boost hash functions, Copyright 2005-2014 Daniel James
+
+ - Path: prepare/compiler/
+    - License: Apache 2 ([license/third_party/opentelemetry_license.txt][opentelemetry])
+    - Origin: Copyright The OpenTelemetry Authors
+
+ - Path: compiler/util-klib-abi/src/org/jetbrains/kotlin/library/abi/parser
+    - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+    - Origin: Copyright (C) 2024 The Android Open Source Project
+
+ - Path: libraries/stdlib/native-wasm/src/kotlin/internal/dtoa
+    - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+    - Origin: Copyright (C) 2024 Apache Harmony - Open Source Java SE
+
+ - Path: libraries/stdlib/native-wasm/src/kotlin/text/HexStringParser.kt
+    - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+    - Origin: Copyright (C) 2024 Apache Harmony - Open Source Java SE
+
+ - Path: libraries/stdlib/native-wasm/src/kotlin/text/FloatingPointParser.kt
+    - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+    - Origin: Copyright (C) 2024 Apache Harmony - Open Source Java SE
+
+ - Path: libraries/stdlib/native-wasm/src/kotlin/internal/NumberConverter.kt
+    - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+    - Origin: Copyright (C) 2024 Apache Harmony - Open Source Java SE
 
 ## Kotlin Test Data
 
@@ -174,6 +215,10 @@ any distributions of the compiler, libraries or plugin:
       - License: LGPL 2.1 ([license/third_party/testdata/findbugs_license.txt][findbugs])
       - Origin: Bytecode Analysis Framework, Copyright (C) 2005 University of Maryland
 
+ - Path: third-party/java8-annotations/org/chromium
+      - License: BSD ([license/third_party/testdata/chromium_license.txt][chromium])
+      - Origin: Chromium, Copyright 2015 The Chromium Authors
+
  - Path: third-party/java8-annotations/org/eclipse
       - License: Eclipse Public License v1.0 ([license/third_party/testdata/eclipse_license.txt][eclipse])
       - Origin: Eclipse JDT, Copyright (c) 2011, 2013 Stephan Herrmann and others.
@@ -193,6 +238,10 @@ any distributions of the compiler, libraries or plugin:
  - Path: third-party/annotations/lombok
       - License: MIT ([license/third_party/testdata/lombok_license.txt][lombok])
       - Origin: Project Lombok, Copyright (C) 2009-2013 The Project Lombok Authors
+
+ - Path: plugins/lombok/lombok.k2/src/org/jetbrains/kotlin/lombok/generators
+      - License: MIT ([license/third_party/testdata/lombok_license.txt][lombok])
+      - Origin: Project Lombok, Copyright (C) 2015 The Project Lombok Authors
 
  - Path: idea/idea-android/tests/org/jetbrains/kotlin/android/AndroidTestBase.java
       - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
@@ -218,7 +267,7 @@ any distributions of the compiler, libraries or plugin:
       - License: Apache 2 ([license/third_party/testdata/dagger_license.txt][dagger])
       - Origin: Dagger, Copyright (C) 2013 Square, Inc.
 
- - Path: libraries/tools/kotlin-gradle-plugin-integration-tests/src/test/resources/testProject/kapt2
+ - Path: libraries/tools/kotlin-gradle-plugin-integration-tests/src/test/resources/testProject/kapt
       - License: Apache 2 ([license/third_party/testdata/dagger_license.txt][dagger])
       - Origin: Dagger, Copyright (C) 2013 Square, Inc.
 
@@ -226,10 +275,26 @@ any distributions of the compiler, libraries or plugin:
       - License: Apache 2 ([license/third_party/testdata/spring_license.txt][spring])
       - Origin: Spring Framework, Copyright 2002-2007 the original author or authors.
 
+ - Path: compiler/util-klib-abi/test/org/jetbrains/kotlin/library/abi/parser
+      - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+      - Origin: Copyright (C) 2024 The Android Open Source Project
+
+ - Path: compiler/util-io/src/org/jetbrains/kotlin/util/Leb128.kt
+      - License: Apache 2 ([license/third_party/aosp_license.txt][aosp])
+      - Origin: Copyright (C) 2008 The Android Open Source Project
+
+ - Path: js/js.parser/test/org/jetbrains/kotlin/sourcemaps/JsSourcemapScopesDecoderErrorsTest.kt
+      - License: BSD-3-Clause ([license/third_party/testdata/chromedevtools_license.txt][chromedevtools])
+      - Origin: Copyright 2025 The Chromium Authors
+
 ## Kotlin Tools and Libraries Tests
 
 The following source code is used for testing the Kotlin tools and/or libraries and is not incorporated into
 any distributions of the tools or libraries:
+
+ - Path: libraries/stdlib/test/time
+      - License: 3-clause BSD license ([license/third_party/threetenbp_license.txt][threetenbp])
+      - Origin: Copyright (c) 2007-present, Stephen Colebourne & Michael Nascimento Santos
 
  - Path: libraries/tools/kotlin-gradle-plugin-integration-tests/src/test/kotlin/org/jetbrains/kotlin/gradle/PluginsDslIT.kt
       - License: Apache 2 ([license/third_party/gradle_license.txt][gradle])
@@ -258,6 +323,14 @@ any distributions of the tools or libraries:
       - License: Apache License 2.0 ([license/third_party/gradle-node-plugin_LICENSE.txt](third_party/gradle-node-plugin_LICENSE.txt))
       - Origin: Copyright (c) 2013 node-gradle/gradle-node-plugin
 
+ - Path: libraries/tools/gradle/fus-statistics-gradle-plugin/src/common/kotlin/org/jetbrains/kotlin/gradle/fus/internal/ciUtil.kt
+      - License: Apache 2 ([license/third_party/gradle_custom_user_plugin_license.txt](third_party/gradle_custom_user_plugin_license.txt))
+      - Origin: Gradle, Copyright 2002-2025 Gradle, Inc.
+ 
+ - Path: libraries/tools/kotlin-gradle-plugin/src/common/kotlin/org/jetbrains/kotlin/gradle/targets/js/testing/playwright/PlaywrightTestExecutor.kt
+      - License: Apache 2 ([license/third_party/playwright_license.txt](third_party/playwright_license.txt))
+      - Origin: Playwright, Copyright (c) Microsoft Corporation.
+
 ## Example Code
 
 The following code is provided as examples and is not incorporated into
@@ -274,8 +347,10 @@ any distributions of the compiler, libraries or plugin:
 [aosp]: third_party/aosp_license.txt
 [asm]: third_party/asm_license.txt
 [asmble]: third_party/asmble_license.txt
-[assemblyscript]: third_party/assemblyscript_license.txt
+[antlr_js_grammar]: third_party/antlr_js_grammar_license.txt
 [boost]: third_party/boost_LICENSE.txt
+[chromedevtools]: third_party/testdata/chromedevtools_license.txt
+[chromium]: third_party/testdata/chromium_license.txt
 [closure-compiler]: third_party/closure-compiler_LICENSE.txt
 [compose]: third_party/compose_license.txt
 [dagger]: third_party/testdata/dagger_license.txt
@@ -290,8 +365,10 @@ any distributions of the compiler, libraries or plugin:
 [jspecify]: third_party/testdata/jspecify_license.txt
 [lombok]: third_party/testdata/lombok_license.txt
 [power-assert]: third_party/power_assert_license.txt
-[qunit]: third_party/qunit_license.txt
+[protobuf]: third_party/protobuf_license.txt
 [rhino]: third_party/rhino_LICENSE.txt
 [rxjava]: third_party/testdata/rxjava_license.txt
 [spring]: third_party/testdata/spring_license.txt
 [sun]: third_party/sun_license.txt
+[threetenbp]: third_party/threetenbp_license.txt
+[opentelemetry]: third_party/opentelemetry_license.txt

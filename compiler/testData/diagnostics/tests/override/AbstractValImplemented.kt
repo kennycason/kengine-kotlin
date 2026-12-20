@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 abstract class A {
     abstract val i: Int
 }
@@ -6,3 +6,5 @@ abstract class A {
 class B() : A() {
     override val i = 1
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, integerLiteral, override, primaryConstructor, propertyDeclaration */

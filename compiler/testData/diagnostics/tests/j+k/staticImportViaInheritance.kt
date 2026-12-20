@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-59140
 
 // FILE: pkg/CommonFoo.java
@@ -24,3 +24,5 @@ fun test() {
     val bar = BAR
     val fooBar = Foo.BAR
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaProperty, localProperty, propertyDeclaration */

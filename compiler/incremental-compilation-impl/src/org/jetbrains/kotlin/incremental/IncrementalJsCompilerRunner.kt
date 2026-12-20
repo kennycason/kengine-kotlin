@@ -6,28 +6,33 @@
 package org.jetbrains.kotlin.incremental
 
 import org.jetbrains.kotlin.build.GeneratedFile
-import org.jetbrains.kotlin.build.report.BuildReporter
-import org.jetbrains.kotlin.build.report.DoNothingICReporter
-import org.jetbrains.kotlin.build.report.ICReporter
-import org.jetbrains.kotlin.build.report.info
+import org.jetbrains.kotlin.build.report.*
 import org.jetbrains.kotlin.build.report.metrics.BuildAttribute
+import org.jetbrains.kotlin.build.report.metrics.BuildPerformanceMetric
+import org.jetbrains.kotlin.build.report.metrics.BuildTimeMetric
 import org.jetbrains.kotlin.build.report.metrics.DoNothingBuildMetricsReporter
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.cli.common.CLICompiler
 import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.CommonJsAndWasmCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2JSCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.KotlinWasmCompilerArguments
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.cli.js.K2JSCompiler
+import org.jetbrains.kotlin.cli.js.KotlinWasmCompiler
+import org.jetbrains.kotlin.cli.jvm.plugins.PluginsLoader
 import org.jetbrains.kotlin.config.IncrementalCompilation
 import org.jetbrains.kotlin.config.Services
 import org.jetbrains.kotlin.incremental.components.ExpectActualTracker
+import org.jetbrains.kotlin.incremental.components.ICFileMappingTracker
 import org.jetbrains.kotlin.incremental.components.LookupTracker
+import org.jetbrains.kotlin.incremental.dirtyFiles.getClasspathChanges
+import org.jetbrains.kotlin.incremental.dirtyFiles.getRemovedClassesChanges
 import org.jetbrains.kotlin.incremental.js.*
 import org.jetbrains.kotlin.incremental.multiproject.EmptyModulesApiHistory
 import org.jetbrains.kotlin.incremental.multiproject.ModulesApiHistory
 import org.jetbrains.kotlin.library.metadata.KlibMetadataSerializerProtocol
-import org.jetbrains.kotlin.serialization.js.JsSerializerProtocol
+import org.jetbrains.kotlin.progress.CompilationCanceledStatus
 import java.io.File
 
 fun makeJsIncrementally(
@@ -50,11 +55,14 @@ fun makeJsIncrementally(
             cachesDir, buildReporter,
             buildHistoryFile = buildHistoryFile,
             modulesApiHistory = modulesApiHistory,
-            scopeExpansion = scopeExpansion
+            scopeExpansion = scopeExpansion,
         )
-        compiler.compile(allKotlinFiles, args, messageCollector, providedChangedFiles)
+        compiler.compile(allKotlinFiles, args, messageCollector, providedChangedFiles ?: ChangedFiles.DeterminableFiles.ToBeComputed)
     }
 }
+
+private fun parseLibrariesArgument(libraries: String?): List<File> =
+    (libraries ?: "").split(File.pathSeparator).filter { it.isNotEmpty() }.map { File(it) }
 
 @Suppress("DEPRECATION")
 inline fun <R> withJsIC(args: CommonCompilerArguments, enabled: Boolean = true, fn: () -> R): R {
@@ -73,36 +81,48 @@ inline fun <R> withJsIC(args: CommonCompilerArguments, enabled: Boolean = true, 
 
 class IncrementalJsCompilerRunner(
     workingDir: File,
-    reporter: BuildReporter<GradleBuildTime, GradleBuildPerformanceMetric>,
+    reporter: BuildReporter<BuildTimeMetric, BuildPerformanceMetric>,
     buildHistoryFile: File?,
-    private val modulesApiHistory: ModulesApiHistory,
+    override val modulesApiHistory: ModulesApiHistory,
     private val scopeExpansion: CompileScopeExpansionMode = CompileScopeExpansionMode.NEVER,
     icFeatures: IncrementalCompilationFeatures = IncrementalCompilationFeatures.DEFAULT_CONFIGURATION,
-) : IncrementalCompilerRunner<K2JSCompilerArguments, IncrementalJsCachesManager>(
+    pluginsLoader: PluginsLoader? = null,
+    override val lookupTrackerDelegate: LookupTracker = LookupTracker.DO_NOTHING,
+) : IncrementalCompilerRunner<CommonJsAndWasmCompilerArguments, IncrementalJsCachesManager>(
     workingDir,
     "caches-js",
     reporter,
     buildHistoryFile = buildHistoryFile,
     outputDirs = null,
     icFeatures = icFeatures,
+    pluginsLoader = pluginsLoader,
 ) {
     override val shouldTrackChangesInLookupCache
         get() = false
 
+    override val shouldTrackLibrarySetChanges
+        get() = true
+
     override val shouldStoreFullFqNamesInLookupCache
         get() = icFeatures.withAbiSnapshot
 
-    override fun createCacheManager(icContext: IncrementalCompilationContext, args: K2JSCompilerArguments) =
-        IncrementalJsCachesManager(icContext, KlibMetadataSerializerProtocol, cacheDirectory)
+    override fun createCacheManager(icContext: IncrementalCompilationContext, args: CommonJsAndWasmCompilerArguments): IncrementalJsCachesManager {
+        return IncrementalJsCachesManager(icContext, KlibMetadataSerializerProtocol, cacheDirectory).also { caches ->
+            icContext.compilerGeneratedSyntheticSources.addAll(caches.compilerPluginFilesCache.getSourceFilesGeneratedByPlugins())
+        }
+    }
 
-    override fun destinationDir(args: K2JSCompilerArguments): File {
+    override fun destinationDir(args: CommonJsAndWasmCompilerArguments): File {
         return File(args.outputDir!!)
     }
 
+    override fun classpathForLibrarySetSnapshot(args: CommonJsAndWasmCompilerArguments): List<File> =
+        parseLibrariesArgument(args.libraries)
+
     override fun calculateSourcesToCompile(
         caches: IncrementalJsCachesManager,
-        changedFiles: ChangedFiles.Known,
-        args: K2JSCompilerArguments,
+        changedFiles: ChangedFiles.DeterminableFiles.Known,
+        args: CommonJsAndWasmCompilerArguments,
         messageCollector: MessageCollector,
         classpathAbiSnapshots: Map<String, AbiSnapshot> //Ignore for now
     ): CompilationMode {
@@ -114,10 +134,9 @@ class IncrementalJsCompilerRunner(
         }
         val lastBuildInfo = BuildInfo.read(lastBuildInfoFile, messageCollector) ?: return CompilationMode.Rebuild(BuildAttribute.INVALID_LAST_BUILD_INFO)
 
-        val dirtyFiles = DirtyFilesContainer(caches, reporter, kotlinSourceFilesExtensions)
-        initDirtyFiles(dirtyFiles, changedFiles)
+        val dirtyFiles = dirtyFilesProvider.getInitializedDirtyFiles(caches, changedFiles)
 
-        val libs = (args.libraries ?: "").split(File.pathSeparator).map { File(it) }
+        val libs = parseLibrariesArgument(args.libraries)
         //TODO(valtman) check for JS
         val classpathChanges = getClasspathChanges(
             libs, changedFiles, lastBuildInfo, modulesApiHistory, reporter,
@@ -136,7 +155,7 @@ class IncrementalJsCompilerRunner(
             }
         }
 
-        val removedClassesChanges = getRemovedClassesChanges(caches, changedFiles)
+        val removedClassesChanges = getRemovedClassesChanges(caches, changedFiles, kotlinSourceFilesExtensions, reporter)
         dirtyFiles.addByDirtySymbols(removedClassesChanges.dirtyLookupSymbols)
         dirtyFiles.addByDirtyClasses(removedClassesChanges.dirtyClassesFqNames)
         dirtyFiles.addByDirtyClasses(removedClassesChanges.dirtyClassesFqNamesForceRecompile)
@@ -148,14 +167,25 @@ class IncrementalJsCompilerRunner(
     }
 
     override fun makeServices(
-        args: K2JSCompilerArguments,
+        args: CommonJsAndWasmCompilerArguments,
         lookupTracker: LookupTracker,
         expectActualTracker: ExpectActualTracker,
+        fileMappingTracker: ICFileMappingTracker,
         caches: IncrementalJsCachesManager,
         dirtySources: Set<File>,
-        isIncremental: Boolean
+        isIncremental: Boolean,
+        compilationCanceledStatus: CompilationCanceledStatus,
     ): Services.Builder =
-        super.makeServices(args, lookupTracker, expectActualTracker, caches, dirtySources, isIncremental).apply {
+        super.makeServices(
+            args,
+            lookupTracker,
+            expectActualTracker,
+            fileMappingTracker,
+            caches,
+            dirtySources,
+            isIncremental,
+            compilationCanceledStatus
+        ).apply {
             if (isIncremental) {
                 if (scopeExpansion == CompileScopeExpansionMode.ALWAYS) {
                     val nextRoundChecker = IncrementalNextRoundCheckerImpl(caches, dirtySources)
@@ -176,7 +206,6 @@ class IncrementalJsCompilerRunner(
         val incrementalResults = services[IncrementalResultsConsumer::class.java] as IncrementalResultsConsumerImpl
 
         val jsCache = caches.platformCache
-        jsCache.header = incrementalResults.headerMetadata
 
         jsCache.compareAndUpdate(incrementalResults, changesCollector)
         jsCache.clearCacheForRemovedClasses(changesCollector)
@@ -184,7 +213,7 @@ class IncrementalJsCompilerRunner(
 
     override fun runCompiler(
         sourcesToCompile: List<File>,
-        args: K2JSCompilerArguments,
+        args: CommonJsAndWasmCompilerArguments,
         caches: IncrementalJsCachesManager,
         services: Services,
         messageCollector: MessageCollector,
@@ -192,14 +221,22 @@ class IncrementalJsCompilerRunner(
         isIncremental: Boolean
     ): Pair<ExitCode, Collection<File>> {
         val freeArgsBackup = args.freeArgs
-
-        val compiler = K2JSCompiler()
-        return try {
+        var compiler: CLICompiler<*>? = null
+        try {
             args.freeArgs += sourcesToCompile.map { it.absolutePath }
-            compiler.exec(messageCollector, services, args) to sourcesToCompile
+            return when (args) {
+                is KotlinWasmCompilerArguments -> {
+                    compiler = KotlinWasmCompiler()
+                    compiler.exec(messageCollector, services, args) to sourcesToCompile
+                }
+                is K2JSCompilerArguments -> {
+                    compiler = K2JSCompiler()
+                    compiler.exec(messageCollector, services, args) to sourcesToCompile
+                }
+            }
         } finally {
             args.freeArgs = freeArgsBackup
-            reportPerformanceData(compiler.defaultPerformanceManager)
+            compiler?.let { reporter.reportPerformanceData(it.defaultPerformanceManager.unitStats) }
         }
     }
 
@@ -225,19 +262,21 @@ class IncrementalJsCompilerRunner(
     ) : IncrementalNextRoundChecker {
         val newDirtySources = HashSet<File>()
 
-        private val emptyByteArray = ByteArray(0)
         private val translatedFiles = HashMap<File, TranslationResultValue>()
 
         override fun checkProtoChanges(sourceFile: File, packagePartMetadata: ByteArray) {
-            translatedFiles[sourceFile] = TranslationResultValue(packagePartMetadata, emptyByteArray, emptyByteArray)
+            translatedFiles[sourceFile] = TranslationResultValue(packagePartMetadata)
         }
 
         override fun shouldGoToNextRound(): Boolean {
             val changesCollector = ChangesCollector()
             // todo: split compare and update (or cache comparing)
             caches.platformCache.compare(translatedFiles, changesCollector)
-            val (dirtyLookupSymbols, dirtyClassFqNames) =
-                changesCollector.getChangedAndImpactedSymbols(listOf(caches.platformCache), reporter)
+            (val dirtyLookupSymbols, val dirtyClassFqNames = dirtyClassesFqNames) = changesCollector.getChangedAndImpactedSymbols(
+                listOf(
+                    caches.platformCache
+                ), reporter
+            )
             // todo unify with main cycle
             newDirtySources.addAll(mapLookupSymbolsToFiles(caches.lookupCache, dirtyLookupSymbols, reporter, excludes = sourcesToCompile))
             newDirtySources.addAll(

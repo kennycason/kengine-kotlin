@@ -7,6 +7,7 @@ package org.jetbrains.kotlin.gradle.native
 
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.gradle.apple.swiftPMDependencies
 import org.jetbrains.kotlin.gradle.plugin.cocoapods.KotlinCocoapodsPlugin
 import org.jetbrains.kotlin.gradle.plugin.cocoapods.KotlinCocoapodsPlugin.Companion.DUMMY_FRAMEWORK_TASK_NAME
 import org.jetbrains.kotlin.gradle.plugin.cocoapods.KotlinCocoapodsPlugin.Companion.POD_IMPORT_TASK_NAME
@@ -14,6 +15,8 @@ import org.jetbrains.kotlin.gradle.plugin.cocoapods.KotlinCocoapodsPlugin.Compan
 import org.jetbrains.kotlin.gradle.plugin.cocoapods.KotlinCocoapodsPlugin.Companion.SYNC_TASK_NAME
 import org.jetbrains.kotlin.gradle.targets.native.cocoapods.CocoapodsPluginDiagnostics
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
+
 import org.jetbrains.kotlin.gradle.util.assertProcessRunResult
 import org.jetbrains.kotlin.gradle.util.removingTrailingNewline
 import org.jetbrains.kotlin.gradle.util.replaceText
@@ -26,6 +29,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.ArgumentsSource
+import org.junit.jupiter.params.support.ParameterDeclarations
 import java.nio.file.Path
 import java.util.stream.Stream
 import kotlin.io.path.*
@@ -63,7 +67,10 @@ class CocoaPodsIT : KGPBaseTest() {
     @DisplayName("Pod import single")
     @GradleTest
     fun testPodImportSingle(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(cocoapodsSingleKtPod, gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            cocoapodsSingleKtPod,
+            gradleVersion
+        ) {
 
             buildWithCocoapodsWrapper(podImportTaskName) {
                 podImportAsserts(buildGradleKts)
@@ -78,7 +85,10 @@ class CocoaPodsIT : KGPBaseTest() {
     @DisplayName("Pod import single noPodspec")
     @GradleTest
     fun testPodImportSingleNoPodspec(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(cocoapodsSingleKtPod, gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            cocoapodsSingleKtPod,
+            gradleVersion
+        ) {
 
             buildGradleKts.addCocoapodsBlock("noPodspec()")
 
@@ -95,7 +105,10 @@ class CocoaPodsIT : KGPBaseTest() {
     @DisplayName("Pod import multiple")
     @GradleTest
     fun testPodImportMultiple(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(cocoapodsMultipleKtPods, gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            cocoapodsMultipleKtPods,
+            gradleVersion
+        ) {
 
             buildWithCocoapodsWrapper(podImportTaskName) {
                 podImportAsserts(buildGradleKts)
@@ -139,7 +152,7 @@ class CocoaPodsIT : KGPBaseTest() {
         val buildOptions = defaultBuildOptions.copy(
             nativeOptions = defaultBuildOptions.nativeOptions.copy(
                 cocoapodsPlatform = "iphonesimulator",
-                cocoapodsArchs = "x86_64",
+                cocoapodsArchs = "arm64",
                 cocoapodsConfiguration = "Debug"
             )
         )
@@ -195,7 +208,7 @@ class CocoaPodsIT : KGPBaseTest() {
         val buildOptions = defaultBuildOptions.copy(
             nativeOptions = defaultBuildOptions.nativeOptions.copy(
                 cocoapodsPlatform = "iphonesimulator",
-                cocoapodsArchs = "x86_64",
+                cocoapodsArchs = "arm64",
                 cocoapodsConfiguration = "Debug"
             )
         )
@@ -234,7 +247,7 @@ class CocoaPodsIT : KGPBaseTest() {
         val buildOptions = defaultBuildOptions.copy(
             nativeOptions = defaultBuildOptions.nativeOptions.copy(
                 cocoapodsPlatform = "iphonesimulator",
-                cocoapodsArchs = "x86_64",
+                cocoapodsArchs = "arm64",
                 cocoapodsConfiguration = "Debug"
             )
         )
@@ -301,11 +314,13 @@ class CocoaPodsIT : KGPBaseTest() {
     @DisplayName("UTD with podspec deployment target")
     @GradleTest
     fun testUTDPodspecDeploymentTarget(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            gradleVersion = gradleVersion,
+        ) {
 
             buildWithCocoapodsWrapper(podspecTaskName)
 
-            buildGradleKts.addCocoapodsBlock("ios.deploymentTarget = \"12.5\"")
+            buildGradleKts.addCocoapodsBlock("ios.deploymentTarget = \"18.2\"")
             buildWithCocoapodsWrapper(podspecTaskName) {
                 assertTasksExecuted(podspecTaskName)
             }
@@ -325,17 +340,17 @@ class CocoaPodsIT : KGPBaseTest() {
             buildGradleKts.addCocoapodsBlock(podDeclaration)
 
             buildWithCocoapodsWrapper(podImportTaskName) {
-                assertTasksExecuted(":cinteropBase64IOS")
+                assertTasksExecuted(":cinteropBase64IosArm64")
             }
 
             buildWithCocoapodsWrapper(podImportTaskName) {
-                assertTasksUpToDate(":cinteropBase64IOS")
+                assertTasksUpToDate(":cinteropBase64IosArm64")
             }
 
             buildGradleKts.replaceText(podDeclaration, """pod("Base64", version = "1.1.2")""")
 
             buildWithCocoapodsWrapper(podImportTaskName) {
-                assertTasksExecuted(":cinteropBase64IOS")
+                assertTasksExecuted(":cinteropBase64IosArm64")
             }
         }
     }
@@ -380,8 +395,20 @@ class CocoaPodsIT : KGPBaseTest() {
     fun testCinteropExtraOpts(gradleVersion: GradleVersion) {
         nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
             buildGradleKts.addPod("Base64", "extraOpts = listOf(\"-help\")")
-            buildWithCocoapodsWrapper("cinteropBase64IOS") {
+            buildWithCocoapodsWrapper("cinteropBase64IosArm64") {
                 assertOutputContains("Usage: cinterop options_list")
+                assertOutputContains("-compiler-option -fmodules")
+            }
+        }
+    }
+
+    @DisplayName("KT-79429 - Cinterop explicit header and fmodules")
+    @GradleTest
+    fun testCinteropExplicitHeaderAndFmodules(gradleVersion: GradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
+            buildGradleKts.addPod("Reachability", "headers = \"Reachability.h\"")
+            buildWithCocoapodsWrapper("cinteropReachabilityIosArm64") {
+                assertOutputDoesNotContain("-compiler-option -fmodules")
             }
         }
     }
@@ -403,12 +430,12 @@ class CocoaPodsIT : KGPBaseTest() {
             val buildOptions = this.buildOptions.copy(
                 nativeOptions = this.buildOptions.nativeOptions.copy(
                     cocoapodsPlatform = "iphonesimulator",
-                    cocoapodsArchs = "x86_64",
+                    cocoapodsArchs = "arm64",
                     cocoapodsConfiguration = "Debug"
                 )
             )
             build("syncFramework", buildOptions = buildOptions) {
-                assertTasksExecuted(":linkPodDebugFrameworkIOS")
+                assertTasksExecuted(":linkPodDebugFrameworkIosSimulatorArm64")
                 assertFileInProjectExists("build/cocoapods/framework/cocoapods.framework/cocoapods")
             }
         }
@@ -422,12 +449,12 @@ class CocoaPodsIT : KGPBaseTest() {
             val buildOptions = this.buildOptions.copy(
                 nativeOptions = this.buildOptions.nativeOptions.copy(
                     cocoapodsPlatform = "iphonesimulator",
-                    cocoapodsArchs = "x86_64",
+                    cocoapodsArchs = "arm64",
                     cocoapodsConfiguration = "CUSTOM"
                 )
             )
             build("syncFramework", buildOptions = buildOptions) {
-                assertTasksExecuted(":linkPodDebugFrameworkIOS")
+                assertTasksExecuted(":linkPodDebugFrameworkIosSimulatorArm64")
                 assertFileInProjectExists(("build/cocoapods/framework/cocoapods.framework/cocoapods"))
             }
         }
@@ -478,6 +505,7 @@ class CocoaPodsIT : KGPBaseTest() {
                 """
                     |
                     |kotlin {
+                    |    iosX64()
                     |    iosSimulatorArm64()
                     |    cocoapods {
                     |       framework {
@@ -499,7 +527,7 @@ class CocoaPodsIT : KGPBaseTest() {
             build("syncFramework", buildOptions = buildOptions) {
                 // Check that an output framework is a dynamic framework
                 val framework = projectPath.resolve("build/cocoapods/framework/$frameworkName.framework/$frameworkName")
-                assertProcessRunResult(runProcess(listOf("file", framework.absolutePathString()), projectPath.toFile())) {
+                runProcess(listOf("file", framework.absolutePathString()), projectPath.toFile()).assertProcessRunResult {
                     assertTrue(isSuccessful)
                     assertTrue(output.contains("universal binary with 2 architectures"))
                     assertTrue(output.contains("(for architecture x86_64)"))
@@ -510,10 +538,11 @@ class CocoaPodsIT : KGPBaseTest() {
     }
 
     @DisplayName("Xcode style errors when sync framework configuration failed")
-    @GradleTestVersions(additionalVersions = [TestVersions.Gradle.G_8_1])
     @GradleTest
     fun testSyncFrameworkUseXcodeStyleErrorsWhenConfigurationFailed(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            gradleVersion = gradleVersion,
+        ) {
             buildGradleKts.appendText(
                 """
                 kotlin {
@@ -526,7 +555,7 @@ class CocoaPodsIT : KGPBaseTest() {
             val buildOptions = this.buildOptions.copy(
                 nativeOptions = this.buildOptions.nativeOptions.copy(
                     cocoapodsPlatform = "iphonesimulator",
-                    cocoapodsArchs = "x86_64",
+                    cocoapodsArchs = "arm64",
                     cocoapodsConfiguration = "Debug"
                 ),
             )
@@ -539,18 +568,52 @@ class CocoaPodsIT : KGPBaseTest() {
     @DisplayName("Xcode style errors when sync framework compilation failed")
     @GradleTest
     fun testSyncFrameworkUseXcodeStyleErrorsWhenCompilationFailed(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            gradleVersion = gradleVersion,
+        ) {
             projectPath.resolve("src/commonMain/kotlin/A.kt").appendText("this can't be compiled")
             val buildOptions = this.buildOptions.copy(
                 nativeOptions = this.buildOptions.nativeOptions.copy(
                     cocoapodsPlatform = "iphonesimulator",
-                    cocoapodsArchs = "x86_64",
+                    cocoapodsArchs = "arm64",
                     cocoapodsConfiguration = "Debug",
                 ),
             )
             buildAndFail("syncFramework", buildOptions = buildOptions) {
                 assertOutputContains("/native-cocoapods-template/src/commonMain/kotlin/A.kt:5:2: error: Syntax error: Expecting a top level declaration")
                 assertOutputContains("error: Compilation finished with errors")
+            }
+        }
+    }
+
+    @DisplayName("syncFramework fails when SwiftPM dependencies are declared alongside CocoaPods")
+    @GradleTest
+    fun testSyncFrameworkFailsWhenSwiftPMDependenciesPresent(gradleVersion: GradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    swiftPMDependencies {
+                        @OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
+                        swiftPackage(
+                            url = "https://github.com/example/Foo.git",
+                            version = "1.0.0",
+                            products = listOf("Foo"),
+                        )
+                    }
+                }
+            }
+
+            val buildOptions = this.buildOptions.copy(
+                nativeOptions = this.buildOptions.nativeOptions.copy(
+                    cocoapodsPlatform = "iphonesimulator",
+                    cocoapodsArchs = "arm64",
+                    cocoapodsConfiguration = "Debug",
+                ),
+            )
+            buildAndFail("syncFramework", buildOptions = buildOptions) {
+                assertTasksFailed(":checkSwiftPMDependencies")
+                assertOutputContains("You are using CocoaPods integration with SwiftPM dependencies. Please follow the migration guide https://kotl.in/cocoapods-to-swiftpm-migration")
+                assertOutputContains("Direct SwiftPM dependencies: Foo")
             }
         }
     }
@@ -563,11 +626,11 @@ class CocoaPodsIT : KGPBaseTest() {
             val buildOptions = this.buildOptions.copy(
                 nativeOptions = this.buildOptions.nativeOptions.copy(
                     cocoapodsPlatform = "iphonesimulator",
-                    cocoapodsArchs = "x86_64",
+                    cocoapodsArchs = "arm64",
                     cocoapodsConfiguration = "Debug"
                 ),
             )
-            buildAndFail("linkPodDebugFrameworkIOS", buildOptions = buildOptions) {
+            buildAndFail("linkPodDebugFrameworkIosSimulatorArm64", buildOptions = buildOptions) {
                 assertOutputContains("e: file:///")
                 assertOutputContains("/native-cocoapods-template/src/commonMain/kotlin/A.kt:5:2 Syntax error: Expecting a top level declaration")
                 assertOutputDoesNotContain("error: Compilation finished with errors")
@@ -578,17 +641,19 @@ class CocoaPodsIT : KGPBaseTest() {
     @DisplayName("Other tasks use Xcode style errors when compilation failed and `useXcodeMessageStyle` option enabled")
     @GradleTest
     fun testOtherTasksUseXcodeStyleErrorsWhenCompilationFailedAndOptionEnabled(gradleVersion: GradleVersion) {
-        nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            gradleVersion = gradleVersion,
+        ) {
             projectPath.resolve("src/commonMain/kotlin/A.kt").appendText("this can't be compiled")
             val buildOptions = this.buildOptions.copy(
                 nativeOptions = this.buildOptions.nativeOptions.copy(
                     cocoapodsPlatform = "iphonesimulator",
-                    cocoapodsArchs = "x86_64",
+                    cocoapodsArchs = "arm64",
                     cocoapodsConfiguration = "Debug",
                     useXcodeMessageStyle = true
                 ),
             )
-            buildAndFail("linkPodDebugFrameworkIOS", buildOptions = buildOptions) {
+            buildAndFail("linkPodDebugFrameworkIosArm64", buildOptions = buildOptions) {
                 assertOutputContains("/native-cocoapods-template/src/commonMain/kotlin/A.kt:5:2: error: Syntax error: Expecting a top level declaration")
                 assertOutputContains("error: Compilation finished with errors")
             }
@@ -599,7 +664,7 @@ class CocoaPodsIT : KGPBaseTest() {
     @GradleTest
     fun testPodDependencyInUnitTests(gradleVersion: GradleVersion) {
         nativeProjectWithCocoapodsAndIosAppPodFile(cocoapodsTestsProjectName, gradleVersion) {
-            buildWithCocoapodsWrapper(":iosX64Test")
+            buildWithCocoapodsWrapper(":iosSimulatorArm64Test")
         }
     }
 
@@ -611,7 +676,7 @@ class CocoaPodsIT : KGPBaseTest() {
                 assertTasksExecuted(":commonizeNativeDistribution")
                 assertTasksAreNotInTaskGraph(
                     ":cinteropBase64IosArm64",
-                    ":cinteropBase64IosX64",
+                    ":cinteropBase64IosSimulatorArm64",
                     ":commonizeCInterop",
                 )
             }
@@ -638,7 +703,7 @@ class CocoaPodsIT : KGPBaseTest() {
             buildWithCocoapodsWrapper(":commonize", *buildArguments) {
                 assertTasksExecuted(":commonizeNativeDistribution")
                 assertTasksExecuted(":cinteropBase64IosArm64")
-                assertTasksExecuted(":cinteropBase64IosX64")
+                assertTasksExecuted(":cinteropBase64IosSimulatorArm64")
                 assertTasksExecuted(":commonizeCInterop")
             }
         }
@@ -705,8 +770,11 @@ class CocoaPodsIT : KGPBaseTest() {
         val subprojectPodImportTask = ":$subProjectName$podImportTaskName"
         val subprojectPodspecTask = ":$subProjectName$podspecTaskName"
         val subprojectPodInstallTask = ":$subProjectName$podInstallTaskName"
-        nativeProjectWithCocoapodsAndIosAppPodFile(cocoapodsSingleKtPod, gradleVersion) {
-            buildGradleKts.addCocoapodsBlock("ios.deploymentTarget = \"14.0\"")
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            cocoapodsSingleKtPod,
+            gradleVersion
+        ) {
+            buildGradleKts.addCocoapodsBlock("ios.deploymentTarget = \"17.6\"")
             buildWithCocoapodsWrapper(subprojectPodImportTask) {
                 assertTasksExecuted(listOf(subprojectPodspecTask, subprojectPodInstallTask))
             }
@@ -733,9 +801,9 @@ class CocoaPodsIT : KGPBaseTest() {
     fun testCinteropKlibsProvideLinkerOptsToFramework(gradleVersion: GradleVersion) {
         nativeProjectWithCocoapodsAndIosAppPodFile(gradleVersion = gradleVersion) {
             buildGradleKts.addPod("Base64")
-            buildWithCocoapodsWrapper("cinteropBase64IOS") {
+            buildWithCocoapodsWrapper("cinteropBase64IosArm64") {
                 val cinteropManifest =
-                    projectPath.resolve("build/classes/kotlin/iOS/main/cinterop/cocoapods-cinterop-Base64/default/manifest")
+                    projectPath.resolve("build/classes/kotlin/iosArm64/main/cinterop/cocoapods-cinterop-Base64/default/manifest")
                         .inputStream()
                         .useToLoadProperties()
 
@@ -758,7 +826,7 @@ class CocoaPodsIT : KGPBaseTest() {
             )
 
             buildAndAssertAllTasks(
-                notRegisteredTasks = listOf(":cinteropBase64IOS", ":cinteropSSZipArchiveIOS"),
+                notRegisteredTasks = listOf(":cinteropBase64IosArm64", ":cinteropSDWebImageIosArm64"),
                 buildOptions = this.buildOptions.copy(
                     nativeOptions = this.buildOptions.nativeOptions.copy(
                         cocoapodsGenerateWrapper = true
@@ -766,14 +834,14 @@ class CocoaPodsIT : KGPBaseTest() {
                 )
             )
 
-            buildWithCocoapodsWrapper(":linkPodDebugFrameworkIOS") {
-                assertTasksExecuted(":podBuildBase64IosSimulator")
-                assertTasksExecuted(":podBuildSDWebImageIosSimulator")
-                assertTasksExecuted(":podBuildSSZipArchiveIosSimulator")
+            buildWithCocoapodsWrapper(":linkPodDebugFrameworkIosArm64") {
+                assertTasksExecuted(":podBuildBase64Ios")
+                assertTasksExecuted(":podBuildSDWebImageIos")
+                assertTasksExecuted(":podBuildSSZipArchiveIos")
 
-                assertTasksExecuted(":cinteropSDWebImageIOS")
+                assertTasksExecuted(":cinteropSDWebImageIosArm64")
 
-                extractNativeTasksCommandLineArgumentsFromOutput(":linkPodDebugFrameworkIOS") {
+                extractNativeTasksCommandLineArgumentsFromOutput(":linkPodDebugFrameworkIosArm64") {
                     assertCommandLineArgumentsContainSequentially("-linker-option", "-framework", "-linker-option", "Base64")
                     assertCommandLineArgumentsContainSequentially("-linker-option", "-framework", "-linker-option", "SSZipArchive")
                 }
@@ -794,7 +862,7 @@ class CocoaPodsIT : KGPBaseTest() {
                     pod("Base64") { linkOnly = true }
                 """.trimIndent()
             )
-            buildWithCocoapodsWrapper(":linkPodDebugFrameworkIOS") {
+            buildWithCocoapodsWrapper(":linkPodDebugFrameworkIosArm64") {
                 assertHasDiagnostic(CocoapodsPluginDiagnostics.LinkOnlyUsedWithStaticFramework)
             }
         }
@@ -811,7 +879,7 @@ class CocoaPodsIT : KGPBaseTest() {
                     pod("Base64", version = "1.1.2")
                 """.trimIndent()
             )
-            buildWithCocoapodsWrapper(":linkPodDebugFrameworkIOS") {
+            buildWithCocoapodsWrapper(":linkPodDebugFrameworkIosArm64") {
                 assertFileInProjectNotExists("cocoapods.podspec")
             }
         }
@@ -821,7 +889,7 @@ class CocoaPodsIT : KGPBaseTest() {
     @GradleTest
     fun testHierarchyOfDependantPodsCompilesSuccessfully(gradleVersion: GradleVersion) {
         nativeProjectWithCocoapodsAndIosAppPodFile(cocoapodsDependantPodsProjectName, gradleVersion) {
-            buildWithCocoapodsWrapper(":compileKotlinIosX64")
+            buildWithCocoapodsWrapper(":compileKotlinIosArm64")
         }
     }
 
@@ -899,10 +967,9 @@ class CocoaPodsIT : KGPBaseTest() {
             nativeOptions = defaultBuildOptions.nativeOptions.copy(
                 cocoapodsGenerateWrapper = true,
                 cocoapodsPlatform = "iphonesimulator",
-                cocoapodsArchs = "x86_64",
+                cocoapodsArchs = "arm64",
                 cocoapodsConfiguration = "Debug"
             ),
-            configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED
         )
 
         nativeProjectWithCocoapodsAndIosAppPodFile(
@@ -923,7 +990,7 @@ class CocoaPodsIT : KGPBaseTest() {
                 executedTaskNames = listOf(
                     ":podPublishDebugXCFramework",
                     ":podPublishReleaseXCFramework",
-                    ":linkPodDebugFrameworkIOS",
+                    ":linkPodDebugFrameworkIosArm64",
                 )
             )
         }
@@ -1080,15 +1147,67 @@ class CocoaPodsIT : KGPBaseTest() {
             buildGradleKts.addKotlinBlock("iosArm64()")
             buildGradleKts.addCocoapodsBlock("""pod("Base64", version="1.1.2")""")
 
-            build(":embedAndSignPodAppleFrameworkForXcode", "-Pkotlin.apple.deprecated.allowUsingEmbedAndSignWithCocoaPodsDependencies=true") {
+            build(
+                ":embedAndSignPodAppleFrameworkForXcode",
+                "-Pkotlin.apple.deprecated.allowUsingEmbedAndSignWithCocoaPodsDependencies=true"
+            ) {
                 assertNoDiagnostic(CocoapodsPluginDiagnostics.EmbedAndSignUsedWithPodDependencies)
             }
         }
     }
 
+    @DisplayName("KT-74901 : Check that all podBuild tasks are up-to-date")
+    @GradleTest
+    fun testPodBuildTasksUpToDate(gradleVersion: GradleVersion, @TempDir tempDir: Path) {
+        nativeProjectWithCocoapodsAndIosAppPodFile(
+            gradleVersion = gradleVersion,
+            environmentVariables = EnvironmentalVariables(
+                "CONFIGURATION" to "debug",
+                "SDK_NAME" to "iphoneos123",
+                "ARCHS" to "arm64",
+                "TARGET_BUILD_DIR" to tempDir.absolutePathString(),
+                "FRAMEWORKS_FOLDER_PATH" to "frameworks",
+                "BUILT_PRODUCTS_DIR" to tempDir.absolutePathString(),
+            )
+        ) {
+            buildGradleKts.addKotlinBlock("iosArm64()")
+            buildGradleKts.addCocoapodsBlock(
+                """
+                    ios.deploymentTarget = "17.6"
+                    
+                    pod("MBProgressHUD", version="1.2.0")            
+                    pod("SDWebImage", version="5.21.5")
+                    pod("Masonry", version="1.1.0")
+                    pod("Sentry", version="9.3.0", headers="Sentry.h")
+            
+                    pod("Intercom") {
+                        version = "19.1.1"
+                        extraOpts += listOf("-compiler-option", "-fmodules")
+                    }
+                """.trimIndent()
+            )
+
+            build(":iosArm64Binaries") {
+                assertTasksExecuted(":podBuildMBProgressHUDIos")
+                assertTasksExecuted(":podBuildIntercomIos")
+                assertTasksExecuted(":podBuildMasonryIos")
+                assertTasksExecuted(":podBuildSDWebImageIos")
+                assertTasksExecuted(":podBuildSentryIos")
+            }
+
+            build(":iosArm64Binaries") {
+                assertTasksUpToDate(":podBuildMBProgressHUDIos")
+                assertTasksUpToDate(":podBuildIntercomIos")
+                assertTasksUpToDate(":podBuildMasonryIos")
+                assertTasksUpToDate(":podBuildSDWebImageIos")
+                assertTasksUpToDate(":podBuildSentryIos")
+            }
+        }
+    }
+
     internal class GradleAndIsStaticArgumentsProvider : GradleArgumentsProvider() {
-        override fun provideArguments(context: ExtensionContext): Stream<out Arguments> {
-            return super.provideArguments(context).flatMap { arguments ->
+        override fun provideArguments(parameters: ParameterDeclarations, context: ExtensionContext): Stream<out Arguments> {
+            return super.provideArguments(parameters, context).flatMap { arguments ->
                 val gradleVersion = arguments.get().first()
                 Stream.of(true, false).map { isStatic ->
                     Arguments.of(gradleVersion, isStatic)
@@ -1186,7 +1305,7 @@ class CocoaPodsIT : KGPBaseTest() {
                 spec.summary                  = 'CocoaPods test library'
                 spec.vendored_frameworks      = 'cocoapods.xcframework'
                 spec.libraries                = 'c++'
-                spec.ios.deployment_target    = '13.5'
+                spec.ios.deployment_target    = '17.6'
             end
         """.trimIndent()
 
@@ -1200,7 +1319,7 @@ class CocoaPodsIT : KGPBaseTest() {
                 spec.authors                  = { 'Kotlin Dev' => 'kotlin.dev@jetbrains.com' }
                 spec.license                  = 'MIT'
                 spec.summary                  = 'CocoaPods test library'
-                spec.ios.deployment_target    = '13.5'
+                spec.ios.deployment_target    = '17.6'
                 spec.dependency 'Base64'
                 spec.social_media_url = 'https://twitter.com/kotlin'
                 spec.vendored_frameworks = 'CustomFramework.xcframework'

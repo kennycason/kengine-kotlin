@@ -1,6 +1,6 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// SKIP_TXT
 
 // FILE: Bar.java
 
@@ -25,5 +25,8 @@ fun main(x: Foo<*>?) {
     if (x != y) return
     // Here we capture `({Foo<*> & MutableList<*>}..{Foo<*>? & List<*>?})`
     // `*` inside `MutableList` and `List` have to become the same captured type
-    takeFoo(<!DEBUG_INFO_SMARTCAST!>x<!>)
+    takeFoo(x)
 }
+
+/* GENERATED_FIR_TAGS: capturedType, equalityExpression, flexibleType, functionDeclaration, ifExpression, isExpression,
+javaProperty, javaType, localProperty, nullableType, propertyDeclaration, smartcast, starProjection, typeParameter */

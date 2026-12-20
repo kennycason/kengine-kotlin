@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-510 `this.` allows initialization without backing field
 
 package kt510
@@ -17,3 +17,5 @@ public open class Identifier2() {
         this.field = false;
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, init, primaryConstructor, propertyDeclaration, thisExpression */

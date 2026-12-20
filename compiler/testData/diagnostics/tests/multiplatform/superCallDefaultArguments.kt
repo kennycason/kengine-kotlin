@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-61572
 
 // MODULE: m1-common
@@ -20,3 +21,6 @@ open class B : A() {
 
     fun bar1() = super.<!SUPER_CALL_WITH_DEFAULT_PARAMETERS!>foo<!>()
 }
+
+/* GENERATED_FIR_TAGS: actual, additiveExpression, classDeclaration, expect, functionDeclaration, integerLiteral,
+override, superExpression */

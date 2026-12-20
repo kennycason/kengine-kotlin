@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: foo.kt
 
 package test
@@ -27,3 +27,6 @@ fun bar() {
     Entry
     EnumAlias.Entry
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, enumDeclaration, enumEntry, functionDeclaration, objectDeclaration,
+typeAliasDeclaration */

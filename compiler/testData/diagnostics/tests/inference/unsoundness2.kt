@@ -1,6 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
-// LANGUAGE: +ProperTypeInferenceConstraintsProcessing
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun main(args: Array<String>) {
     val zero = coerce<Int, String>(0)
@@ -20,3 +18,6 @@ class Constrain<A, B : A, C : B>
 class Bind<A, B : A, C : B>(val constrain: Constrain<A, B, C>?) {
     fun upcast(c: C): A = c
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, functionDeclaration, inProjection, integerLiteral, localProperty,
+nullableType, outProjection, primaryConstructor, propertyDeclaration, starProjection, typeConstraint, typeParameter */

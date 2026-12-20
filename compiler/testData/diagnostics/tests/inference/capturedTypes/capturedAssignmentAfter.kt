@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67221
 // LANGUAGE: +ImprovedCapturedTypeApproximationInInference
 // FILE: simple.kt
@@ -27,5 +28,8 @@ class Widget<B : DataSub<C>, C>(val data: B)
 class WidgetWrapper<D : Data<E>, E>(val data: D)
 
 fun foo(w: Widget<*, *>) {
-    <!TYPE_MISMATCH!>WidgetWrapper<!>(data = w.data)
+    WidgetWrapper(data = w.data)
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, functionDeclaration, nullableType, primaryConstructor,
+propertyDeclaration, starProjection, typeConstraint, typeParameter */

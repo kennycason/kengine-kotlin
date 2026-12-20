@@ -1,35 +1,39 @@
+import org.gradle.jvm.toolchain.JavaLauncher
 import org.jetbrains.kotlin.build.androidsdkprovisioner.ProvisioningType
+import org.jetbrains.kotlin.testFederation.testFederation
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
     id("android-sdk-provisioner")
+    id("test-inputs-check")
 }
 
 dependencies {
-    testApi(project(":core:descriptors"))
-    testApi(project(":core:descriptors.jvm"))
-    testApi(project(":compiler:util"))
-    testApi(project(":compiler:cli"))
-    testApi(project(":compiler:frontend"))
-    testApi(project(":compiler:backend"))
-    testApi(project(":compiler:incremental-compilation-impl"))
-    testApi(project(":compiler:frontend.java"))
+    testImplementation(project(":core:descriptors.jvm"))
+    testImplementation(project(":compiler:util"))
+    testImplementation(project(":compiler:cli"))
+    testImplementation(project(":compiler:cli-jvm"))
+    testImplementation(project(":compiler:frontend"))
+    testImplementation(project(":compiler:backend"))
 
-    testApi(kotlinStdlib())
-    testApi(projectTests(":compiler:tests-common"))
-    testImplementation(libs.junit4)
-    testApi(projectTests(":compiler:test-infrastructure"))
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
-    testApi(projectTests(":compiler:tests-compiler-utils"))
-    testApi(projectTests(":compiler:tests-common-new"))
+    testImplementation(testFixtures(project(":compiler:tests-common")))
 
-    testApi(jpsModel())
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
+
+    testImplementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.kotlinx.coroutines.core.jvm)
+    testImplementation(testFixtures(project(":compiler:test-infrastructure")))
+    testImplementation(testFixtures(project(":compiler:test-infrastructure-utils")))
+    testImplementation(testFixtures(project(":compiler:tests-common-new")))
+
 
     testRuntimeOnly(intellijCore())
     testRuntimeOnly(commonDependency("org.jetbrains.intellij.deps.jna:jna"))
-
-    testImplementation(libs.junit.platform.launcher)
 }
 
 sourceSets {
@@ -37,29 +41,82 @@ sourceSets {
     "test" { projectDefault() }
 }
 
-projectTest {
-    dependsOn(":dist")
-    val jdkHome = project.getToolchainJdkHomeFor(JdkMajorVersion.JDK_1_8)
-    doFirst {
-        environment("kotlin.tests.android.timeout", "45")
-        environment("JAVA_HOME", jdkHome.get())
-    }
+optInToK1Deprecation()
 
-    if (project.hasProperty("teamcity") || project.hasProperty("kotlin.test.android.teamcity")) {
-        systemProperty("kotlin.test.android.teamcity", true)
-    }
-
-    project.findProperty("kotlin.test.android.path.filter")?.let {
-        systemProperty("kotlin.test.android.path.filter", it.toString())
-    }
-
-    workingDir = rootDir
-    androidSdkProvisioner {
-        provideToThisTaskAsSystemProperty(ProvisioningType.SDK_WITH_EMULATOR)
-    }
+val acceptAndroidSdkLicenses = with(androidSdkProvisioner) {
+    project.registerAcceptLicensesTask()
 }
 
-val generateAndroidTests by generator("org.jetbrains.kotlin.android.tests.CodegenTestsOnAndroidGenerator") {
-    workingDir = rootDir
-    dependsOn(rootProject.tasks.named("dist"))
+abstract class JdkHomeArgumentProvider : CommandLineArgumentProvider {
+    @get:Nested
+    abstract val javaLauncher: Property<JavaLauncher>
+
+    override fun asArguments(): Iterable<String> =
+        listOf("-Dorg.gradle.java.home=${javaLauncher.get().metadata.installationPath.asFile.absolutePath}")
+}
+
+projectTests {
+    testTask(javaLauncher = JdkMajorVersion.JDK_17_0) {
+        develocity {
+            testRetry.maxRetries.set(0)
+        }
+
+        testLogging {
+            showStandardStreams = true
+        }
+
+        dependsOn(acceptAndroidSdkLicenses)
+        environment("kotlin.tests.android.timeout", "45")
+
+        val jdkHomeProvider = objects.newInstance<JdkHomeArgumentProvider>()
+        jdkHomeProvider.javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_17_0))
+        jvmArgumentProviders.add(jdkHomeProvider)
+
+        if (project.kotlinBuildProperties.isTeamcityBuild.get() || project.providers.gradleProperty("kotlin.test.android.teamcity").isPresent) {
+            systemProperty("kotlin.test.android.teamcity", true)
+        }
+
+        for (propertyName in listOf(
+            "kotlin.test.android.path.filter",
+            "kotlin.test.android.compilation.parallelism",
+            "kotlin.test.android.avd.systemImage",
+        )) {
+            project.providers.gradleProperty(propertyName).orNull?.let {
+                systemProperty(propertyName, it)
+            }
+        }
+
+        androidSdkProvisioner {
+            provideToThisTaskAsSystemProperty(ProvisioningType.SDK_WITH_EMULATOR)
+        }
+
+        testFederation {
+            // KTI-3196
+            smokeTests { skip() }
+            contractTests { skip() }
+        }
+
+
+        testData(project(":compiler").isolated, "testData/codegen/box")
+        testData(project(":compiler").isolated, "testData/codegen/boxJvm")
+        testData(project(":compiler").isolated, "testData/codegen/boxInline")
+
+        addDirectoryProperty(project.layout.projectDirectory.dir("android-module").asFile, "kotlin.test.android.androidModule")
+        addDirectoryProperty(rootProject.isolated.projectDirectory.dir("gradle/wrapper").asFile, "kotlin.test.android.gradleWrapper")
+        addFileProperty(rootProject.isolated.projectDirectory.file("gradlew"), "kotlin.test.android.gradlew")
+        addFileProperty(rootProject.isolated.projectDirectory.file("gradlew.bat"), "kotlin.test.android.gradlewBat")
+    }
+
+    withJvmStdlibAndReflect()
+    withTestJar()
+    withMockJdkAnnotationsJar()
+    withMockJdkRuntime()
+}
+
+val generateAndroidTests by generator(
+    "org.jetbrains.kotlin.android.tests.CodegenTestsOnAndroidGenerator",
+    testSourceSet,
+    inputKind = GeneratorInputKind.RuntimeClasspath,
+    registerInAggregateGenerateSources = false,
+) {
 }

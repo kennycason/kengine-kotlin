@@ -6,12 +6,12 @@
 package org.jetbrains.kotlin.backend.konan.lower
 
 import org.jetbrains.kotlin.backend.common.lower.coroutines.AbstractAddContinuationToFunctionCallsLowering
-import org.jetbrains.kotlin.backend.konan.Context
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.util.overrides
 
 internal class NativeAddContinuationToFunctionCallsLowering(
-        override val context: Context
+        override val context: NativeLoweringContext
 ) : AbstractAddContinuationToFunctionCallsLowering() {
     /*
      * In complex cases suspend functions are converted to state-machine class with invokeSuspend method.
@@ -19,5 +19,5 @@ internal class NativeAddContinuationToFunctionCallsLowering(
      * In simple cases, function is left as is, and receives continuation as its last parameter
      * We should handle both cases here
      */
-    override fun IrSimpleFunction.isContinuationItself(): Boolean = overrides(context.ir.symbols.invokeSuspendFunction.owner)
+    override fun IrSimpleFunction.isContinuationItself(): Boolean = overrides(context.symbols.invokeSuspendFunction.owner)
 }

@@ -6,22 +6,17 @@
 package org.jetbrains.kotlin.backend.jvm.lower
 
 import org.jetbrains.kotlin.backend.common.ClassLoweringPass
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrEnumEntry
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
-import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
 import org.jetbrains.kotlin.ir.expressions.IrVararg
-import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrGetEnumValueImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
-import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
+import org.jetbrains.kotlin.ir.expressions.impl.*
 import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.load.java.JvmAbi
@@ -29,13 +24,13 @@ import org.jetbrains.kotlin.load.java.JvmAnnotationNames
 import org.jetbrains.kotlin.name.Name
 import java.lang.annotation.ElementType
 
-@PhaseDescription(
-    name = "AdditionalClassAnnotation",
-    description = "Add Documented, Retention, Target, Repeatable annotations to annotation classes",
-    prerequisite = [/* RepeatedAnnotationLowering::class */]
-)
+/**
+ * Adds [java.lang.annotation.Documented], [java.lang.annotation.Retention], [java.lang.annotation.Target],
+ * [java.lang.annotation.Repeatable] annotations to annotation classes.
+ */
+@PhasePrerequisites(RepeatedAnnotationLowering::class)
 internal class AdditionalClassAnnotationLowering(private val context: JvmBackendContext) : ClassLoweringPass {
-    private val symbols = context.ir.symbols.javaAnnotations
+    private val symbols = context.symbols.javaAnnotations
     private val noNewJavaAnnotationTargets =
         context.config.noNewJavaAnnotationTargets || !context.isCompilingAgainstJdk8OrLater
 
@@ -54,7 +49,7 @@ internal class AdditionalClassAnnotationLowering(private val context: JvmBackend
         ) return
 
         irClass.annotations +=
-            IrConstructorCallImpl.fromSymbolOwner(
+            IrAnnotationImpl.fromSymbolOwner(
                 UNDEFINED_OFFSET, UNDEFINED_OFFSET, symbols.documentedConstructor.returnType, symbols.documentedConstructor.symbol, 0
             )
     }
@@ -65,14 +60,11 @@ internal class AdditionalClassAnnotationLowering(private val context: JvmBackend
         val javaRetentionPolicy = kotlinRetentionPolicy?.let { symbols.annotationRetentionMap[it] } ?: symbols.rpRuntime
 
         irClass.annotations +=
-            IrConstructorCallImpl.fromSymbolOwner(
+            IrAnnotationImpl.fromSymbolOwner(
                 UNDEFINED_OFFSET, UNDEFINED_OFFSET, symbols.retentionConstructor.returnType, symbols.retentionConstructor.symbol, 0
             ).apply {
-                putValueArgument(
-                    0,
-                    IrGetEnumValueImpl(
-                        UNDEFINED_OFFSET, UNDEFINED_OFFSET, symbols.retentionPolicyEnum.defaultType, javaRetentionPolicy.symbol
-                    )
+                arguments[0] = IrGetEnumValueImpl(
+                    UNDEFINED_OFFSET, UNDEFINED_OFFSET, symbols.retentionPolicyEnum.defaultType, javaRetentionPolicy.symbol
                 )
             }
     }
@@ -99,10 +91,10 @@ internal class AdditionalClassAnnotationLowering(private val context: JvmBackend
         }
 
         irClass.annotations +=
-            IrConstructorCallImpl.fromSymbolOwner(
+            IrAnnotationImpl.fromSymbolOwner(
                 UNDEFINED_OFFSET, UNDEFINED_OFFSET, symbols.targetConstructor.returnType, symbols.targetConstructor.symbol, 0
             ).apply {
-                putValueArgument(0, vararg)
+                arguments[0] = vararg
             }
     }
 
@@ -127,16 +119,11 @@ internal class AdditionalClassAnnotationLowering(private val context: JvmBackend
             containerClass.symbol, containerClass.defaultType
         )
         irClass.annotations +=
-            IrConstructorCallImpl.fromSymbolOwner(
+            IrAnnotationImpl.fromSymbolOwner(
                 UNDEFINED_OFFSET, UNDEFINED_OFFSET, symbols.repeatableConstructor.returnType, symbols.repeatableConstructor.symbol, 0
             ).apply {
-                putValueArgument(0, containerReference)
+                arguments[0] = containerReference
             }
-    }
-
-    private fun IrConstructorCall.getValueArgument(name: Name): IrExpression? {
-        val index = symbol.owner.valueParameters.find { it.name == name }?.index ?: return null
-        return getValueArgument(index)
     }
 
     private fun IrClass.applicableTargetSet(): Set<KotlinTarget>? {
@@ -144,8 +131,8 @@ internal class AdditionalClassAnnotationLowering(private val context: JvmBackend
         return loadAnnotationTargets(targetEntry)
     }
 
-    private fun loadAnnotationTargets(targetEntry: IrConstructorCall): Set<KotlinTarget>? {
-        val valueArgument = targetEntry.getValueArgument(Name.identifier(Target::allowedTargets.name))
+    private fun loadAnnotationTargets(targetEntry: IrAnnotation): Set<KotlinTarget>? {
+        val valueArgument = targetEntry.argumentMapping[Name.identifier(Target::allowedTargets.name)]
                 as? IrVararg ?: return null
         return valueArgument.elements.filterIsInstance<IrGetEnumValue>().mapNotNull {
             KotlinTarget.valueOrNull(it.symbol.owner.name.asString())

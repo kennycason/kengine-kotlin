@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // API_VERSION: 1.8
 // DIAGNOSTICS: -INVISIBLE_MEMBER -INVISIBLE_REFERENCE
 
@@ -27,7 +28,7 @@ typealias T = <!OPT_IN_USAGE_ERROR!>C<!>
 
 @ClassMarker
 fun test1() {
-    <!UNRESOLVED_REFERENCE!>C<!>()
+    <!OPT_IN_USAGE_ERROR!>C<!>()
 }
 
 @ConstructorMarker
@@ -50,3 +51,6 @@ fun test5(t: <!OPT_IN_USAGE_ERROR!>T<!>) {}
 @ClassMarker
 @TypeAliasMarker
 fun test6(t: T) {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, functionDeclaration,
+secondaryConstructor, stringLiteral, typeAliasDeclaration */

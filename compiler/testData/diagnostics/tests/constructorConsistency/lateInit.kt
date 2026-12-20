@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class WithLateInit {
     lateinit var x: String
 
@@ -14,3 +14,5 @@ class WithLateInit {
 
     fun use() = x
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, init, lateinit, propertyDeclaration */

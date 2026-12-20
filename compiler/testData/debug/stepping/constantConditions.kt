@@ -15,12 +15,20 @@ fun test(): Long {
     return 1
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:6 box
 // test.kt:10 test
 // test.kt:11 test
 // test.kt:12 test
 // test.kt:6 box
+// test.kt:7 box
+
+// EXPECTATIONS NATIVE
+// test.kt:6 box
+// test.kt:9 test
+// test.kt:11 test
+// test.kt:12 test
+// test.kt:16 test
 // test.kt:7 box
 
 // EXPECTATIONS JS_IR
@@ -30,7 +38,8 @@ fun test(): Long {
 // test.kt:7 box
 
 // EXPECTATIONS WASM
-// test.kt:6 $box
-// test.kt:11 $test
+// test.kt:6 $box (4)
+// test.kt:11 $test (8)
 // test.kt:12 $test (15, 8)
-// test.kt:7 $box
+// test.kt:6 $box (4)
+// test.kt:7 $box (1)

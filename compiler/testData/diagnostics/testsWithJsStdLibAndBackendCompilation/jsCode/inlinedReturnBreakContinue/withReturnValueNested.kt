@@ -1,10 +1,9 @@
-// FIR_IDENTICAL
-// IGNORE_BACKEND_K1: ANY
-// LANGUAGE: +BreakContinueInInlineLambdas
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +BreakContinueInInlineLambdas +IrIntraModuleInlinerBeforeKlibSerialization +IrCrossModuleInlinerBeforeKlibSerialization
 // ISSUE: KT-68975
 // See same test for codegen: compiler/testData/codegen/box/js/inlinedReturnBreakContinue/withReturnValueNested.kt
 
-inline fun foo(block: () -> Int): Int  = js("block()")
+inline fun foo(block: () -> Int): Int  = js(<!JS_CODE_CAPTURES_INLINABLE_FUNCTION_ERROR!>"block()"<!>)
 
 fun box(): String {
     val resultNonLabeled = testNonLabeledBreaks()

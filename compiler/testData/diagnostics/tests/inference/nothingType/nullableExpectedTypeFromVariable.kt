@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // WITH_STDLIB
 
@@ -8,11 +9,14 @@ class Foo<T> {
             currentValue = if (currentValue == null) {
                 appendedValue
             } else {
-                or(<!DEBUG_INFO_SMARTCAST!>currentValue<!>, <!DEBUG_INFO_SMARTCAST!>appendedValue<!>)
+                or(currentValue, appendedValue)
             }
-            map[field] = <!DEBUG_INFO_SMARTCAST!>currentValue<!>
+            map[field] = currentValue
         }
     }
 
     fun or(left: T, right: T): T = left
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, dnnType, equalityExpression, functionDeclaration, ifExpression,
+localProperty, nullableType, propertyDeclaration, smartcast, typeParameter */

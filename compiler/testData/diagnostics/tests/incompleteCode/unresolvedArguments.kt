@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 // DIAGNOSTICS: -UNUSED_PARAMETER, -DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE, -DEBUG_INFO_MISSING_UNRESOLVED
 
@@ -14,3 +14,5 @@ fun test() {
 }
 
 fun bar(x: <!UNRESOLVED_REFERENCE!>Unresolved<!>) = x + 1
+
+/* GENERATED_FIR_TAGS: additiveExpression, functionDeclaration, integerLiteral, nullableType, typeParameter */

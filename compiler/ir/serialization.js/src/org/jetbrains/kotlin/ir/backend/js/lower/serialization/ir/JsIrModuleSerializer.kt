@@ -5,40 +5,20 @@
 
 package org.jetbrains.kotlin.ir.backend.js.lower.serialization.ir
 
-import org.jetbrains.kotlin.backend.common.serialization.CompatibilityMode
 import org.jetbrains.kotlin.backend.common.serialization.DeclarationTable
 import org.jetbrains.kotlin.backend.common.serialization.IrModuleSerializer
-import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.backend.common.serialization.IrSerializationSettings
 import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.IrDiagnosticReporter
-import org.jetbrains.kotlin.ir.declarations.IrFile
 
 class JsIrModuleSerializer(
+    settings: IrSerializationSettings,
     diagnosticReporter: IrDiagnosticReporter,
     irBuiltIns: IrBuiltIns,
-    compatibilityMode: CompatibilityMode,
-    normalizeAbsolutePaths: Boolean,
-    sourceBaseDirs: Collection<String>,
-    private val languageVersionSettings: LanguageVersionSettings,
-    shouldCheckSignaturesOnUniqueness: Boolean = true,
-    private val jsIrFileMetadataFactory: JsIrFileMetadataFactory = JsIrFileEmptyMetadataFactory,
-) : IrModuleSerializer<JsIrFileSerializer>(
-    diagnosticReporter,
-    compatibilityMode,
-    normalizeAbsolutePaths,
-    sourceBaseDirs,
-    shouldCheckSignaturesOnUniqueness,
-) {
+) : IrModuleSerializer<JsIrFileSerializer>(settings, diagnosticReporter) {
 
     override val globalDeclarationTable = JsGlobalDeclarationTable(irBuiltIns)
 
-    override fun createSerializerForFile(file: IrFile): JsIrFileSerializer =
-        JsIrFileSerializer(
-            DeclarationTable(globalDeclarationTable),
-            compatibilityMode = compatibilityMode,
-            normalizeAbsolutePaths = normalizeAbsolutePaths,
-            sourceBaseDirs = sourceBaseDirs,
-            languageVersionSettings = languageVersionSettings,
-            jsIrFileMetadataFactory = jsIrFileMetadataFactory
-        )
+    override fun createFileSerializer(settings: IrSerializationSettings): JsIrFileSerializer =
+        JsIrFileSerializer(settings, DeclarationTable.Default(globalDeclarationTable))
 }

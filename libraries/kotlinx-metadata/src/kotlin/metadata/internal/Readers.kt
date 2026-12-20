@@ -4,12 +4,12 @@
  */
 package kotlin.metadata.internal
 
-import kotlin.metadata.*
-import kotlin.metadata.internal.common.KmModuleFragment
-import kotlin.metadata.internal.extensions.MetadataExtensions
 import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.metadata.deserialization.*
 import kotlin.contracts.ExperimentalContracts
+import kotlin.metadata.*
+import kotlin.metadata.internal.common.KmModuleFragment
+import kotlin.metadata.internal.extensions.MetadataExtensions
 import org.jetbrains.kotlin.metadata.deserialization.Flags as F
 
 /**
@@ -24,7 +24,7 @@ public class ReadContext(
     @get:IgnoreInApiDump internal val versionRequirements: VersionRequirementTable,
     internal val ignoreUnknownVersionRequirements: Boolean,
     private val parent: ReadContext? = null,
-    internal val contextExtensions: List<ReadContextExtension> = emptyList()
+    public val contextExtensions: List<ReadContextExtension> = emptyList()
 ) {
     private val typeParameterNameToId = mutableMapOf<Int, Int>()
 
@@ -47,7 +47,6 @@ public class ReadContext(
         }
 }
 
-@OptIn(ExperimentalContextReceivers::class)
 public fun ProtoBuf.Class.toKmClass(
     strings: NameResolver,
     ignoreUnknownVersionRequirements: Boolean = false,
@@ -76,7 +75,9 @@ public fun ProtoBuf.Class.toKmClass(
     nestedClassNameList.mapTo(v.nestedClasses) { c[it] }
     for (enumEntry in enumEntryList) {
         if (!enumEntry.hasName()) throw InconsistentKotlinMetadataException("No name for EnumEntry")
+        @Suppress("DEPRECATION")
         v.enumEntries.add(c[enumEntry.name])
+        v.kmEnumEntries.add(enumEntry.toKmEnumEntry(c))
     }
     sealedSubclassFqNameList.mapTo(v.sealedSubclasses) { c.className(it) }
     if (hasInlineClassUnderlyingPropertyName()) {
@@ -84,10 +85,23 @@ public fun ProtoBuf.Class.toKmClass(
     }
     v.inlineClassUnderlyingType = loadInlineClassUnderlyingType(c)?.toKmType(c)
 
+    @[Suppress("DEPRECATION") OptIn(ExperimentalContextReceivers::class)]
     contextReceiverTypes(c.types).mapTo(v.contextReceiverTypes) { it.toKmType(c) }
     versionRequirementList.mapTo(v.versionRequirements) { readVersionRequirement(it, c) }
+    compilerPluginDataList.associateByTo(v.compilerPluginMetadata,
+        keySelector = { c[it.pluginId] },
+        valueTransform = { it.data.toByteArray() }
+    )
 
     c.extensions.forEach { it.readClassExtensions(v, this, c) }
+
+    return v
+}
+
+private fun ProtoBuf.EnumEntry.toKmEnumEntry(c: ReadContext): KmEnumEntry {
+    val v = KmEnumEntry(c[name])
+
+    c.extensions.forEach { it.readEnumEntryExtensions(v, this, c) }
 
     return v
 }
@@ -140,6 +154,7 @@ public fun ProtoBuf.PackageFragment.toKmModuleFragment(
 
     v.pkg = `package`.toKmPackage(strings, false, contextExtensions)
     class_List.mapTo(v.classes) { it.toKmClass(strings, false, contextExtensions) }
+    fileAnnotationList.mapTo(v.fileAnnotations) { it.readAnnotation(c.strings) }
 
     c.extensions.forEach { it.readModuleFragmentExtensions(v, this, c) }
 
@@ -168,20 +183,28 @@ private fun ProtoBuf.Constructor.toKmConstructor(c: ReadContext): KmConstructor 
     val v = KmConstructor(flags)
     valueParameterList.mapTo(v.valueParameters) { it.toKmValueParameter(c) }
     versionRequirementList.mapTo(v.versionRequirements) { readVersionRequirement(it, c) }
+    compilerPluginDataList.associateByTo(v.compilerPluginMetadata,
+        keySelector = { c[it.pluginId] },
+        valueTransform = { it.data.toByteArray() }
+    )
 
     c.extensions.forEach { it.readConstructorExtensions(v, this, c) }
 
     return v
 }
 
-@OptIn(ExperimentalContextReceivers::class)
+@OptIn(ExperimentalContextParameters::class, ExperimentalCompanionExtensions::class)
 private fun ProtoBuf.Function.toKmFunction(outer: ReadContext): KmFunction {
     val v = KmFunction(flags, outer[name])
     val c = outer.withTypeParameters(typeParameterList)
 
     typeParameterList.mapTo(v.typeParameters) { it.toKmTypeParameter(c) }
     v.receiverParameterType = receiverType(c.types)?.toKmType(c)
-    contextReceiverTypes(c.types).mapTo(v.contextReceiverTypes) { it.toKmType(c) }
+    v.companionExtensionReceiverType = companionExtensionReceiverType(c.types)?.toKmType(c)
+    contextParameterList.mapTo(v.contextParameters) { it.toKmValueParameter(c) }
+    if (contextParameterList.isEmpty() && contextReceiverTypeList.isNotEmpty()) {
+        contextReceiverTypes(c.types).mapTo(v.contextParameters) { legacyCtxReceiverToParameter(it.toKmType(c)) }
+    }
     valueParameterList.mapTo(v.valueParameters) { it.toKmValueParameter(c) }
     v.returnType = returnType(c.types).toKmType(c)
 
@@ -191,28 +214,50 @@ private fun ProtoBuf.Function.toKmFunction(outer: ReadContext): KmFunction {
     }
 
     versionRequirementList.mapTo(v.versionRequirements) { readVersionRequirement(it, c) }
+    compilerPluginDataList.associateByTo(v.compilerPluginMetadata,
+        keySelector = { c[it.pluginId] },
+        valueTransform = { it.data.toByteArray() }
+    )
 
     c.extensions.forEach { it.readFunctionExtensions(v, this, c) }
 
     return v
 }
 
-@OptIn(ExperimentalContextReceivers::class)
+
+@OptIn(ExperimentalContextParameters::class, ExperimentalCompanionExtensions::class)
 public fun ProtoBuf.Property.toKmProperty(outer: ReadContext): KmProperty {
     val v = KmProperty(flags, outer[name], getPropertyGetterFlags(), getPropertySetterFlags())
     val c = outer.withTypeParameters(typeParameterList)
 
     typeParameterList.mapTo(v.typeParameters) { it.toKmTypeParameter(c) }
     v.receiverParameterType = receiverType(c.types)?.toKmType(c)
-    contextReceiverTypes(c.types).mapTo(v.contextReceiverTypes) { it.toKmType(c) }
+    v.companionExtensionReceiverType = companionExtensionReceiverType(c.types)?.toKmType(c)
+    contextParameterList.mapTo(v.contextParameters) { it.toKmValueParameter(c) }
+    if (contextParameterList.isEmpty() && contextReceiverTypeList.isNotEmpty()) {
+        contextReceiverTypes(c.types).mapTo(v.contextParameters) { legacyCtxReceiverToParameter(it.toKmType(c)) }
+    }
     if (hasSetterValueParameter()) {
         v.setterParameter = setterValueParameter.toKmValueParameter(c)
     }
     v.returnType = returnType(c.types).toKmType(c)
     versionRequirementList.mapTo(v.versionRequirements) { readVersionRequirement(it, c) }
+    compilerPluginDataList.associateByTo(v.compilerPluginMetadata,
+        keySelector = { c[it.pluginId] },
+        valueTransform = { it.data.toByteArray() }
+    )
 
     c.extensions.forEach { it.readPropertyExtensions(v, this, c) }
 
+    return v
+}
+
+
+private fun legacyCtxReceiverToParameter(
+    kmType: KmType,
+): KmValueParameter {
+    val v = KmValueParameter(0, "_") // hasAnnotationsInBytecode?
+    v.type = kmType
     return v
 }
 
@@ -227,6 +272,10 @@ private fun ProtoBuf.TypeAlias.toKmTypeAlias(outer: ReadContext): KmTypeAlias {
     annotationList.mapTo(v.annotations) { it.readAnnotation(c.strings) }
 
     versionRequirementList.mapTo(v.versionRequirements) { readVersionRequirement(it, c) }
+    compilerPluginDataList.associateByTo(v.compilerPluginMetadata,
+        keySelector = { c[it.pluginId] },
+        valueTransform = { it.data.toByteArray() }
+    )
 
     c.extensions.forEach { it.readTypeAliasExtensions(v, this, c) }
 
@@ -238,6 +287,10 @@ private fun ProtoBuf.ValueParameter.toKmValueParameter(c: ReadContext): KmValueP
     v.type = type(c.types).toKmType(c)
 
     v.varargElementType = varargElementType(c.types)?.toKmType(c)
+
+    if (hasAnnotationParameterDefaultValue()) {
+        v.annotationParameterDefaultValue = annotationParameterDefaultValue.readAnnotationArgument(c.strings)
+    }
 
     c.extensions.forEach { it.readValueParameterExtensions(v, this, c) }
 
@@ -342,6 +395,8 @@ private fun ProtoBuf.Contract.toKmContract(c: ReadContext): KmContract {
             ProtoBuf.Effect.EffectType.RETURNS_CONSTANT -> KmEffectType.RETURNS_CONSTANT
             ProtoBuf.Effect.EffectType.CALLS -> KmEffectType.CALLS
             ProtoBuf.Effect.EffectType.RETURNS_NOT_NULL -> KmEffectType.RETURNS_NOT_NULL
+            ProtoBuf.Effect.EffectType.RETURNS_RESULT_OF -> KmEffectType.RETURNS_RESULT_OF
+            ProtoBuf.Effect.EffectType.RETURNS_PARAMETER -> KmEffectType.RETURNS_PARAMETER
         }
 
         val effectKind = if (!effect.hasKind()) null else when (requireNotNull(effect.kind)) {

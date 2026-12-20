@@ -6,45 +6,41 @@
 package org.jetbrains.kotlin.gradle.targets.js.ir
 
 import org.gradle.api.Project
-import org.jetbrains.kotlin.gradle.DeprecatedTargetPresetApi
-import org.jetbrains.kotlin.gradle.utils.runProjectConfigurationHealthCheckWhenEvaluated
+import org.jetbrains.kotlin.gradle.dsl.KotlinTargetContainerWithJsPresetFunctions.Companion.DEFAULT_JS_NAME
 import org.jetbrains.kotlin.gradle.plugin.AbstractKotlinTargetConfigurator
-import org.jetbrains.kotlin.gradle.plugin.KotlinOnlyTargetConfigurator
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinCompilationFactory
-import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinOnlyTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinOnlyTargetPreset
+import org.jetbrains.kotlin.gradle.plugin.statistics.KotlinJsBinaryTypeMetrics
 import org.jetbrains.kotlin.gradle.plugin.statistics.KotlinJsIrTargetMetrics
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTarget.Companion.buildNpmProjectName
 
-@DeprecatedTargetPresetApi
-open class KotlinJsIrTargetPreset(
+internal open class KotlinJsIrTargetPreset(
     project: Project,
 ) : KotlinOnlyTargetPreset<KotlinJsIrTarget, KotlinJsIrCompilation>(
     project
 ) {
-    open val isMpp: Boolean
-        get() = true
-
     override val platformType: KotlinPlatformType = KotlinPlatformType.js
 
     override fun instantiateTarget(name: String): KotlinJsIrTarget {
-        return project.objects.newInstance(KotlinJsIrTarget::class.java, project, platformType).apply {
-            this.isMpp = this@KotlinJsIrTargetPreset.isMpp
+        return project.objects.KotlinJsIrTarget(project, platformType).apply {
+            this.outputModuleName.convention(buildNpmProjectName(project, name, DEFAULT_JS_NAME))
             KotlinJsIrTargetMetrics.collectMetrics(
                 isBrowserConfigured = isBrowserConfigured,
                 isNodejsConfigured = isNodejsConfigured,
                 project
             )
+            KotlinJsBinaryTypeMetrics.collectMetrics(this, project)
         }
     }
 
     override fun createKotlinTargetConfigurator(): AbstractKotlinTargetConfigurator<KotlinJsIrTarget> =
         KotlinJsIrTargetConfigurator()
 
-    override fun getName(): String = JS_PRESET_NAME
+    override val name: String = JS_PRESET_NAME
 
     //TODO[Ilya Goncharov] remove public morozov
-    public override fun createCompilationFactory(
+    override fun createCompilationFactory(
         forTarget: KotlinJsIrTarget,
     ): KotlinCompilationFactory<KotlinJsIrCompilation> =
         KotlinJsIrCompilationFactory(forTarget)
@@ -52,22 +48,4 @@ open class KotlinJsIrTargetPreset(
     companion object {
         val JS_PRESET_NAME = "js"
     }
-}
-
-@DeprecatedTargetPresetApi
-class KotlinJsIrSingleTargetPreset(
-    project: Project,
-) : KotlinJsIrTargetPreset(
-    project
-) {
-    override val isMpp: Boolean
-        get() = false
-
-    // In a Kotlin/JS single-platform project, we don't need any disambiguation suffixes or prefixes in the names:
-    override fun provideTargetDisambiguationClassifier(target: KotlinOnlyTarget<KotlinJsIrCompilation>): String? {
-        return null
-    }
-
-    override fun createKotlinTargetConfigurator(): KotlinOnlyTargetConfigurator<KotlinJsIrCompilation, KotlinJsIrTarget> =
-        KotlinJsIrTargetConfigurator()
 }

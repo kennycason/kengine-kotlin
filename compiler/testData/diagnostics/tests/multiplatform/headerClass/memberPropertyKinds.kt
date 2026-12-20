@@ -1,7 +1,9 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FIR2IR
 // MODULE: m1-common
 // FILE: common.kt
 
-expect class Foo {
+<!NO_ACTUAL_FOR_EXPECT{JVM}!>expect<!> class Foo {
     val justVal: String
     var justVar: String
 
@@ -24,7 +26,12 @@ expect class Foo {
 
     <!EXPECTED_LATEINIT_PROPERTY!>lateinit<!> var lateinitVar: String
 
-    val delegated: String <!EXPECTED_DELEGATED_PROPERTY!>by Delegate<!>
+    val delegated: String by <!EXPECTED_DELEGATED_PROPERTY!>Delegate<!>
 }
 
 object Delegate { operator fun getValue(x: Any?, y: Any?): String = "" }
+
+// MODULE: m1-jvm()()(m1-common)
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, getter, lateinit, nullableType, objectDeclaration,
+operator, propertyDeclaration, propertyDelegate, propertyWithExtensionReceiver, setter, stringLiteral, typeParameter */

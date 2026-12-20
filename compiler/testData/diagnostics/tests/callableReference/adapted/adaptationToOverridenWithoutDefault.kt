@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface Some {
     fun foo(b: Boolean? = null): Int = 10
@@ -22,3 +21,6 @@ private fun buz() {
 private fun <T> bar(actionForAll: () -> T) {
     actionForAll()
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, functionalType, integerLiteral,
+interfaceDeclaration, nullableType, override, typeParameter */

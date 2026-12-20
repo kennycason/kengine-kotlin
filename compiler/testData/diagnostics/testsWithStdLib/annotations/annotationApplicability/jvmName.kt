@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE -UNUSED_PARAMETER -INVISIBLE_ABSTRACT_MEMBER_FROM_SUPER_ERROR
 
 @JvmName("a")
@@ -126,3 +126,8 @@ interface Intf {
     <!INAPPLICABLE_JVM_NAME!>@set:JvmName("setBar")<!> // no error in IDE
     var foo: Int
 }
+
+/* GENERATED_FIR_TAGS: annotationUseSiteTargetPropertyGetter, annotationUseSiteTargetPropertySetter, classDeclaration,
+funWithExtensionReceiver, functionDeclaration, getter, integerLiteral, interfaceDeclaration, localFunction,
+localProperty, override, primaryConstructor, propertyDeclaration, propertyWithExtensionReceiver, secondaryConstructor,
+setter, stringLiteral */

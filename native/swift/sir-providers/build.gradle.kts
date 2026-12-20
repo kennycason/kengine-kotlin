@@ -1,6 +1,10 @@
+import org.gradle.kotlin.dsl.withType
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 description = "SIR Providers - family of classes, that transforms KaSymbol into corresponding SIR nodes"
@@ -14,7 +18,8 @@ dependencies {
 
     implementation(project(":native:swift:sir"))
     implementation(project(":analysis:analysis-api"))
-    implementation(project(":compiler:psi"))
+    implementation(project(":compiler:psi:psi-api"))
+    implementation(project(":native:analysis-api-based-export-common"))
 }
 
 sourceSets {
@@ -26,3 +31,9 @@ publish()
 runtimeJar()
 sourcesJar()
 javadocJar()
+
+tasks.withType<KotlinJvmCompile>().configureEach {
+    compilerOptions.optIn.addAll(
+        "org.jetbrains.kotlin.analysis.api.KaContextParameterApi",
+    )
+}

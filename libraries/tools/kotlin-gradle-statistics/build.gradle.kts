@@ -4,9 +4,10 @@ import plugins.signLibraryPublication
 description = "kotlin-gradle-statistics"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     `java-library`
     id("org.jetbrains.kotlin.jvm")
-    id("jps-compatible")
     `maven-publish`
 }
 
@@ -15,14 +16,20 @@ configureCommonPublicationSettingsForGradle(signLibraryPublication)
 extensions.extraProperties["kotlin.stdlib.default.dependency"] = "false"
 
 dependencies {
-    compileOnly(kotlinStdlib())
+    val coreDepsVersion = libs.versions.kotlin.`for`.gradle.plugins.compilation.get()
+    compileOnly(kotlin("stdlib", coreDepsVersion))
 
-    testImplementation(kotlinTest("junit"))
-    testImplementation(libs.junit4)
+    testImplementation(kotlin("stdlib", coreDepsVersion))
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-projectTest {
-    workingDir = rootDir
+projectTests {
+    testTask {
+        workingDir = rootDir
+    }
 }
 
 publishing {
@@ -34,3 +41,9 @@ publishing {
 }
 sourcesJar()
 javadocJar()
+
+val generatedSourcesDir = layout.projectDirectory.dir("gen")
+
+sourceSets.main {
+    kotlin.srcDir(generatedSourcesDir)
+}

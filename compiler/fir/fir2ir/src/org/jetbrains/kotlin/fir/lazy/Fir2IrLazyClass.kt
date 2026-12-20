@@ -10,11 +10,12 @@ import org.jetbrains.kotlin.fir.backend.Fir2IrComponents
 import org.jetbrains.kotlin.fir.backend.generators.isFakeOverride
 import org.jetbrains.kotlin.fir.backend.toIrType
 import org.jetbrains.kotlin.fir.backend.utils.computeValueClassRepresentation
-import org.jetbrains.kotlin.fir.backend.utils.declareThisReceiverParameter
 import org.jetbrains.kotlin.fir.backend.utils.getIrSymbolsForSealedSubclasses
+import org.jetbrains.kotlin.fir.backend.utils.setThisReceiver
 import org.jetbrains.kotlin.fir.backend.utils.unsubstitutedScope
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.*
+import org.jetbrains.kotlin.fir.deserialization.registeredInSerializationPluginMetadataExtension
 import org.jetbrains.kotlin.fir.hasEnumEntries
 import org.jetbrains.kotlin.fir.isNewPlaceForBodyGeneration
 import org.jetbrains.kotlin.fir.originalOrSelf
@@ -24,42 +25,37 @@ import org.jetbrains.kotlin.fir.scopes.staticScopeForBackend
 import org.jetbrains.kotlin.fir.symbols.impl.FirFieldSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.fir.visibilityChecker
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.declarations.lazy.IrMaybeDeserializedClass
+import org.jetbrains.kotlin.ir.declarations.lazy.IrLazyClassBase
 import org.jetbrains.kotlin.ir.declarations.lazy.lazyVar
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
-import org.jetbrains.kotlin.ir.util.deserializedIr
 import org.jetbrains.kotlin.ir.util.isEnumClass
 import org.jetbrains.kotlin.ir.util.isObject
 import org.jetbrains.kotlin.name.Name
 
 class Fir2IrLazyClass(
     private val c: Fir2IrComponents,
-    override val startOffset: Int,
-    override val endOffset: Int,
+    override var startOffset: Int,
+    override var endOffset: Int,
     override var origin: IrDeclarationOrigin,
     override val fir: FirRegularClass,
     override val symbol: IrClassSymbol,
     parent: IrDeclarationParent,
 ) : IrClass(), AbstractFir2IrLazyDeclaration<FirRegularClass>, Fir2IrTypeParametersContainer,
-    IrMaybeDeserializedClass, Fir2IrComponents by c {
+    IrLazyClassBase, Fir2IrComponents by c {
     init {
         this.parent = parent
         symbol.bind(this)
         classifierStorage.preCacheTypeParameters(fir)
-        this.deserializedIr = lazy {
-            assert(parent is IrPackageFragment)
-            extensions.deserializeToplevelClass(this, this)
-        }
     }
 
-    override var annotations: List<IrConstructorCall> by createLazyAnnotations()
+    override var annotations: List<IrAnnotation> by createLazyAnnotations()
     override lateinit var typeParameters: List<IrTypeParameter>
 
     override val source: SourceElement
@@ -73,22 +69,22 @@ class Fir2IrLazyClass(
         get() = fir.name
         set(_) = mutationNotSupported()
 
-    override var visibility: DescriptorVisibility = c.visibilityConverter.convertToDescriptorVisibility(fir.visibility)
+    // We need to make it lazy at the moment, because the lazy classes are created for REPL in such a way, that the origin may be
+    // updated after the object creation (but before visibility checks)
+    private val _visibility: DescriptorVisibility by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (origin == IrDeclarationOrigin.REPL_FROM_OTHER_SNIPPET) DescriptorVisibilities.PUBLIC
+        else c.visibilityConverter.convertToDescriptorVisibility(fir.visibility)
+    }
+
+    override var visibility: DescriptorVisibility
+        get() = _visibility
         set(_) = mutationNotSupported()
 
     override var modality: Modality
         get() = if (fir.classKind.isAnnotationClass) Modality.OPEN else fir.symbol.resolvedStatus.modality
         set(_) = mutationNotSupported()
 
-    override var attributeOwnerId: IrAttributeContainer
-        get() = this
-        set(_) = mutationNotSupported()
-
-    override var originalBeforeInline: IrAttributeContainer?
-        get() = null
-        set(_) {
-            error("Mutating Fir2Ir lazy elements is not possible")
-        }
+    override var attributeOwnerId: IrElement = this
 
     override var kind: ClassKind
         get() = fir.classKind
@@ -111,7 +107,7 @@ class Fir2IrLazyClass(
         set(_) = mutationNotSupported()
 
     override var isValue: Boolean
-        get() = fir.isInline
+        get() = fir.isInlineOrValue
         set(_) = mutationNotSupported()
 
     override var isExpect: Boolean
@@ -127,30 +123,20 @@ class Fir2IrLazyClass(
         set(_) = mutationNotSupported()
 
     override var superTypes: List<IrType> by lazyVar(lock) {
-        fir.superTypeRefs.map { it.toIrType(typeConverter) }
+        fir.superTypeRefs.map { it.toIrType() }
     }
 
     override var sealedSubclasses: List<IrClassSymbol> by lazyVar(lock) {
         if (fir.isSealed) {
-            fir.getIrSymbolsForSealedSubclasses(c)
+            fir.getIrSymbolsForSealedSubclasses()
         } else {
             emptyList()
         }
     }
 
     override var thisReceiver: IrValueParameter? by lazyVar(lock) {
-        val typeArguments = fir.typeParameters.map {
-            IrSimpleTypeImpl(
-                classifierStorage.getCachedIrTypeParameter(it.symbol.fir)!!.symbol,
-                hasQuestionMark = false, arguments = emptyList(), annotations = emptyList()
-            )
-        }
-        val receiver = declareThisReceiverParameter(
-            c,
-            thisType = IrSimpleTypeImpl(symbol, hasQuestionMark = false, arguments = typeArguments, annotations = emptyList()),
-            thisOrigin = IrDeclarationOrigin.INSTANCE_RECEIVER
-        )
-        receiver
+        setThisReceiver(fir.typeParameters)
+        thisReceiver
     }
 
     override var valueClassRepresentation: ValueClassRepresentation<IrSimpleType>?
@@ -162,7 +148,7 @@ class Fir2IrLazyClass(
         val result = mutableListOf<IrDeclaration>()
         // NB: it's necessary to take all callables from scope,
         // e.g. to avoid accessing un-enhanced Java declarations with FirJavaTypeRef etc. inside
-        val scope = fir.unsubstitutedScope(c)
+        val scope = fir.unsubstitutedScope()
         val lookupTag = fir.symbol.toLookupTag()
         scope.processDeclaredConstructors {
             val constructor = it.fir
@@ -230,10 +216,6 @@ class Fir2IrLazyClass(
         addDeclarationsFromScope(scope)
         addDeclarationsFromScope(fir.staticScopeForBackend(session, scopeSession))
 
-        with(classifierStorage) {
-            result.addAll(getFieldsWithContextReceiversForClass(this@Fir2IrLazyClass, fir))
-        }
-
         result
     }
 
@@ -254,7 +236,9 @@ class Fir2IrLazyClass(
                 this.fir.symbol,
                 fir
             )
-            else -> !Visibilities.isPrivate(fir.visibility)
+            else -> !Visibilities.isPrivate(fir.visibility) ||
+                    configuration.propagateLazyIrPrivateMembers ||
+                    (fir is FirProperty && fir.symbol.registeredInSerializationPluginMetadataExtension)
         }
     }
 
@@ -269,8 +253,17 @@ class Fir2IrLazyClass(
         set(_) = error("We should never need to store metadata of external declarations.")
 
     override val moduleName: String?
-        get() = fir.moduleName
+        get() {
+            fir.moduleName?.let { return it }
+            val moduleNameFromModuleData = fir.moduleData.stableModuleName ?: return null
+            require(moduleNameFromModuleData.startsWith("<") && moduleNameFromModuleData.endsWith(">")) {
+                "Stable module name is expected to be wrapped in '<>' brackets, but got `$moduleNameFromModuleData` instead"
+            }
+            return moduleNameFromModuleData.substring(1, moduleNameFromModuleData.length - 1)
+        }
 
     override val isNewPlaceForBodyGeneration: Boolean
         get() = fir.isNewPlaceForBodyGeneration == true
+
+    override val isK2: Boolean get() = true
 }

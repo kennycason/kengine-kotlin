@@ -5,29 +5,29 @@
 
 package org.jetbrains.kotlin.gradle.tasks
 
-import org.gradle.api.internal.file.FileResolver
+import org.gradle.api.internal.tasks.testing.TestExecuter
 import org.gradle.api.internal.tasks.testing.filter.DefaultTestFilter
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.testing.AbstractTestTask
-import org.gradle.process.internal.ExecHandleFactory
+import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
 import org.jetbrains.kotlin.gradle.internal.testing.KotlinTestRunnerListener
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesTestExecutor
 import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider
-import org.jetbrains.kotlin.gradle.utils.injected
 import javax.inject.Inject
 
 @DisableCachingByDefault(because = "Abstract super-class, not to be instantiated directly")
-abstract class KotlinTest : AbstractTestTask() {
+abstract class KotlinTest
+@Inject
+internal constructor(
+    private val execOps: ExecOperations,
+) : AbstractTestTask() {
+
     @Input
     @Optional
     var targetName: String? = null
-
-    @Internal // Taken into account by excludePatterns.
-    @Deprecated("Use filter.excludePatterns instead.", ReplaceWith("filter.excludePatterns"))
-    var excludes = mutableSetOf<String>()
 
     protected val filterExt: DefaultTestFilter
         @Internal get() = filter as DefaultTestFilter
@@ -39,17 +39,8 @@ abstract class KotlinTest : AbstractTestTask() {
     val includePatterns: Set<String>
         @Input get() = filterExt.includePatterns + filterExt.commandLineIncludePatterns
 
-    @Suppress("DEPRECATION")
     val excludePatterns: Set<String>
-        @Input get() = excludes + filterExt.excludePatterns
-
-    @get:Inject
-    open val fileResolver: FileResolver
-        get() = injected
-
-    @get:Inject
-    open val execHandleFactory: ExecHandleFactory
-        get() = injected
+        @Input get() = filterExt.excludePatterns
 
     private val runListeners = mutableListOf<KotlinTestRunnerListener>()
 
@@ -60,14 +51,15 @@ abstract class KotlinTest : AbstractTestTask() {
         runListeners.add(listener)
     }
 
-    private val ignoreTcsmOverflow by lazy {
-        PropertiesProvider(project).ignoreTcsmOverflow
-    }
+    private val ignoreTcsmOverflow = PropertiesProvider(project).ignoreTcsmOverflow
 
-    override fun createTestExecuter() = TCServiceMessagesTestExecutor(
-        execHandleFactory,
-        runListeners,
-        ignoreTcsmOverflow,
-        ignoreRunFailures,
-    )
+    // This method is called on execution time
+    override fun createTestExecuter(): TestExecuter<*> =
+        TCServiceMessagesTestExecutor(
+            description = path,
+            runListeners = runListeners,
+            ignoreTcsmOverflow = ignoreTcsmOverflow.get(),
+            ignoreRunFailures = ignoreRunFailures,
+            execOps = execOps,
+        )
 }

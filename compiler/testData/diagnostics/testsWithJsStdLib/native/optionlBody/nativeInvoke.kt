@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -DEPRECATION
 @nativeInvoke
 fun String.foo(): Int

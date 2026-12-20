@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-60581
 // WITH_STDLIB
 
@@ -84,3 +85,6 @@ fun test() {
         Assertions.assertThat(sessionIds)
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, integerLiteral, javaFunction, localProperty,
+propertyDeclaration, starProjection, stringLiteral */

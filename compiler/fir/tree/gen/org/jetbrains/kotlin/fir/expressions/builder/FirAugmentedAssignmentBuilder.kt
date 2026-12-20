@@ -23,8 +23,8 @@ import org.jetbrains.kotlin.fir.expressions.impl.FirAugmentedAssignmentImpl
 
 @FirBuilderDsl
 class FirAugmentedAssignmentBuilder : FirAnnotationContainerBuilder {
-    override var source: KtSourceElement? = null
-    override val annotations: MutableList<FirAnnotation> = mutableListOf()
+    var source: KtSourceElement? = null
+    override val annotations: MutableList<FirAnnotation> = []
     lateinit var operation: FirOperation
     lateinit var leftArgument: FirExpression
     lateinit var rightArgument: FirExpression

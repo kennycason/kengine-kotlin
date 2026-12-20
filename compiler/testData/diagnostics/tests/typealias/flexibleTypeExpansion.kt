@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: J.java
 public class J {
     public static <T> T id(T t) { return null; }
@@ -18,3 +18,6 @@ fun foo(x1: S, y1: String?) {
     y2.length
     t.length
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, flexibleType, functionDeclaration, javaFunction, localProperty, nullableType,
+propertyDeclaration, typeAliasDeclaration */

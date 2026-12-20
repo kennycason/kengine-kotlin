@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class A : Function0<Int> {
     override fun invoke(): Int = 1
 }
@@ -6,3 +6,5 @@ class A : Function0<Int> {
 fun main() {
     A()()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, operator, override */

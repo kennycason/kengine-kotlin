@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: C.java
 
 public interface C { void on(String s); }
@@ -17,3 +17,6 @@ class B : A() {
 }
 
 fun <T> foo(f: () -> T): T = f()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, javaFunction, javaType, lambdaLiteral,
+nullableType, safeCall, samConversion, typeParameter */

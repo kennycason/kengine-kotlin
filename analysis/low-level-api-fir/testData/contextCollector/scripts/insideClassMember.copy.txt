@@ -16,6 +16,10 @@ Tower Data Context:
     Element 7
         Scope: FirExplicitSimpleImportingScope
     Element 8
+        Implicit receiver:
+            FirReceiverParameterSymbol <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
+                Type: kotlin.script.experimental.templates.ScriptWithArgs
+    Element 9
         Scope: FirScriptDeclarationsScope
             Classifiers:
                 FirRegularClassSymbol public final? class After_OtherClass : R|kotlin/Any|
@@ -25,44 +29,29 @@ Tower Data Context:
                 FirNamedFunctionSymbol public? final? fun after_Fun(): R|kotlin/Unit|
                 FirNamedFunctionSymbol public? final? fun before_Fun(): R|kotlin/Unit|
             Properties:
-                FirPropertySymbol public? final? val after_Val: <implicit>
+                FirRegularPropertySymbol public? final? val after_Val: <implicit>
                     public? get(): <implicit>
-                FirPropertySymbol public? final? val before_Val: <implicit>
+                FirRegularPropertySymbol public? final? val before_Val: <implicit>
                     public? get(): <implicit>
-    Element 9
+    Element 10
         Scope: FirLocalScope
             Classifiers:
                 FirRegularClassSymbol public final class MyClass : R|kotlin/Any|
-    Element 10
-        Implicit receiver:
-            FirScriptSymbol SCRIPT: <script-insideClassMember.kts>
-                <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
-                lval args: R|kotlin/Array<kotlin/String>|
-            
-                public? final? fun before_Fun(): R|kotlin/Unit|
-                public? final? val before_Val: <implicit>
-                    public? get(): <implicit>
-            
-                public final? class Before_OtherClass : R|kotlin/Any|
-                public final class MyClass : R|kotlin/Any|
-                public? final? fun after_Fun(): R|kotlin/Unit|
-                public? final? val after_Val: <implicit>
-                    public? get(): <implicit>
-            
-                public final? class After_OtherClass : R|kotlin/Any|
-                Type: kotlin.script.templates.standard.ScriptTemplateWithArgs
     Element 11
+        Static scope owner symbol: FirRegularClassSymbol public final class MyClass : R|kotlin/Any|
+    Element 12
         Implicit receiver:
             FirRegularClassSymbol public final class MyClass : R|kotlin/Any|
                 Type: MyClass
-    Element 12
-        Scope: FirLocalScope
     Element 13
         Scope: FirLocalScope
+    Element 14
+        Scope: FirLocalScope
+Expression Stability: STABLE_VALUE
 
 FILE: [ResolvedTo(IMPORTS)] insideClassMember.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-insideClassMember.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
         public? final? [ResolvedTo(RAW_FIR)] fun before_Fun(): R|kotlin/Unit| { LAZY_BLOCK }

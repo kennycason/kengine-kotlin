@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -9,149 +9,374 @@ import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.base.KaContextReceiversOwner
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
-import org.jetbrains.kotlin.analysis.api.symbols.markers.*
+import org.jetbrains.kotlin.analysis.api.symbols.markers.KaDeclarationContainerSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.markers.KaNamedSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.descriptors.Visibilities
-import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
 import org.jetbrains.kotlin.types.Variance
 
-public sealed class KaClassifierSymbol : KaSymbol, @Suppress("DEPRECATION") KaPossiblyNamedSymbol, KaDeclarationSymbol
+/**
+ * [KaClassifierSymbol] represents a type declaration, including classes, objects, interfaces, type aliases, and type parameters.
+ *
+ * Typically, [KaClassifierSymbol] is not used directly. Instead, its inheritors should be used to access more specific information about a
+ * declaration.
+ *
+ * @see KaClassLikeSymbol
+ * @see KaTypeParameterSymbol
+ */
+public sealed class KaClassifierSymbol : KaDeclarationSymbol {
+    public abstract val name: Name?
 
-@Deprecated("Use 'KaClassifierSymbol' instead", ReplaceWith("KaClassifierSymbol"))
-public typealias KtClassifierSymbol = KaClassifierSymbol
+    abstract override fun createPointer(): KaSymbolPointer<KaClassifierSymbol>
+}
 
+/**
+ * The name of the [KaClassifierSymbol], or [SpecialNames.ANONYMOUS] if it's an anonymous object.
+ */
 public val KaClassifierSymbol.nameOrAnonymous: Name
     get() = name ?: SpecialNames.ANONYMOUS
 
+/**
+ * [KaTypeParameterSymbol] represents a type parameter of a class, function, property, or type alias.
+ */
+@SubclassOptInRequired(KaImplementationDetail::class)
 public abstract class KaTypeParameterSymbol : KaClassifierSymbol(), KaNamedSymbol {
-    abstract override fun createPointer(): KaSymbolPointer<KaTypeParameterSymbol>
-
+    /**
+     * A list of [upper bounds](https://kotlinlang.org/docs/generics.html#upper-bounds) declared for the type parameter.
+     *
+     * #### Example
+     *
+     * ```
+     * interface Bar
+     *
+     * class Foo<T : Bar>
+     * ```
+     *
+     * The type parameter symbol for `T` has the upper bound `Bar`.
+     */
     public abstract val upperBounds: List<KaType>
+
+    /**
+     * The type parameter's [declaration-site variance](https://kotlinlang.org/docs/generics.html#declaration-site-variance) (invariant,
+     * covariant `out`, contravariant `in`).
+     */
     public abstract val variance: Variance
+
+    /**
+     * Whether the type parameter has the `reified` modifier. `reified` is only applicable to type parameters of callables.
+     */
     public abstract val isReified: Boolean
 
+    abstract override fun createPointer(): KaSymbolPointer<KaTypeParameterSymbol>
+
+    //region Implementation details
     final override val modality: KaSymbolModality get() = withValidityAssertion { KaSymbolModality.FINAL }
+    final override val visibility: KaSymbolVisibility get() = withValidityAssertion { KaSymbolVisibility.LOCAL }
     final override val isActual: Boolean get() = withValidityAssertion { false }
     final override val isExpect: Boolean get() = withValidityAssertion { false }
+    final override val isExternal: Boolean get() = withValidityAssertion { false }
 
-    @KaExperimentalApi
-    final override val compilerVisibility: Visibility get() = withValidityAssertion { Visibilities.Local }
+    //endregion
 }
 
-@Deprecated("Use 'KaTypeParameterSymbol' instead", ReplaceWith("KaTypeParameterSymbol"))
-public typealias KtTypeParameterSymbol = KaTypeParameterSymbol
-
-public sealed class KaClassLikeSymbol :
-    KaClassifierSymbol(),
-    @Suppress("DEPRECATION") KaSymbolWithKind {
+/**
+ * [KaClassLikeSymbol] represents a class, object, interface, or type alias declaration.
+ *
+ * @see KaClassifierSymbol
+ * @see KaTypeAliasSymbol
+ */
+public sealed class KaClassLikeSymbol : KaClassifierSymbol() {
     /**
-     * The [ClassId] of this class, or `null` if this class is local.
+     * The fully-qualified [ClassId] of this class, or `null` if the class is local.
      */
     public abstract val classId: ClassId?
 
-    @Deprecated("Use `classId` instead.", ReplaceWith("classId"))
-    public val classIdIfNonLocal: ClassId? get() = classId
+    /**
+     * The declaration's type parameters.
+     *
+     * See [Generics](https://kotlinlang.org/docs/generics.html)
+     */
+    public abstract val typeParameters: List<KaTypeParameterSymbol>
 
     abstract override fun createPointer(): KaSymbolPointer<KaClassLikeSymbol>
 }
 
-@Deprecated("Use 'KaClassLikeSymbol' instead", ReplaceWith("KaClassLikeSymbol"))
-public typealias KtClassLikeSymbol = KaClassLikeSymbol
-
+/**
+ * [KaTypeAliasSymbol] represents a type alias declaration.
+ */
 @OptIn(KaImplementationDetail::class)
-public abstract class KaTypeAliasSymbol : KaClassLikeSymbol(),
-    KaNamedSymbol,
-    KaTypeParameterOwnerSymbol
-{
-    final override val modality: KaSymbolModality
-        get() = withValidityAssertion { KaSymbolModality.FINAL }
-
+@SubclassOptInRequired(KaImplementationDetail::class)
+public abstract class KaTypeAliasSymbol : KaClassLikeSymbol(), KaNamedSymbol {
     /**
-     * Returns type from right-hand site of type alias
-     * If type alias has type parameters, then those type parameters will be present in result type
+     * The type this type alias expands to, which is the right-hand side of the `typealias` declaration. The type alias's [typeParameters]
+     * will be contained in the resulting [KaType] unless they're unused.
      */
     public abstract val expandedType: KaType
 
     abstract override fun createPointer(): KaSymbolPointer<KaTypeAliasSymbol>
+
+    //region Implementation details
+    final override val modality: KaSymbolModality
+        get() = withValidityAssertion { KaSymbolModality.FINAL }
+
+    final override val isExternal: Boolean get() = withValidityAssertion { false }
+    //endregion
 }
 
-@Deprecated("Use 'KaTypeAliasSymbol' instead", ReplaceWith("KaTypeAliasSymbol"))
-public typealias KtTypeAliasSymbol = KaTypeAliasSymbol
-
+/**
+ * [KaClassSymbol] represents a class, object, or interface declaration.
+ *
+ * Consider the following example use cases for [KaClassSymbol]:
+ *
+ *  - **Analyzing class hierarchies:** Use [superTypes] to navigate the inheritance hierarchy of a class and analyze its relationships with
+ *  other classes and interfaces, or use the [isSubClassOf][org.jetbrains.kotlin.analysis.api.components.KaSymbolRelationProvider.isSubClassOf]
+ *  function instead.
+ *  - **Exploring class members:** Use scopes such as [declaredMemberScope][org.jetbrains.kotlin.analysis.api.components.KaScopeProvider.declaredMemberScope]
+ *  and [staticDeclaredMemberScope][org.jetbrains.kotlin.analysis.api.components.KaScopeProvider.staticDeclaredMemberScope] to access the
+ *  members of a class, including functions, properties, and nested classes. See [KaScopeProvider][org.jetbrains.kotlin.analysis.api.components.KaScopeProvider]
+ *  for a comprehensive list of available scopes.
+ *
+ * @see org.jetbrains.kotlin.analysis.api.components.KaSymbolRelationProvider.isSubClassOf
+ * @see org.jetbrains.kotlin.analysis.api.components.KaScopeProvider
+ */
+@OptIn(KaImplementationDetail::class)
 public sealed class KaClassSymbol : KaClassLikeSymbol(), KaDeclarationContainerSymbol {
-
+    /**
+     * The kind of the class (e.g. ordinary class, interface, enum class, etc.).
+     */
     public abstract val classKind: KaClassKind
+
+    /**
+     * A list of the direct supertypes. If the class has no explicit supertypes, the supertype will be [Any], or a special supertype such as
+     * [Enum] for enum classes.
+     *
+     * Type parameters are included in supertype type arguments in an unsubstituted form. For example, if we have `class A<T> : B<T>`,
+     * [superTypes] for `A` contains `B<T>` as a type, with an unsubstituted [KaTypeParameterType][org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType]
+     * `T`.
+     *
+     * For a list of all supertypes, consider using [KaType.allSupertypes][org.jetbrains.kotlin.analysis.api.components.KaTypeProvider.allSupertypes]
+     * on [KaNamedClassSymbol.defaultType][org.jetbrains.kotlin.analysis.api.components.KaTypeProvider.defaultType]. To check whether
+     * this symbol is a subtype of another symbol, consider using [KaClassSymbol.isSubClassOf][org.jetbrains.kotlin.analysis.api.components.KaSymbolRelationProvider.isSubClassOf],
+     * or [KaType.isSubtypeOf][org.jetbrains.kotlin.analysis.api.components.KaTypeRelationChecker.isSubtypeOf].
+     */
     public abstract val superTypes: List<KaType>
 
     abstract override fun createPointer(): KaSymbolPointer<KaClassSymbol>
 }
 
-@Deprecated("Use 'KaClassSymbol' instead", ReplaceWith("KaClassSymbol"))
-public typealias KaClassOrObjectSymbol = KaClassSymbol
-
-@Deprecated("Use 'KaClassSymbol' instead", ReplaceWith("KaClassSymbol"))
-public typealias KtClassOrObjectSymbol = KaClassSymbol
-
+/**
+ * [KaAnonymousObjectSymbol] represents anonymous object declarations.
+ *
+ * #### Example
+ *
+ * ```
+ * val runnable = object : Runnable {
+ *     override fun run() {}
+ * }
+ * ```
+ */
+@SubclassOptInRequired(KaImplementationDetail::class)
 public abstract class KaAnonymousObjectSymbol : KaClassSymbol() {
+    abstract override fun createPointer(): KaSymbolPointer<KaAnonymousObjectSymbol>
+
+    //region Implementation details
     final override val classKind: KaClassKind get() = withValidityAssertion { KaClassKind.ANONYMOUS_OBJECT }
     final override val classId: ClassId? get() = withValidityAssertion { null }
+    final override val typeParameters: List<KaTypeParameterSymbol> get() = withValidityAssertion { emptyList() }
     final override val location: KaSymbolLocation get() = withValidityAssertion { KaSymbolLocation.LOCAL }
     final override val modality: KaSymbolModality get() = withValidityAssertion { KaSymbolModality.FINAL }
-
-    @KaExperimentalApi
-    final override val compilerVisibility: Visibility get() = withValidityAssertion { Visibilities.Local }
+    final override val visibility: KaSymbolVisibility get() = withValidityAssertion { KaSymbolVisibility.LOCAL }
 
     final override val isExpect: Boolean get() = withValidityAssertion { false }
     final override val isActual: Boolean get() = withValidityAssertion { false }
+    final override val isExternal: Boolean get() = withValidityAssertion { false }
 
     final override val name: Name? get() = withValidityAssertion { null }
-
-    abstract override fun createPointer(): KaSymbolPointer<KaAnonymousObjectSymbol>
+    //endregion
 }
 
-@Deprecated("Use 'KaAnonymousObjectSymbol' instead", ReplaceWith("KaAnonymousObjectSymbol"))
-public typealias KtAnonymousObjectSymbol = KaAnonymousObjectSymbol
-
+/**
+ * [KaNamedClassSymbol] represents a named class, object, or interface declaration. The symbol covers most class declarations except for
+ * anonymous objects, which are represented by [KaAnonymousObjectSymbol].
+ */
 @OptIn(KaImplementationDetail::class, KaExperimentalApi::class)
+@SubclassOptInRequired(KaImplementationDetail::class)
 public abstract class KaNamedClassSymbol : KaClassSymbol(),
-    KaTypeParameterOwnerSymbol,
     KaNamedSymbol,
     KaContextReceiversOwner {
 
+    /**
+     * Whether the class is an [inner class](https://kotlinlang.org/docs/nested-classes.html#inner-classes).
+     */
     public abstract val isInner: Boolean
+
+    /**
+     * Whether the class is a [data class](https://kotlinlang.org/docs/data-classes.html).
+     */
     public abstract val isData: Boolean
+
+    /**
+     * Whether the class uses Kotlin's single-field [inline value class](https://kotlinlang.org/docs/inline-classes.html) representation.
+     *
+     * This is a declaration-level property. It does not predict whether a value is boxed at a particular use site, nor whether a backend
+     * can optimize a compatible
+     * [full value class](https://github.com/Kotlin/KEEP/blob/main/proposals/KEEP-0454-better-immutability-value-classes-MFVC.md)
+     * to an unboxed form. In particular, a full value class with exactly one primary property still returns `false`. Use [isValue] to
+     * recognize both inline and full value classes.
+     *
+     * For valid declarations, this property is `true` for all of the following:
+     *
+     * - A single-property `@JvmInline value class` in a module whose target platform includes JVM, with the experimental
+     *   `FullValueClasses` language feature either enabled or disabled. This covers JVM modules and common modules that target JVM among
+     *   other platforms. On a JS, Wasm, or Native module, the annotation has no effect on this property.
+     * - An unannotated single-property `value class` on Common or a non-JVM target with `FullValueClasses` disabled.
+     * - The deprecated `inline class` form on every target, with `FullValueClasses` either enabled or disabled.
+     *
+     * This property is `false` for full value classes and value objects. With `FullValueClasses` enabled, an unannotated `value class`
+     * uses the full representation on every target, even if it has exactly one primary property.
+     *
+     * @see isValue
+     */
     public abstract val isInline: Boolean
+
+    /**
+     * Whether the class is any Kotlin value declaration: an inline value class, a
+     * [full value class](https://github.com/Kotlin/KEEP/blob/main/proposals/KEEP-0454-better-immutability-value-classes-MFVC.md),
+     * or a value object.
+     *
+     * This property describes language-level value semantics independently of runtime representation. It does not imply that values are
+     * unboxed: boxing depends on the target and use site.
+     *
+     * For valid declarations, this property is `true` for all of the following:
+     *
+     * - A single-property inline value class. This includes a `@JvmInline value class` on JVM and Common targets, an unannotated
+     *   `value class` on Common or a non-JVM target with the experimental `FullValueClasses` language feature disabled, and the
+     *   deprecated `inline class` form on every target.
+     * - An unannotated `value class` compiled with `FullValueClasses` enabled, regardless of its number of primary properties or
+     *   target platform.
+     * - A `value object` compiled with `FullValueClasses` enabled.
+     *
+     * This property is `false` for ordinary Kotlin classes and Java classes. To distinguish inline from full value declarations, use
+     * [isInline].
+     *
+     * @see isInline
+     */
+    @KaExperimentalApi
+    public abstract val isValue: Boolean
+
+    /**
+     * Indicates whether the class is a [functional interface](https://kotlinlang.org/docs/fun-interfaces.html)
+     * (i.e., supports SAM conversions).
+     *
+     * A Kotlin or Java interface is considered a functional interface if it has exactly one abstract method.
+     * In Kotlin, a functional interface must also be marked with the `fun` modifier.
+     *
+     * @see org.jetbrains.kotlin.analysis.api.components.KaSymbolRelationProvider.samConstructor
+     */
     public abstract val isFun: Boolean
 
-    public abstract val isExternal: Boolean
-
+    /**
+     * The nested companion object, or `null` if there is no companion object.
+     */
     public abstract val companionObject: KaNamedClassSymbol?
 
     abstract override fun createPointer(): KaSymbolPointer<KaNamedClassSymbol>
 }
 
-@Deprecated("Use 'KaNamedClassSymbol' instead", ReplaceWith("KaNamedClassSymbol"))
-public typealias KaNamedClassOrObjectSymbol = KaNamedClassSymbol
-
-@Deprecated("Use 'KaNamedClassSymbol' instead", ReplaceWith("KaNamedClassSymbol"))
-public typealias KtNamedClassOrObjectSymbol = KaNamedClassSymbol
-
+/**
+ * The kind of class represented by a [KaClassSymbol].
+ */
 public enum class KaClassKind {
+    /**
+     * A [regular class](https://kotlinlang.org/docs/classes.html) declaration:
+     *
+     * ```kotlin
+     * class Person { }
+     * ```
+     *
+     * @see KaNamedClassSymbol
+     */
     CLASS,
+
+    /**
+     * An [enum class](https://kotlinlang.org/docs/enum-classes.html) declaration:
+     *
+     * ```kotlin
+     * enum class Direction {
+     *     NORTH, SOUTH, WEST, EAST
+     * }
+     * ```
+     *
+     * @see KaNamedClassSymbol
+     */
     ENUM_CLASS,
+
+    /**
+     * An [annotation class](https://kotlinlang.org/docs/annotations.html) declaration:
+     *
+     * ```kotlin
+     * annotation class Fancy
+     * ```
+     *
+     * @see KaNamedClassSymbol
+     */
     ANNOTATION_CLASS,
+
+    /**
+     * An [object](https://kotlinlang.org/docs/object-declarations.html#object-declarations-overview) declaration:
+     *
+     * ```kotlin
+     * object Application { }
+     * ```
+     *
+     * @see KaNamedClassSymbol
+     */
     OBJECT,
+
+    /**
+     * A [companion object](https://kotlinlang.org/docs/object-declarations.html#companion-objects) declaration:
+     *
+     * ```
+     * class MyClass {
+     *     companion object Factory {
+     *         fun create(): MyClass = MyClass()
+     *     }
+     * }
+     * ```
+     *
+     * @see KaNamedClassSymbol
+     */
     COMPANION_OBJECT,
+
+    /**
+     * An [interface](https://kotlinlang.org/docs/interfaces.html) declaration:
+     *
+     * ```kotlin
+     * interface Named {
+     *     val name: String
+     * }
+     * ```
+     *
+     * @see KaNamedClassSymbol
+     */
     INTERFACE,
+
+    /**
+     * An [anonymous object](https://kotlinlang.org/docs/object-declarations.html#object-expressions):
+     *
+     * ```kotlin
+     * val runnable = object : Runnable {
+     *     override fun run() {}
+     * }
+     * ```
+     *
+     * @see KaAnonymousObjectSymbol
+     */
     ANONYMOUS_OBJECT;
 
     public val isObject: Boolean get() = this == OBJECT || this == COMPANION_OBJECT || this == ANONYMOUS_OBJECT
     public val isClass: Boolean get() = this == CLASS || this == ANNOTATION_CLASS || this == ENUM_CLASS
 }
-
-@Deprecated("Use 'KaClassKind' instead", ReplaceWith("KaClassKind"))
-public typealias KtClassKind = KaClassKind

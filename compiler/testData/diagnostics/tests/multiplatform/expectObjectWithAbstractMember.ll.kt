@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -15,3 +16,6 @@ abstract class RealImplementation : Base {
 }
 
 actual object Implementation : RealImplementation(), Base
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, interfaceDeclaration, objectDeclaration,
+override */

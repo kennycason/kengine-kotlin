@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-72238
 
@@ -13,3 +13,6 @@ fun main() {
         add("a")
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, elvisExpression, forLoop, functionDeclaration, integerLiteral, lambdaLiteral,
+localProperty, nullableType, propertyDeclaration, rangeExpression, safeCall, stringLiteral */

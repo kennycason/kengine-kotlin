@@ -10,7 +10,11 @@ internal var inlineVar: Int
         /* ACCESSOR use-site */ access$<get-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt()
     internal inline fun <set-inlineVar>(value: Int)
         /* ACCESSOR use-site */ access$<set-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt(<set-?> = value)
-/* ACCESSOR declaration */ public fun access$<get-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt(): Int
+public fun box(): String
+    /* ACCESSOR use-site */ access$<get-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt()
+    /* ACCESSOR use-site */ access$<set-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt(<set-?> = value)
+    /* ACCESSOR use-site */ access$<get-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt()
+/* ACCESSOR declaration */ internal fun access$<get-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt(): Int
     /* TARGET use-site */ <get-privateVar>()
-/* ACCESSOR declaration */ public fun access$<set-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt(<set-?>: Int)
+/* ACCESSOR declaration */ internal fun access$<set-privateVar>$tUsePrivateTopLevelVarFromInternalInlineVarKt(<set-?>: Int)
     /* TARGET use-site */ <set-privateVar>(<set-?> = <set-?>)

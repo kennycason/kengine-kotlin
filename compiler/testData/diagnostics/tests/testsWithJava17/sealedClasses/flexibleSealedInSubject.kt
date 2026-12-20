@@ -1,6 +1,7 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-56942
 // FILE: Base.java
-public sealed class Base permits A, B {
+public sealed abstract class Base permits A, B {
     public static Base provide() { return new A(); }
 }
 
@@ -40,7 +41,7 @@ fun test_1() {
 
     }
 
-    when (Base.provide()) {
+    <!WHEN_SUBJECT_CAN_BE_NULL_IN_JAVA!>when<!> (Base.provide()) {
         is A -> {}
         is B -> {}
     }
@@ -57,3 +58,6 @@ fun test_1() {
         else -> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, flexibleType, functionDeclaration, isExpression, javaType, smartcast,
+whenExpression, whenWithSubject */

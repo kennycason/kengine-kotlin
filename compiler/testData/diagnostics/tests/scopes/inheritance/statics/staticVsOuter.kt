@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 public class A {
     public static int foo() {return 1;}
@@ -18,3 +18,6 @@ class C: B() {
         val a: Int = foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, init, javaFunction, javaType, localProperty,
+propertyDeclaration, stringLiteral */

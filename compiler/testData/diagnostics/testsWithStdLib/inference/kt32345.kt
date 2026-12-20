@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 import kotlin.reflect.KProperty
@@ -30,7 +31,7 @@ class CleanupTestExample {
         fun addCleanupBlock(value: T?) {
             if (value != null) {
                 @Suppress("UNCHECKED_CAST")
-                cleanupBlocks.add((<!DEBUG_INFO_SMARTCAST!>value<!> to block) as Pair<Any, (Any) -> Unit>)
+                cleanupBlocks.add((value to block) as Pair<Any, (Any) -> Unit>)
             }
 
         }
@@ -47,3 +48,8 @@ class CleanupTestExample {
         var thing2: TestHolder by cleanup(testHolder) { println("cleaning up $it") }
     }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, assignment, classDeclaration, data, dnnType, elvisExpression, equalityExpression,
+functionDeclaration, functionalType, ifExpression, init, integerLiteral, lambdaLiteral, localProperty, nestedClass,
+nullableType, operator, override, primaryConstructor, propertyDeclaration, propertyDelegate, setter, smartcast,
+starProjection, stringLiteral, thisExpression, typeConstraint, typeParameter */

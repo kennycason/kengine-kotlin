@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-58028
 // FIR_DUMP
 // DIAGNOSTICS: -UNUSED_VARIABLE
@@ -54,3 +54,6 @@ class C4<test> {
         val some = <!TYPE_PARAMETER_IS_NOT_AN_EXPRESSION!>test<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, integerLiteral, localProperty,
+nullableType, objectDeclaration, primaryConstructor, propertyDeclaration, stringLiteral, typeParameter */

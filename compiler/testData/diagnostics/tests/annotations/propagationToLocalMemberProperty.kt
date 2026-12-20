@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package util
 
 @Target(AnnotationTarget.TYPE)
@@ -14,3 +14,6 @@ fun foo() {
         var baz = foo
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, const, functionDeclaration, getter, localClass,
+nullableType, primaryConstructor, propertyDeclaration, stringLiteral */

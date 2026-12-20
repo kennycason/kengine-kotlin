@@ -17,7 +17,6 @@ import org.jetbrains.kotlin.ir.util.collectAndFilterRealOverrides
 import org.jetbrains.kotlin.ir.util.fileOrNull
 import org.jetbrains.kotlin.ir.util.isClass
 import org.jetbrains.kotlin.ir.util.render
-import org.jetbrains.kotlin.resolve.OverridingUtil.OverrideCompatibilityInfo
 import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.utils.filterIsInstanceAnd
 import org.jetbrains.kotlin.utils.memoryOptimizedMap
@@ -26,7 +25,7 @@ import org.jetbrains.kotlin.utils.memoryOptimizedMapNotNull
 class IrFakeOverrideBuilder(
     private val typeSystem: IrTypeSystemContext,
     val strategy: FakeOverrideBuilderStrategy,
-    private val externalOverridabilityConditions: List<IrExternalOverridabilityCondition>,
+    externalOverridabilityConditions: List<IrExternalOverridabilityCondition>,
 ) {
     private val overrideChecker = IrOverrideChecker(typeSystem, externalOverridabilityConditions)
 
@@ -62,22 +61,24 @@ class IrFakeOverrideBuilder(
      */
     fun buildFakeOverridesForClass(clazz: IrClass, oldSignatures: Boolean) {
         strategy.inFile(clazz.fileOrNull) {
-            val (staticMembers, instanceMembers) =
+            val [staticMembers, instanceMembers] =
                 clazz.declarations.filterIsInstance<IrOverridableMember>().partition { it.isStaticMember }
 
             val supertypes = clazz.superTypes.filterNot { it is IrErrorType }
             buildFakeOverridesForClassImpl(clazz, instanceMembers, oldSignatures, supertypes, isStaticMembers = false)
 
-            // Static Java members from the superclass need fake overrides in the subclass, to support the case when the static member is
-            // declared in an inaccessible grandparent class but is exposed as public in the parent. For example:
+            // In the JVM, static members from the superclass, but not superinterfaces, are inherited (see JLS 8.4.8 and 9.4.1),
+            // so create fake overrides for them. We do the same for static/companion members in other backends to closer align with the JVM,
+            // e.g. so that moving a companion member to a superclass is ABI compatible.
+            // For Java in particular, calling the fake override instead of the base static member is needed in the case when the static
+            // member is declared in an inaccessible grandparent class but is exposed as public in the parent. For example:
             //
             //     class A { public static void f() {} }
             //     public class B extends A {}
             //
             // `A.f` is inaccessible from another package, but `B.f` is accessible from everywhere because Java doesn't have the
             // "exposed visibility" error. Accessing the method via the class A would result in an IllegalAccessError at runtime, thus
-            // we need to generate a fake override in class B. This is only possible in case of superclasses, as static _interface_ members
-            // are not inherited (see JLS 8.4.8 and 9.4.1).
+            // we need to generate and call a fake override in class B.
             val superClass = supertypes.filter { it.classOrFail.owner.isClass }
             buildFakeOverridesForClassImpl(clazz, staticMembers, oldSignatures, superClass, isStaticMembers = true)
         }
@@ -90,6 +91,11 @@ class IrFakeOverrideBuilder(
         supertypes: List<IrType>,
         isStaticMembers: Boolean,
     ) {
+        // TODO KT-83545 Stop deserializing fake overrides
+        // Drop all deserialized `overridenSymbols` before FO recalculation from scratch
+        for (member in allFromCurrent) {
+            member.overriddenSymbols = emptyList()
+        }
         val allFromSuper = supertypes.flatMap { superType ->
             superType.classOrFail.owner.declarations
                 .filterIsInstanceAnd<IrOverridableMember> { it.isStaticMember == isStaticMembers }
@@ -102,7 +108,7 @@ class IrFakeOverrideBuilder(
         val allFromSuperByName = allFromSuper.groupBy { it.override.name }
         val allFromCurrentByName = allFromCurrent.groupBy { it.name }
 
-        allFromSuperByName.forEach { (name, superMembers) ->
+        allFromSuperByName.forEach { [name, superMembers] ->
             val isIntersectionOverrideForbiddenByGenericClash: Boolean = when {
                 superMembers.size <= 1 -> false // fast-path. Not important in that case
                 !strategy.isGenericClashFromSameSupertypeAllowed -> false // workaround is disabled
@@ -117,26 +123,30 @@ class IrFakeOverrideBuilder(
     }
 
     /**
-     * This function builds all missing fake overrides, assuming that already existing members have correct overriden symbols.
+     * This function builds all missing fake overrides, assuming that already existing members have correct overridden symbols.
      *
-     * In particular, if a member of super class can be overridden, but none of the members have it in their overriddenSymbols,
-     * fake override would be created.
+     * In particular, if a member of a super class can be overridden, but none of the members have it in their overriddenSymbols,
+     *  a fake override would be created.
+     *
+     * This function is intended to be used for synthetic classes during lowerings. As lowerings can
+     * process classes in different orders, it is possible that declarations inside super classes,
+     * are already lowered to a later stage. To workaround this lowering can provide cached list of
+     * declarations at correct stage using [overrideParentDeclarationsList].
      */
     fun buildFakeOverridesForClassUsingOverriddenSymbols(
         clazz: IrClass,
-        implementedMembers: List<IrOverridableMember> = emptyList(),
+        overrideParentDeclarationsList: Map<IrClass, List<IrDeclaration>>,
         compatibilityMode: Boolean,
-        ignoredParentSymbols: List<IrSymbol> = emptyList()
     ): List<IrOverridableMember> {
-        val overriddenMembers = (clazz.declarations.filterIsInstance<IrOverridableMember>() + implementedMembers)
+        val overriddenMembers = (clazz.declarations.filterIsInstance<IrOverridableMember>())
             .flatMap { member -> member.overriddenSymbols.map { it.owner } }
             .toSet()
 
         val unoverriddenSuperMembers = clazz.superTypes.flatMap { superType ->
             val superClass = superType.getClass() ?: error("Unexpected super type: $superType")
-            superClass.declarations
+            (overrideParentDeclarationsList[superClass] ?: superClass.declarations)
                 .filterIsInstanceAnd<IrOverridableMember> {
-                    it !in overriddenMembers && it.symbol !in ignoredParentSymbols && !it.isStaticMember
+                    it !in overriddenMembers && !it.isStaticMember
                 }
                 .mapNotNull { overriddenMember ->
                     val fakeOverride = strategy.fakeOverrideMember(superType, overriddenMember, clazz) ?: return@mapNotNull null
@@ -200,15 +210,9 @@ class IrFakeOverrideBuilder(
                 MemberWithOriginal(fromCurrent),
                 checkIsInlineFlag = true,
             )
-            when (overridability.result) {
-                OverrideCompatibilityInfo.Result.OVERRIDABLE -> {
-                    overridden += fromSupertype
-                    bound += fromSupertype
-                }
-                OverrideCompatibilityInfo.Result.CONFLICT -> {
-                    bound += fromSupertype
-                }
-                OverrideCompatibilityInfo.Result.INCOMPATIBLE -> Unit
+            if (overridability.overridable) {
+                overridden += fromSupertype
+                bound += fromSupertype
             }
         }
 
@@ -248,30 +252,16 @@ class IrFakeOverrideBuilder(
     ) {
         val fromSuper = notOverridden.toMutableSet()
         while (fromSuper.isNotEmpty()) {
-            val notOverriddenFromSuper = filterOutCustomizedFakeOverrides(fromSuper)
-            val overridables = extractMembersOverridableInBothWays(
-                notOverriddenFromSuper.first(),
+            val overridableMembers = extractMembersOverridableInBothWays(
+                fromSuper.first(),
                 fromSuper
             )
-            createAndBindFakeOverride(overridables, current, addedFakeOverrides, compatibilityMode)
+            createAndBindFakeOverride(overridableMembers, current, addedFakeOverrides, compatibilityMode)
         }
     }
 
-    /**
-     * If there is a mix of [IrOverridableMember]s with origin=[IrDeclarationOrigin.FAKE_OVERRIDE]s (true "fake overrides")
-     * and [IrOverridableMember]s that were customized with the help of [IrUnimplementedOverridesStrategy] (customized "fake overrides"),
-     * then leave only true ones. Rationale: They should point to non-abstract callable members in one of super classes, so
-     * effectively they are implemented in the current class.
-     */
-    private fun filterOutCustomizedFakeOverrides(overridableMembers: Collection<FakeOverride>): Collection<FakeOverride> {
-        if (overridableMembers.size < 2) return overridableMembers
-
-        val (trueFakeOverrides, customizedFakeOverrides) = overridableMembers.partition { it.override.origin == IrDeclarationOrigin.FAKE_OVERRIDE }
-        return trueFakeOverrides.ifEmpty { customizedFakeOverrides }
-    }
-
     private fun determineModalityForFakeOverride(
-        members: List<FakeOverride>,
+        members: Collection<FakeOverride>,
     ): Modality {
         // Optimization: avoid creating hash sets in frequent cases when modality can be computed trivially
         var hasOpen = false
@@ -332,9 +322,11 @@ class IrFakeOverrideBuilder(
         addedFakeOverrides: MutableList<IrOverridableMember>,
         compatibilityMode: Boolean
     ) {
-        val modality = determineModalityForFakeOverride(overridables)
-        val maxVisibilityMember = findMemberWithMaxVisibility(overridables).override
-        val mostSpecific = selectMostSpecificMember(overridables)
+        val onlyNonCustomizedOverridables = overridables
+
+        val modality = determineModalityForFakeOverride(onlyNonCustomizedOverridables)
+        val maxVisibilityMember = findMemberWithMaxVisibility(onlyNonCustomizedOverridables).override
+        val mostSpecific = selectMostSpecificMember(onlyNonCustomizedOverridables)
 
         val fakeOverride = mostSpecific.override.apply {
             when (this) {
@@ -365,7 +357,7 @@ class IrFakeOverrideBuilder(
 
         addedFakeOverrides.add(fakeOverride)
         strategy.linkFakeOverride(fakeOverride, compatibilityMode)
-        strategy.postProcessGeneratedFakeOverride(fakeOverride, currentClass)
+        strategy.postProcessGeneratedFakeOverride(fakeOverride as IrOverridableDeclaration<*>, currentClass)
     }
 
     private fun isReturnTypeIsSubtypeOfOtherReturnType(
@@ -462,10 +454,8 @@ class IrFakeOverrideBuilder(
                 continue
             }
             val finalResult = overrideChecker.getBothWaysOverridability(MemberWithOriginal(overrider), MemberWithOriginal(candidate))
-            if (finalResult == OverrideCompatibilityInfo.Result.OVERRIDABLE) {
+            if (finalResult.overridable) {
                 overridable.add(candidate)
-                iterator.remove()
-            } else if (finalResult == OverrideCompatibilityInfo.Result.CONFLICT) {
                 iterator.remove()
             }
         }

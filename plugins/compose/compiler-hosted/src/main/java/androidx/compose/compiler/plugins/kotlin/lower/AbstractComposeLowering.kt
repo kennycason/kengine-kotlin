@@ -19,73 +19,71 @@
 package androidx.compose.compiler.plugins.kotlin.lower
 
 import androidx.compose.compiler.plugins.kotlin.*
+import androidx.compose.compiler.plugins.kotlin.ComposeFqNames.InternalPackage
 import androidx.compose.compiler.plugins.kotlin.analysis.*
 import androidx.compose.compiler.plugins.kotlin.lower.hiddenfromobjc.hiddenFromObjCClassId
 import org.jetbrains.kotlin.GeneratedDeclarationKey
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
-import org.jetbrains.kotlin.backend.jvm.ir.isInlineClassType
+import org.jetbrains.kotlin.backend.common.serialization.mangle.MangleMode
+import org.jetbrains.kotlin.backend.common.serialization.mangle.ir.IrMangleComputer
 import org.jetbrains.kotlin.builtins.PrimitiveType
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.ValueClassBackendAgnosticApi
 import org.jetbrains.kotlin.fir.backend.FirMetadataSource
-import org.jetbrains.kotlin.fir.declarations.FirDeclaration
 import org.jetbrains.kotlin.fir.declarations.utils.klibSourceFile
 import org.jetbrains.kotlin.fir.lazy.Fir2IrLazyClass
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irReturn
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.declarations.impl.IrEnumEntryImpl
-import org.jetbrains.kotlin.ir.declarations.impl.IrExternalPackageFragmentImpl
 import org.jetbrains.kotlin.ir.declarations.impl.IrVariableImpl
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
-import org.jetbrains.kotlin.ir.interpreter.hasAnnotation
 import org.jetbrains.kotlin.ir.symbols.*
+import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrVariableSymbolImpl
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
 import org.jetbrains.kotlin.ir.types.impl.IrStarProjectionImpl
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.library.metadata.DeserializedSourceFile
-import org.jetbrains.kotlin.load.kotlin.computeJvmDescriptor
 import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.name.JvmStandardClassIds.Annotations
 import org.jetbrains.kotlin.platform.jvm.isJvm
-import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.platform.konan.isNative
 import org.jetbrains.kotlin.util.OperatorNameConventions
-import org.jetbrains.kotlin.utils.DFS
 import org.jetbrains.kotlin.utils.exceptions.rethrowIntellijPlatformExceptionIfNeeded
 
 object ComposeCompilerKey : GeneratedDeclarationKey()
 
 abstract class AbstractComposeLowering(
     val context: IrPluginContext,
+    private val irModule: IrModuleFragment,
     val metrics: ModuleMetrics,
     val stabilityInferencer: StabilityInferencer,
     private val featureFlags: FeatureFlags,
 ) : IrElementTransformerVoid(), ModuleLoweringPass {
     protected val builtIns = context.irBuiltIns
 
+    private val finderForBuiltins = context.finderForBuiltins()
+
     protected val composerIrClass =
-        context.referenceClass(ComposeClassIds.Composer)?.owner
+        finderForBuiltins.findClass(ComposeClassIds.Composer)?.owner
             ?: error("Cannot find the Composer class in the classpath")
 
     protected val composableIrClass =
-        context.referenceClass(ComposeClassIds.Composable)?.owner
+        finderForBuiltins.findClass(ComposeClassIds.Composable)?.owner
             ?: error("Cannot find the Composable annotation class in the classpath")
-
-    protected val jvmSyntheticIrClass by guardedLazy {
-        context.referenceClass(
-            ClassId(StandardClassIds.BASE_JVM_PACKAGE, Name.identifier("JvmSynthetic"))
-        )!!.owner
-    }
 
     fun getTopLevelClass(classId: ClassId): IrClassSymbol {
         return getTopLevelClassOrNull(classId)
@@ -93,7 +91,7 @@ abstract class AbstractComposeLowering(
     }
 
     fun getTopLevelClassOrNull(classId: ClassId): IrClassSymbol? {
-        return context.referenceClass(classId)
+        return finderForBuiltins.findClass(classId)
     }
 
     fun getTopLevelFunction(callableId: CallableId): IrSimpleFunctionSymbol {
@@ -102,15 +100,15 @@ abstract class AbstractComposeLowering(
     }
 
     fun getTopLevelFunctionOrNull(callableId: CallableId): IrSimpleFunctionSymbol? {
-        return context.referenceFunctions(callableId).firstOrNull()
+        return finderForBuiltins.findFunctions(callableId).firstOrNull()
     }
 
     fun getTopLevelFunctions(callableId: CallableId): List<IrSimpleFunctionSymbol> {
-        return context.referenceFunctions(callableId).toList()
+        return finderForBuiltins.findFunctions(callableId).toList()
     }
 
     fun getTopLevelPropertyGetter(callableId: CallableId): IrFunctionSymbol {
-        val propertySymbol = context.referenceProperties(callableId).firstOrNull()
+        val propertySymbol = finderForBuiltins.findProperties(callableId).firstOrNull()
             ?: error("Property was not found ${callableId.asSingleFqName()}")
         return propertySymbol.owner.getter!!.symbol
     }
@@ -118,33 +116,33 @@ abstract class AbstractComposeLowering(
     val FeatureFlag.enabled get() = featureFlags.isEnabled(this)
 
     fun metricsFor(function: IrFunction): FunctionMetrics =
-        (function as? IrAttributeContainer)?.let {
-            context.irTrace[ComposeWritableSlices.FUNCTION_METRICS, it] ?: run {
-                val metrics = metrics.makeFunctionMetrics(function)
-                context.irTrace.record(ComposeWritableSlices.FUNCTION_METRICS, it, metrics)
-                metrics
+        function.functionMetrics
+            ?: metrics.makeFunctionMetrics(function).also {
+                function.functionMetrics = it
             }
-        } ?: metrics.makeFunctionMetrics(function)
 
     fun IrType.unboxInlineClass() = unboxType() ?: this
 
     fun IrType.defaultParameterType(): IrType {
         val type = this
-        val constructorAccessible = !type.isPrimitiveType() &&
-                type.classOrNull?.owner?.primaryConstructor != null
+
         return when {
             type.isPrimitiveType() -> type
-            type.isInlineClassType() -> if (context.platform.isJvm() || constructorAccessible) {
-                if (type.unboxInlineClass().isPrimitiveType()) {
-                    type
+            type.isInlineClassType() -> {
+                // TODO migrate to more precise constructor accessibility test in k2.4
+                val constructorAccessible = type.classOrNull?.owner?.primaryConstructor != null
+                if (context.platform.isJvm() || constructorAccessible) {
+                    if (type.unboxInlineClass().isPrimitiveType()) {
+                        type
+                    } else {
+                        type.makeNullable()
+                    }
                 } else {
+                    // k/js and k/native: private constructors of value classes can be not accessible.
+                    // Therefore it won't be possible to create a "fake" default argument for calls.
+                    // Making it nullable allows to pass null.
                     type.makeNullable()
                 }
-            } else {
-                // k/js and k/native: private constructors of value classes can be not accessible.
-                // Therefore it won't be possible to create a "fake" default argument for calls.
-                // Making it nullable allows to pass null.
-                type.makeNullable()
             }
             else -> type.makeNullable()
         }
@@ -156,34 +154,20 @@ abstract class AbstractComposeLowering(
                 classifier,
                 isMarkedNullable(),
                 List(arguments.size) { IrStarProjectionImpl },
-                annotations,
-                abbreviation
+                annotations
             )
 
             else -> this
         }
 
-    // IR external stubs don't have their value parameters' parent properly mapped to the
-    // function itself. This normally isn't a problem because nothing in the IR lowerings ask for
-    // the parent of the parameters, but we do. I believe this should be considered a bug in
-    // kotlin proper, but this works around it.
-    fun IrValueParameter.hasDefaultValueSafe(): Boolean = DFS.ifAny(
-        listOf(this),
-        { current ->
-            (current.parent as? IrSimpleFunction)?.overriddenSymbols?.map { fn ->
-                fn.owner.valueParameters[current.index].also { p ->
-                    p.parent = fn.owner
-                }
-            } ?: listOf()
-        },
-        { current -> current.defaultValue != null }
-    )
-
     // NOTE(lmr): This implementation mimics the kotlin-provided unboxInlineClass method, except
     // this one makes sure to bind the symbol if it is unbound, so is a bit safer to use.
+    @OptIn(ValueClassBackendAgnosticApi::class)
     fun IrType.unboxType(): IrType? {
         val klass = classOrNull?.owner ?: return null
-        val representation = klass.inlineClassRepresentation ?: return null
+        val representation = klass.inlineClassRepresentation(
+            treatCompatibleFullValueClassesAsInline = !context.platform.isJvm()
+        ) ?: return null
         if (!isInlineClassType()) return null
 
         // TODO: Apply type substitutions
@@ -206,7 +190,7 @@ abstract class AbstractComposeLowering(
                     type.unboxInlineClass()
                 ).unboxValueIfInline()
             } else {
-                val primaryValueParameter = klass.primaryConstructor?.valueParameters?.get(0)
+                val primaryValueParameter = klass.primaryConstructor?.parameters?.singleOrNull { it.kind == IrParameterKind.Regular }
                 val cantUnbox = primaryValueParameter == null || klass.properties.none {
                     it.name == primaryValueParameter.name && it.getter != null
                 }
@@ -215,7 +199,7 @@ abstract class AbstractComposeLowering(
                     // So we can't unbox the value
                     return this
                 }
-                val fieldGetter = klass.getPropertyGetter(primaryValueParameter!!.name.identifier)
+                val fieldGetter = klass.getPropertyGetter(primaryValueParameter.name.identifier)
                     ?: error("Expected a getter")
                 return irCall(
                     symbol = fieldGetter,
@@ -230,42 +214,19 @@ abstract class AbstractComposeLowering(
         return hasAnnotation(ComposeFqNames.Composable)
     }
 
-    fun IrCall.isInvoke(): Boolean {
-        if (origin == IrStatementOrigin.INVOKE)
-            return true
-        val function = symbol.owner
-        return function.name == OperatorNameConventions.INVOKE &&
-                function.parentClassOrNull?.defaultType?.let {
-                    it.isFunction() || it.isSyntheticComposableFunction()
-                } ?: false
-    }
-
     fun IrCall.isComposableCall(): Boolean {
         return symbol.owner.hasComposableAnnotation() || isComposableLambdaInvoke()
     }
 
-    fun IrCall.isSyntheticComposableCall(): Boolean {
-        return context.irTrace[ComposeWritableSlices.IS_SYNTHETIC_COMPOSABLE_CALL, this] == true
-    }
-
     fun IrCall.isComposableLambdaInvoke(): Boolean {
-        if (!isInvoke()) return false
-        // [ComposerParamTransformer] replaces composable function types of the form
-        // `@Composable Function1<T1, T2>` with ordinary functions with extra parameters, e.g.,
-        // `Function3<T1, Composer, Int, T2>`. After this lowering runs we have to check the
-        // `attributeOwnerId` to recover the original type.
-        val receiver = dispatchReceiver?.let { it.attributeOwnerId as? IrExpression ?: it }
-        return receiver?.type?.let {
+        if (!isLambdaInvoke()) return false
+        return dispatchReceiver?.type?.let {
             it.hasComposableAnnotation() || it.isSyntheticComposableFunction()
         } ?: false
     }
 
     fun IrCall.isComposableSingletonGetter(): Boolean {
-        return context.irTrace[ComposeWritableSlices.IS_COMPOSABLE_SINGLETON, this] == true
-    }
-
-    fun IrClass.isComposableSingletonClass(): Boolean {
-        return context.irTrace[ComposeWritableSlices.IS_COMPOSABLE_SINGLETON_CLASS, this] == true
+        return this.isComposableSingleton
     }
 
     fun Stability.irStableExpression(
@@ -341,7 +302,18 @@ abstract class AbstractComposeLowering(
 
     protected fun irCall(
         symbol: IrFunctionSymbol,
+    ): IrCallImpl =
+        IrCallImpl(
+            UNDEFINED_OFFSET,
+            UNDEFINED_OFFSET,
+            symbol.owner.returnType,
+            symbol as IrSimpleFunctionSymbol,
+        )
+
+    protected fun irCall(
+        symbol: IrFunctionSymbol,
         origin: IrStatementOrigin? = null,
+        returnType: IrType = symbol.owner.returnType,
         dispatchReceiver: IrExpression? = null,
         extensionReceiver: IrExpression? = null,
         vararg args: IrExpression,
@@ -349,54 +321,75 @@ abstract class AbstractComposeLowering(
         return IrCallImpl(
             UNDEFINED_OFFSET,
             UNDEFINED_OFFSET,
-            symbol.owner.returnType,
+            returnType,
             symbol as IrSimpleFunctionSymbol,
             symbol.owner.typeParameters.size,
             origin
-        ).also {
-            if (dispatchReceiver != null) it.dispatchReceiver = dispatchReceiver
-            if (extensionReceiver != null) it.extensionReceiver = extensionReceiver
-            args.forEachIndexed { index, arg ->
-                it.putValueArgument(index, arg)
+        ).also { call ->
+            var argIndex = 0
+            symbol.owner.parameters.forEach {
+                when (it.kind) {
+                    IrParameterKind.DispatchReceiver -> {
+                        call.arguments[it.indexInParameters] = dispatchReceiver
+                    }
+                    IrParameterKind.ExtensionReceiver -> {
+                        call.arguments[it.indexInParameters] = extensionReceiver
+                    }
+                    IrParameterKind.Context,
+                    IrParameterKind.Regular,
+                        -> {
+                        call.arguments[it.indexInParameters] = args[argIndex++]
+                    }
+                }
             }
         }
     }
 
-    protected fun IrType.binaryOperator(name: Name, paramType: IrType): IrFunctionSymbol =
-        context.symbols.getBinaryOperator(name, this, paramType)
+    protected fun IrType.binaryOperator(name: Name, paramType: IrType): IrFunctionSymbol {
+        return finderForBuiltins.findFunctions(CallableId(this.classOrFail.owner.classId!!, name))
+            .single {
+                it.owner.hasShape(
+                    dispatchReceiver = true,
+                    regularParameters = 1,
+                    parameterTypes = listOf(this, paramType)
+                )
+            }
+    }
+
+    private fun binaryOperatorCall(
+        lhs: IrExpression,
+        rhs: IrExpression,
+        name: Name,
+        lhsType: IrType = lhs.type,
+        rhsType: IrType = rhs.type,
+    ): IrCallImpl {
+        val symbol = lhsType.binaryOperator(name, rhsType)
+        return irCall(
+            symbol = symbol,
+            dispatchReceiver = lhs,
+            args = arrayOf(rhs)
+        )
+    }
 
     protected fun irAnd(lhs: IrExpression, rhs: IrExpression): IrCallImpl {
-        return irCall(
-            lhs.type.binaryOperator(OperatorNameConventions.AND, rhs.type),
-            null,
-            lhs,
-            null,
-            rhs
-        )
+        return binaryOperatorCall(lhs, rhs, OperatorNameConventions.AND)
+    }
+
+    protected fun irShl(lhs: IrExpression, rhs: IrExpression): IrCallImpl {
+        val int = context.irBuiltIns.intType
+        return binaryOperatorCall(lhs, rhs, OperatorNameConventions.SHL, lhsType = int, rhsType = int)
     }
 
     protected fun irOr(lhs: IrExpression, rhs: IrExpression): IrExpression {
         if (rhs is IrConst && rhs.value == 0) return lhs
         if (lhs is IrConst && lhs.value == 0) return rhs
         val int = context.irBuiltIns.intType
-        return irCall(
-            int.binaryOperator(OperatorNameConventions.OR, int),
-            null,
-            lhs,
-            null,
-            rhs
-        )
+        return binaryOperatorCall(lhs, rhs, OperatorNameConventions.OR, lhsType = int, rhsType = int)
     }
 
     protected fun irBooleanOr(lhs: IrExpression, rhs: IrExpression): IrCallImpl {
         val boolean = context.irBuiltIns.booleanType
-        return irCall(
-            boolean.binaryOperator(OperatorNameConventions.OR, boolean),
-            null,
-            lhs,
-            null,
-            rhs
-        )
+        return binaryOperatorCall(lhs, rhs, OperatorNameConventions.OR, lhsType = boolean, rhsType = boolean)
     }
 
     protected fun irOrOr(lhs: IrExpression, rhs: IrExpression): IrExpression {
@@ -447,37 +440,27 @@ abstract class AbstractComposeLowering(
 
     protected fun irXor(lhs: IrExpression, rhs: IrExpression): IrCallImpl {
         val int = context.irBuiltIns.intType
-        return irCall(
-            int.binaryOperator(OperatorNameConventions.XOR, int),
-            null,
-            lhs,
-            null,
-            rhs
-        )
+        return binaryOperatorCall(lhs, rhs, OperatorNameConventions.XOR, lhsType = int, rhsType = int)
     }
 
     protected fun irGreater(lhs: IrExpression, rhs: IrExpression): IrCallImpl {
         val int = context.irBuiltIns.intType
         val gt = context.irBuiltIns.greaterFunByOperandType[int.classifierOrFail]
         return irCall(
-            gt!!,
-            IrStatementOrigin.GT,
-            null,
-            null,
-            lhs,
-            rhs
+            symbol = gt!!,
+            origin = IrStatementOrigin.GT,
+            args = arrayOf(lhs, rhs)
         )
     }
 
     protected fun irReturn(
         target: IrReturnTargetSymbol,
         value: IrExpression,
-        type: IrType = value.type,
     ): IrExpression {
         return IrReturnImpl(
             UNDEFINED_OFFSET,
             UNDEFINED_OFFSET,
-            type,
+            context.irBuiltIns.nothingType,
             target,
             value
         )
@@ -490,7 +473,7 @@ abstract class AbstractComposeLowering(
         return IrReturnImpl(
             value.initializer?.startOffset ?: UNDEFINED_OFFSET,
             value.initializer?.endOffset ?: UNDEFINED_OFFSET,
-            value.type,
+            context.irBuiltIns.nothingType,
             target,
             irGet(value)
         )
@@ -499,12 +482,8 @@ abstract class AbstractComposeLowering(
     /** Compare [lhs] and [rhs] using structural equality (`==`). */
     protected fun irEqual(lhs: IrExpression, rhs: IrExpression): IrExpression {
         return irCall(
-            context.irBuiltIns.eqeqSymbol,
-            null,
-            null,
-            null,
-            lhs,
-            rhs
+            symbol = context.irBuiltIns.eqeqSymbol,
+            args = arrayOf(lhs, rhs)
         )
     }
 
@@ -527,47 +506,42 @@ abstract class AbstractComposeLowering(
 //        context.irBuiltIns.eqeqSymbol
 //        context.irBuiltIns.greaterFunByOperandType
 
-    protected fun irConst(value: Int): IrConst = IrConstImpl(
+    protected fun irConst(value: Int): IrConst = IrConstImpl.int(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         context.irBuiltIns.intType,
-        IrConstKind.Int,
         value
     )
 
-    protected fun irConst(value: Long): IrConst = IrConstImpl(
+    protected fun irConst(value: Long): IrConst = IrConstImpl.long(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         context.irBuiltIns.longType,
-        IrConstKind.Long,
         value
     )
 
-    protected fun irConst(value: String): IrConst = IrConstImpl(
+    protected fun irConst(value: String): IrConst = IrConstImpl.string(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         context.irBuiltIns.stringType,
-        IrConstKind.String,
         value
     )
 
-    protected fun irConst(value: Boolean) = IrConstImpl(
+    protected fun irConst(value: Boolean) = IrConstImpl.boolean(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         context.irBuiltIns.booleanType,
-        IrConstKind.Boolean,
         value
     )
 
-    protected fun irNull() = IrConstImpl(
+    protected fun irNull() = IrConstImpl.constNull(
         UNDEFINED_OFFSET,
         UNDEFINED_OFFSET,
         context.irBuiltIns.anyNType,
-        IrConstKind.Null,
-        null
     )
 
     protected fun irForLoop(
+        parent: IrDeclarationParent,
         elementType: IrType,
         subject: IrExpression,
         loopBody: (IrValueDeclaration) -> IrExpression,
@@ -587,16 +561,12 @@ abstract class AbstractComposeLowering(
         val hasNextSymbol = iteratorSymbol.owner.functions
             .single { it.name.asString() == "hasNext" }
 
-        val call = IrCallImpl(
-            UNDEFINED_OFFSET,
-            UNDEFINED_OFFSET,
-            iteratorType,
-            getIteratorFunction.symbol,
-            getIteratorFunction.symbol.owner.typeParameters.size,
-            IrStatementOrigin.FOR_LOOP_ITERATOR
-        ).also {
-            it.dispatchReceiver = subject
-        }
+        val call = irCall(
+            symbol = getIteratorFunction.symbol,
+            origin = IrStatementOrigin.FOR_LOOP_ITERATOR,
+            returnType = iteratorType,
+            dispatchReceiver = subject
+        )
 
         val iteratorVar = irTemporary(
             value = call,
@@ -617,21 +587,19 @@ abstract class AbstractComposeLowering(
                     IrStatementOrigin.FOR_LOOP_INNER_WHILE
                 ).apply {
                     val loopVar = irTemporary(
-                        value = IrCallImpl(
+                        value = irCall(
                             symbol = nextSymbol.symbol,
                             origin = IrStatementOrigin.FOR_LOOP_NEXT,
-                            startOffset = UNDEFINED_OFFSET,
-                            endOffset = UNDEFINED_OFFSET,
-                            typeArgumentsCount = nextSymbol.symbol.owner.typeParameters.size,
-                            type = elementType
-                        ).also {
-                            it.dispatchReceiver = irGet(iteratorVar)
-                        },
+                            returnType = elementType,
+                            dispatchReceiver = irGet(iteratorVar)
+                        ),
                         origin = IrDeclarationOrigin.FOR_LOOP_VARIABLE,
                         isVar = false,
                         name = "value",
                         irType = elementType
-                    )
+                    ).also {
+                        it.parent = parent
+                    }
                     condition = irCall(
                         symbol = hasNextSymbol.symbol,
                         origin = IrStatementOrigin.FOR_LOOP_HAS_NEXT,
@@ -755,11 +723,13 @@ abstract class AbstractComposeLowering(
     protected fun irBlock(
         type: IrType = context.irBuiltIns.unitType,
         origin: IrStatementOrigin? = null,
+        startOffset: Int = UNDEFINED_OFFSET,
+        endOffset: Int = UNDEFINED_OFFSET,
         statements: List<IrStatement>,
-    ): IrExpression {
+    ): IrBlock {
         return IrBlockImpl(
-            UNDEFINED_OFFSET,
-            UNDEFINED_OFFSET,
+            startOffset,
+            endOffset,
             type,
             origin,
             statements
@@ -798,8 +768,8 @@ abstract class AbstractComposeLowering(
         return IrFunctionExpressionImpl(
             startOffset = startOffset,
             endOffset = endOffset,
-            type = context.function(function.valueParameters.size).typeWith(
-                function.valueParameters.map { it.type } + listOf(function.returnType)
+            type = context.irBuiltIns.functionN(function.parameters.size).typeWith(
+                function.parameters.map { it.type } + listOf(function.returnType)
             ),
             origin = IrStatementOrigin.LAMBDA,
             function = function
@@ -807,26 +777,31 @@ abstract class AbstractComposeLowering(
     }
 
     private fun IrClass.uniqueStabilityFieldName(): Name = Name.identifier(
-        kotlinFqName.asString().replace(".", "_") + ComposeNames.STABILITY_FLAG
+        kotlinFqName.asString().replace(".", "_") + ComposeNames.StabilityFlag
     )
 
     private fun IrClass.uniqueStabilityPropertyName(): Name = Name.identifier(
-        kotlinFqName.asString().replace(".", "_") + ComposeNames.STABILITY_PROP_FLAG
+        kotlinFqName.asString().replace(".", "_") + ComposeNames.StabilityFlagProperty
     )
 
     private fun IrClass.uniqueStabilityGetterName(): Name = Name.identifier(
-        kotlinFqName.asString().replace(".", "_") + ComposeNames.STABILITY_GETTER_FLAG
+        kotlinFqName.asString().replace(".", "_") + ComposeNames.StabilityFlagPropertyGetter
     )
 
     private fun IrClass.getMetadataStabilityGetterFun(): IrSimpleFunctionSymbol? {
-        val suitableFunctions = context.referenceFunctions(CallableId(this.packageFqName!!, uniqueStabilityGetterName()))
+        val suitableFunctions = finderForBuiltins.findFunctions(CallableId(this.packageFqName!!, uniqueStabilityGetterName()))
         return suitableFunctions.firstOrNull()
     }
 
     private fun IrClass.getRuntimeStabilityValue(): IrExpression? {
         if (context.platform.isJvm()) {
-            val stableField = this.makeStabilityFieldJvm()
-            return irGetField(stableField)
+            if (origin == IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB) {
+                val stableField = buildStabilityPropJvm(buildGetter = false).backingField!!
+                return irGetField(stableField)
+            } else {
+                val stableField = buildStabilityPropJvm(buildGetter = true).backingField!!
+                return irCall(stableField.correspondingPropertySymbol!!.owner.getter!!)
+            }
         } else {
             // since k2.0.10 compiler plugin adds special getter function that should be visible in metadata declarations
             val stabilityGetter = getMetadataStabilityGetterFun()
@@ -839,8 +814,8 @@ abstract class AbstractComposeLowering(
             val classKotlinVersion =
                 ((this as? Fir2IrLazyClass)?.fir?.klibSourceFile as? DeserializedSourceFile)?.library?.versions?.compilerVersion
             if (classKotlinVersion != null && classKotlinVersion.startsWith("1.9")) {
-                val stableField = this.buildStabilityProp(false)
-                val backingField = stableField.backingField!!
+                val prop = this.buildStabilityPropNonJvm(false)
+                val backingField = prop.backingField!!
 
                 return irGetField(backingField)
             }
@@ -856,22 +831,11 @@ abstract class AbstractComposeLowering(
     }
 
     internal fun IrClass.makeStabilityField(): IrField {
-        return if (context.platform.isJvm()) {
-            makeStabilityFieldJvm()
+        val prop = if (context.platform.isJvm()) {
+            buildStabilityPropJvm(buildGetter = true)
         } else {
-            makeStabilityFieldNonJvm()
+            buildStabilityPropNonJvm(buildGetter = true)
         }
-    }
-
-    private fun IrClass.makeStabilityFieldJvm(): IrField {
-        return buildStabilityField(ComposeNames.STABILITY_FLAG).also { stabilityField ->
-            stabilityField.parent = this@makeStabilityFieldJvm
-            declarations += stabilityField
-        }
-    }
-
-    private fun IrClass.makeStabilityFieldNonJvm(): IrField {
-        val prop = this.buildStabilityProp(true)
         return prop.backingField!!
     }
 
@@ -884,10 +848,48 @@ abstract class AbstractComposeLowering(
             isFinal = true
             type = context.irBuiltIns.intType
             visibility = if (context.platform.isJvm()) DescriptorVisibilities.PUBLIC else DescriptorVisibilities.PRIVATE
+        }.also {
+            if (context.platform.isJvm()) {
+                // This tells the Kotlin compiler to avoid generating JVM bytecode for this field's
+                // getter and to replace invocations of this field's getter with direct field
+                // accesses. The relevant Kotlin compiler logic is in `JvmPropertiesLowering`.
+                it.annotations = listOf(jvmField()!!)
+            }
         }
     }
 
-    private fun IrClass.buildStabilityProp(buildGetter: Boolean): IrProperty {
+    private fun IrClass.buildStabilityPropJvm(buildGetter: Boolean): IrProperty {
+        val propName = ComposeNames.StabilityFlag
+        val existingProp = declarations.firstOrNull {
+            it is IrProperty && it.name == propName
+        } as? IrProperty
+        if (existingProp != null) {
+            return existingProp
+        }
+
+        val stabilityField = buildStabilityField(ComposeNames.StabilityFlag).also {
+            it.parent = this
+        }
+
+        val property = context.irFactory.buildProperty {
+            startOffset = SYNTHETIC_OFFSET
+            endOffset = SYNTHETIC_OFFSET
+            name = propName
+            visibility = this@buildStabilityPropJvm.visibility
+        }.also { property ->
+            stabilityField.correspondingPropertySymbol = property.symbol
+            property.backingField = stabilityField
+            addChild(property)
+        }
+
+        if (buildGetter) {
+            this.buildStabilityGetterJvm(property)
+        }
+
+        return property
+    }
+
+    private fun IrClass.buildStabilityPropNonJvm(buildGetter: Boolean): IrProperty {
         val parent = this.getPackageFragment()
 
         val propName = this.uniqueStabilityPropertyName()
@@ -906,7 +908,7 @@ abstract class AbstractComposeLowering(
             startOffset = SYNTHETIC_OFFSET
             endOffset = SYNTHETIC_OFFSET
             name = propName
-            visibility = DescriptorVisibilities.PUBLIC
+            visibility = this@buildStabilityPropNonJvm.visibility
         }.also { property ->
             property.parent = parent
             stabilityField.correspondingPropertySymbol = property.symbol
@@ -915,51 +917,35 @@ abstract class AbstractComposeLowering(
         }
 
         if (buildGetter) {
-            this.buildStabilityGetter(property, parent)
+            this.buildStabilityGetterNonJvm(property, parent)
         }
 
         return property
     }
 
-    private val hiddenFromObjCAnnotationSymbol: IrClassSymbol by lazy {
-        getTopLevelClass(hiddenFromObjCClassId)
+    private fun IrClass.buildStabilityGetterJvm(stabilityProp: IrProperty) {
+        val getterName = uniqueStabilityGetterName()
+
+        val stabilityField = stabilityProp.backingField!!
+
+        context.irFactory.buildFun {
+            startOffset = this@buildStabilityGetterJvm.startOffset
+            endOffset = this@buildStabilityGetterJvm.endOffset
+            name = getterName
+            returnType = stabilityField.type
+            visibility = this@buildStabilityGetterJvm.visibility
+            origin = IrDeclarationOrigin.GeneratedByPlugin(ComposeCompilerKey)
+        }.also { fn ->
+            stabilityProp.getter = fn
+            fn.correspondingPropertySymbol = stabilityProp.symbol
+            fn.parent = stabilityProp.parent
+            fn.body = DeclarationIrBuilder(context, fn.symbol).irBlockBody {
+                +irReturn(irGetField(stabilityField))
+            }
+        }
     }
 
-    private val hiddenFromObjCAnnotation = IrConstructorCallImpl.fromSymbolOwner(
-        type = hiddenFromObjCAnnotationSymbol.defaultType,
-        constructorSymbol = hiddenFromObjCAnnotationSymbol.constructors.first()
-    )
-
-    private val deprecationLevelClass = getTopLevelClass(ClassId.fromString("kotlin/DeprecationLevel"))
-    private val hiddenDeprecationLevel = deprecationLevelClass.owner.declarations.filterIsInstance<IrEnumEntry>()
-        .single { it.name.toString() == "HIDDEN" }.symbol
-
-    private val hiddenDeprecatedAnnotationSymbol = getTopLevelClass(ClassId.fromString("kotlin/Deprecated"))
-    private val hiddenDeprecatedAnnotation = IrConstructorCallImpl.fromSymbolOwner(
-        type = hiddenDeprecatedAnnotationSymbol.defaultType,
-        constructorSymbol = hiddenDeprecatedAnnotationSymbol.constructors.first { it.owner.isPrimary }
-    ).also {
-        it.putValueArgument(
-            0,
-            IrConstImpl.string(
-                SYNTHETIC_OFFSET,
-                SYNTHETIC_OFFSET,
-                context.irBuiltIns.stringType,
-                "Synthetic declaration generated by the Compose compiler. Please do not use."
-            )
-        )
-        it.putValueArgument(
-            2,
-            IrGetEnumValueImpl(
-                SYNTHETIC_OFFSET,
-                SYNTHETIC_OFFSET,
-                deprecationLevelClass.defaultType,
-                hiddenDeprecationLevel
-            )
-        )
-    }
-
-    private fun IrClass.buildStabilityGetter(stabilityProp: IrProperty, parent: IrPackageFragment) {
+    private fun IrClass.buildStabilityGetterNonJvm(stabilityProp: IrProperty, parent: IrPackageFragment) {
         val getterName = uniqueStabilityGetterName()
 
         val stabilityField = stabilityProp.backingField!!
@@ -968,11 +954,11 @@ abstract class AbstractComposeLowering(
         // but `registerFunctionAsMetadataVisible` is not working for field getter for some reason
         // and there is no api to register properties as metadata-visible
         val stabilityGetter = context.irFactory.buildFun {
-            startOffset = this@buildStabilityGetter.startOffset
-            endOffset = this@buildStabilityGetter.endOffset
+            startOffset = this@buildStabilityGetterNonJvm.startOffset
+            endOffset = this@buildStabilityGetterNonJvm.endOffset
             name = getterName
             returnType = stabilityField.type
-            visibility = DescriptorVisibilities.PUBLIC
+            visibility = this@buildStabilityGetterNonJvm.visibility
             origin = IrDeclarationOrigin.GeneratedByPlugin(ComposeCompilerKey)
         }.also { fn ->
             fn.parent = parent
@@ -980,13 +966,27 @@ abstract class AbstractComposeLowering(
                 +irReturn(irGetField(stabilityField))
             }
             parent.addChild(fn)
-            fn.annotations = listOf(hiddenFromObjCAnnotation, hiddenDeprecatedAnnotation)
+            val hiddenDeprecatedAnnotation = hiddenDeprecated("Synthetic declaration generated by the Compose compiler. Please do not use.")
+            fn.annotations = if (context.platform.isNative()) {
+                listOf(
+                    hiddenFromObjC() ?: error("Expected @HiddenFromObjC annotation to be present."),
+                    hiddenDeprecatedAnnotation
+                )
+            } else {
+                listOf(hiddenDeprecatedAnnotation)
+            }
         }
 
         context.metadataDeclarationRegistrar.registerFunctionAsMetadataVisible(stabilityGetter)
     }
 
-    fun IrExpression.isStatic(): Boolean {
+    /**
+     * Returns whether this expression is static.
+     *
+     * @param fileContainingDependent The file containing the element that depends on the returned
+     * result.
+     */
+    fun IrExpression.isStatic(fileContainingDependent: IrFile?): Boolean {
         return when (this) {
             // A constant by definition is static
             is IrConst -> true
@@ -995,28 +995,28 @@ abstract class AbstractComposeLowering(
             // Getting a companion object or top level object can be considered static if the
             // type of that object is Stable. (`Modifier` for instance is a common example)
             is IrGetObjectValue -> {
-                if (symbol.owner.isCompanion) true
-                else stabilityInferencer.stabilityOf(type).knownStable()
+                if (symbol.owner.isObject) true
+                else stabilityInferencer.stabilityOf(type, fileContainingDependent).knownStable()
             }
 
-            is IrConstructorCall -> isStatic()
-            is IrCall -> isStatic()
+            is IrConstructorCall -> isStatic(fileContainingDependent)
+            is IrCall -> isStatic(fileContainingDependent)
             is IrGetValue -> {
                 when (val owner = symbol.owner) {
                     is IrVariable -> {
                         // If we have an immutable variable whose initializer is also static,
                         // then we can determine that the variable reference is also static.
-                        !owner.isVar && owner.initializer?.isStatic() == true
+                        !owner.isVar && owner.initializer?.isStatic(fileContainingDependent) == true
                     }
 
                     else -> false
                 }
             }
 
-            is IrFunctionExpression,
-            is IrTypeOperatorCall,
-            ->
-                context.irTrace[ComposeWritableSlices.IS_STATIC_FUNCTION_EXPRESSION, this] ?: false
+            is IrFunctionExpression ->
+                this.isStaticFunctionExpression
+            is IrTypeOperatorCall ->
+                this.isStaticFunctionExpression || (this.operator == IrTypeOperator.IMPLICIT_CAST && this.argument.isStatic(fileContainingDependent))
 
             is IrGetField ->
                 // K2 sometimes produces `IrGetField` for reads from constant properties
@@ -1025,24 +1025,32 @@ abstract class AbstractComposeLowering(
             is IrBlock -> {
                 // Check the slice in case the block was generated as expression
                 // (e.g. inlined intrinsic remember call)
-                context.irTrace[ComposeWritableSlices.IS_STATIC_EXPRESSION, this] ?: false
+                this.isStaticExpression
             }
             else -> false
         }
     }
 
-    private fun IrConstructorCall.isStatic(): Boolean {
+    /**
+     * Returns whether this expression is static.
+     *
+     * @param fileContainingDependent The file containing the element that depends on the returned
+     * result.
+     */
+    private fun IrConstructorCall.isStatic(fileContainingDependent: IrFile?): Boolean {
         // special case constructors of inline classes as static if their underlying
         // value is static.
         if (type.isInlineClassType()) {
-            return stabilityInferencer.stabilityOf(type.unboxInlineClass()).knownStable() &&
-                    getValueArgument(0)?.isStatic() == true
+            return stabilityInferencer.stabilityOf(
+                type.unboxInlineClass(), fileContainingDependent
+            ).knownStable() &&
+                    arguments[0]?.isStatic(fileContainingDependent) == true
         }
 
         // If a type is immutable, then calls to its constructor are static if all of
         // the provided arguments are static.
-        if (symbol.owner.parentAsClass.hasAnnotationSafe(ComposeFqNames.Immutable)) {
-            return areAllArgumentsStatic()
+        if (symbol.owner.parentAsClass.hasAnnotation(ComposeFqNames.Immutable)) {
+            return areAllArgumentsStatic(fileContainingDependent)
         }
         return false
     }
@@ -1065,7 +1073,13 @@ abstract class AbstractComposeLowering(
             IrStatementOrigin.LTEQ
         )
 
-    private fun IrCall.isStatic(): Boolean {
+    /**
+     * Returns whether this expression is static.
+     *
+     * @param fileContainingDependent The file containing the element that depends on the returned
+     * result.
+     */
+    private fun IrCall.isStatic(fileContainingDependent: IrFile?): Boolean {
         val function = symbol.owner
         val fqName = function.kotlinFqName
         return when {
@@ -1077,17 +1091,18 @@ abstract class AbstractComposeLowering(
                 // if the property is a top level constant, then it is static.
                 if (prop.isConst) return true
 
-                val typeIsStable = stabilityInferencer.stabilityOf(type).knownStable()
-                val dispatchReceiverIsStatic = dispatchReceiver?.isStatic() != false
-                val extensionReceiverIsStatic = extensionReceiver?.isStatic() != false
+                val typeIsStable = stabilityInferencer.stabilityOf(type, fileContainingDependent).knownStable()
+                val receiversAreStatic = arguments.all { it?.isStatic(fileContainingDependent) != false }
 
-                // if we see that the property is read-only with a default getter and a
-                // stable return type , then reading the property can also be considered
-                // static if this is a top level property or the subject is also static.
-                if (!prop.isVar &&
+                // If we see that the property is defined in [fileContainingDependent], and is
+                // read-only with a default getter and a stable return type, then reading the
+                // property can also be considered static if this is a top level property or the
+                // subject is also static.
+                if (prop.fileOrNull == fileContainingDependent &&
+                    !prop.isVar &&
                     prop.getter?.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR &&
                     typeIsStable &&
-                    dispatchReceiverIsStatic && extensionReceiverIsStatic
+                    receiversAreStatic
                 ) {
                     return true
                 }
@@ -1098,8 +1113,7 @@ abstract class AbstractComposeLowering(
                 if (
                     getterIsStable &&
                     typeIsStable &&
-                    dispatchReceiverIsStatic &&
-                    extensionReceiverIsStatic
+                    receiversAreStatic
                 ) {
                     return true
                 }
@@ -1114,14 +1128,14 @@ abstract class AbstractComposeLowering(
                 val isStableOperator = fqName.topLevelName() == "kotlin" ||
                         function.hasAnnotation(ComposeFqNames.Stable)
 
-                val typeIsStable = stabilityInferencer.stabilityOf(type).knownStable()
+                val typeIsStable = stabilityInferencer.stabilityOf(type, fileContainingDependent).knownStable()
                 if (!typeIsStable) return false
 
                 if (!isStableOperator) {
                     return false
                 }
 
-                getArgumentsWithIr().all { it.second.isStatic() }
+                getArgumentsWithIr().all { it.second.isStatic(fileContainingDependent) }
             }
 
             origin == null -> {
@@ -1132,8 +1146,8 @@ abstract class AbstractComposeLowering(
                             1 // changed param
                     val expectedArgumentsCount = 1 + syntheticRememberParams // 1 for lambda
                     if (
-                        valueArgumentsCount == expectedArgumentsCount &&
-                        stabilityInferencer.stabilityOf(type).knownStable()
+                        arguments.size == expectedArgumentsCount &&
+                        stabilityInferencer.stabilityOf(type, fileContainingDependent).knownStable()
                     ) {
                         return true
                     }
@@ -1147,7 +1161,7 @@ abstract class AbstractComposeLowering(
                     // thus it is static.
                     return true
                 }
-                if (context.irTrace[ComposeWritableSlices.IS_COMPOSABLE_SINGLETON, this] == true) {
+                if (this.isComposableSingleton) {
                     return true
                 }
 
@@ -1159,20 +1173,27 @@ abstract class AbstractComposeLowering(
                     val isStable = symbol.owner.hasAnnotation(ComposeFqNames.Stable)
                     if (!isStable) return false
 
-                    val typeIsStable = stabilityInferencer.stabilityOf(type).knownStable()
+                    val typeIsStable =
+                        stabilityInferencer.stabilityOf(type, fileContainingDependent).knownStable()
                     if (!typeIsStable) return false
                 }
 
-                areAllArgumentsStatic()
+                areAllArgumentsStatic(fileContainingDependent)
             }
 
             else -> false
         }
     }
 
-    private fun IrMemberAccessExpression<*>.areAllArgumentsStatic(): Boolean {
+    /**
+     * Returns whether all arguments passed to this expression are static.
+     *
+     * @param fileContainingDependent The file containing the element that depends on the returned
+     * result.
+     */
+    private fun IrMemberAccessExpression<*>.areAllArgumentsStatic(fileContainingDependent: IrFile?): Boolean {
         // getArguments includes the receivers!
-        return getArgumentsWithIr().all { (_, argExpression) ->
+        return getArgumentsWithIr().all { [_, argExpression] ->
             when (argExpression) {
                 // In a vacuum, we can't assume varargs are static because they're backed by
                 // arrays. Arrays aren't stable types due to their implicit mutability and
@@ -1182,10 +1203,10 @@ abstract class AbstractComposeLowering(
                 // array implementation detail and check whether all of the parameters sent in the
                 // varargs are static on their own.
                 is IrVararg -> argExpression.elements.all { varargElement ->
-                    (varargElement as? IrExpression)?.isStatic() ?: false
+                    (varargElement as? IrExpression)?.isStatic(fileContainingDependent) ?: false
                 }
 
-                else -> argExpression.isStatic()
+                else -> argExpression.isStatic(fileContainingDependent)
             }
         }
     }
@@ -1208,9 +1229,9 @@ abstract class AbstractComposeLowering(
             to,
             unsafeCoerceIntrinsic!!
         ).apply {
-            putTypeArgument(0, from)
-            putTypeArgument(1, to)
-            putValueArgument(0, argument)
+            typeArguments[0] = from
+            typeArguments[1] = to
+            arguments[0] = argument
         }
 
     fun IrExpression.coerceToUnboxed() =
@@ -1218,16 +1239,14 @@ abstract class AbstractComposeLowering(
 
     // Construct a reference to the JVM specific <unsafe-coerce> intrinsic.
     // This code should be kept in sync with the declaration in JvmSymbols.kt.
-    @OptIn(ObsoleteDescriptorBasedAPI::class)
     private val unsafeCoerceIntrinsic: IrSimpleFunctionSymbol? by lazy {
         if (context.platform.isJvm()) {
             context.irFactory.buildFun {
                 name = Name.special("<unsafe-coerce>")
                 origin = IrDeclarationOrigin.IR_BUILTINS_STUB
             }.apply {
-                @Suppress("DEPRECATION")
-                parent = IrExternalPackageFragmentImpl.createEmptyExternalPackageFragment(
-                    context.moduleDescriptor,
+                parent = createEmptyExternalPackageFragment(
+                    irModule,
                     FqName("kotlin.jvm.internal")
                 )
                 val src = addTypeParameter("T", context.irBuiltIns.anyNType)
@@ -1240,20 +1259,13 @@ abstract class AbstractComposeLowering(
         }
     }
 
-    @OptIn(ObsoleteDescriptorBasedAPI::class)
     fun IrSimpleFunction.sourceKey(): Int {
-        val info = context.irTrace[
-            ComposeWritableSlices.DURABLE_FUNCTION_KEY,
-            this
-        ]
+        val info = this.durableFunctionKey
         if (info != null) {
             info.used = true
             return info.key
         }
-        val signature = symbol.descriptor.computeJvmDescriptor(withName = false)
-        val name = fqNameForIrSerialization
-        val stringKey = "$name$signature"
-        return stringKey.hashCode()
+        return IrMangleComputer(StringBuilder(), MangleMode.FULL, compatibleMode = false).computeMangle(this).hashCode()
     }
 
     /*
@@ -1272,7 +1284,12 @@ abstract class AbstractComposeLowering(
 
     private val cacheFunction by guardedLazy {
         getTopLevelFunctions(ComposeCallableIds.cache).first {
-            it.owner.valueParameters.size == 2 && it.owner.extensionReceiverParameter != null
+            it.owner.parameters.let {
+                it.size == 3 &&
+                        it[0].kind == IrParameterKind.ExtensionReceiver &&
+                        it[1].kind == IrParameterKind.Regular &&
+                        it[2].kind == IrParameterKind.Regular
+            }
         }.owner
     }
 
@@ -1289,19 +1306,20 @@ abstract class AbstractComposeLowering(
             startOffset,
             endOffset,
             returnType,
-            symbol as IrSimpleFunctionSymbol,
+            symbol,
             symbol.owner.typeParameters.size
         ).apply {
-            extensionReceiver = currentComposer
-            putValueArgument(0, invalid)
-            putValueArgument(1, calculation)
-            putTypeArgument(0, returnType)
+            arguments[0] = currentComposer
+            arguments[1] = invalid
+            arguments[2] = calculation
+            typeArguments[0] = returnType
         }
     }
 
     fun irChanged(
         currentComposer: IrExpression,
         value: IrExpression,
+        fileContainingValue: IrFile?,
         inferredStable: Boolean,
         compareInstanceForFunctionTypes: Boolean,
         compareInstanceForUnstableValues: Boolean,
@@ -1315,9 +1333,9 @@ abstract class AbstractComposeLowering(
         // boxed, then we don't want to unnecessarily _unbox_ it. Note that if Kotlin allows for
         // an overridden equals method of inline classes in the future, we may have to avoid the
         // boxing in a different way.
-        val expr = value.unboxValueIfInline()
+        val expr = value.unboxValueIfInline().ordinalIfEnum()
         val type = expr.type
-        val stability = stabilityInferencer.stabilityOf(value)
+        val stability = stabilityInferencer.stabilityOf(value, fileContainingDependent = fileContainingValue)
 
         val primitiveDescriptor = type.toPrimitiveType()
             .let { changedPrimitiveFunctions[it] }
@@ -1330,7 +1348,8 @@ abstract class AbstractComposeLowering(
                     changedFunction
                 }
             irMethodCall(currentComposer, descriptor).also {
-                it.putValueArgument(0, expr)
+                // 0th argument is the composer
+                it.arguments[1] = expr
             }
         } else {
             val descriptor = when {
@@ -1343,8 +1362,54 @@ abstract class AbstractComposeLowering(
                 else -> error("Cannot determine descriptor for irChanged")
             }
             irMethodCall(currentComposer, descriptor).also {
-                it.putValueArgument(0, expr)
+                // 0th argument is the composer
+                it.arguments[1] = expr
             }
+        }
+    }
+
+    private val irEnumOrdinal =
+        context.irBuiltIns.enumClass.owner.properties.single { it.name.asString() == "ordinal" }.getter!!
+
+    private val protobufEnumClassId = ClassId.fromString("com/google/protobuf/Internal.EnumLite")
+
+    private fun IrExpression.ordinalIfEnum(): IrExpression {
+        val cls = type.classOrNull?.owner ?: return this
+        val isEnum = cls.kind == ClassKind.ENUM_CLASS || cls.kind == ClassKind.ENUM_ENTRY
+        val isProtobufEnum = (isEnum || cls.kind == ClassKind.CLASS) && cls.isSubclassOf(protobufEnumClassId)
+
+        if (!isEnum && !isProtobufEnum) {
+            return this
+        }
+
+        val function = if (isProtobufEnum) {
+            // For protobuf enums, we need to use the `getNumber` method instead of `ordinal`
+            cls.functions
+                .single {
+                    it.name.asString() == "getNumber" &&
+                            it.parameters.size == 1 &&
+                            it.parameters[0].kind == IrParameterKind.DispatchReceiver
+                }
+        } else {
+            irEnumOrdinal
+        }
+
+        return if (type.isNullable()) {
+            val enumValue = irTemporary(this, "tmpEnum")
+            irBlock(
+                context.irBuiltIns.intType,
+                statements = listOf(
+                    enumValue,
+                    irIfThenElse(
+                        type = context.irBuiltIns.intType,
+                        condition = irEqual(irGet(enumValue), irNull()),
+                        thenPart = irConst(-1),
+                        elsePart = irCall(function.symbol, dispatchReceiver = irGet(enumValue))
+                    )
+                )
+            )
+        } else {
+            irCall(function.symbol, dispatchReceiver = this)
         }
     }
 
@@ -1360,7 +1425,8 @@ abstract class AbstractComposeLowering(
             startOffset,
             endOffset
         ).also {
-            it.putValueArgument(0, key)
+            // 0th argument is the composer
+            it.arguments[1] = key
         }
     }
 
@@ -1395,30 +1461,31 @@ abstract class AbstractComposeLowering(
 
     private val changedFunction = composerIrClass.functions
         .first {
-            it.name.identifier == "changed" && it.valueParameters.first().type.isNullableAny()
+            it.name.identifier == "changed" &&
+                    it.parameters.first { it.kind == IrParameterKind.Regular }.type.isNullableAny()
         }
 
     private val changedInstanceFunction = composerIrClass.functions
         .firstOrNull {
             it.name.identifier == "changedInstance" &&
-                    it.valueParameters.first().type.isNullableAny()
+                    it.parameters.first { it.kind == IrParameterKind.Regular }.type.isNullableAny()
         } ?: changedFunction
 
     private val startReplaceFunction by guardedLazy {
         composerIrClass.functions.firstOrNull {
-            it.name.identifier == "startReplaceGroup" && it.valueParameters.size == 1
+            it.name.identifier == "startReplaceGroup" && it.parameters.count { it.kind == IrParameterKind.Regular } == 1
         } ?: composerIrClass.functions
             .first {
-                it.name.identifier == "startReplaceableGroup" && it.valueParameters.size == 1
+                it.name.identifier == "startReplaceableGroup" && it.parameters.count { it.kind == IrParameterKind.Regular } == 1
             }
     }
 
     private val endReplaceFunction by guardedLazy {
         composerIrClass.functions.firstOrNull {
-            it.name.identifier == "endReplaceGroup" && it.valueParameters.isEmpty()
+            it.name.identifier == "endReplaceGroup" && it.parameters.none { it.kind == IrParameterKind.Regular }
         } ?: composerIrClass.functions
             .first {
-                it.name.identifier == "endReplaceableGroup" && it.valueParameters.isEmpty()
+                it.name.identifier == "endReplaceableGroup" && it.parameters.none { it.kind == IrParameterKind.Regular }
             }
     }
 
@@ -1439,7 +1506,7 @@ abstract class AbstractComposeLowering(
             .functions
             .filter { it.name.identifier == "changed" }
             .mapNotNull { f ->
-                f.valueParameters.first().type.toPrimitiveType()?.let { primitive ->
+                f.parameters.first { it.kind == IrParameterKind.Regular }.type.toPrimitiveType()?.let { primitive ->
                     primitive to f
                 }
             }
@@ -1453,7 +1520,7 @@ abstract class AbstractComposeLowering(
         endOffset: Int = UNDEFINED_OFFSET,
     ): IrCall {
         return irCall(function, startOffset, endOffset).apply {
-            dispatchReceiver = target
+            arguments[0] = target
         }
     }
 
@@ -1473,7 +1540,7 @@ abstract class AbstractComposeLowering(
         )
     }
 
-    internal fun IrFunction.copyParametersFrom(original: IrFunction) {
+    internal fun IrFunction.copyParametersFrom(original: IrFunction, copyDefaultValues: Boolean = true) {
         val newFunction = this
         // here generic value parameters will be applied
         newFunction.copyTypeParametersFrom(original)
@@ -1483,26 +1550,39 @@ abstract class AbstractComposeLowering(
             source = original,
             target = newFunction
         )
-        newFunction.valueParameters = original.valueParameters.map {
-            val name = dexSafeName(it.name)
-            it.copyTo(
-                newFunction,
-                name = name,
-                type = it.type.remapTypeParameters(original, newFunction),
-                // remapping the type parameters explicitly
-                defaultValue = it.defaultValue?.copyWithNewTypeParams(original, newFunction)
-            )
+        newFunction.parameters = original.parameters.map {
+            when (it.kind) {
+                IrParameterKind.ExtensionReceiver,
+                IrParameterKind.DispatchReceiver,
+                    -> {
+                    it.copyWithNewTypeParams(original, newFunction)
+                }
+                IrParameterKind.Context,
+                IrParameterKind.Regular,
+                    -> {
+                    val name = dexSafeName(it.name)
+                    it.copyTo(
+                        newFunction,
+                        name = name,
+                        type = it.type.remapTypeParameters(original, newFunction),
+                        // remapping the type parameters explicitly
+                        defaultValue = if (copyDefaultValues) {
+                            it.defaultValue?.copyWithNewTypeParams(original, newFunction)
+                        } else {
+                            null
+                        }
+                    ).also { newParam -> newParam.copyAttributes(it) }
+                }
+            }
         }
-        newFunction.dispatchReceiverParameter =
-            original.dispatchReceiverParameter?.copyTo(newFunction)
-        newFunction.extensionReceiverParameter =
-            original.extensionReceiverParameter?.copyWithNewTypeParams(original, newFunction)
 
-        newFunction.valueParameters.forEach {
-            it.defaultValue?.transformDefaultValue(
-                originalFunction = original,
-                newFunction = newFunction
-            )
+        if (copyDefaultValues) {
+            newFunction.parameters.forEach {
+                it.defaultValue?.transformDefaultValue(
+                    originalFunction = original,
+                    newFunction = newFunction
+                )
+            }
         }
     }
 
@@ -1521,75 +1601,218 @@ abstract class AbstractComposeLowering(
         transformChildrenVoid(object : IrElementTransformerVoid() {
             override fun visitGetValue(expression: IrGetValue): IrExpression {
                 val original = super.visitGetValue(expression)
-                val valueParameter =
+                val parameter =
                     (expression.symbol.owner as? IrValueParameter) ?: return original
 
-                val parameterIndex = valueParameter.index
-                if (valueParameter.parent != originalFunction) {
+                val parameterIndex = parameter.indexInParameters
+                if (parameter.parent != originalFunction) {
                     return super.visitGetValue(expression)
-                }
-                if (parameterIndex < 0) {
-                    when (valueParameter) {
-                        originalFunction.dispatchReceiverParameter -> {
-                            return IrGetValueImpl(
-                                expression.startOffset,
-                                expression.endOffset,
-                                newFunction.dispatchReceiverParameter!!.symbol,
-                                expression.origin
-                            )
-                        }
-                        originalFunction.extensionReceiverParameter -> {
-                            return IrGetValueImpl(
-                                expression.startOffset,
-                                expression.endOffset,
-                                newFunction.extensionReceiverParameter!!.symbol,
-                                expression.origin
-                            )
-                        }
-                        else -> {
-                            error("Cannot copy parameter: ${valueParameter.dump()}")
-                        }
-                    }
                 }
                 return IrGetValueImpl(
                     expression.startOffset,
                     expression.endOffset,
-                    newFunction.valueParameters[parameterIndex].symbol,
+                    newFunction.parameters[parameterIndex].symbol,
                     expression.origin
                 )
             }
         })
     }
+
+    protected var IrDeclaration.composeMetadata: ComposeMetadata?
+        get() {
+            val attributeOwner = attributeOwnerId as? IrDeclaration ?: return null
+            return context.metadataDeclarationRegistrar.getCustomMetadataExtension(attributeOwner, COMPOSE_PLUGIN_ID)
+                ?.let { ComposeMetadata(it) }
+        }
+        set(value) {
+            val attributeOwner = attributeOwnerId as? IrDeclaration ?: return
+            if (value != null && attributeOwner.hasFirDeclaration()) {
+                context.metadataDeclarationRegistrar.addCustomMetadataExtension(attributeOwner, COMPOSE_PLUGIN_ID, value.data)
+            }
+        }
+
+    protected val IrFunction.hasNonRestartableAnnotation: Boolean
+        get() = hasAnnotation(ComposeFqNames.NonRestartableComposable)
+
+    protected val IrFunction.hasReadOnlyAnnotation: Boolean
+        get() = hasAnnotation(ComposeFqNames.ReadOnlyComposable)
+
+    protected val IrFunction.hasExplicitGroups: Boolean
+        get() = hasAnnotation(ComposeFqNames.ExplicitGroupsComposable)
+
+    protected val IrFunction.hasNonSkippableAnnotation: Boolean
+        get() = hasAnnotation(ComposeFqNames.NonSkippableComposable)
+
+    private val jvmFieldIrClass =
+        if (context.platform.isJvm()) {
+            getTopLevelClass(Annotations.JvmField).owner
+        } else {
+            null
+        }
+
+    private val jvmSyntheticIrClass =
+        if (context.platform.isJvm()) {
+            getTopLevelClass(
+                ClassId(StandardClassIds.BASE_JVM_PACKAGE, Name.identifier("JvmSynthetic"))
+            ).owner
+        } else {
+            null
+        }
+
+    private val hiddenFromObjCIrClass: IrClass? =
+        if (context.platform.isNative()) {
+            getTopLevelClass(hiddenFromObjCClassId).owner
+        } else {
+            null
+        }
+
+    private val deprecationLevelIrClass = getTopLevelClass(ClassId.fromString("kotlin/DeprecationLevel")).owner
+    private val deprecatedIrClass = getTopLevelClass(ClassId.fromString("kotlin/Deprecated"))
+    private val hiddenDeprecationLevel = deprecationLevelIrClass.declarations.filterIsInstance<IrEnumEntry>()
+        .single { it.name.toString() == "HIDDEN" }.symbol
+
+    private fun jvmField() = jvmFieldIrClass?.let {
+        IrAnnotationImpl.fromSymbolOwner(
+            type = it.defaultType,
+            constructorSymbol = it.constructors.first().symbol
+        )
+    }
+
+    private fun jvmSynthetic() = jvmSyntheticIrClass?.let {
+        IrAnnotationImpl.fromSymbolOwner(
+            type = it.defaultType,
+            constructorSymbol = it.constructors.first().symbol
+        )
+    }
+
+    private fun hiddenFromObjC() = hiddenFromObjCIrClass?.let {
+        IrAnnotationImpl.fromSymbolOwner(
+            type = it.defaultType,
+            constructorSymbol = it.constructors.first().symbol
+        )
+    }
+
+    private fun hiddenDeprecated(message: String) = IrAnnotationImpl.fromSymbolOwner(
+        type = deprecatedIrClass.defaultType,
+        constructorSymbol = deprecatedIrClass.constructors.first { it.owner.isPrimary }
+    ).also {
+        it.arguments[0] = IrConstImpl.string(
+            SYNTHETIC_OFFSET,
+            SYNTHETIC_OFFSET,
+            context.irBuiltIns.stringType,
+            message
+        )
+        it.arguments[2] = IrGetEnumValueImpl(
+            SYNTHETIC_OFFSET,
+            SYNTHETIC_OFFSET,
+            deprecationLevelIrClass.defaultType,
+            hiddenDeprecationLevel
+        )
+    }
+
+    protected fun IrSimpleFunction.copyWithoutBody(): IrSimpleFunction {
+        return context.irFactory.createSimpleFunction(
+            startOffset = startOffset,
+            endOffset = endOffset,
+            origin = origin,
+            name = name,
+            visibility = visibility,
+            isInline = isInline,
+            isExpect = isExpect,
+            returnType = returnType,
+            modality = modality,
+            symbol = IrSimpleFunctionSymbolImpl(),
+            isTailrec = isTailrec,
+            isSuspend = isSuspend,
+            isOperator = isOperator,
+            isInfix = isInfix,
+            isExternal = isExternal,
+            containerSource = containerSource,
+            isFakeOverride = isFakeOverride,
+        ).patchDeclarationParents(parent).also { fn ->
+            fn.copyAnnotationsFrom(this)
+            fn.copyParametersFrom(this)
+            fn.copyAttributes(this)
+        }
+    }
+
+    protected fun IrSimpleFunction.makeStub(): IrSimpleFunction {
+        val source = this
+        val copy = source.copyWithoutBody()
+        copy.isDefaultParamStub = true
+        val newAnnotations = listOfNotNull(
+            jvmSynthetic(),
+            hiddenFromObjC(),
+            hiddenDeprecated("Binary compatibility stub for default parameters")
+        )
+        // Remove existing annotations that are overridden by the new ones
+        copy.annotations = copy.annotations.filterNot { annotation ->
+            newAnnotations.any { it.classId == annotation.classId }
+        }
+        copy.annotations += newAnnotations
+        copy.body = null
+        return copy
+    }
+
+    protected fun IrFunction.shouldBeRestartable(): Boolean {
+        // Only insert observe scopes in non-empty composable function
+        if (body == null || this !is IrSimpleFunction)
+            return false
+
+        // Local functions and members of local classes don't restart, except the method of a
+        // composable SAM conversion class
+        if (isLocal && !isComposableFunInterfaceImplementation) {
+            return false
+        }
+
+        // Do not insert observe scope in an inline function
+        if (isInline)
+            return false
+
+        if (hasNonRestartableAnnotation)
+            return false
+
+        if (hasExplicitGroups)
+            return false
+
+        // Do not insert an observe scope if the function has a return result
+        if (!returnType.isUnit())
+            return false
+
+        if (isComposableDelegatedAccessor())
+            return false
+
+        // Virtual functions with default params are called through wrapper generated in
+        // ComposableDefaultParamLowering. The restartable group is moved to the wrapper, while
+        // the function itself is no longer restartable.
+        if (isVirtualFunctionWithDefaultParam()) {
+            return false
+        }
+
+        // Open functions cannot be restartable since restart logic makes a virtual call (todo: b/329477544)
+        if (modality == Modality.OPEN && parentClassOrNull?.isFinalClass != true) {
+            return false
+        }
+
+        // Check if the descriptor has restart scope calls resolved
+        // Lambdas should be ignored. All composable lambdas are wrapped by a restartable
+        // function wrapper by ComposerLambdaMemoization which supplies the startRestartGroup/
+        // endRestartGroup pair on behalf of the lambda.
+        return origin != IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+    }
+
+    protected fun IrFunction.isVirtualFunctionWithDefaultParam(): Boolean =
+        this is IrSimpleFunction &&
+                (isVirtualFunctionWithDefaultParam == true ||
+                        overriddenSymbols.any { it.owner.isVirtualFunctionWithDefaultParam() })
+
+    fun IrType.isInlineClassType(): Boolean = isInlineClassType(isJvm = context.platform.isJvm())
 }
 
 private val unsafeSymbolsRegex = "[ <>]".toRegex()
 
-fun IrFunction.composerParam(): IrValueParameter? {
-    for (param in valueParameters.asReversed()) {
-        if (param.isComposerParam()) return param
-        if (!param.name.asString().startsWith('$')) return null
-    }
-    return null
-}
-
-fun IrValueParameter.isComposerParam(): Boolean =
-    name == ComposeNames.COMPOSER_PARAMETER && type.classFqName == ComposeFqNames.Composer
-
-// FIXME: There is a `functionN` factory in `IrBuiltIns`, but it currently produces unbound symbols.
-//        We can switch to this and remove this function once KT-54230 is fixed.
-fun IrPluginContext.function(arity: Int): IrClassSymbol =
-    referenceClass(ClassId(FqName("kotlin"), Name.identifier("Function$arity")))!!
-
-@OptIn(ObsoleteDescriptorBasedAPI::class)
-fun IrAnnotationContainer.hasAnnotationSafe(fqName: FqName): Boolean =
-    annotations.any {
-        // compiler helper getAnnotation fails during remapping in [ComposableTypeRemapper], so we
-        // use this impl
-        fqName == it.annotationClass?.descriptor?.fqNameSafe
-    }
-
 // workaround for KT-45361
-val IrConstructorCall.annotationClass
+val IrAnnotation.annotationClass
     get() = type.classOrNull
 
 fun IrDeclaration.hasFirDeclaration(): Boolean = ((this as? IrMetadataSourceOwner)?.metadata as? FirMetadataSource)?.fir != null
@@ -1606,13 +1829,16 @@ inline fun <T> includeFileNameInExceptionTrace(file: IrFile, body: () -> T): T {
 fun FqName.topLevelName() =
     asString().substringBefore(".")
 
+private fun IrClass.isSubclassOf(classId: ClassId) =
+    superTypes.any { it.classOrNull?.owner?.classId == classId }
+
 internal inline fun <reified T : IrElement> T.copyWithNewTypeParams(
     source: IrFunction,
     target: IrFunction,
 ): T {
     val typeParamsAwareSymbolRemapper = object : DeepCopySymbolRemapper() {
         init {
-            for ((orig, new) in source.typeParameters.zip(target.typeParameters)) {
+            for ([orig, new] in source.typeParameters.zip(target.typeParameters)) {
                 typeParameters[orig.symbol] = new.symbol
             }
         }
@@ -1630,3 +1856,65 @@ internal inline fun <reified T : IrElement> T.copyWithNewTypeParams(
     acceptVoid(typeParamsAwareSymbolRemapper)
     return transform(deepCopy, null).patchDeclarationParents(target) as T
 }
+
+fun IrType.isSyntheticComposableFunction() =
+    classOrNull?.owner?.let {
+        it.name.asString().startsWith("ComposableFunction") &&
+                it.packageFqName == InternalPackage
+    } ?: false
+
+fun IrType.isKComposableFunction() =
+    classOrNull?.owner?.let {
+        it.name.asString().startsWith("KComposableFunction") &&
+                it.packageFqName == InternalPackage
+    } ?: false
+
+fun IrFunction.firstParameterOfKind(kind: IrParameterKind) =
+    parameters.firstOrNull { it.kind == kind }
+
+val IrFunction.namedParameters
+    get() = parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }
+
+val IrValueParameter.isReceiver
+    get() = kind == IrParameterKind.ExtensionReceiver || kind == IrParameterKind.DispatchReceiver
+
+fun IrClass.matchingFunctionNForComposable(
+    context: IrPluginContext,
+    invokeFn: IrSimpleFunction,
+    isKFunction: Boolean = false,
+): IrSimpleFunction {
+    val realParams = typeParameters.size - /* return type */ 1
+    // `changedParamCount` must account for the `invoke` dispatch receiver (the function instance),
+    // matching `ComposableTypeRemapper.remapType`; otherwise the arity is off by one $changed slot
+    // at multiples of SLOTS_PER_INT (e.g. a 10-parameter composable lambda).
+    val newArgsSize = realParams + /* composer */ 1 + changedParamCount(realParams, invokeFn.thisParamCount)
+    val newFnClass = if (isKFunction) context.irBuiltIns.kFunctionN(newArgsSize) else context.irBuiltIns.functionN(newArgsSize)
+
+    return newFnClass
+        .functions
+        .first { it.name == invokeFn.name }
+}
+
+fun IrSimpleFunction.lambdaInvokeWithComposerParam(context: IrPluginContext): IrSimpleFunction =
+    parentAsClass.matchingFunctionNForComposable(context, this)
+
+fun IrFunction.isExternalFunction(): Boolean =
+    origin == IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB || origin == IrDeclarationOrigin.FAKE_OVERRIDE && getPackageFragment() is IrExternalPackageFragment
+
+@OptIn(ValueClassBackendAgnosticApi::class)
+fun IrType.isInlineClassType(isJvm: Boolean): Boolean {
+    // Workaround for KT-69856
+    return if (this is IrSimpleType && classifier.owner is IrScript) {
+        false
+    } else {
+        erasedUpperBound.isInlineClass(treatCompatibleFullValueClassesAsInline = !isJvm)
+    }
+}
+
+fun IrFunction.isLambdaInvoke(): Boolean =
+    name == OperatorNameConventions.INVOKE &&
+            parentClassOrNull?.defaultType?.let {
+                it.isFunction() || it.isSyntheticComposableFunction() || it.isKComposableFunction()
+            } ?: false
+
+fun IrCall.isLambdaInvoke() = origin == IrStatementOrigin.INVOKE || symbol.owner.isLambdaInvoke()

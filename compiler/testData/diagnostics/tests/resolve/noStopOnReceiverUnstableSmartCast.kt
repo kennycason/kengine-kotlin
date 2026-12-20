@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface Base {
     val parent: Base
 }
@@ -26,3 +26,6 @@ class Something {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, getter, ifExpression,
+interfaceDeclaration, isExpression, nullableType, override, propertyDeclaration, smartcast, whenExpression */

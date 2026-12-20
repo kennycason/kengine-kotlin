@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-28806
-// FIR_IDENTICAL
 // WITH_STDLIB
 // DIAGNOSTICS: -ERROR_SUPPRESSION, -DEBUG_INFO_SMARTCAST
 import kotlin.contracts.*
@@ -56,3 +56,6 @@ fun test6(x: Any) {
         x.length
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, contractCallsEffect, contracts, disjunctionExpression, functionDeclaration,
+functionalType, ifExpression, isExpression, lambdaLiteral, smartcast, stringLiteral */

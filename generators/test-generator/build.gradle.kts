@@ -1,26 +1,27 @@
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
 }
 
 dependencies {
-    testApi(project(":core:util.runtime"))
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
-    testApi(kotlinStdlib())
-    testImplementation(libs.junit4)
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
-    testRuntimeOnly(libs.junit.jupiter.engine)
-    testApi(project(":generators"))
+    testFixturesApi(project(":core:util.runtime"))
+    testFixturesApi(project(":generators"))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure-utils.common")))
 
-    testImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testRuntimeOnly(project(":core:descriptors.runtime"))
+    testFixturesApi(kotlinStdlib())
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesImplementation(libs.junit.jupiter.api)
+    testFixturesImplementation(intellijCore())
+
+    testFixturesImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
+    testFixturesImplementation(project(":repo:test-runtime"))
 }
 
 sourceSets {
-    "main" { }
-    "test" { projectDefault() }
+    "main" { none() }
+    "test" { none() }
+    "testFixtures" { projectDefault() }
 }
 
-testsJar {}

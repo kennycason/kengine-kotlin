@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Bar<T>(t: T?)
 fun <T> bar(t: T) = Bar(t)
 
@@ -11,3 +11,6 @@ fun accept(arg: Bar<String?>) {
 fun main() {
     accept(b)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, primaryConstructor, propertyDeclaration,
+typeParameter */

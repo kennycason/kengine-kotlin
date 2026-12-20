@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,15 +11,18 @@ import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLFirResolveT
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLFirSingleResolveTarget
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.asResolveTarget
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.tryCollectDesignation
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.withFirDesignationEntry
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.LLFirSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.llFirSession
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkAnalysisReadiness
+import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkCanceled
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.checkTypeRefIsResolved
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.errorWithFirSpecificEntries
 import org.jetbrains.kotlin.fir.FirElementWithResolveState
+import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.java.declarations.FirJavaClass
 import org.jetbrains.kotlin.fir.resolve.defaultType
-import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
+import org.jetbrains.kotlin.fir.resolve.providers.firProvider
 import org.jetbrains.kotlin.fir.resolve.toSymbol
 import org.jetbrains.kotlin.fir.resolve.transformers.FirSupertypeResolverVisitor
 import org.jetbrains.kotlin.fir.resolve.transformers.SupertypeComputationSession
@@ -89,6 +92,7 @@ private class LLFirSuperTypeTargetResolver(
                     resolveToSupertypePhase(resolveTarget)
                 }
 
+                checkCanceled()
                 LLFirSupertypeLazyResolver.checkIsResolved(outerClass)
             }
         }
@@ -102,10 +106,14 @@ private class LLFirSuperTypeTargetResolver(
         }
     }
 
-    override fun doResolveWithoutLock(target: FirElementWithResolveState): Boolean {
-        val isVisited = !visitedElements.add(target)
-        if (isVisited) return true
+    @Deprecated("Should never be called directly, only for override purposes, please use withScript", level = DeprecationLevel.ERROR)
+    override fun withContainingReplSnippet(firReplSnippet: FirReplSnippet, action: () -> Unit) {
+        supertypeResolver.withReplSnippet(firReplSnippet) {
+            action()
+        }
+    }
 
+    override fun doResolveWithoutLock(target: FirElementWithResolveState): Boolean {
         when (target) {
             is FirRegularClass -> performResolve(
                 declaration = target,
@@ -154,7 +162,11 @@ private class LLFirSuperTypeTargetResolver(
         crossinline superTypeUpdater: (List<FirTypeRef>) -> Unit,
     ) {
         // To avoid redundant work, because a publication won't be executed
-        if (declaration.resolvePhase >= resolverPhase) return
+        if (checkAnalysisReadiness(declaration, containingDeclarations, resolverPhase)) return
+
+        // After the readiness check to properly log information,
+        // but the check itself is still required since performResolve might lead to SOE due to the outer class resolution
+        if (declaration in visitedElements) return
 
         declaration.lazyResolveToPhase(resolverPhase.previous)
 
@@ -166,6 +178,10 @@ private class LLFirSuperTypeTargetResolver(
         // "null" means that some other thread is already resolved [declaration] to [resolverPhase]
         if (superTypeRefs == null) return
 
+        // The declaration is marked as visited as soon as the real resolution has started.
+        // Not early to not mark already resolved declarations as visited since they have to be processed separately
+        visitedElements += declaration
+
         // 1. Resolve declaration super type refs
         @Suppress("UNCHECKED_CAST")
         val resolvedSuperTypeRefs = resolver(superTypeRefs as S)
@@ -173,11 +189,7 @@ private class LLFirSuperTypeTargetResolver(
         // 2. Resolve super declarations
         val status = supertypeComputationSession.getSupertypesComputationStatus(declaration)
         if (status is SupertypeComputationStatus.Computed) {
-            supertypeComputationSession.withDeclarationSession(declaration) {
-                for (computedType in status.supertypeRefs) {
-                    crawlSupertype(computedType.coneType)
-                }
-            }
+            crawlAllSupertypes(declaration, status.supertypeRefs)
         }
 
         // 3. Find loops
@@ -192,7 +204,13 @@ private class LLFirSuperTypeTargetResolver(
         }
     }
 
-    private fun FirClassLikeDeclaration.asResolveTarget(): LLFirSingleResolveTarget? = tryCollectDesignation()?.asResolveTarget()
+    fun crawlAllSupertypes(declaration: FirClassLikeDeclaration, superTypeRefs: List<FirResolvedTypeRef>) {
+        supertypeComputationSession.withDeclarationSession(declaration) {
+            for (computedType in superTypeRefs) {
+                crawlSupertype(computedType.coneType)
+            }
+        }
+    }
 
     private fun resolveToSupertypePhase(target: LLFirSingleResolveTarget) {
         LLFirSuperTypeTargetResolver(
@@ -221,7 +239,7 @@ private class LLFirSuperTypeTargetResolver(
             // The `classLikeDeclaration` is not associated with a file, and thus there is no need to resolve it, but it may still point
             // to declarations via its type arguments which need to be collected and have a containing file.
             // For example, a `Function1` could point to a type alias.
-            type.typeArguments.forEach { it.type?.let { crawlSupertype(it) } }
+            type.typeArguments.forEach { it.type?.let(::crawlSupertype) }
         }
     }
 
@@ -230,47 +248,52 @@ private class LLFirSuperTypeTargetResolver(
         if (classLikeDeclaration !is FirClassLikeDeclaration) return
         if (classLikeDeclaration in visitedElements) return
 
-        if (classLikeDeclaration.resolvePhase >= resolverPhase) {
-            visitedElements += classLikeDeclaration
-            if (classLikeDeclaration is FirJavaClass) {
-                // We do not have phases guarantees for Java classes, so we should process them with an assumption
-                // that there are some unresolved supertypes from the declaration site point of view
-                supertypeComputationSession.withDeclarationSession(classLikeDeclaration) {
-                    crawlSupertypeFromResolvedDeclaration(classLikeDeclaration)
-                }
-            } else {
-                crawlSupertypeFromResolvedDeclaration(classLikeDeclaration)
-            }
-
-            return
-        }
+        // The hierarchy could be deep, so we need to check for cancellation periodically
+        checkCanceled()
 
         val resolveTarget = classLikeDeclaration.asResolveTarget()
         if (resolveTarget != null) {
             resolveToSupertypePhase(resolveTarget)
         }
+
+        /**
+         * [resolveToSupertypePhase] doesn't guarantee that the declaration is checked since at that moment it might
+         * be already resolved, so the explicit traversal is required.
+         * [visitedElements] guarantees that the declaration is present in the set only if it wasn't resolved yet
+         */
+        val crawlIsRequired = visitedElements.add(classLikeDeclaration)
+        if (crawlIsRequired && classLikeDeclaration.resolvePhase >= resolverPhase) {
+            crawlSupertypeFromResolvedDeclaration(classLikeDeclaration)
+        }
     }
 
+    /**
+     * We should process [classLikeDeclaration] with an assumption that there are some unresolved supertypes from
+     * the declaration site point of view since the phase provide guarantees only for Kotlin classes that are entry points to the hierarchy.
+     * In other words, classes for which [lazyResolveToPhase] with [FirResolvePhase.SUPER_TYPES] was called
+     */
     private fun crawlSupertypeFromResolvedDeclaration(classLikeDeclaration: FirClassLikeDeclaration) {
-        val parentClass = classLikeDeclaration.outerClass()
-        if (parentClass != null) {
-            crawlSupertype(parentClass.defaultType())
-        }
-
-        val superTypeRefs = when (classLikeDeclaration) {
-            is FirTypeAlias -> listOf(classLikeDeclaration.expandedTypeRef)
-            is FirClass -> classLikeDeclaration.superTypeRefs
-        }
-
-        for (typeRef in superTypeRefs) {
-            val coneType = typeRef.coneTypeOrNull ?: errorWithFirSpecificEntries(
-                "The declaration super type must be resolved, but the actual type reference is not resolved",
-                fir = classLikeDeclaration,
-            ) {
-                withFirEntry("typeRef", typeRef)
+        supertypeComputationSession.withDeclarationSession(classLikeDeclaration) {
+            val parentClass = classLikeDeclaration.outerClass()
+            if (parentClass != null) {
+                crawlSupertype(parentClass.defaultType())
             }
 
-            crawlSupertype(coneType)
+            val superTypeRefs = when (classLikeDeclaration) {
+                is FirTypeAlias -> listOf(classLikeDeclaration.expandedTypeRef)
+                is FirClass -> classLikeDeclaration.superTypeRefs
+            }
+
+            for (typeRef in superTypeRefs) {
+                val coneType = typeRef.coneTypeOrNull ?: errorWithFirSpecificEntries(
+                    "The declaration super type must be resolved, but the actual type reference is not resolved",
+                    fir = classLikeDeclaration,
+                ) {
+                    withFirEntry("typeRef", typeRef)
+                }
+
+                crawlSupertype(coneType)
+            }
         }
     }
 
@@ -279,21 +302,24 @@ private class LLFirSuperTypeTargetResolver(
     }
 }
 
-private fun FirClassLikeDeclaration.outerClass(): FirRegularClass? = symbol.classId.parentClassId?.let { parentClassId ->
-    llFirSession.symbolProvider.getClassLikeSymbolByClassId(parentClassId)?.fir as? FirRegularClass
-}
+private fun FirClassLikeDeclaration.asResolveTarget(): LLFirSingleResolveTarget? = tryCollectDesignation()?.asResolveTarget()
 
-private class LLFirSupertypeComputationSession : SupertypeComputationSession() {
-    var useSiteSessions: PersistentList<LLFirSession> = persistentListOf<LLFirSession>()
+private fun FirClassLikeDeclaration.outerClass(): FirRegularClass? =
+    llFirSession.firProvider.getContainingClass(symbol)?.fir as? FirRegularClass
+
+private open class LLFirSupertypeComputationSession(
+    useSiteSessions: PersistentList<LLFirSession> = persistentListOf(),
+) : SupertypeComputationSession() {
+    var useSiteSessions: PersistentList<LLFirSession> = useSiteSessions
         private set
 
     inline fun withDeclarationSession(declaration: FirClassLikeDeclaration, action: () -> Unit) {
         val newSession = declaration.llFirSession.takeUnless { it == useSiteSessions.lastOrNull() }
         try {
-            newSession?.let { useSiteSessions = useSiteSessions.add(it) }
+            newSession?.let { useSiteSessions = useSiteSessions.adding(it) }
             action()
         } finally {
-            newSession?.let { useSiteSessions = useSiteSessions.removeAt(useSiteSessions.lastIndex) }
+            newSession?.let { useSiteSessions = useSiteSessions.removingAt(useSiteSessions.lastIndex) }
         }
     }
 
@@ -303,8 +329,7 @@ private class LLFirSupertypeComputationSession : SupertypeComputationSession() {
      */
     private val visited: MutableSet<FirClassLikeDeclaration> = hashSetOf()
     private val looped: MutableSet<FirClassLikeDeclaration> = hashSetOf()
-    private val pathSet: MutableSet<FirClassLikeDeclaration> = hashSetOf()
-    private val path: MutableList<FirClassLikeDeclaration> = mutableListOf()
+    private val pathOrderedSet: LinkedHashSet<FirClassLikeDeclaration> = LinkedHashSet()
     // ---------------
 
     /**
@@ -324,12 +349,11 @@ private class LLFirSupertypeComputationSession : SupertypeComputationSession() {
             session = declaration.llFirSession,
             visited = visited,
             looped = looped,
-            pathSet = pathSet,
-            path = path,
+            pathOrderedSet = pathOrderedSet,
+            // LL resolver only works for non-local declarations
+            localClassesNavigationInfo = null,
         )
 
-        require(path.isEmpty()) { "Path should be empty" }
-        require(pathSet.isEmpty()) { "Path set should be empty" }
         visited.clear()
         looped.clear()
         return updatedTypesForDeclarationsWithLoop[declaration]
@@ -338,10 +362,13 @@ private class LLFirSupertypeComputationSession : SupertypeComputationSession() {
     /**
      * We shouldn't try to iterate over unresolved class. Otherwise, it can lead to [ConcurrentModificationException]
      */
-    override fun getResolvedSuperTypeRefsForOutOfSessionDeclaration(classLikeDeclaration: FirClassLikeDeclaration): List<FirResolvedTypeRef>? {
+    override fun getResolvedSuperTypeRefsForOutOfSessionDeclaration(
+        classLikeDeclaration: FirClassLikeDeclaration,
+        useSiteSession: FirSession,
+    ): List<FirResolvedTypeRef> {
         if (classLikeDeclaration.resolvePhase < FirResolvePhase.SUPER_TYPES) return emptyList()
 
-        return super.getResolvedSuperTypeRefsForOutOfSessionDeclaration(classLikeDeclaration)
+        return super.getResolvedSuperTypeRefsForOutOfSessionDeclaration(classLikeDeclaration, useSiteSession)
     }
 
     /**
@@ -361,8 +388,8 @@ private class LLFirSupertypeComputationSession : SupertypeComputationSession() {
      */
     override fun reportLoopErrorRefs(classLikeDeclaration: FirClassLikeDeclaration, supertypeRefs: List<FirResolvedTypeRef>) {
         updatedTypesForDeclarationsWithLoop.merge(classLikeDeclaration, supertypeRefs) { oldRefs, newRefs ->
-            buildList<FirResolvedTypeRef>(oldRefs.size) {
-                for ((old, new) in oldRefs.zip(newRefs)) {
+            buildList(oldRefs.size) {
+                for ([old, new] in oldRefs.zip(newRefs)) {
                     if (old is FirErrorTypeRef) {
                         add(old)
                     } else {
@@ -370,6 +397,119 @@ private class LLFirSupertypeComputationSession : SupertypeComputationSession() {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * This session is designed to be used during local classes resolution to
+ * properly handle non-local classes in the hierarchy to not modify them by the CLI transformer.
+ *
+ * It is not enough to just resolve non-local classes to [FirResolvePhase.SUPER_TYPES] due to classpath substitution.
+ * Such non-local classes have to be processed via [LLFirSuperTypeTargetResolver.crawlAllSupertypes] in the context of local use site.
+ *
+ * ### Example:
+ * ```kotlin
+ * // MODULE: dependency
+ * // FILE: dependency.kt
+ * package org.example
+ *
+ * interface Base
+ *
+ * abstract class Foo : Base
+ *
+ * // MODULE: usage(dependency)
+ * // FILE: usage.kt
+ * package org.example
+ *
+ * interface Base {
+ *     fun bar()
+ *     fun baz()
+ * }
+ *
+ * fun test() {
+ *     abstract class FooImpl : Foo() {
+ *     }
+ * }
+ * ```
+ *
+ * In this case, the entire hierarchy of `Foo` has to be resolved with the local use site session.
+ *
+ * @see LLFirSupertypeComputationSession
+ * @see org.jetbrains.kotlin.fir.resolve.transformers.runSupertypeResolvePhaseForLocalClass
+ */
+internal class LLSupertypeComputationSessionLocalClassesAware : SupertypeComputationSession() {
+    override fun getResolvedSuperTypeRefsForOutOfSessionDeclaration(
+        classLikeDeclaration: FirClassLikeDeclaration,
+        useSiteSession: FirSession,
+    ): List<FirResolvedTypeRef> {
+        if (!classLikeDeclaration.isLocal) {
+            resolveToSupertypePhase(classLikeDeclaration)
+        }
+
+        return super.getResolvedSuperTypeRefsForOutOfSessionDeclaration(classLikeDeclaration, useSiteSession)
+    }
+
+    /**
+     * The non-empty result means the compiler will iterate through the supertypes
+     * and resolve them in the context of [useSiteSession].
+     * In LL it would work even for non-local declarations since this session catches all supertypes
+     * usages and resolves them via [supertypeRefsWithLazyResolve], so the compiler performs no real resolution,
+     * it only triggers it
+     *
+     * @see resolveToSupertypePhase
+     * */
+    override fun supertypeRefs(
+        declaration: FirClassLikeDeclaration,
+        useSiteSession: FirSession,
+    ): List<FirTypeRef> = if (declaration.isLocal) {
+        super.supertypeRefs(declaration, useSiteSession)
+    } else {
+        val resolvedTypeRefs = supertypeRefsWithLazyResolve(declaration, useSiteSession)
+        // If the session is the same, we could optimize the traversal a bit by cutting the supertypes graph.
+        // This is valid since the compiler won't find new cases if the declaration was already processed in this context
+        resolvedTypeRefs.takeIf { declaration.llFirSession != useSiteSession }.orEmpty()
+    }
+
+    /**
+     * No need to care about the local use-site session view since the compiler will
+     * trigger resolution of the hierarchy from this perspective once [supertypeRefs] returns a non-empty list.
+     *
+     * @see supertypeRefs
+     */
+    private fun resolveToSupertypePhase(declaration: FirClassLikeDeclaration) {
+        declaration.lazyResolveToPhase(FirResolvePhase.SUPER_TYPES)
+    }
+
+    private fun supertypeRefsWithLazyResolve(
+        declaration: FirClassLikeDeclaration,
+        useSiteSession: FirSession,
+    ): List<FirResolvedTypeRef> = when (val status = getSupertypesComputationStatus(declaration)) {
+        is SupertypeComputationStatus.Computed -> status.supertypeRefs
+
+        SupertypeComputationStatus.Computing -> {
+            val designation = declaration.asResolveTarget()?.designation
+            errorWithFirSpecificEntries(
+                "Unexpected uncomputed declaration" + if (designation == null) " (no designation)" else "",
+                fir = declaration,
+            ) {
+                designation?.let { withFirDesignationEntry("designation.txt", it) }
+            }
+        }
+
+        SupertypeComputationStatus.NotComputed -> {
+            startComputingSupertypes(declaration)
+
+            resolveToSupertypePhase(declaration)
+
+            val resolvedTypesRefs = super.getResolvedSuperTypeRefsForOutOfSessionDeclaration(declaration, useSiteSession)
+
+            // Resolved references have to be stored in the session so the compiler logic would be able to use them.
+            // Otherwise, the compiler will see the empty list from `supertypeRefs` and will treat it as a supertypes list.
+            // Also, the compiler resolver might try to modify the already resolved non-local declaration without locks
+            // if no resolved status is present
+            storeSupertypes(declaration, resolvedTypesRefs)
+            resolvedTypesRefs
         }
     }
 }

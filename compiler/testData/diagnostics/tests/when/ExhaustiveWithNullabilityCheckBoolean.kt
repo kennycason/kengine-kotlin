@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (POSITIVE)
  *
@@ -12,7 +13,7 @@
 // KT-7857: when exhaustiveness does not take previous nullability checks into account
 fun foo(arg: Boolean?): Int {
     if (arg != null) {
-        return when (<!DEBUG_INFO_SMARTCAST!>arg<!>) {
+        return when (arg) {
             true -> 1
             false -> 0
             // else or null branch should not be required here!
@@ -22,3 +23,6 @@ fun foo(arg: Boolean?): Int {
         return -1
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, ifExpression, integerLiteral, nullableType, smartcast,
+whenExpression, whenWithSubject */

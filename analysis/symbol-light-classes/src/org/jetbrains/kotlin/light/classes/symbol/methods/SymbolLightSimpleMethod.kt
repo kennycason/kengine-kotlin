@@ -1,59 +1,54 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.light.classes.symbol.methods
 
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.psi.*
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.mutate
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
+import org.jetbrains.kotlin.analysis.api.components.asPsiType
+import org.jetbrains.kotlin.analysis.api.session.useSiteSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
-import org.jetbrains.kotlin.analysis.api.types.KaClassType
-import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.analysis.api.types.KaTypeMappingMode
-import org.jetbrains.kotlin.analysis.api.types.KaTypeNullability
+import org.jetbrains.kotlin.analysis.api.types.*
 import org.jetbrains.kotlin.asJava.builder.LightMemberOrigin
 import org.jetbrains.kotlin.asJava.classes.lazyPub
 import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.light.classes.symbol.*
 import org.jetbrains.kotlin.light.classes.symbol.annotations.*
-import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassBase
-import org.jetbrains.kotlin.light.classes.symbol.classes.SymbolLightClassForInterfaceDefaultImpls
+import org.jetbrains.kotlin.light.classes.symbol.classes.*
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.GranularModifiersBox
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.SymbolLightMemberModifierList
 import org.jetbrains.kotlin.light.classes.symbol.modifierLists.with
 import org.jetbrains.kotlin.light.classes.symbol.parameters.SymbolLightTypeParameterList
+import org.jetbrains.kotlin.light.classes.symbol.utils.*
 import org.jetbrains.kotlin.name.JvmStandardClassIds.STRICTFP_ANNOTATION_CLASS_ID
 import org.jetbrains.kotlin.name.JvmStandardClassIds.SYNCHRONIZED_ANNOTATION_CLASS_ID
 import org.jetbrains.kotlin.utils.addToStdlib.ifTrue
 import java.util.*
 
-internal class SymbolLightSimpleMethod(
-    ktAnalysisSession: KaSession,
+internal open class SymbolLightSimpleMethod protected constructor(
     functionSymbol: KaNamedFunctionSymbol,
     lightMemberOrigin: LightMemberOrigin?,
     containingClass: SymbolLightClassBase,
     methodIndex: Int,
     private val isTopLevel: Boolean,
-    argumentsSkipMask: BitSet? = null,
-    private val suppressStatic: Boolean = false,
+    valueParameterPickMask: BitSet?,
+    private val suppressStatic: Boolean,
+    generationMode: MethodGenerationMode,
 ) : SymbolLightMethod<KaNamedFunctionSymbol>(
-    ktAnalysisSession = ktAnalysisSession,
     functionSymbol = functionSymbol,
     lightMemberOrigin = lightMemberOrigin,
     containingClass = containingClass,
     methodIndex = methodIndex,
-    argumentsSkipMask = argumentsSkipMask,
+    valueParameterPickMask = valueParameterPickMask,
+    generationMode = generationMode,
 ) {
     private val _name: String by lazyPub {
         withFunctionSymbol { functionSymbol ->
-            computeJvmMethodName(
-                symbol = functionSymbol,
-                defaultName = functionSymbol.name.asString(),
-            )
+            computeMethodName(functionSymbol, defaultName = functionSymbol.name.asString())
         }
     }
 
@@ -63,16 +58,16 @@ internal class SymbolLightSimpleMethod(
         hasTypeParameters().ifTrue {
             SymbolLightTypeParameterList(
                 owner = this,
-                symbolWithTypeParameterPointer = functionSymbolPointer,
-                ktModule = ktModule,
+                symbolWithTypeParameterPointer = symbolPointer,
+                useSiteModule = useSiteModule,
                 ktDeclaration = functionDeclaration,
             )
         }
     }
 
-    override fun hasTypeParameters(): Boolean =
-        hasTypeParameters(ktModule, functionDeclaration, functionSymbolPointer)
-                || containingClass.isDefaultImplsForInterfaceWithTypeParameters
+    override fun hasTypeParameters(): Boolean {
+        return withFunctionSymbol { it.typeParameters.isNotEmpty() } || containingClass.isDefaultImplsForInterfaceWithTypeParameters
+    }
 
     override fun getTypeParameterList(): PsiTypeParameterList? = _typeParameterList
     override fun getTypeParameters(): Array<PsiTypeParameter> = _typeParameterList?.typeParameters ?: PsiTypeParameter.EMPTY_ARRAY
@@ -83,9 +78,8 @@ internal class SymbolLightSimpleMethod(
             val modality = when {
                 isTopLevel -> PsiModifier.FINAL
                 containingClass is SymbolLightClassForInterfaceDefaultImpls -> null
-                else -> withFunctionSymbol { functionSymbol ->
-                    functionSymbol.computeSimpleModality()?.takeUnless { it.isSuppressedFinalModifier(containingClass, functionSymbol) }
-                }
+                this is SymbolLightMethodForMappedKotlinCollectionMethod -> if (this.isFinal) PsiModifier.FINAL else null
+                else -> withFunctionSymbol { computeMethodModality(it, containingClass) }
             }
 
             GranularModifiersBox.MODALITY_MODIFIERS_MAP.with(modality)
@@ -93,7 +87,7 @@ internal class SymbolLightSimpleMethod(
 
         in GranularModifiersBox.VISIBILITY_MODIFIERS -> {
             ifInlineOnly { return modifiersForInlineOnlyCase() }
-            GranularModifiersBox.computeVisibilityForMember(ktModule, functionSymbolPointer)
+            GranularModifiersBox.computeVisibilityForMember(useSiteModule, symbolPointer)
         }
 
         PsiModifier.STATIC -> {
@@ -103,7 +97,7 @@ internal class SymbolLightSimpleMethod(
             } else {
                 isTopLevel
                         || containingClass is SymbolLightClassForInterfaceDefaultImpls
-                        || withFunctionSymbol { it.isStatic || it.hasJvmStaticAnnotation() }
+                        || withFunctionSymbol { (it.isCompanion || it.hasJvmStaticAnnotation()) }
             }
 
             mapOf(modifier to isStatic)
@@ -144,74 +138,58 @@ internal class SymbolLightSimpleMethod(
 
     private val hasInlineOnlyAnnotation: Boolean by lazyPub { withFunctionSymbol { it.hasInlineOnlyAnnotation() } }
 
-    private val _modifierList: PsiModifierList by lazyPub {
+    override fun getModifierList(): PsiModifierList = cachedValue {
         SymbolLightMemberModifierList(
             containingDeclaration = this,
             modifiersBox = GranularModifiersBox(computer = ::computeModifiers),
             annotationsBox = GranularAnnotationsBox(
                 annotationsProvider = SymbolAnnotationsProvider(
-                    ktModule = ktModule,
-                    annotatedSymbolPointer = functionSymbolPointer,
+                    useSiteModule = useSiteModule,
+                    annotatedSymbolPointer = symbolPointer,
                 ),
+                annotationFilter = jvmExposeBoxedAwareAnnotationFilter,
                 additionalAnnotationsProvider = CompositeAdditionalAnnotationsProvider(
                     NullabilityAnnotationsProvider {
                         if (modifierList.hasModifierProperty(PsiModifier.PRIVATE)) {
-                            KaTypeNullability.UNKNOWN
+                            NullabilityAnnotation.NOT_REQUIRED
                         } else {
                             withFunctionSymbol { functionSymbol ->
                                 when {
                                     functionSymbol.isSuspend -> { // Any?
-                                        KaTypeNullability.NULLABLE
+                                        NullabilityAnnotation.NULLABLE
                                     }
-                                    forceBoxedReturnType(functionSymbol) -> {
-                                        KaTypeNullability.NON_NULLABLE
+                                    shouldEnforceBoxedReturnType(functionSymbol) -> {
+                                        NullabilityAnnotation.NON_NULLABLE
                                     }
                                     else -> {
                                         val returnType = functionSymbol.returnType
-                                        if (isVoidType(returnType)) KaTypeNullability.UNKNOWN else getTypeNullability(returnType)
+                                        if (isVoidType(returnType)) NullabilityAnnotation.NOT_REQUIRED else getRequiredNullabilityAnnotation(
+                                            returnType
+                                        )
                                     }
                                 }
                             }
                         }
                     },
                     MethodAdditionalAnnotationsProvider,
+                    JvmExposeBoxedAdditionalAnnotationsProvider,
                 ),
             )
         )
     }
-
-    override fun getModifierList(): PsiModifierList = _modifierList
 
     override fun isConstructor(): Boolean = false
 
     override fun isOverride(): Boolean = _isOverride
 
     private val _isOverride: Boolean by lazyPub {
-        if (isTopLevel) false else withFunctionSymbol { it.isOverride }
+        withFunctionSymbol { it.isOverride }
     }
 
-    // Inspired by KotlinTypeMapper#forceBoxedReturnType
-    private fun KaSession.forceBoxedReturnType(functionSymbol: KaNamedFunctionSymbol): Boolean {
-        val returnType = functionSymbol.returnType
-        // 'invoke' methods for lambdas, function literals, and callable references
-        // implicitly override generic 'invoke' from a corresponding base class.
-        if (functionSymbol.isBuiltinFunctionInvoke && isInlineClassType(returnType))
-            return true
-
-        return returnType.isPrimitiveBacked &&
-                functionSymbol.allOverriddenSymbols.any { overriddenSymbol ->
-                    !overriddenSymbol.returnType.isPrimitiveBacked
-                }
-    }
-
-    @Suppress("UnusedReceiverParameter")
-    private fun KaSession.isInlineClassType(type: KaType): Boolean {
-        return ((type as? KaClassType)?.symbol as? KaNamedClassSymbol)?.isInline == true
-    }
-
-    private fun KaSession.isVoidType(type: KaType): Boolean {
+    context(session: KaSession)
+    private fun isVoidType(type: KaType): Boolean {
         val expandedType = type.fullyExpandedType
-        return expandedType.isUnitType && expandedType.nullability != KaTypeNullability.NULLABLE
+        return expandedType.classId == KaStandardTypeClassIds.UNIT && !expandedType.isMarkedNullable
     }
 
     private val _returnedType: PsiType by lazyPub {
@@ -222,7 +200,7 @@ internal class SymbolLightSimpleMethod(
                 functionSymbol.returnType.takeUnless { isVoidType(it) } ?: return@withFunctionSymbol PsiTypes.voidType()
             }
 
-            val typeMappingMode = if (forceBoxedReturnType(functionSymbol))
+            val typeMappingMode = if (shouldEnforceBoxedReturnType(functionSymbol))
                 KaTypeMappingMode.RETURN_TYPE_BOXED
             else
                 KaTypeMappingMode.RETURN_TYPE
@@ -233,16 +211,99 @@ internal class SymbolLightSimpleMethod(
                 typeMappingMode,
                 this@SymbolLightSimpleMethod.containingClass.isAnnotationType,
                 suppressWildcards = suppressWildcards(),
-                forceValueClassResolution = canHaveValueClassInSignature(),
                 allowNonJvmPlatforms = true,
             )
         } ?: nonExistentType()
     }
 
-    /**
-     * @see org.jetbrains.kotlin.light.classes.symbol.methods.canHaveValueClassInSignature
-     */
-    fun canHaveValueClassInSignature(): Boolean = isTopLevel || withFunctionSymbol { it.hasJvmNameAnnotation() }
-
     override fun getReturnType(): PsiType = _returnedType
+
+    companion object {
+        /**
+         * @param suppressInlineClass whether suppress the [containingClass] check for [isInlineClass]
+         * @param staticsFromCompanion whether this function was called to materialize static members from a companion object
+         * inside the containing class
+         */
+        context(_: KaSession)
+        internal fun createSimpleMethods(
+            containingClass: SymbolLightClassBase,
+            result: MutableList<PsiMethod>,
+            functionSymbol: KaNamedFunctionSymbol,
+            lightMemberOrigin: LightMemberOrigin?,
+            methodIndex: Int,
+            isTopLevel: Boolean,
+            suppressStatic: Boolean = false,
+            suppressInlineClass: Boolean = false,
+            staticsFromCompanion: Boolean = false,
+        ) {
+            ProgressManager.checkCanceled()
+
+            if (functionSymbol.name.isSpecial || functionSymbol.hasReifiedParameters || isHiddenOrSynthetic(functionSymbol)) return
+            if (staticsFromCompanion && !functionSymbol.hasJvmStaticAnnotation()) return
+
+            val hasJvmNameAnnotation = functionSymbol.hasJvmNameAnnotation()
+            val exposeBoxedMode = functionSymbol.jvmExposeBoxedMode()
+            val hasInlineClassInReturnType = hasInlineClassInReturnType(functionSymbol)
+
+            val isNonMaterializableInlineClassFunction = !suppressInlineClass &&
+                    // Static methods should be materialized even inside inline classes if possible
+                    !staticsFromCompanion &&
+                    containingClass.isInlineClass &&
+                    // Overrides are materialized by default
+                    !functionSymbol.isOverride
+
+            val isSuspend = functionSymbol.isSuspend
+            val isOverridable = functionSymbol.isOverridable()
+            val isEffectivelyPrivate = functionSymbol.isEffectivelyPrivate()
+            createMethodsJvmOverloadsAware(
+                declaration = functionSymbol,
+                methodIndexBase = methodIndex,
+            ) { methodIndex, valueParameterPickMask, hasInlineClassInParameterType ->
+                val hasMangledNameDueToInlineClassesInSignature = hasMangledNameDueToInlineClassesInSignature(
+                    // Not every inline class in a parameter position mangles the name, so the check cannot be reused from above
+                    hasManglingInlineClassInParameterType = hasManglingInlineClassInParameterPosition(
+                        callableSymbol = functionSymbol,
+                        valueParameterPickMask = valueParameterPickMask,
+                    ),
+                    hasInlineClassInReturnType = hasInlineClassInReturnType,
+                    isTopLevel = isTopLevel,
+                )
+
+                val generationMode = methodGeneration(
+                    exposeBoxedMode = exposeBoxedMode,
+                    hasInlineClassInParameterType = hasInlineClassInParameterType,
+                    hasInlineClassInReturnType = hasInlineClassInReturnType,
+                    isAffectedByInlineClass = hasMangledNameDueToInlineClassesInSignature || isNonMaterializableInlineClassFunction,
+                    hasJvmNameAnnotation = hasJvmNameAnnotation,
+                    isSuspend = isSuspend,
+                    isOverridable = isOverridable,
+                    isEffectivelyPrivate = isEffectivelyPrivate,
+                ) ?: return@createMethodsJvmOverloadsAware
+
+                result += SymbolLightSimpleMethod(
+                    functionSymbol = functionSymbol,
+                    lightMemberOrigin = lightMemberOrigin,
+                    containingClass = containingClass,
+                    methodIndex = methodIndex,
+                    isTopLevel = isTopLevel,
+                    valueParameterPickMask = valueParameterPickMask,
+                    suppressStatic = suppressStatic,
+                    generationMode = generationMode,
+                )
+
+                if (generationMode is MethodGenerationMode.Boxed && generationMode.isRegularMethodRequired) {
+                    result += SymbolLightSimpleMethod(
+                        functionSymbol = functionSymbol,
+                        lightMemberOrigin = lightMemberOrigin,
+                        containingClass = containingClass,
+                        methodIndex = methodIndex,
+                        isTopLevel = isTopLevel,
+                        valueParameterPickMask = valueParameterPickMask,
+                        suppressStatic = suppressStatic,
+                        generationMode = MethodGenerationMode.Regular(),
+                    )
+                }
+            }
+        }
+    }
 }

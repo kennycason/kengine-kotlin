@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: A.java
 
@@ -12,3 +12,5 @@ public class A<T> {
 fun test(x: A.B) {
     x.add { }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaType, lambdaLiteral, samConversion */

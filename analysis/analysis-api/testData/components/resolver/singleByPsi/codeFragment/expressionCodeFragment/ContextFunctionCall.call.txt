@@ -1,15 +1,16 @@
-KtNameReferenceExpression(138,142): 'test'
-  KaSuccessCallInfo:
+KtNameReferenceExpression(136,140): 'test'
+  KaSimpleCallResolutionSuccess:
     call = KaSimpleFunctionCall:
-      argumentMapping = {}
-      isImplicitInvoke = false
-      partiallyAppliedSymbol = KaPartiallyAppliedSymbol:
-        dispatchReceiver = null
-        extensionReceiver = null
-        signature = KaFunctionSignature:
-          receiverType = null
-          returnType = kotlin.Unit
-          symbol = /test(): kotlin.Unit
-          valueParameters = []
-          callableId = /test
+      contextArgumentMapping = {}
+      contextArguments = []
+      dispatchReceiver = null
+      extensionReceiver = null
+      signature = KaFunctionSignature:
+        receiverType = null
+        returnType = kotlin.Unit
+        symbol = /test(): kotlin.Unit
+        valueParameters = []
+        contextParameters = []
+        callableId = /test
       typeArgumentsMapping = {}
+      valueArgumentMapping = {}

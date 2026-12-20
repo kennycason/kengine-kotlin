@@ -3,7 +3,7 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName", "DuplicatedCode")
+@file:Suppress("DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests.tcs
 
@@ -92,13 +92,14 @@ class IdeBinaryDependencyResolverTest {
             enableDependencyVerification(false)
             applyMultiplatformPlugin()
             plugins.apply("com.android.library")
-            androidExtension.compileSdkVersion(33)
+            androidExtension.configureDefaults()
             repositories.mavenCentralCacheRedirector()
         }
 
         /* Setup android target and add MVIKotlin dependency */
         val kotlin = project.multiplatformExtension
         kotlin.applyDefaultHierarchyTemplate()
+        @Suppress("DEPRECATION")
         kotlin.androidTarget()
         val commonMain = kotlin.sourceSets.getByName("commonMain")
         commonMain.dependencies {

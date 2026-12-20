@@ -1,10 +1,10 @@
+// LANGUAGE: +MultiPlatformProjects
 // ISSUE: KT-57250
 // WITH_STDLIB
 // OPT_IN: kotlin.ExperimentalMultiplatform
-// LANGUAGE: +MultiPlatformProjects
+// IGNORE_HMPP: JVM, JS_IR
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 // FILE: common.kt
 
 expect class C()
@@ -28,8 +28,7 @@ actual annotation class WithActual(actual val x: Int)
 
 actual fun k() = "K"
 
-// MODULE: common2
-// TARGET_PLATFORM: Common
+// MODULE: common2(common)
 // FILE: common2.kt
 
 @WithoutActual("OK")

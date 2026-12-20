@@ -1,8 +1,9 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-49160
 // CHECK_TYPE_WITH_EXACT
 
 fun test() {
-    val outerBuildee = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> outerBuild@ {
+    val outerBuildee = build outerBuild@ {
         fun localFunction() {
             val innerBuildee = build innerBuild@ {
                 this@outerBuild.setTypeVariable(TargetType())
@@ -15,7 +16,7 @@ fun test() {
     }
     // exact type equality check — turns unexpected compile-time behavior into red code
     // considered to be non-user-reproducible code for the purposes of these tests
-    checkExactType<Buildee<TargetType>>(<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>outerBuildee<!>)
+    checkExactType<Buildee<TargetType>>(outerBuildee)
 }
 
 
@@ -31,3 +32,7 @@ class Buildee<TV> {
 fun <PTV> build(instructions: Buildee<PTV>.() -> Unit): Buildee<PTV> {
     return Buildee<PTV>().apply(instructions)
 }
+
+/* GENERATED_FIR_TAGS: assignment, checkNotNullCall, classDeclaration, functionDeclaration, functionalType,
+lambdaLiteral, localFunction, localProperty, nullableType, propertyDeclaration, stringLiteral, thisExpression,
+typeParameter, typeWithExtension */

@@ -126,7 +126,7 @@ private class JsIrAstSerializer {
             }
         }
 
-        writeCollection(fragment.imports.entries) { (signatureId, statement) ->
+        writeCollection(fragment.imports.entries) { [signatureId, statement] ->
             writeInt(internalizeString(signatureId))
             writeStatement(statement)
         }
@@ -137,7 +137,7 @@ private class JsIrAstSerializer {
         writeCompositeBlock(fragment.exports)
         writeCompositeBlock(fragment.polyfills)
 
-        writeCollection(fragment.nameBindings.entries) { (key, name) ->
+        writeCollection(fragment.nameBindings.entries) { [key, name] ->
             writeInt(internalizeString(key))
             writeInt(internalizeName(name))
         }
@@ -146,7 +146,7 @@ private class JsIrAstSerializer {
             writeInt(internalizeString(it))
         }
 
-        writeCollection(fragment.classes.entries) { (name, model) ->
+        writeCollection(fragment.classes.entries) { [name, model] ->
             writeInt(internalizeName(name))
             writeIrIcModel(model)
         }
@@ -170,7 +170,7 @@ private class JsIrAstSerializer {
     }
 
     private fun DataWriter.writeIrIcModel(classModel: JsIrIcClassModel) {
-        writeCollection(classModel.superClasses) {
+        writeCollection(classModel.dependsOnClasses) {
             writeInt(internalizeName(it))
         }
         writeCompositeBlock(classModel.preDeclarationBlock)
@@ -287,19 +287,19 @@ private class JsIrAstSerializer {
 
             override fun visitForIn(x: JsForIn) {
                 writeByte(StatementIds.FOR_IN)
-                ifNotNull(x.iterVarName) {
-                    writeInt(internalizeName(it))
-                }
-                ifNotNull(x.iterExpression) { writeExpression(it) }
-                writeExpression(x.objectExpression)
-                writeStatement(x.body)
+                writeIterableLoop(x)
+            }
+
+            override fun visitForOf(x: JsForOf) {
+                writeByte(StatementIds.FOR_OF)
+                writeIterableLoop(x)
             }
 
             override fun visitTry(x: JsTry) {
                 writeByte(StatementIds.TRY)
                 writeBlock(x.tryBlock)
                 writeCollection(x.catches) { c ->
-                    writeInt(internalizeName(c.parameter.name))
+                    writeDeclarable(c.parameter.declarable)
                     writeBlock(c.body)
                 }
                 ifNotNull(x.finallyBlock) { writeBlock(it) }
@@ -310,6 +310,10 @@ private class JsIrAstSerializer {
 
                 when (val subject = export.subject) {
                     is JsExport.Subject.All -> writeByte(ExportType.ALL)
+                    is JsExport.Subject.Default -> {
+                        writeByte(ExportType.DEFAULT)
+                        writeInt(internalizeName(subject.name.name!!))
+                    }
                     is JsExport.Subject.Elements -> {
                         writeByte(ExportType.ITEMS)
                         writeCollection(subject.elements) {
@@ -404,6 +408,24 @@ private class JsIrAstSerializer {
                 writeInt(internalizeString(x.value))
             }
 
+            override fun visitTemplateString(x: JsTemplateStringLiteral) {
+                writeByte(ExpressionIds.TEMPLATE_STRING_LITERAL)
+                ifNotNull(x.tag) { writeExpression(it) }
+                writeCollection(x.segments) {
+                    writeExpression(it)
+                }
+            }
+
+            override fun visitTemplateSegmentString(x: JsTemplateStringLiteral.Segment.StringLiteral) {
+                writeByte(ExpressionIds.TEMPLATE_ELEMENT_STRING)
+                writeInt(internalizeString(x.value))
+            }
+
+            override fun visitTemplateSegmentInterpolation(x: JsTemplateStringLiteral.Segment.Interpolation) {
+                writeByte(ExpressionIds.TEMPLATE_ELEMENT_INTERPOLATION)
+                writeExpression(x.expression)
+            }
+
             override fun visitRegExp(x: JsRegExp) {
                 writeByte(ExpressionIds.REG_EXP)
                 writeInt(internalizeString(x.pattern))
@@ -413,6 +435,11 @@ private class JsIrAstSerializer {
             override fun visitInt(x: JsIntLiteral) {
                 writeByte(ExpressionIds.INT_LITERAL)
                 writeInt(x.value)
+            }
+
+            override fun visitBigInt(x: JsBigIntLiteral) {
+                writeByte(ExpressionIds.BIGINT_LITERAL)
+                writeByteArray(x.value.toByteArray())
             }
 
             override fun visitDouble(x: JsDoubleLiteral) {
@@ -430,8 +457,17 @@ private class JsIrAstSerializer {
             override fun visitObjectLiteral(x: JsObjectLiteral) {
                 writeByte(ExpressionIds.OBJECT_LITERAL)
                 writeCollection(x.propertyInitializers) {
-                    writeExpression(it.labelExpr)
-                    writeExpression(it.valueExpr)
+                    when (it!!) {
+                        is JsPropertyInitializer.KeyValue -> {
+                            writeInt(PropertyInitializerKinds.KEY_VALUE)
+                            writeExpression(it.labelExpr)
+                            writeExpression(it.valueExpr)
+                        }
+                        is JsPropertyInitializer.Spread -> {
+                            writeInt(PropertyInitializerKinds.SPREAD)
+                            writeExpression(it.expression)
+                        }
+                    }
                 }
                 writeBoolean(x.isMultiline)
             }
@@ -459,7 +495,7 @@ private class JsIrAstSerializer {
 
             override fun visitDocComment(comment: JsDocComment) {
                 writeByte(ExpressionIds.DOC_COMMENT)
-                writeCollection(comment.tags.entries) { (name, value) ->
+                writeCollection(comment.tags.entries) { [name, value] ->
                     writeInt(internalizeString(name))
 
                     ifNotNull(value as? JsNameRef) {
@@ -542,6 +578,57 @@ private class JsIrAstSerializer {
                 writeByte(ExpressionIds.YIELD)
                 ifNotNull(x.expression) { writeExpression(it) }
             }
+
+            override fun visitYieldStar(x: JsYieldStar) {
+                writeByte(ExpressionIds.YIELD_STAR)
+                ifNotNull(x.expression) { writeExpression(it) }
+            }
+
+            override fun visitSpread(spread: JsSpread) {
+                writeByte(ExpressionIds.SPREAD)
+                writeExpression(spread.expression)
+            }
+
+            override fun visitSimpleAssignment(x: JsAssignmentOperation.Simple) {
+                writeByte(ExpressionIds.SIMPLE_ASSIGNMENT)
+                writeExpression(x.target)
+                writeExpression(x.value)
+            }
+
+            override fun visitDestructuringAssignment(x: JsAssignmentOperation.Destructuring) {
+                writeByte(ExpressionIds.DESTRUCTURING_ASSIGNMENT)
+                writeDeclarable(x.pattern)
+                writeExpression(x.value)
+            }
+
+            override fun visitNamedDeclarable(declarable: JsDeclarable.Named) {
+                writeByte(DeclarableIds.NAMED)
+                writeInt(internalizeName(declarable.name))
+            }
+
+            override fun visitArrayPatternDeclarable(pattern: JsDeclarable.ArrayPattern) {
+                writeByte(DeclarableIds.ARRAY_PATTERN)
+                writeCollection(pattern.elements) {
+                    when (it) {
+                        is JsBindingArrayItem.Element -> {
+                            writeByte(ArrayPatternItemKinds.ELEMENT)
+                            writeBindingElement(it.element)
+                        }
+                        is JsBindingArrayItem.Hole ->
+                            writeByte(ArrayPatternItemKinds.HOLE)
+                    }
+                }
+            }
+
+            override fun visitObjectPatternDeclarable(pattern: JsDeclarable.ObjectPattern) {
+                writeByte(DeclarableIds.OBJECT_PATTERN)
+                writeCollection(pattern.properties) {
+                    ifNotNull(it.propertyName) { name ->
+                        writeExpression(name)
+                    }
+                    writeBindingElement(it.element)
+                }
+            }
         }
 
         withComments(expression) {
@@ -561,6 +648,18 @@ private class JsIrAstSerializer {
         ifNotNull(module.plainReference) { writeExpression(it) }
     }
 
+    private fun DataWriter.writeIterableLoop(x: JsIterableLoop) {
+        ifNotNull(x.bindingVarVariant) {
+            writeInt(it.ordinal)
+        }
+        ifNotNull(x.bindingDeclarable) {
+            writeDeclarable(it)
+        }
+        ifNotNull(x.bindingExpression) { writeExpression(it) }
+        writeExpression(x.iterableExpression)
+        writeStatement(x.body)
+    }
+
     private fun DataWriter.writeFunction(function: JsFunction) {
         writeBlock(function.body)
         writeCollection(function.parameters) { writeParameter(it) }
@@ -568,12 +667,19 @@ private class JsIrAstSerializer {
         ifNotNull(function.name) {
             writeInt(internalizeName(it))
         }
+        ifNotNull(function.computedName) {
+            writeExpression(function.computedName)
+        }
         writeBoolean(function.isLocal)
         writeBoolean(function.isEs6Arrow)
     }
 
     private fun DataWriter.writeParameter(parameter: JsParameter) {
-        writeInt(internalizeName(parameter.name))
+        writeDeclarable(parameter.declarable)
+        ifNotNull(parameter.defaultValue) {
+            writeExpression(it)
+        }
+        writeBoolean(parameter.isRest)
         writeBoolean(parameter.hasDefaultValue)
     }
 
@@ -587,14 +693,52 @@ private class JsIrAstSerializer {
     }
 
     private fun DataWriter.writeVars(vars: JsVars) {
+        writeInt(vars.variant.ordinal)
         writeBoolean(vars.isMultiline)
         writeCollection(vars.vars) { varDecl ->
             withLocation(varDecl) {
-                writeInt(internalizeName(varDecl.name))
+                writeDeclarable(varDecl.declarable)
                 ifNotNull(varDecl.initExpression) { writeExpression(it) }
             }
         }
         ifNotNull(vars.exportedPackage) { writeInt(internalizeString(it)) }
+    }
+
+    private fun DataWriter.writeDeclarable(declarable: JsDeclarable) {
+        when (declarable) {
+            is JsDeclarable.Named -> {
+                writeByte(DeclarableIds.NAMED)
+                writeInt(internalizeName(declarable.name))
+            }
+            is JsDeclarable.ArrayPattern -> {
+                writeByte(DeclarableIds.ARRAY_PATTERN)
+                writeCollection(declarable.elements) {
+                    when (it) {
+                        is JsBindingArrayItem.Element -> {
+                            writeByte(ArrayPatternItemKinds.ELEMENT)
+                            writeBindingElement(it.element)
+                        }
+                        is JsBindingArrayItem.Hole ->
+                            writeByte(ArrayPatternItemKinds.HOLE)
+                    }
+                }
+            }
+            is JsDeclarable.ObjectPattern -> {
+                writeByte(DeclarableIds.OBJECT_PATTERN)
+                writeCollection(declarable.properties) {
+                    ifNotNull(it.propertyName) { name ->
+                        writeExpression(name)
+                    }
+                    writeBindingElement(it.element)
+                }
+            }
+        }
+    }
+
+    private fun DataWriter.writeBindingElement(bindingElement: JsBindingElement) {
+        writeDeclarable(bindingElement.target)
+        ifNotNull(bindingElement.defaultValue) { writeExpression(it) }
+        writeBoolean(bindingElement.isSpread)
     }
 
     private fun internalizeName(name: JsName): Int = nameMap.getOrPut(name) {

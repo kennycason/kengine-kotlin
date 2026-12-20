@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-56445
 
@@ -12,3 +11,5 @@ fun test() {
         "b" to ::bar,
     )
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, integerLiteral, nullableType, stringLiteral */

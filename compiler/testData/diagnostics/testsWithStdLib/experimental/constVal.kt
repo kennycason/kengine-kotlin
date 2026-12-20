@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // FILE: api.kt
 
@@ -31,7 +32,7 @@ package usage2
 import api.*
 
 // TODO: there should be no warning here
-@Anno(<!OPT_IN_USAGE!>MEANING<!>)
+@Anno(MEANING)
 fun usage() {}
 
 // FILE: usage-none.kt
@@ -42,3 +43,6 @@ import api.*
 
 @Anno(<!OPT_IN_USAGE!>MEANING<!>)
 fun usage() {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetFile, classReference, const, functionDeclaration,
+integerLiteral, primaryConstructor, propertyDeclaration */

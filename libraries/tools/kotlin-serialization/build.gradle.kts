@@ -1,12 +1,13 @@
+import org.gradle.plugin.compatibility.compatibility
+
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     id("gradle-plugin-common-configuration")
 }
 
 dependencies {
     commonApi(platform(project(":kotlin-gradle-plugins-bom")))
-
-    commonCompileOnly(project(":kotlin-gradle-plugin"))
-    commonCompileOnly(project(":kotlin-compiler-embeddable"))
 }
 
 gradlePlugin {
@@ -16,6 +17,12 @@ gradlePlugin {
             displayName = "Kotlin compiler plugin for kotlinx.serialization library"
             description = displayName
             implementationClass = "org.jetbrains.kotlinx.serialization.gradle.SerializationGradleSubplugin"
+
+            compatibility {
+                features {
+                    configurationCache = true
+                }
+            }
         }
     }
 }

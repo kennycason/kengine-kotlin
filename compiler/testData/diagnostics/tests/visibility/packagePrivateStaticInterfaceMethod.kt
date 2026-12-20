@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 // FILE: javapackage/PackagePrivateGrandparentInterface.java
 
@@ -27,3 +27,5 @@ class Child : PublicParentClass() {
         return publicStaticField                                          // Ok!
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaProperty, javaType */

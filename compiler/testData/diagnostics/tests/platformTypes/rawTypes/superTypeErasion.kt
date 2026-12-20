@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: BaseOperation.java
 class BaseOperation<T extends Bar, L extends Foo<T>> {}
@@ -16,3 +16,5 @@ public class Test extends BaseOperation {}
 fun main() {
     val x = Test()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, localProperty, propertyDeclaration */

@@ -5,13 +5,14 @@
 
 package org.jetbrains.kotlin.gradle.targets.native.toolchain
 
+import org.gradle.api.Named
 import org.gradle.api.Project
 import org.gradle.api.attributes.Attribute
 import org.gradle.api.attributes.AttributesSchema
 import org.jetbrains.kotlin.gradle.plugin.KOTLIN_NATIVE_BUNDLE_CONFIGURATION_NAME
+import org.jetbrains.kotlin.gradle.targets.native.toolchain.KotlinNativeBundleArtifactFormat.attribute
 import org.jetbrains.kotlin.gradle.utils.NativeCompilerDownloader
 import org.jetbrains.kotlin.gradle.utils.maybeCreateResolvable
-import org.jetbrains.kotlin.gradle.utils.setAttribute
 
 /**
  * This class provides functionality for setting up attributes matching strategy and
@@ -24,9 +25,13 @@ internal object KotlinNativeBundleArtifactFormat {
     val attribute: Attribute<KotlinNativeBundleArtifactsTypes> =
         Attribute.of("kotlin.native.bundle.type", KotlinNativeBundleArtifactsTypes::class.java)
 
-    internal enum class KotlinNativeBundleArtifactsTypes {
-        ARCHIVE,
-        DIRECTORY
+    internal enum class KotlinNativeBundleArtifactsTypes : Named {
+        DIRECTORY;
+
+        /**
+         * @return The name of the native bundle artifacts type.
+         */
+        override fun getName(): String = name.lowercase()
     }
 
     /**
@@ -38,34 +43,11 @@ internal object KotlinNativeBundleArtifactFormat {
         attributesSchema.attribute(attribute)
     }
 
-    /**
-     * Sets up the necessary transformations for handling artifact types "tar.gz" and "zip" in the given project.
-     *
-     * @param project The project in which to set up the transformations.
-     */
-    internal fun setupTransform(project: Project) {
-        project.dependencies.artifactTypes.maybeCreate("tar.gz").also { artifactType ->
-            artifactType.attributes.setAttribute(attribute, KotlinNativeBundleArtifactsTypes.ARCHIVE)
-        }
-
-        project.dependencies.artifactTypes.maybeCreate("zip").also { artifactType ->
-            artifactType.attributes.setAttribute(attribute, KotlinNativeBundleArtifactsTypes.ARCHIVE)
-        }
-
-        project.dependencies.registerTransform(UnzipTransformationAction::class.java) { transform ->
-            transform.from.setAttribute(attribute, KotlinNativeBundleArtifactsTypes.ARCHIVE)
-            transform.to.setAttribute(attribute, KotlinNativeBundleArtifactsTypes.DIRECTORY)
-        }
-    }
-
     internal fun addKotlinNativeBundleConfiguration(project: Project) {
         project.configurations
             .maybeCreateResolvable(KOTLIN_NATIVE_BUNDLE_CONFIGURATION_NAME) {
                 defaultDependencies {
                     it.add(project.dependencies.create(NativeCompilerDownloader.getCompilerDependencyNotation(project)))
-                }
-                if (!attributes.contains(attribute)) {
-                    attributes.setAttribute(attribute, KotlinNativeBundleArtifactsTypes.DIRECTORY)
                 }
             }
     }

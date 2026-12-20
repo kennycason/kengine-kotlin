@@ -1,4 +1,3 @@
-// FIR_IDENTICAL
 // KT-46529
 
 // FILE: PrefixJava.java
@@ -18,10 +17,10 @@ public class PrefixJava {
 
 fun test() {
     //not generated because doesn't have prefix from class level @Accessors
-    assertEquals(PrefixJava().<!UNRESOLVED_REFERENCE!>propA<!>, "A")
+    val propA = PrefixJava().<!UNRESOLVED_REFERENCE!>propA<!>
     //not generated because doesn't have prefix from config
-    assertEquals(PrefixJava().<!UNRESOLVED_REFERENCE!>propC<!>, "C")
-    assertEquals(PrefixJava().propD, "D")
+    val propC = PrefixJava().<!FUNCTION_CALL_EXPECTED!>propC<!>
+    val propD = PrefixJava().<!UNRESOLVED_REFERENCE!>propD<!>
 }
 
 // FILE: lombok.config

@@ -5,19 +5,23 @@
 
 package org.jetbrains.kotlin.kotlinp
 
-import kotlin.metadata.*
 import kotlin.contracts.ExperimentalContracts
+import kotlin.metadata.*
 
 abstract class Kotlinp(protected val settings: Settings) {
     fun renderAnnotation(annotation: KmAnnotation, printer: Printer): Unit = with(printer) {
         append(annotation.className)
-        appendCollectionIfNotEmpty(annotation.arguments.entries, prefix = "(", postfix = ")") { (name, argument) ->
-            append(name, " = ")
-            renderAnnotationArgument(argument, printer)
+        if (settings.showAnnotationArguments) {
+            appendCollectionIfNotEmpty(annotation.arguments.entries, prefix = "(", postfix = ")") { [name, argument] ->
+                append(name, " = ")
+                renderAnnotationArgument(argument, printer)
+            }
         }
     }
 
     fun renderAnnotationArgument(argument: KmAnnotationArgument, printer: Printer): Unit = with(printer) {
+        if (!settings.showAnnotationArguments) return
+
         fun String.sanitize(quote: Char): String = buildString(length) {
             for (c in this@sanitize) {
                 when (c) {
@@ -53,7 +57,7 @@ abstract class Kotlinp(protected val settings: Settings) {
             is KmAnnotationArgument.EnumValue -> append(argument.enumClassName, '.', argument.enumEntryName)
             is KmAnnotationArgument.AnnotationValue -> argument.annotation.let { annotation ->
                 append(annotation.className)
-                appendCollection(annotation.arguments.entries, prefix = "(", postfix = ")") { (name, argument) ->
+                appendCollection(annotation.arguments.entries, prefix = "(", postfix = ")") { [name, argument] ->
                     append(name, " = ")
                     renderAnnotationArgument(argument, printer)
                 }
@@ -64,22 +68,31 @@ abstract class Kotlinp(protected val settings: Settings) {
         }
     }
 
-    protected fun Printer.appendAnnotations(hasAnnotations: Boolean?, annotations: List<KmAnnotation>, onePerLine: Boolean = true) {
-        if (hasAnnotations != false) {
-            annotations.forEach { annotation ->
-                append("@")
-                renderAnnotation(annotation, this)
-                if (onePerLine) appendLine() else append(" ")
+    protected fun Printer.appendAnnotations(annotations: List<KmAnnotation>, onePerLine: Boolean = true, useSiteTarget: String? = null) {
+        annotations.forEach { annotation ->
+            append("@")
+            if (useSiteTarget != null) {
+                append(useSiteTarget).append(":")
             }
+            renderAnnotation(annotation, this)
+            if (!onePerLine || settings.annotationsInOneLine) append(" ") else appendLine()
         }
     }
 
-    @OptIn(ExperimentalContextReceivers::class)
+    fun Printer.appendPluginCustomData(compilerPluginMetadata: MutableMap<String, ByteArray>) {
+        if (!settings.isVerbose) return
+        compilerPluginMetadata.entries.forEach { [pluginId, metadata] ->
+            appendCommentedLine("has custom metadata for plugin $pluginId of size ${metadata.size} bytes")
+        }
+    }
+
     fun renderClass(clazz: KmClass, printer: Printer): Unit = with(printer) {
         appendOrigin(clazz)
         appendVersionRequirements(clazz.versionRequirements)
         appendSignatures(clazz)
-        appendAnnotations(clazz.hasAnnotations, getAnnotations(clazz))
+        appendPluginCustomData(clazz.compilerPluginMetadata)
+        appendAnnotations(clazz.annotations)
+        @[Suppress("DEPRECATION") OptIn(ExperimentalContextReceivers::class)]
         appendContextReceiverTypes(clazz.contextReceiverTypes)
         append(VISIBILITY_MAP[clazz.visibility])
         append(MODALITY_MAP[clazz.modality])
@@ -92,7 +105,7 @@ abstract class Kotlinp(protected val settings: Settings) {
             clazz.isFunInterface to "fun",
         )
         append(CLASS_KIND_MAP[clazz.kind])
-        append(clazz.name)
+        appendName(clazz)
         appendTypeParameters(clazz.typeParameters)
         appendCollectionIfNotEmpty(clazz.supertypes, prefix = " : ") { appendType(it) }
         appendLine(" {")
@@ -107,7 +120,13 @@ abstract class Kotlinp(protected val settings: Settings) {
                 appendLine()
                 appendCommentedLine("nested class: $it")
             }
-            appendEnumEntries(clazz)
+            clazz.kmEnumEntries.forEach { enumEntry ->
+                appendLine()
+                appendSignatures(enumEntry)
+                appendAnnotations(enumEntry.annotations)
+                appendName(enumEntry)
+                appendLine(",")
+            }
             clazz.sealedSubclasses.sortIfNeeded { it }.forEach {
                 appendLine()
                 appendCommentedLine("sealed subclass: $it")
@@ -139,9 +158,11 @@ abstract class Kotlinp(protected val settings: Settings) {
         appendLine()
         appendVersionRequirements(constructor.versionRequirements)
         appendSignatures(constructor)
-        appendAnnotations(constructor.hasAnnotations, getAnnotations(constructor))
+        appendReturnValueStatus(constructor.returnValueStatus)
+        appendPluginCustomData(constructor.compilerPluginMetadata)
+        appendAnnotations(constructor.annotations)
         renderConstructorModifiers(constructor, printer)
-        append("constructor")
+        appendName(constructor)
         appendValueParameters(constructor.valueParameters)
         appendLine()
     }
@@ -154,19 +175,22 @@ abstract class Kotlinp(protected val settings: Settings) {
         )
     }
 
-    @OptIn(ExperimentalContextReceivers::class, ExperimentalContracts::class)
+    @OptIn(ExperimentalContextParameters::class, ExperimentalContracts::class, ExperimentalCompanionExtensions::class)
     fun renderFunction(function: KmFunction, printer: Printer): Unit = with(printer) {
         appendLine()
         appendOrigin(function)
         appendVersionRequirements(function.versionRequirements)
         appendSignatures(function)
-        appendAnnotations(function.hasAnnotations, getAnnotations(function))
-        appendContextReceiverTypes(function.contextReceiverTypes)
+        appendReturnValueStatus(function.returnValueStatus)
+        appendPluginCustomData(function.compilerPluginMetadata)
+        appendAnnotations(function.annotations)
+        appendAnnotations(function.extensionReceiverParameterAnnotations, useSiteTarget = "receiver")
+        appendContextParameters(function.contextParameters)
         renderFunctionModifiers(function, printer)
         append("fun ")
         appendTypeParameters(function.typeParameters, postfix = " ")
-        appendReceiverParameterType(function.receiverParameterType)
-        append(function.name)
+        appendReceiverParameterType(function.receiverParameterType ?: function.companionExtensionReceiverType)
+        appendName(function)
         appendValueParameters(function.valueParameters)
         append(": ").appendType(function.returnType)
         appendLine()
@@ -178,6 +202,7 @@ abstract class Kotlinp(protected val settings: Settings) {
         }
     }
 
+    @OptIn(ExperimentalCompanionBlocks::class, ExperimentalCompanionExtensions::class)
     fun renderFunctionModifiers(function: KmFunction, printer: Printer): Unit = with(printer) {
         append(VISIBILITY_MAP[function.visibility])
         append(MODALITY_MAP[function.modality])
@@ -190,6 +215,8 @@ abstract class Kotlinp(protected val settings: Settings) {
             function.isExternal to "external",
             function.isSuspend to "suspend",
             function.isExpect to "expect",
+            function.isCompanionBlockMember to "static",
+            (function.companionExtensionReceiverType != null) to "companion",
             function.hasNonStableParameterNames to "/* non-stable parameter names */"
         )
     }
@@ -229,6 +256,14 @@ abstract class Kotlinp(protected val settings: Settings) {
 
             KmEffectType.RETURNS_NOT_NULL -> {
                 printer.append("returnsNotNull()")
+            }
+
+            KmEffectType.RETURNS_RESULT_OF -> {
+                printer.append("returnsResultOf(").appendMeaningfulConstructorArgument(effect).append(")")
+            }
+
+            KmEffectType.RETURNS_PARAMETER -> {
+                printer.append("returnsParameter(").appendMeaningfulConstructorArgument(effect).append(")")
             }
         }
         effect.conclusion?.let {
@@ -288,19 +323,24 @@ abstract class Kotlinp(protected val settings: Settings) {
         appendLine("}")
     }
 
-    @OptIn(ExperimentalContextReceivers::class)
+    @OptIn(ExperimentalContextParameters::class, ExperimentalCompanionExtensions::class)
     fun renderProperty(property: KmProperty, printer: Printer): Unit = with(printer) {
         appendLine()
         appendVersionRequirements(property.versionRequirements)
         appendSignatures(property)
         appendCustomAttributes(property)
-        appendAnnotations(property.hasAnnotations, getAnnotations(property))
-        appendContextReceiverTypes(property.contextReceiverTypes)
+        appendReturnValueStatus(property.returnValueStatus)
+        appendPluginCustomData(property.compilerPluginMetadata)
+        appendAnnotations(property.annotations)
+        appendAnnotations(property.backingFieldAnnotations, useSiteTarget = "field")
+        appendAnnotations(property.delegateFieldAnnotations, useSiteTarget = "delegate")
+        appendAnnotations(property.extensionReceiverParameterAnnotations, useSiteTarget = "receiver")
+        appendContextParameters(property.contextParameters)
         renderPropertyModifiers(property, printer)
         append(if (property.isVar) "var " else "val ")
         appendTypeParameters(property.typeParameters, postfix = " ")
-        appendReceiverParameterType(property.receiverParameterType)
-        append(property.name)
+        appendReceiverParameterType(property.receiverParameterType ?: property.companionExtensionReceiverType)
+        appendName(property)
         append(": ").appendType(property.returnType)
         if (property.hasConstant) {
             append(" /* = ").appendCompileTimeConstant(property).append(" */")
@@ -308,14 +348,15 @@ abstract class Kotlinp(protected val settings: Settings) {
         appendLine()
         withIndent {
             appendGetterSignatures(property)
-            appendAnnotations(property.getter.hasAnnotations, getGetterAnnotations(property))
+            appendAnnotations(property.getter.annotations)
             renderPropertyAccessorModifiers(property.getter, printer)
-            appendLine("get")
+            appendGetterName(property)
+            appendLine()
             property.setter?.let { setter ->
                 appendSetterSignatures(property)
-                appendAnnotations(setter.hasAnnotations, getSetterAnnotations(property))
+                appendAnnotations(setter.annotations)
                 renderPropertyAccessorModifiers(setter, printer)
-                append("set")
+                appendSetterName(property)
                 property.setterParameter?.let {
                     appendValueParameters(listOf(it))
                 }
@@ -324,6 +365,7 @@ abstract class Kotlinp(protected val settings: Settings) {
         }
     }
 
+    @OptIn(ExperimentalCompanionExtensions::class, ExperimentalCompanionBlocks::class)
     fun renderPropertyModifiers(property: KmProperty, printer: Printer): Unit = with(printer) {
         append(VISIBILITY_MAP[property.visibility])
         append(MODALITY_MAP[property.modality])
@@ -333,7 +375,9 @@ abstract class Kotlinp(protected val settings: Settings) {
             property.isLateinit to "lateinit",
             property.isExternal to "external",
             property.isDelegated to "/* delegated */",
-            property.isExpect to "expect"
+            property.isExpect to "expect",
+            property.isCompanionBlockMember to "static",
+            (property.companionExtensionReceiverType != null) to "companion"
         )
     }
 
@@ -351,17 +395,23 @@ abstract class Kotlinp(protected val settings: Settings) {
         appendLine()
         appendVersionRequirements(typeAlias.versionRequirements)
         appendSignatures(typeAlias)
-        appendAnnotations(typeAlias.hasAnnotations, typeAlias.annotations)
-        append(VISIBILITY_MAP[typeAlias.visibility], "typealias ", typeAlias.name)
+        appendPluginCustomData(typeAlias.compilerPluginMetadata)
+        appendAnnotations(typeAlias.annotations)
+        append(VISIBILITY_MAP[typeAlias.visibility], "typealias ")
+        appendName(typeAlias)
         appendTypeParameters(typeAlias.typeParameters)
-        append(" = ").appendType(typeAlias.underlyingType)
-        append(" /* = ").appendType(typeAlias.expandedType).append(" */")
+        if (settings.showTypeAbbreviations) {
+            append(" = ").appendType(typeAlias.underlyingType)
+            append(" /* = ").appendType(typeAlias.expandedType).append(" */")
+        } else {
+            append(" = ").appendType(typeAlias.expandedType)
+        }
         appendLine()
     }
 
     fun renderTypeParameter(typeParameter: KmTypeParameter, printer: Printer): Unit = with(printer) {
         appendFlags(typeParameter.isReified to "reified")
-        appendAnnotations(hasAnnotations = null, getAnnotations(typeParameter), onePerLine = false)
+        appendAnnotations(getAnnotations(typeParameter), onePerLine = false)
         if (typeParameter.variance != KmVariance.INVARIANT) {
             append(typeParameter.variance.name.lowercase()).append(" ")
         }
@@ -388,7 +438,7 @@ abstract class Kotlinp(protected val settings: Settings) {
         val platformTypeUpperBound = type.flexibleTypeUpperBound?.let { renderFlexibleTypeUpperBound(it) }
 
         printer += printString {
-            appendAnnotations(hasAnnotations = null, getAnnotations(type), onePerLine = false)
+            appendAnnotations(getAnnotations(type), onePerLine = false)
             appendFlags(
                 isRaw(type) to "/* raw */",
                 type.isSuspend to "suspend"
@@ -403,7 +453,7 @@ abstract class Kotlinp(protected val settings: Settings) {
                 if (argument == KmTypeProjection.STAR) {
                     append("*")
                 } else {
-                    val (variance, argumentType) = argument
+                    (val variance, val argumentType = type) = argument
                     if (variance == null || argumentType == null)
                         throw IllegalArgumentException("Variance and type must be set for non-star type projection")
 
@@ -416,7 +466,7 @@ abstract class Kotlinp(protected val settings: Settings) {
 
             if (type.isNullable) append("?")
             if (type.isDefinitelyNonNull) append(" & Any")
-            if (abbreviatedType != null) append(" /* = ").appendType(abbreviatedType).append(" */")
+            if (abbreviatedType != null && settings.showTypeAbbreviations) append(" /* = ").appendType(abbreviatedType).append(" */")
 
             if (platformTypeUpperBound == "$this?") {
                 append("!")
@@ -435,6 +485,11 @@ abstract class Kotlinp(protected val settings: Settings) {
         appendCollectionIfNotEmpty(contextReceiverTypes, prefix = "context(", postfix = ")\n") { appendType(it) }
     }
 
+    @OptIn(ExperimentalContextParameters::class)
+    private fun Printer.appendContextParameters(contextParameters: List<KmValueParameter>) {
+        appendCollectionIfNotEmpty(contextParameters, prefix = "context(", postfix = ")\n") { renderValueParameter(it, this) }
+    }
+
     private fun Printer.appendReceiverParameterType(receiverParameterType: KmType?) {
         receiverParameterType?.let {
             appendType(it).append(".")
@@ -442,7 +497,7 @@ abstract class Kotlinp(protected val settings: Settings) {
     }
 
     fun renderValueParameter(valueParameter: KmValueParameter, printer: Printer): Unit = with(printer) {
-        appendAnnotations(valueParameter.hasAnnotations, getAnnotations(valueParameter), onePerLine = false)
+        appendAnnotations(valueParameter.annotations, onePerLine = false)
         appendFlags(
             valueParameter.isCrossinline to "crossinline",
             valueParameter.isNoinline to "noinline"
@@ -450,11 +505,17 @@ abstract class Kotlinp(protected val settings: Settings) {
         val varargElementType = valueParameter.varargElementType
         if (varargElementType != null) {
             append("vararg ", valueParameter.name, ": ").appendType(varargElementType)
-            append(" /* ").appendType(valueParameter.type).append(" */")
+            if (settings.showVarargTypes) {
+                append(" /* ").appendType(valueParameter.type).append(" */")
+            }
         } else {
             append(valueParameter.name, ": ").appendType(valueParameter.type)
         }
-        if (valueParameter.declaresDefaultValue) {
+        val annotationParameterDefaultValue = valueParameter.annotationParameterDefaultValue
+        if (annotationParameterDefaultValue != null) {
+            append(" = ")
+            renderAnnotationArgument(annotationParameterDefaultValue, printer)
+        } else if (valueParameter.declaresDefaultValue) {
             append(" /* = ... */")
         }
     }
@@ -487,6 +548,15 @@ abstract class Kotlinp(protected val settings: Settings) {
                 appendLine()
             }
         }
+    }
+
+    private fun Printer.appendReturnValueStatus(returnValueStatus: ReturnValueStatus) {
+        val s = when (returnValueStatus) {
+            ReturnValueStatus.UNSPECIFIED -> return
+            ReturnValueStatus.MUST_USE -> "must-use return value"
+            ReturnValueStatus.EXPLICITLY_IGNORABLE -> "ignorable return value"
+        }
+        appendCommentedLine(s)
     }
 
     protected inline fun <T : Any> List<T>.sortIfNeeded(sorter: (List<T>) -> List<T>): List<T> =
@@ -529,19 +599,21 @@ abstract class Kotlinp(protected val settings: Settings) {
         )
     }
 
-    protected open fun getAnnotations(clazz: KmClass): List<KmAnnotation> = emptyList()
-    protected open fun getAnnotations(constructor: KmConstructor): List<KmAnnotation> = emptyList()
-    protected open fun getAnnotations(function: KmFunction): List<KmAnnotation> = emptyList()
-    protected open fun getAnnotations(property: KmProperty): List<KmAnnotation> = emptyList()
-    protected open fun getGetterAnnotations(property: KmProperty): List<KmAnnotation> = emptyList()
-    protected open fun getSetterAnnotations(property: KmProperty): List<KmAnnotation> = emptyList()
     protected abstract fun getAnnotations(typeParameter: KmTypeParameter): List<KmAnnotation>
     protected abstract fun getAnnotations(type: KmType): List<KmAnnotation>
-    protected open fun getAnnotations(valueParameter: KmValueParameter): List<KmAnnotation> = emptyList()
 
     protected open fun sortConstructors(constructors: List<KmConstructor>): List<KmConstructor> = constructors
     protected open fun sortFunctions(functions: List<KmFunction>): List<KmFunction> = functions
     protected open fun sortProperties(properties: List<KmProperty>): List<KmProperty> = properties
+
+    protected open fun Printer.appendName(clazz: KmClass) = append(clazz.name)
+    protected open fun Printer.appendName(constructor: KmConstructor) = append("constructor")
+    protected open fun Printer.appendName(function: KmFunction) = append(function.name)
+    protected open fun Printer.appendName(property: KmProperty) = append(property.name)
+    protected open fun Printer.appendGetterName(property: KmProperty) = append("get")
+    protected open fun Printer.appendSetterName(property: KmProperty) = append("set")
+    protected open fun Printer.appendName(typeAlias: KmTypeAlias) = append(typeAlias.name)
+    protected open fun Printer.appendName(enumEntry: KmEnumEntry) = append(enumEntry.name)
 
     protected open fun Printer.appendSignatures(clazz: KmClass) = Unit
     protected open fun Printer.appendSignatures(constructor: KmConstructor) = Unit
@@ -550,11 +622,10 @@ abstract class Kotlinp(protected val settings: Settings) {
     protected open fun Printer.appendGetterSignatures(property: KmProperty) = Unit
     protected open fun Printer.appendSetterSignatures(property: KmProperty) = Unit
     protected open fun Printer.appendSignatures(typeAlias: KmTypeAlias) = Unit
+    protected open fun Printer.appendSignatures(enumEntry: KmEnumEntry) = Unit
 
     protected open fun Printer.appendOrigin(clazz: KmClass) = Unit
     protected open fun Printer.appendOrigin(function: KmFunction) = Unit
-
-    protected abstract fun Printer.appendEnumEntries(clazz: KmClass)
 
     protected open fun Printer.appendCustomAttributes(clazz: KmClass) = Unit
     protected open fun Printer.appendCustomAttributes(pkg: KmPackage) = Unit

@@ -47,7 +47,7 @@ class WasmPrimitivesGenerator(writer: PrintWriter) : BasePrimitivesGenerator(wri
     }
 
     override fun MethodBuilder.modifyGeneratedCompareTo(thisKind: PrimitiveType, otherKind: PrimitiveType) {
-        if (thisKind != otherKind || thisKind !in PrimitiveType.floatingPoint) {
+        if (thisKind != otherKind) {
             modifySignature { isInline = true }
         }
 
@@ -66,8 +66,7 @@ class WasmPrimitivesGenerator(writer: PrintWriter) : BasePrimitivesGenerator(wri
                 """.trimIndent().setAsBlockBody()
             } else {
                 val body = when (thisKind) {
-                    PrimitiveType.BYTE -> "wasm_i32_compareTo(this.toInt(), $parameterName.toInt())"
-                    PrimitiveType.SHORT -> "this.toInt().compareTo($parameterName.toInt())"
+                    PrimitiveType.BYTE, PrimitiveType.SHORT -> "wasm_i32_compareTo(this.toInt(), $parameterName.toInt())"
                     PrimitiveType.INT, PrimitiveType.LONG -> "wasm_${thisKind.prefixLowercase}_compareTo(this, $parameterName)"
                     else -> throw IllegalArgumentException("Unsupported type $thisKind for generation `compareTo` method")
                 }
@@ -88,18 +87,34 @@ class WasmPrimitivesGenerator(writer: PrintWriter) : BasePrimitivesGenerator(wri
         val sign = operatorSign(methodName)
         if (thisKind != PrimitiveType.BYTE && thisKind != PrimitiveType.SHORT && thisKind == otherKind) {
             val type = thisKind.capitalized
-
             when (methodName) {
                 "div" -> {
                     val oneConst = if (thisKind == PrimitiveType.LONG) "-1L" else "-1"
+                    val zeroConst = if (thisKind == PrimitiveType.LONG) "0L" else "0"
                     when (thisKind) {
-                        PrimitiveType.INT, PrimitiveType.LONG -> "if (this == $type.MIN_VALUE && $parameterName == $oneConst) $type.MIN_VALUE " +
-                                "else wasm_${thisKind.prefixLowercase}_div_s(this, $parameterName)"
+                        PrimitiveType.INT, PrimitiveType.LONG -> {
+
+                            "when ($parameterName) {\n" +
+                                    "        $oneConst -> if (this == $type.MIN_VALUE) $type.MIN_VALUE else wasm_${thisKind.prefixLowercase}_div_s(this, $parameterName)\n" +
+                                    "        $zeroConst -> throw ArithmeticException(\"Division by zero\")\n" +
+                                    "        else -> wasm_${thisKind.prefixLowercase}_div_s(this, $parameterName)\n" +
+                                    "    }"
+                        }
                         else -> return implementAsIntrinsic(thisKind, methodName)
                     }
                 }
                 "rem" -> when (thisKind) {
-                    in PrimitiveType.floatingPoint -> "wasm_${thisKind.prefixLowercase}_copysign(this - (wasm_${thisKind.prefixLowercase}_truncate(this / $parameterName) * $parameterName), this)"
+                    PrimitiveType.DOUBLE ->
+                        "kotlin.math.fdlibm.__ieee754_fmod(this, $parameterName)"
+                    PrimitiveType.FLOAT ->
+                        "kotlin.math.fdlibm.__ieee754_fmodf(this, $parameterName)"
+                    PrimitiveType.INT, PrimitiveType.LONG -> {
+                        val zeroConst = if (thisKind == PrimitiveType.LONG) "0L" else "0"
+                        "when (other) {\n" +
+                                "        $zeroConst -> throw ArithmeticException(\"Division by zero\")\n" +
+                                "        else -> wasm_${thisKind.prefixLowercase}_rem_s(this, $parameterName)\n" +
+                                "}"
+                    }
                     else -> return implementAsIntrinsic(thisKind, methodName)
                 }
                 else -> return implementAsIntrinsic(thisKind, methodName)
@@ -156,6 +171,7 @@ class WasmPrimitivesGenerator(writer: PrintWriter) : BasePrimitivesGenerator(wri
             implementAsIntrinsic(thisKind, methodName)
         } else if (thisKind == PrimitiveType.LONG) {
             modifySignature { isInline = true }
+            annotations += "kotlin.internal.DoNotInlineOnFirstStage"
             "wasm_i64_${methodName.toWasmOperator().lowercase()}(this, ${parameterName}.toLong())".setAsExpressionBody()
         }
     }
@@ -233,7 +249,7 @@ class WasmPrimitivesGenerator(writer: PrintWriter) : BasePrimitivesGenerator(wri
 
     override fun MethodBuilder.modifyGeneratedToString(thisKind: PrimitiveType) {
         when (thisKind) {
-            in PrimitiveType.floatingPoint -> "dtoa(this${thisKind.castToIfNecessary(PrimitiveType.DOUBLE)})"
+            in PrimitiveType.floatingPoint -> "kotlin.internal.NumberConverter.convert(this)"
             PrimitiveType.INT, PrimitiveType.LONG -> "itoa${thisKind.bitSize}(this)"
             else -> "this.toInt().toString()"
         }.setAsExpressionBody()
@@ -253,7 +269,6 @@ class WasmPrimitivesGenerator(writer: PrintWriter) : BasePrimitivesGenerator(wri
     private fun ClassBuilder.generateReinterpret(otherKind: PrimitiveType) {
         method {
             annotations += "WasmNoOpCast"
-            annotations += "PublishedApi"
             expectActual = ExpectActualModifier.Unspecified
             signature {
                 visibility = MethodVisibility.INTERNAL

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // TARGET_BACKEND: JVM
 // DIAGNOSTICS: -NOTHING_TO_INLINE
 
@@ -21,3 +21,5 @@ class B : JavaClass() {
 }
 
 fun box() = B().bar()
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, inline, javaProperty, javaType */

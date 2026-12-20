@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: test.kt
 package a
 
@@ -25,3 +25,6 @@ public class x {
     }
 
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, const, integerLiteral, objectDeclaration, propertyDeclaration,
+stringLiteral */

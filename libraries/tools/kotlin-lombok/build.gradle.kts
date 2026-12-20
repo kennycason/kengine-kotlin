@@ -1,16 +1,16 @@
+import org.gradle.plugin.compatibility.compatibility
+
 description = "Kotlin lombok compiler plugin"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     id("gradle-plugin-common-configuration")
-    id("jps-compatible")
 }
 
 dependencies {
     commonApi(platform(project(":kotlin-gradle-plugins-bom")))
-    commonApi(project(":kotlin-gradle-plugin-model"))
 }
-
-projectTest(parallel = true)
 
 gradlePlugin {
     plugins {
@@ -19,6 +19,12 @@ gradlePlugin {
             displayName = "Kotlin Lombok plugin"
             description = displayName
             implementationClass = "org.jetbrains.kotlin.lombok.gradle.LombokSubplugin"
+
+            compatibility {
+                features {
+                    configurationCache = true
+                }
+            }
         }
     }
 }

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +JvmFieldInInterface
+// RUN_PIPELINE_TILL: FRONTEND
 
 interface A {
 
@@ -40,7 +39,7 @@ interface D {
 
 interface E {
     companion object {
-        <!INAPPLICABLE_JVM_FIELD!>@JvmField<!>
+        <!INAPPLICABLE_JVM_FIELD, INAPPLICABLE_JVM_FIELD!>@JvmField<!>
         private val a = 3
 
         <!INAPPLICABLE_JVM_FIELD!>@JvmField<!>
@@ -58,3 +57,5 @@ interface F {
         <!NON_FINAL_MEMBER_IN_OBJECT!>open<!> val a = 3
     }
 }
+
+/* GENERATED_FIR_TAGS: companionObject, integerLiteral, interfaceDeclaration, objectDeclaration, propertyDeclaration */

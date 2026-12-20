@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER -OPT_IN_IS_NOT_ENABLED
 // WITH_STDLIB
 
@@ -14,3 +14,6 @@ fun test() {
         <!UNRESOLVED_REFERENCE!>dsgfsdg<!>
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, functionDeclaration, functionalType, integerLiteral,
+lambdaLiteral, nullableType, typeParameter, typeWithExtension */

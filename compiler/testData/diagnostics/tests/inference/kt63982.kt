@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63982
-// FIR_IDENTICAL
 // DIAGNOSTICS: -DEBUG_INFO_SMARTCAST
 
 // FILE: StubBasedPsiElement.java
@@ -17,3 +17,7 @@ fun test(child: PsiElement) {
         val callStub = if (child is StubBasedPsiElement<*>) child.stub else null
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, interfaceDeclaration, intersectionType,
+isExpression, javaProperty, javaType, localProperty, nullableType, propertyDeclaration, smartcast, starProjection,
+typeConstraint, typeParameter */

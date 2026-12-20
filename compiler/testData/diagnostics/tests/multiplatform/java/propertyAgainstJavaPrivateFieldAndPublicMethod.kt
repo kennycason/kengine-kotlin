@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 interface I {
@@ -7,7 +8,7 @@ interface I {
 expect class Foo : I {
     // AMBIGUOUS_ACTUALS in K1, green code in K2.
     // Reason: expect-actual matcher doesn't match fields in K2 KT-63667
-    override val <!AMBIGUOUS_ACTUALS{JVM}!>foo<!>: Int
+    override val foo: Int
 }
 
 // MODULE: m2-jvm()()(m1-common)
@@ -23,3 +24,6 @@ public class JavaFoo implements I {
         return 0;
     }
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, interfaceDeclaration, javaType, override, propertyDeclaration,
+typeAliasDeclaration */

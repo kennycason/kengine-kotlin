@@ -5,12 +5,16 @@
 
 package org.jetbrains.kotlin.fir.resolve.inference
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.fir.declarations.FirAnonymousFunction
+import org.jetbrains.kotlin.fir.declarations.utils.isSuspend
 import org.jetbrains.kotlin.fir.resolve.calls.ConeLambdaWithTypeVariableAsExpectedTypeAtom
+import org.jetbrains.kotlin.fir.resolve.calls.ConePostponedAtomWithRevisableExpectedType
 import org.jetbrains.kotlin.fir.resolve.calls.ConePostponedResolvedAtom
 import org.jetbrains.kotlin.fir.resolve.inference.model.ConeArgumentConstraintPosition
-import org.jetbrains.kotlin.fir.resolve.inference.model.ConeFixVariableConstraintPosition
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.resolve.inference.model.ConeRegularLambdaArgumentConstraintPosition
+import org.jetbrains.kotlin.fir.resolve.typeParameterSymbol
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.calls.inference.components.ConstraintSystemUtilContext
@@ -78,16 +82,17 @@ object ConeConstraintSystemUtilContext : ConstraintSystemUtilContext {
     }
 
     override fun createArgumentConstraintPosition(argument: PostponedAtomWithRevisableExpectedType): ArgumentConstraintPosition<*> {
-        require(argument is ConePostponedResolvedAtom) {
+        require(argument is ConePostponedAtomWithRevisableExpectedType) {
             "${argument::class}"
         }
-        return ConeArgumentConstraintPosition(argument.expression)
+        return argument.anonymousFunctionIfReturnExpression?.let {
+            ConeRegularLambdaArgumentConstraintPosition(it, argument.expression)
+        } ?: ConeArgumentConstraintPosition(argument.expression)
     }
 
+    @K1Deprecation
     override fun <T> createFixVariableConstraintPosition(variable: TypeVariableMarker, atom: T): FixVariableConstraintPosition<T> {
-        require(atom == null)
-        @Suppress("UNCHECKED_CAST")
-        return ConeFixVariableConstraintPosition(variable) as FixVariableConstraintPosition<T>
+        error("Should not be called in K2")
     }
 
     override fun extractLambdaParameterTypesFromDeclaration(declaration: PostponedAtomWithRevisableExpectedType): List<ConeKotlinType?>? {
@@ -95,12 +100,13 @@ object ConeConstraintSystemUtilContext : ConstraintSystemUtilContext {
         return when (declaration) {
             is ConeLambdaWithTypeVariableAsExpectedTypeAtom -> {
                 val anonymousFunction = declaration.anonymousFunction
-                return if (anonymousFunction.isLambda) { // lambda - must return null in case of absent parameters
+                if (anonymousFunction.isLambda) { // lambda - must return null in case of absent parameters
                     if (anonymousFunction.valueParameters.isNotEmpty())
                         anonymousFunction.collectDeclaredValueParameterTypes()
                     else null
                 } else { // function expression - all types are explicit, shouldn't return null
                     buildList {
+                        anonymousFunction.contextParameters.mapTo(this) { it.returnTypeRef.coneType }
                         anonymousFunction.receiverParameter?.typeRef?.coneType?.let { add(it) }
                         addAll(anonymousFunction.collectDeclaredValueParameterTypes())
                     }
@@ -125,9 +131,25 @@ object ConeConstraintSystemUtilContext : ConstraintSystemUtilContext {
                 this.anonymousFunction.receiverParameter?.typeRef?.coneType != null
     }
 
+    override fun PostponedAtomWithRevisableExpectedType.contextParameterCountOfFunctionExpression(): Int {
+        require(this is ConePostponedResolvedAtom)
+        return if (this is ConeLambdaWithTypeVariableAsExpectedTypeAtom &&
+            !this.anonymousFunction.isLambda
+        ) {
+            this.anonymousFunction.contextParameters.size
+        } else {
+            0
+        }
+    }
+
     override fun PostponedAtomWithRevisableExpectedType.isLambda(): Boolean {
         require(this is ConePostponedResolvedAtom)
         return this is ConeLambdaWithTypeVariableAsExpectedTypeAtom && this.anonymousFunction.isLambda
+    }
+
+    override fun PostponedAtomWithRevisableExpectedType.isSuspend(): Boolean {
+        require(this is ConePostponedResolvedAtom)
+        return this is ConeLambdaWithTypeVariableAsExpectedTypeAtom && this.anonymousFunction.isSuspend
     }
 
     override fun createTypeVariableForLambdaReturnType(): TypeVariableMarker {
@@ -155,9 +177,6 @@ object ConeConstraintSystemUtilContext : ConstraintSystemUtilContext {
     override fun createTypeVariableForCallableReferenceReturnType(): TypeVariableMarker {
         return ConeTypeVariableForPostponedAtom(PostponedArgumentInputTypesResolver.TYPE_VARIABLE_NAME_FOR_LAMBDA_RETURN_TYPE)
     }
-
-    override val isForcedConsiderExtensionReceiverFromConstrainsInLambda: Boolean
-        get() = true
 
     override val isForcedAllowForkingInferenceSystem: Boolean
         get() = true

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface Base {
     fun baseFun()
 }
@@ -66,3 +66,6 @@ abstract class A {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, interfaceDeclaration, isExpression,
+nestedClass, override, primaryConstructor, propertyDeclaration, smartcast */

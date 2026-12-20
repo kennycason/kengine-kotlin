@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SamConversionForKotlinFunctions +SamConversionPerArgument
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER,-UNUSED_VARIABLE
 
 // FILE: Action.java
@@ -25,3 +24,6 @@ fun test(c: C) {
     c.pluginManagement {
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, interfaceDeclaration, javaType, lambdaLiteral,
+typeWithExtension */

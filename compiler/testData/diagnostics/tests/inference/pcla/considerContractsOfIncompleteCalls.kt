@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
@@ -19,6 +20,10 @@ fun bar(x: Int) {}
 fun foo(x: Int?) {
     generate {
         ensureNotNull(x) { "" }
-        bar(<!DEBUG_INFO_SMARTCAST!>x<!>)
+        bar(x)
     }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, classReference, contractConditionalEffect, contracts,
+equalityExpression, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral, nullableType,
+smartcast, stringLiteral, suspend, typeConstraint, typeParameter, typeWithExtension */

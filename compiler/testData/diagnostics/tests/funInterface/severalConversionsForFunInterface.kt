@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SamConversionForKotlinFunctions +SamConversionPerArgument +FunctionalInterfaceConversion
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface J {
     fun foo1(r: KRunnable)
@@ -32,3 +31,5 @@ fun test(j: J, r: KRunnable) {
     j.foo3({}, {}, r)
     j.foo3({}, {}, {})
 }
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, interfaceDeclaration, lambdaLiteral, samConversion */

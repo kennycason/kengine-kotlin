@@ -7,15 +7,21 @@ package org.jetbrains.kotlin.gradle
 import com.google.gson.Gson
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
+import org.gradle.kotlin.dsl.kotlin
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.targets.js.dsl.Distribution
+import org.jetbrains.kotlin.gradle.targets.js.ir.JsIrBinary
 import org.jetbrains.kotlin.gradle.targets.js.ir.KLIB_TYPE
-import org.jetbrains.kotlin.gradle.targets.js.npm.LockCopyTask.Companion.UPGRADE_PACKAGE_LOCK
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink
+import org.jetbrains.kotlin.gradle.targets.js.nodejs.JsPlatformDisambiguator
+import org.jetbrains.kotlin.gradle.targets.js.npm.LockCopyTask.Companion.UPGRADE_PACKAGE_LOCK_BASE_NAME
 import org.jetbrains.kotlin.gradle.targets.js.npm.NpmProject
 import org.jetbrains.kotlin.gradle.targets.js.npm.PackageJson
 import org.jetbrains.kotlin.gradle.targets.js.npm.fromSrcPackageJson
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
+import org.jetbrains.kotlin.gradle.util.compileSources
 import org.jetbrains.kotlin.gradle.util.replaceText
 import org.jetbrains.kotlin.test.TestMetadata
 import org.junit.jupiter.api.DisplayName
@@ -29,34 +35,505 @@ import kotlin.test.assertTrue
 @JsGradlePluginTests
 class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
+    override val defaultBuildOptions: BuildOptions
+        // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+        get() = super.defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
 
     @DisplayName("TS type declarations are generated")
     @GradleTest
     fun generateDts(gradleVersion: GradleVersion) {
         project("kotlin2JsIrDtsGeneration", gradleVersion) {
+            gradleProperties.appendText("\nkotlin.js.generateRichTypeScriptDeclarations=false\n")
             build("build") {
+                assertOutputDoesNotContain("GenerateTypeScriptDefinitions")
                 assertFileInProjectExists("build/js/packages/kotlin2JsIrDtsGeneration/kotlin/kotlin2JsIrDtsGeneration.js")
                 val dts = projectPath.resolve("build/js/packages/kotlin2JsIrDtsGeneration/kotlin/kotlin2JsIrDtsGeneration.d.ts")
+                val packageJson = projectPath.resolve("build/js/packages/kotlin2JsIrDtsGeneration/")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
                 assertFileExists(dts)
+                assertEquals("kotlin/kotlin2JsIrDtsGeneration.d.ts", packageJson.types)
+                assertFileContains(dts, "function bar(): string")
+                assertFileDoesNotContain(dts, "A declaration generated from KLIB metadata.")
+            }
+        }
+    }
+
+    @DisplayName("TS type declarations are generated using the rich TypeScript schema")
+    @GradleTest
+    fun generateDtsWithRichTypeScriptSchema(gradleVersion: GradleVersion) {
+        project("kotlin2JsIrDtsGeneration", gradleVersion) {
+            gradleProperties.appendText("\nkotlin.js.generateRichTypeScriptDeclarations=true\n")
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    compilerOptions {
+                        freeCompilerArgs.set(listOf("-XXLanguage:+ExportKDocDocumentationToKlib"))
+                    }
+                }
+            }
+            build("assemble") {
+                val dts = projectPath.resolve("build/js/packages/kotlin2JsIrDtsGeneration/kotlin/kotlin2JsIrDtsGeneration.d.ts")
+
+                assertTasksExecuted(":jsProductionExecutableGenerateTypeScriptDefinitions")
+
+                assertFileExists(dts)
+                assertFileContains(dts, "function bar(): string")
+                assertFileContains(dts, "A declaration generated from KLIB metadata.")
+                assertFileContains(dts, "export as namespace kotlin2JsIrDtsGeneration;")
+            }
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    compilerOptions {
+                        outputModuleName.set("MyCustomLib")
+                    }
+                }
+            }
+            build("assemble") {
+                val dts = projectPath.resolve("build/js/packages/MyCustomLib/kotlin/MyCustomLib.d.ts")
+
+                assertTasksExecuted(":jsProductionExecutableGenerateTypeScriptDefinitions")
+
+                assertFileExists(dts)
+                assertFileContains(dts, "function bar(): string")
+                assertFileContains(dts, "A declaration generated from KLIB metadata.")
+                assertFileContains(dts, "export as namespace kotlin2JsIrDtsGeneration;")
+            }
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    compilerOptions.freeCompilerArgs.set(listOf("-Xexport-kdoc"))
+                }
+                project.tasks.withType(KotlinJsIrLink::class.java).configureEach {
+                    it.compilerOptions.moduleName.set("CustomModuleName")
+                }
+            }
+            build("assemble") {
+                val dts = projectPath.resolve("build/js/packages/MyCustomLib/kotlin/CustomModuleName.d.ts")
+
+                assertTasksExecuted(":jsProductionExecutableGenerateTypeScriptDefinitions")
+
+                assertFileExists(dts)
+                assertFileContains(dts, "function bar(): string")
+                assertFileContains(dts, "A declaration generated from KLIB metadata.")
+                assertFileContains(dts, "export as namespace kotlin2JsIrDtsGeneration;")
+            }
+            buildScriptInjection {
+                project.tasks.withType(KotlinJsIrLink::class.java).configureEach {
+                    it.compilerOptions.freeCompilerArgs.add("-Xir-module-name=MyLib")
+                }
+            }
+            build("assemble") {
+                val dts = projectPath.resolve("build/js/packages/MyCustomLib/kotlin/CustomModuleName.d.ts")
+
+                assertTasksExecuted(":jsProductionExecutableGenerateTypeScriptDefinitions")
+
+                assertFileExists(dts)
+                assertFileContains(dts, "function bar(): string")
+                assertFileContains(dts, "A declaration generated from KLIB metadata.")
+                assertFileContains(dts, "export as namespace MyLib;")
+            }
+        }
+    }
+
+    @DisplayName("TS type declarations are generated with the right extension for ES modules")
+    @GradleTest
+    fun generateDtsWithEsModules(gradleVersion: GradleVersion) {
+        project("kotlin2JsIrDtsGeneration", gradleVersion) {
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    useEsModules()
+                }
+            }
+            build("build") {
+                assertFileInProjectExists("build/js/packages/kotlin2JsIrDtsGeneration/kotlin/kotlin2JsIrDtsGeneration.mjs")
+                val dts = projectPath.resolve("build/js/packages/kotlin2JsIrDtsGeneration/kotlin/kotlin2JsIrDtsGeneration.d.mts")
+                val packageJson = projectPath.resolve("build/js/packages/kotlin2JsIrDtsGeneration/")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertFileExists(dts)
+                assertEquals("kotlin/kotlin2JsIrDtsGeneration.d.mts", packageJson.types)
                 assertFileContains(dts, "function bar(): string")
             }
         }
     }
 
-    @DisplayName("nodejs main function arguments")
+    @DisplayName("es2020 target produces ES modules and compiles Long as bigint by default")
+    @GradleTest
+    fun testEs2020TargetProducesEsModulesWithBigIntLongs(gradleVersion: GradleVersion) {
+        project("simple-js-executable", gradleVersion) {
+            projectPath.resolve("src/jsMain/kotlin/Main.kt").writeText(
+                """
+                |package com.example
+                |
+                |@JsExport
+                |val value: Long = 1234567890123L
+                |
+                |fun main() {
+                |    println(value.toString())
+                |}
+                """.trimMargin()
+            )
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    compilerOptions {
+                        target.set("es2020")
+                        generateTypeScriptDefinitions()
+                    }
+                }
+            }
+            build("build") {
+                // es2020 implies ES modules, just like es2015, so the output uses the `.mjs` extension.
+                val outputDir = projectPath.resolve("build/js/packages/js-executable/kotlin/")
+                val outputFile = outputDir.resolve("js-executable.mjs")
+
+                assertFileExists(outputFile)
+                // es2020 enables `-Xes-long-as-bigint` by default, so Long literals are emitted as bigint (`<value>n`).
+                assertFileContains(outputFile, "1234567890123n")
+
+                val packageJson = projectPath.resolve("build/js/packages/js-executable/")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("kotlin/js-executable.mjs", packageJson.main)
+
+                val outputDtsFile = outputDir.resolve("js-executable.d.mts")
+                assertFileContains(
+                    outputDtsFile,
+                    """
+                    |export declare const value: {
+                    |    get(): bigint;
+                    |};
+                    """.trimMargin()
+                )
+            }
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    compilerOptions {
+                        freeCompilerArgs.set(listOf("-Xes-long-as-bigint=false"))
+                    }
+                }
+            }
+            build("build") {
+                val outputDir = projectPath.resolve("build/js/packages/js-executable/kotlin/")
+                val outputFile = outputDir.resolve("js-executable.mjs")
+
+                assertFileExists(outputFile)
+                assertFileDoesNotContain(outputFile, "1234567890123n")
+
+                val outputDtsFile = outputDir.resolve("js-executable.d.mts")
+                assertFileContains(
+                    outputDtsFile,
+                    """
+                    |export declare const value: {
+                    |    get(): any /*Long*/;
+                    |};
+                    """.trimMargin()
+                )
+            }
+        }
+    }
+
+    @DisplayName("nodejs CLI arguments as main function arguments")
     @GradleTest
     fun testNodeJsMainArguments(gradleVersion: GradleVersion) {
         project("kotlin-js-nodejs-project", gradleVersion) {
             buildGradle.appendText(
                 """
                 |
+                | kotlin {
+                |    js {
+                |        nodejs {
+                |            passCliArgumentsToMainFunction()
+                |        }
+                |    }
+                | }
+                |
                 |tasks.withType(org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsExec).configureEach {
-                |   args += ["test", "'Hello, World'"]
+                |    args += ["test", "'Hello, World'"]
                 |}
                """.trimMargin()
             )
-            build("nodeRun") {
+            build("jsNodeDevelopmentRun") {
                 assertOutputContains("ACCEPTED: test;'Hello, World'")
+            }
+        }
+    }
+
+    @DisplayName("delegated transpilation works for app project if it's turned on")
+    @GradleTest
+    fun testAppProjectWorkWithTheDelegatedTranspilation(gradleVersion: GradleVersion) {
+        project("kotlin-js-multiplatform-app-project", gradleVersion) {
+            gradleProperties.appendText(
+                """
+                |
+                |kotlin.js.delegated.transpilation=true
+                |kotlin.js.generateRichTypeScriptDeclarations=true
+                """.trimMargin()
+            )
+
+            build("jsNodeTest") {
+                assertTasksExecuted(":kotlinSwcSetup", ":jsNodeTestDevelopmentGenerateSwcConfig", ":jsNodeTestDevelopmentTranspileWithSwc")
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project-test/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"umd\"",
+                    "\"sourceMaps\": true",
+                    "\"outFileExtension\": \".js\"",
+                )
+            }
+
+            build("jsNodeDevelopmentRun") {
+                assertOutputContains("Hello, World!")
+                assertTasksUpToDate(":kotlinSwcSetup")
+                assertTasksExecuted(":jsNodeDevelopmentGenerateSwcConfig", ":jsNodeDevelopmentTranspileWithSwc")
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"umd\"",
+                    "\"sourceMaps\": true",
+                    "\"outFileExtension\": \".js\"",
+                )
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project/kotlin/kotlin-js-multiplatform-app-project.d.ts"),
+                    "function best(): number",
+                )
+            }
+
+            build("jsNodeProductionRun") {
+                assertOutputContains("Hello, World!")
+                assertTasksUpToDate(":kotlinSwcSetup")
+                assertTasksExecuted(":jsNodeProductionGenerateSwcConfig", ":jsNodeProductionTranspileWithSwc")
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"umd\"",
+                    "\"sourceMaps\": true",
+                    "\"outFileExtension\": \".js\"",
+                )
+            }
+        }
+    }
+
+    @DisplayName("delegated transpilation works for library project if it's turned on")
+    @GradleTest
+    fun testLibraryProjectWorkWithTheDelegatedTranspilation(gradleVersion: GradleVersion) {
+        project("kotlin-js-multiplatform-library-project", gradleVersion) {
+            gradleProperties.appendText(
+                """
+                |
+                |kotlin.js.delegated.transpilation=true
+                """.trimMargin()
+            )
+
+            build("jsBrowserDevelopmentDistribution") {
+                assertTasksExecuted(
+                    ":kotlinSwcSetup",
+                    ":jsBrowserDevelopmentLibraryGenerateSwcConfig",
+                    ":jsBrowserDevelopmentLibraryTranspileWithSwc"
+                )
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-library-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"umd\"",
+                    "\"outFileExtension\": \".js\"",
+                )
+            }
+
+            build("jsBrowserProductionDistribution") {
+                assertTasksUpToDate(":kotlinSwcSetup")
+                assertTasksExecuted(":jsBrowserProductionLibraryGenerateSwcConfig", ":jsBrowserProductionLibraryTranspileWithSwc")
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-library-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"umd\"",
+                    "\"outFileExtension\": \".js\"",
+                )
+            }
+        }
+    }
+
+    @DisplayName("delegated transpilation configured differently for library project if compiler options are changed")
+    @GradleTest
+    fun testLibraryProjectWorkWithTheDelegatedTranspilationAndDifferentCompilerConfiguration(gradleVersion: GradleVersion) {
+        project("kotlin-js-multiplatform-library-project", gradleVersion) {
+            gradleProperties.appendText(
+                """
+                |
+                |kotlin.js.delegated.transpilation=true
+                """.trimMargin()
+            )
+
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    useEsModules()
+                }
+            }
+
+            build("jsBrowserDevelopmentDistribution") {
+                assertTasksExecuted(
+                    ":kotlinSwcSetup",
+                    ":jsBrowserDevelopmentLibraryGenerateSwcConfig",
+                    ":jsBrowserDevelopmentLibraryTranspileWithSwc"
+                )
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-library-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"nodenext\"",
+                    "\"outFileExtension\": \".mjs\"",
+                )
+            }
+
+            build("jsBrowserProductionDistribution") {
+                assertTasksUpToDate(":kotlinSwcSetup")
+                assertTasksExecuted(":jsBrowserProductionLibraryGenerateSwcConfig", ":jsBrowserProductionLibraryTranspileWithSwc")
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-library-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"nodenext\"",
+                    "\"outFileExtension\": \".mjs\"",
+                )
+            }
+        }
+    }
+
+    @DisplayName("delegated transpilation configured differently for app project if compiler options are changed")
+    @GradleTest
+    fun testAppProjectWorkWithTheDelegatedTranspilationAndDifferentCompilerConfiguration(gradleVersion: GradleVersion) {
+        project("kotlin-js-multiplatform-app-project", gradleVersion) {
+            gradleProperties.appendText(
+                """
+                |
+                |kotlin.js.delegated.transpilation=true
+                """.trimMargin()
+            )
+
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    useEsModules()
+                }
+            }
+
+            build("jsNodeTest") {
+                assertTasksExecuted(":kotlinSwcSetup", ":jsNodeTestDevelopmentGenerateSwcConfig", ":jsNodeTestDevelopmentTranspileWithSwc")
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project-test/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"nodenext\"",
+                    "\"outFileExtension\": \".mjs\"",
+                )
+            }
+
+            build("jsNodeDevelopmentRun") {
+                assertOutputContains("Hello, World!")
+                assertTasksUpToDate(":kotlinSwcSetup")
+                assertTasksExecuted(":jsNodeDevelopmentGenerateSwcConfig", ":jsNodeDevelopmentTranspileWithSwc")
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"nodenext\"",
+                    "\"outFileExtension\": \".mjs\"",
+                )
+            }
+
+            build("jsNodeProductionRun") {
+                assertOutputContains("Hello, World!")
+                assertTasksUpToDate(":kotlinSwcSetup")
+                assertTasksExecuted(":jsNodeProductionGenerateSwcConfig", ":jsNodeProductionTranspileWithSwc")
+
+                assertFileContains(
+                    projectPath.resolve("build/js/packages/kotlin-js-multiplatform-app-project/.swcrc"),
+                    "\"target\": \"es5\"",
+                    "\"type\": \"nodenext\"",
+                    "\"outFileExtension\": \".mjs\"",
+                )
+            }
+        }
+    }
+
+    @DisplayName("delegated transpilation is turned off by default for library")
+    @GradleTest
+    fun testLibraryProjectWorkWithoutTheDelegatedTranspilation(gradleVersion: GradleVersion) {
+        project("kotlin-js-multiplatform-library-project", gradleVersion) {
+            build("jsBrowserDevelopmentDistribution") {
+                assertTasksAreNotInTaskGraph(
+                    ":kotlinSwcSetup",
+                    ":jsBrowserDevelopmentLibraryGenerateSwcConfig",
+                    ":jsBrowserDevelopmentLibraryTranspileWithSwc"
+                )
+            }
+
+            build("jsBrowserProductionDistribution") {
+                assertTasksAreNotInTaskGraph(
+                    ":kotlinSwcSetup",
+                    ":jsBrowserProductionLibraryGenerateSwcConfig",
+                    ":jsBrowserProductionLibraryTranspileWithSwc"
+                )
+            }
+        }
+    }
+
+    @DisplayName("delegated transpilation is turned off by default for app")
+    @GradleTest
+    fun testAppProjectWorkWithoutTheDelegatedTranspilation(gradleVersion: GradleVersion) {
+        project("kotlin-js-multiplatform-app-project", gradleVersion) {
+            build("jsNodeTest") {
+                assertTasksAreNotInTaskGraph(
+                    ":kotlinSwcSetup",
+                    ":jsNodeTestDevelopmentGenerateSwcConfig",
+                    ":jsNodeTestDevelopmentTranspileWithSwc"
+                )
+            }
+
+            build("jsNodeDevelopmentRun") {
+                assertOutputContains("Hello, World!")
+                assertTasksAreNotInTaskGraph(
+                    ":kotlinSwcSetup",
+                    ":jsNodeTestDevelopmentGenerateSwcConfig",
+                    ":jsNodeTestDevelopmentTranspileWithSwc"
+                )
+            }
+
+            build("jsNodeProductionRun") {
+                assertOutputContains("Hello, World!")
+                assertTasksAreNotInTaskGraph(
+                    ":kotlinSwcSetup",
+                    ":jsNodeTestDevelopmentGenerateSwcConfig",
+                    ":jsNodeTestDevelopmentTranspileWithSwc"
+                )
+            }
+        }
+    }
+
+    @DisplayName("nodejs process.argv as main function arguments")
+    @GradleTest
+    fun testPassingNodeJsProcessArgvToTheMainFunction(gradleVersion: GradleVersion) {
+        project("kotlin-js-nodejs-project", gradleVersion) {
+            buildGradle.appendText(
+                """
+                |
+                | kotlin {
+                |    js {
+                |        nodejs {
+                |            passProcessArgvToMainFunction()
+                |        }
+                |    }
+                | }
+                |
+                |tasks.withType(org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsExec).configureEach {
+                |    args += ["test", "'Hello, World'"]
+                |}
+               """.trimMargin()
+            )
+            build("jsNodeDevelopmentRun") {
+                assertOutputContains("kotlin-js-nodejs-project.js;test;'Hello, World'")
             }
         }
     }
@@ -77,7 +554,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |
                 |tasks.named("compileProductionExecutableKotlinJs").configure {
-                |    mode = org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsBinaryMode.DEVELOPMENT
+                |    inputs.property("foo", 1)
                 |}
                """.trimMargin()
             )
@@ -91,8 +568,10 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @DisplayName("js composite build works")
     @GradleTest
     fun testJsCompositeBuild(gradleVersion: GradleVersion) {
-        project("js-composite-build", gradleVersion) {
-
+        project(
+            "js-composite-build",
+            gradleVersion,
+        ) {
             fun BuildResult.moduleVersion(rootModulePath: String, moduleName: String): String =
                 projectPath.resolve(rootModulePath).toFile()
                     .resolve(NpmProject.PACKAGE_JSON)
@@ -158,6 +637,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     }
 
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testJsIrIncrementalInParallel(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             gradleProperties.appendText(
@@ -174,13 +654,14 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("Only changed files synced during JS IR build")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testJsIrOnlyChangedFilesSynced(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
 
             val filesModified: MutableMap<String, Long> = mutableMapOf()
 
-            build("compileDevelopmentExecutableKotlinJs") {
-                assertTasksExecuted(":app:developmentExecutableCompileSync")
+            build("jsDevelopmentExecutableCompileSync") {
+                assertTasksExecuted(":app:jsDevelopmentExecutableCompileSync")
 
                 projectPath.resolve("build/js/packages/kotlin-js-browser-app")
                     .resolve("kotlin")
@@ -191,16 +672,16 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                     }
             }
 
-            projectPath.resolve("base/src/main/kotlin/Base.kt").modify {
+            projectPath.resolve("base/src/jsMain/kotlin/Base.kt").modify {
                 it.replace("73", "37")
             }
 
-            val fooTxt = projectPath.resolve("app/src/main/resources/foo/foo.txt")
+            val fooTxt = projectPath.resolve("app/src/jsMain/resources/foo/foo.txt")
             fooTxt.parent.toFile().mkdirs()
             fooTxt.createFile().writeText("foo")
 
-            build("compileDevelopmentExecutableKotlinJs") {
-                assertTasksExecuted(":app:developmentExecutableCompileSync")
+            build("jsDevelopmentExecutableCompileSync") {
+                assertTasksExecuted(":app:jsDevelopmentExecutableCompileSync")
 
                 val modified = projectPath.resolve("build/js/packages/kotlin-js-browser-app")
                     .resolve("kotlin")
@@ -229,8 +710,8 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
             fooTxt.writeText("bar")
 
-            build("compileDevelopmentExecutableKotlinJs") {
-                assertTasksExecuted(":app:developmentExecutableCompileSync")
+            build("jsDevelopmentExecutableCompileSync") {
+                assertTasksExecuted(":app:jsDevelopmentExecutableCompileSync")
 
                 val modified = projectPath.resolve("build/js/packages/kotlin-js-browser-app")
                     .resolve("kotlin")
@@ -251,8 +732,8 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             fooTxt.deleteExisting()
 
 
-            build("compileDevelopmentExecutableKotlinJs") {
-                assertTasksExecuted(":app:developmentExecutableCompileSync")
+            build("jsDevelopmentExecutableCompileSync") {
+                assertTasksExecuted(":app:jsDevelopmentExecutableCompileSync")
 
                 assertFileInProjectNotExists("build/js/packages/kotlin-js-browser-app/kotlin/foo/foo.txt")
             }
@@ -267,16 +748,16 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |
                 |tasks.named<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>("compileProductionExecutableKotlinJs").configure {
-                |    kotlinOptions {
-                |        freeCompilerArgs += "-Xir-dce=false"
-                |        freeCompilerArgs += "-Xir-minimized-member-names=false"
+                |    compilerOptions {
+                |        freeCompilerArgs.add("-Xir-dce=false")
+                |        freeCompilerArgs.add("-Xir-minimized-member-names=false")
                 |    }
                 |    
                 |    doLast {
-                |        kotlinOptions {
-                |            if (freeCompilerArgs.single { it.startsWith("-Xir-dce") } != "-Xir-dce=false") throw GradleException("fail1")
+                |        compilerOptions {
+                |            if (freeCompilerArgs.get().single { it.startsWith("-Xir-dce") } != "-Xir-dce=false") throw GradleException("fail1")
                 |            if (
-                |            freeCompilerArgs
+                |            freeCompilerArgs.get()
                 |                .single { it.startsWith("-Xir-minimized-member-names") } != "-Xir-minimized-member-names=false"
                 |            ) throw GradleException("fail2")
                 |        }
@@ -291,43 +772,157 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
         }
     }
 
+    @DisplayName("test TypeScript declarations are not generated if DSL wasn't applied")
+    @GradleTest
+    fun testNotGeneratedTypeScriptDeclarations(gradleVersion: GradleVersion) {
+        project("js-ir-validate-ts", gradleVersion) {
+            build("jsBrowserDevelopmentLibraryDistribution") {
+                assertFileInProjectExists("build/dist/js/developmentLibrary/js-ir-validate-ts.js")
+                assertFileInProjectNotExists("build/dist/js/developmentLibrary/js-ir-validate-ts.d.ts")
+
+                val distributionPackageJson = projectPath.resolve("build/dist/js/developmentLibrary")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("js-ir-validate-ts.js", distributionPackageJson.main)
+                assertEquals(null, distributionPackageJson.types)
+
+                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.js")
+                assertFileInProjectNotExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.d.ts")
+
+                val internalPackageJson = projectPath.resolve("build/js/packages/js-ir-validate-ts")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("kotlin/js-ir-validate-ts.js", internalPackageJson.main)
+                assertEquals(null, internalPackageJson.types)
+            }
+
+            build("jsBrowserProductionLibraryDistribution") {
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.js")
+                assertFileInProjectNotExists("build/dist/js/productionLibrary/js-ir-validate-ts.d.ts")
+
+                val packageJson = projectPath.resolve("build/dist/js/productionLibrary")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("js-ir-validate-ts.js", packageJson.main)
+                assertEquals(null, packageJson.types)
+
+                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.js")
+                assertFileInProjectNotExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.d.ts")
+
+                val internalPackageJson = projectPath.resolve("build/js/packages/js-ir-validate-ts")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("kotlin/js-ir-validate-ts.js", internalPackageJson.main)
+                assertEquals(null, internalPackageJson.types)
+            }
+        }
+    }
+
+    @DisplayName("test TypeScript declarations generated after DSL applied")
+    @GradleTest
+    fun testGeneratedTypeScriptDeclarations(gradleVersion: GradleVersion) {
+        project("js-ir-validate-ts", gradleVersion) {
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    generateTypeScriptDefinitions()
+                }
+            }
+
+            build("jsBrowserDevelopmentLibraryDistribution") {
+                assertFileInProjectExists("build/dist/js/developmentLibrary/js-ir-validate-ts.js")
+                assertFileInProjectExists("build/dist/js/developmentLibrary/js-ir-validate-ts.d.ts")
+
+                val distributionPackageJson = projectPath.resolve("build/dist/js/developmentLibrary")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("js-ir-validate-ts.js", distributionPackageJson.main)
+                assertEquals("js-ir-validate-ts.d.ts", distributionPackageJson.types)
+
+                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.js")
+                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.d.ts")
+
+                val internalPackageJson = projectPath.resolve("build/js/packages/js-ir-validate-ts/")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("kotlin/js-ir-validate-ts.js", internalPackageJson.main)
+                assertEquals("kotlin/js-ir-validate-ts.d.ts", internalPackageJson.types)
+            }
+
+            build("jsBrowserProductionLibraryDistribution") {
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.js")
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.d.ts")
+
+                val packageJson = projectPath.resolve("build/dist/js/productionLibrary")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("js-ir-validate-ts.js", packageJson.main)
+                assertEquals("js-ir-validate-ts.d.ts", packageJson.types)
+
+                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.js")
+                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.d.ts")
+
+                val internalPackageJson = projectPath.resolve("build/js/packages/js-ir-validate-ts/")
+                    .resolve(NpmProject.PACKAGE_JSON)
+                    .let { Gson().fromJson(it.readText(), PackageJson::class.java) }
+
+                assertEquals("kotlin/js-ir-validate-ts.js", internalPackageJson.main)
+                assertEquals("kotlin/js-ir-validate-ts.d.ts", internalPackageJson.types)
+            }
+        }
+    }
+
     @DisplayName("generated typescript declarations validation")
     @GradleTest
     fun testGeneratedTypeScriptDeclarationsValidation(gradleVersion: GradleVersion) {
         project("js-ir-validate-ts", gradleVersion) {
-            buildGradleKts.appendText(
-                """
-                |fun makeTypeScriptFileInvalid(mode: String) {
-                |  val dts = projectDir.resolve("build/compileSync/js/main/" + mode + "Executable/kotlin/js-ir-validate-ts.d.ts")
-                |  dts.appendText("\nlet invalidCode: unique symbol = Symbol()")
-                |}
-                |
-                |tasks.named<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>("compileDevelopmentExecutableKotlinJs").configure {
-                |   doLast { makeTypeScriptFileInvalid("development") }
-                |}
-                |
-                |tasks.named<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>("compileProductionExecutableKotlinJs").configure {
-                |   doLast { makeTypeScriptFileInvalid("production") }
-                |}
-               """.trimMargin()
-            )
+            buildScriptInjection {
+                kotlinMultiplatform.js {
+                    generateTypeScriptDefinitions()
 
-            buildAndFail("compileDevelopmentExecutableKotlinJs") {
-                assertTasksFailed(":developmentExecutableValidateGeneratedByCompilerTypeScript")
+                    compilations.all {
+                        it.binaries.withType(JsIrBinary::class.java).all { binary ->
+                            @Suppress("INVISIBLE_REFERENCE")
+                            binary.dtsGenerationTask?.configure { task ->
+                                task.doLast {
+                                    val dts = task.outputDirectory.asFile.get().resolve("js-ir-validate-ts.d.ts")
+                                    dts.appendText("\nlet invalidCode: unique symbol = Symbol()")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            buildAndFail("jsBrowserDevelopmentLibraryDistribution") {
+                assertTasksFailed(":jsDevelopmentLibraryValidateGeneratedByCompilerTypeScript")
                 assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.js")
                 assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.d.ts")
             }
 
-            build("compileProductionExecutableKotlinJs") {
-                assertTasksExecuted(":productionExecutableValidateGeneratedByCompilerTypeScript")
-                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.js")
-                assertFileInProjectExists("build/js/packages/js-ir-validate-ts/kotlin/js-ir-validate-ts.d.ts")
+            build("jsBrowserProductionLibraryDistribution") {
+                assertTasksExecuted(":jsProductionLibraryValidateGeneratedByCompilerTypeScript")
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.js")
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.d.ts")
+            }
+
+            build("assemble") {
+                assertTasksExecuted(":jsProductionLibraryValidateGeneratedByCompilerTypeScript")
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.js")
+                assertFileInProjectExists("build/dist/js/productionLibrary/js-ir-validate-ts.d.ts")
             }
         }
     }
 
     @DisplayName("klib compilation with the declarations name clash")
     @GradleTest
+    @TestMetadata("kotlin-js-invalid-project-with-exported-clash")
     fun testProjectWithExportedNamesClash(gradleVersion: GradleVersion) {
         project("kotlin-js-invalid-project-with-exported-clash", gradleVersion) {
             build("compileKotlinJs") {
@@ -344,7 +939,9 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |allprojects {
                 |   tasks.withType<KotlinJsCompile> {
-                |        kotlinOptions.sourceMapNamesPolicy = "fully-qualified-names"
+                |        compilerOptions.sourceMapNamesPolicy.set(
+                |            org.jetbrains.kotlin.gradle.dsl.JsSourceMapNamesPolicy.SOURCE_MAP_NAMES_POLICY_FQ_NAMES
+                |        )
                 |   }
                 |}
                 |
@@ -368,7 +965,9 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |allprojects {
                 |   tasks.withType<KotlinJsCompile> {
-                |        kotlinOptions.sourceMapNamesPolicy = "simple-names"
+                |        compilerOptions.sourceMapNamesPolicy.set(
+                |            org.jetbrains.kotlin.gradle.dsl.JsSourceMapNamesPolicy.SOURCE_MAP_NAMES_POLICY_SIMPLE_NAMES
+                |        )
                 |   }
                 |}
                 |
@@ -391,7 +990,9 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |allprojects {
                 |   tasks.withType<KotlinJsCompile> {
-                |        kotlinOptions.sourceMapNamesPolicy = "no"
+                |        compilerOptions.sourceMapNamesPolicy.set(
+                |            org.jetbrains.kotlin.gradle.dsl.JsSourceMapNamesPolicy.SOURCE_MAP_NAMES_POLICY_NO
+                |        )
                 |   }
                 |}
                 |
@@ -419,10 +1020,11 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("webpack must consider changes in dependencies in up-to-date")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testWebpackConsiderChangesInDependencies(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
 
-            projectPath.resolve("app/src/main/kotlin/App.kt").modify {
+            projectPath.resolve("app/src/jsMain/kotlin/App.kt").modify {
                 it.replace("require(\"css/main.css\")", "")
             }
 
@@ -430,7 +1032,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 assertOutputContains("Sheldon: 73")
             }
 
-            projectPath.resolve("base/src/main/kotlin/Base.kt").modify {
+            projectPath.resolve("base/src/jsMain/kotlin/Base.kt").modify {
                 it.replace("73", "37")
             }
 
@@ -442,12 +1044,13 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("K1/JS IR implementation dependency")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testK1JsIrImplementationDependency(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
 
             build("assemble")
 
-            projectPath.resolve("app/src/main/kotlin/App.kt").modify {
+            projectPath.resolve("app/src/jsMain/kotlin/App.kt").modify {
                 it.replace("sheldon()", "best()")
             }
 
@@ -457,21 +1060,12 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("K2/JS IR implementation dependency")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testK2JsIrImplementationDependency(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
-            buildGradleKts.append(
-                """
-                    rootProject.subprojects.forEach {
-                        it.tasks.withType<org.jetbrains.kotlin.gradle.tasks.Kotlin2JsCompile> {
-                            kotlinOptions.languageVersion = "2.0"
-                        }
-                    }
-                """.trimIndent()
-            )
-
             build(":app:compileProductionExecutableKotlinJs")
 
-            projectPath.resolve("app/src/main/kotlin/App.kt").modify {
+            projectPath.resolve("app/src/jsMain/kotlin/App.kt").modify {
                 it.replace("sheldon()", "best()")
             }
 
@@ -494,12 +1088,12 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
         project("kotlin-js-with-friend-paths", gradleVersion) {
             build("assemble")
 
-            val oldFriendPaths = "friendPaths.from(project(\":lib\").buildDir.resolve(\"classes/kotlin/main\"))"
+            val oldFriendPaths = "friendPaths.from(project(\":lib\").buildDir.resolve(\"classes/kotlin/js/main\"))"
             val appModuleGradleBuildKts = subProject("app").buildGradleKts
             assertFileInProjectContains(appModuleGradleBuildKts.absolutePathString(), oldFriendPaths)
             appModuleGradleBuildKts.replaceText(
                 oldFriendPaths,
-                "friendPaths.from(project(\":lib\").buildDir.resolve(\"classes/kotlin/main\"), project(\":lib\").buildDir.resolve(\"libs/not_existed_lib.klib\"))"
+                "friendPaths.from(project(\":lib\").buildDir.resolve(\"classes/kotlin/js/main\"), project(\":lib\").buildDir.resolve(\"libs/not_existed_lib.klib\"))"
             )
 
             build("assemble") {
@@ -515,15 +1109,15 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             val fingerprints = Array(2) {
                 build("compileDevelopmentExecutableKotlinJs")
 
-                val manifestLines = projectPath.resolve("build/classes/kotlin/main/default/manifest").readLines()
+                val manifestLines = projectPath.resolve("build/classes/kotlin/js/main/default/manifest").readLines()
                 val serializedKlibFingerprint = manifestLines.singleOrNull { it.startsWith("serializedKlibFingerprint=") }
-                assertNotNull(serializedKlibFingerprint) { "can not find serializedKlibFingerprint" }
+                assertNotNull(serializedKlibFingerprint, "can not find serializedKlibFingerprint")
                 assertTrue("bad serializedKlibFingerprint format '$serializedKlibFingerprint'") {
                     Regex("serializedKlibFingerprint=[a-z0-9]+\\.[a-z0-9]+").matches(serializedKlibFingerprint)
                 }
 
                 val serializedIrFileFingerprints = manifestLines.singleOrNull { it.startsWith("serializedIrFileFingerprints=") }
-                assertNotNull(serializedIrFileFingerprints) { "can not find serializedIrFileFingerprints" }
+                assertNotNull(serializedIrFileFingerprints, "can not find serializedIrFileFingerprints")
                 assertTrue("bad serializedIrFileFingerprints format '$serializedIrFileFingerprints'") {
                     // kotlin2JsIrICProject has 2 files
                     Regex("serializedIrFileFingerprints=[a-z0-9]+\\.[a-z0-9]+ [a-z0-9]+\\.[a-z0-9]+").matches(serializedIrFileFingerprints)
@@ -552,6 +1146,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("Webpack works with ES modules")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testWebpackWorksWithEsModules(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             subProject("app").buildGradleKts.modify { originalScript ->
@@ -561,14 +1156,14 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                         """
                         |
                         |tasks.named<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>("compileDevelopmentExecutableKotlinJs") {
-                        |   kotlinOptions {
-                        |       moduleKind = "es"
+                        |   compilerOptions {
+                        |       moduleKind.set(org.jetbrains.kotlin.gradle.dsl.JsModuleKind.MODULE_ES)
                         |   }
                         |}
                         |
                         |tasks.named<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>("compileProductionExecutableKotlinJs") {
-                        |   kotlinOptions {
-                        |       moduleKind = "es"
+                        |   compilerOptions {
+                        |       moduleKind.set(org.jetbrains.kotlin.gradle.dsl.JsModuleKind.MODULE_ES)
                         |   }
                         |}
                         |
@@ -577,8 +1172,8 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 }
             }
 
-            build("browserDistribution") {
-                assertTasksExecuted(":app:browserProductionWebpack")
+            build("jsBrowserDistribution") {
+                assertTasksExecuted(":app:jsBrowserProductionWebpack")
                 assertFileExists(subProject("app").projectPath.resolve("build/${Distribution.DIST}/js/productionExecutable/app.js"))
             }
         }
@@ -587,17 +1182,18 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("package json contains correct extension for ES-modules")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testPackageJsonWithEsModules(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             subProject("app").buildGradleKts.modify {
                 it + """
                     |
-                    |kotlin.target.useEsModules()
+                    |kotlin.js().useEsModules()
                     |
                 """.trimMargin()
             }
 
-            build(":app:packageJson") {
+            build(":app:jsPackageJson") {
                 val packageJson = projectPath
                     .resolve("build/js/packages/kotlin-js-browser-app")
                     .resolve(NpmProject.PACKAGE_JSON)
@@ -613,19 +1209,20 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("public package json contains correct extension for ES-modules")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testPublicPackageJsonWithEsModules(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             subProject("app").buildGradleKts.modify {
                 it + """
                     |
-                    |kotlin.target.useEsModules()
+                    |kotlin.js().useEsModules()
                     |
                 """.trimMargin()
             }
 
-            build(":app:publicPackageJson") {
+            build(":app:jsPublicPackageJson") {
                 val packageJson = subProject("app").projectPath
-                    .resolve("build/tmp/publicPackageJson")
+                    .resolve("build/tmp/jsPublicPackageJson")
                     .resolve(NpmProject.PACKAGE_JSON)
                     .let {
                         Gson().fromJson(it.readText(), PackageJson::class.java)
@@ -685,8 +1282,8 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 }
             }
 
-            build("browserDistribution") {
-                assertTasksExecuted(":browserProductionWebpack")
+            build("jsBrowserDistribution") {
+                assertTasksExecuted(":jsBrowserProductionWebpack")
                 assertFileExists(projectPath.resolve("build/${Distribution.DIST}/js/productionExecutable/CORRECT_NAME.js"))
             }
         }
@@ -711,7 +1308,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                     ":compileKotlinJs",
                     ":compileTestKotlinJs"
                 )
-                assertFileInProjectExists("build/classes/kotlin/main/default/manifest")
+                assertFileInProjectExists("build/classes/kotlin/js/main/default/manifest")
 
                 assertFileInProjectExists("build/js/packages/kotlin2JsProjectWithTests-test/kotlin/kotlin2JsProjectWithTests-test.js")
             }
@@ -730,13 +1327,14 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @GradleTest
     fun testKotlinJsSourceMap(gradleVersion: GradleVersion) {
         project("kotlin2JsProjectWithSourceMap", gradleVersion) {
-            build("compileDevelopmentExecutableKotlinJs") {
+            build("jsDevelopmentExecutableCompileSync") {
                 val appSourceMap = subProject("app").projectPath
                     .resolve("build/compileSync/js/main/developmentExecutable/kotlin/$projectName-app.js.map")
                 assertFileContains(
                     appSourceMap,
-                    "\"../../../../../../src/main/kotlin/main.kt\"",
-                    "\"../../../../../../../lib/src/main/kotlin/foo.kt\"",
+                    "\"sourceRoot\":\"../../../../../../\"",
+                    "\"src/jsMain/kotlin/main.kt\"",
+                    "\"../lib/src/jsMain/kotlin/foo.kt\"",
                     "\"sourcesContent\":[null",
                 )
 
@@ -749,7 +1347,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                     .resolve("build/compileSync/js/main/developmentExecutable/kotlin/$projectName-lib.js.map")
                 assertFileContains(
                     libSourceMap,
-                    "\"../../../../../../../lib/src/main/kotlin/foo.kt\"",
+                    "\"../../../../../../../lib/src/jsMain/kotlin/foo.kt\"",
                     "\"sourcesContent\":[null",
                 )
 
@@ -760,7 +1358,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                     .resolve("build/js/packages/$projectName-app/kotlin/$projectName-lib.js.map")
                 assertFileContains(
                     libSourceMap2,
-                    "\"../../../../../lib/src/main/kotlin/foo.kt\"",
+                    "\"../../../../../lib/src/jsMain/kotlin/foo.kt\"",
                     "\"sourcesContent\":[null",
                 )
 
@@ -769,17 +1367,67 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 assertFileContains(
                     projectPath
                         .resolve("build/js/packages/$projectName-app/kotlin/$projectName-app.js.map"),
-                    "\"../../../../../app/src/main/kotlin/main.kt\"",
-                    "\"../../../../../lib/src/main/kotlin/foo.kt\"",
+                    "\"sourceRoot\":\"../../../../../app\"",
+                    "\"src/jsMain/kotlin/main.kt\"",
+                    "\"../lib/src/jsMain/kotlin/foo.kt\"",
                     "\"sourcesContent\":[null",
                 )
             }
         }
     }
 
-    @DisplayName("path in source maps are remapped for custom outputFile")
+    @DisplayName("Test correct sources path with per-file granularity ('KT-72833')")
     @GradleTest
-    fun testKotlinJsSourceMapCustomOutputFile(gradleVersion: GradleVersion) {
+    @TestMetadata("js-per-file")
+    fun testCorrectSourcesPathInPerFile(gradleVersion: GradleVersion) {
+        project("js-per-file", gradleVersion) {
+            build("jsDevelopmentExecutableCompileSync") {
+                // In the sub-project build
+                var mainSourceMap = projectPath
+                    .resolve("build/compileSync/js/main/developmentExecutable/kotlin/$projectName/org/jetbrains/kotlin/testData/Main.mjs.map")
+
+                assertFileContains(
+                    mainSourceMap,
+                    "\"../../../../../../../../../../../src/jsMain/kotlin/Main.kt\"",
+                    "\"sourcesContent\":[null",
+                )
+
+                // In the root build
+                mainSourceMap = projectPath
+                    .resolve("build/js/packages/$projectName/kotlin/$projectName/org/jetbrains/kotlin/testData/Main.mjs.map")
+
+                assertFileContains(
+                    mainSourceMap,
+                    "\"../../../../../../../../../../src/jsMain/kotlin/Main.kt\"",
+                    "\"sourcesContent\":[null",
+                )
+
+                // In the sub-project build
+                var someModuleSourceMap = projectPath
+                    .resolve("build/compileSync/js/main/developmentExecutable/kotlin/$projectName/SomeModule.mjs.map")
+
+                assertFileContains(
+                    someModuleSourceMap,
+                    "\"../../../../../../../src/jsMain/kotlin/SomeModule.kt\"",
+                    "\"sourcesContent\":[null",
+                )
+
+                // In the root build
+                someModuleSourceMap = projectPath
+                    .resolve("build/js/packages/$projectName/kotlin/$projectName/SomeModule.mjs.map")
+
+                assertFileContains(
+                    someModuleSourceMap,
+                    "\"../../../../../../src/jsMain/kotlin/SomeModule.kt\"",
+                    "\"sourcesContent\":[null",
+                )
+            }
+        }
+    }
+
+    @DisplayName("path in source maps are remapped for custom outputFile in executable")
+    @GradleTest
+    fun testKotlinJsSourceMapCustomOutputFileInExecutable(gradleVersion: GradleVersion) {
         project("kotlin2JsProjectWithSourceMap", gradleVersion) {
             val taskSelector = "named<KotlinJsIrLink>(\"compileDevelopmentExecutableKotlinJs\")"
             buildGradleKts.appendText(
@@ -787,7 +1435,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 |project("app") {
                 |   tasks.$taskSelector {
                 |       destinationDirectory.set(file("${'$'}{buildDir}/kotlin2js"))
-                |       kotlinOptions.moduleName = "app"
+                |       compilerOptions.moduleName.set("app")
                 |   }
                 |}
                 |
@@ -796,9 +1444,70 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             build("compileDevelopmentExecutableKotlinJs") {
                 val mapFilePath = subProject("app").projectPath
                     .resolve("build/kotlin2js/app.js.map")
-                assertFileContains(mapFilePath, "\"../../src/main/kotlin/main.kt\"")
+                assertFileContains(mapFilePath, "\"sourceRoot\":\"../../\"")
+                assertFileContains(mapFilePath, "\"src/jsMain/kotlin/main.kt\"")
                 // The IR BE generates correct paths for dependencies
-                assertFileContains(mapFilePath, "\"../../../lib/src/main/kotlin/foo.kt\"")
+                assertFileContains(mapFilePath, "\"../lib/src/jsMain/kotlin/foo.kt\"")
+            }
+        }
+    }
+
+    @DisplayName("path in source maps are remapped for custom outputFile in library")
+    @GradleTest
+    fun testKotlinJsSourceMapCustomOutputFileInLibrary(gradleVersion: GradleVersion) {
+        // With .js extension
+        project("kotlin-multiplatform-browser-project", gradleVersion) {
+            build(":lib:jsBrowserDevelopmentDistribution") {
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/developmentLibrary/kotlin-js-browser-lib.js")
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/developmentLibrary/kotlin-js-browser-lib.js.map")
+
+                val mapFilePath = projectPath
+                    .resolve("lib/build/${Distribution.DIST}/js/developmentLibrary/kotlin-js-browser-lib.js.map")
+
+                assertFileContains(mapFilePath, "\"../../../../../lib/src/jsMain/kotlin/Lib.kt\"")
+            }
+
+            build(":lib:jsBrowserProductionDistribution") {
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/productionLibrary/kotlin-js-browser-lib.js")
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/productionLibrary/kotlin-js-browser-lib.js.map")
+
+                val mapFilePath = projectPath
+                    .resolve("lib/build/${Distribution.DIST}/js/productionLibrary/kotlin-js-browser-lib.js.map")
+
+                assertFileContains(mapFilePath, "\"../../../../../lib/src/jsMain/kotlin/Lib.kt\"")
+            }
+        }
+    }
+
+
+    @DisplayName("path in source maps are remapped for custom outputFile in library with ES modules")
+    @GradleTest
+    fun testKotlinJsSourceMapCustomOutputFileInLibraryWithESM(gradleVersion: GradleVersion) {
+        project("kotlin-multiplatform-browser-project", gradleVersion) {
+            subProject("lib").buildScriptInjection {
+                kotlinMultiplatform.js {
+                    useEsModules()
+                }
+            }
+
+            build(":lib:jsBrowserDevelopmentDistribution") {
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/developmentLibrary/kotlin-js-browser-lib.mjs")
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/developmentLibrary/kotlin-js-browser-lib.mjs.map")
+
+                val mapFilePath = projectPath
+                    .resolve("lib/build/${Distribution.DIST}/js/developmentLibrary/kotlin-js-browser-lib.mjs.map")
+
+                assertFileContains(mapFilePath, "\"../../../../../lib/src/jsMain/kotlin/Lib.kt\"")
+            }
+
+            build(":lib:jsBrowserProductionDistribution") {
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/productionLibrary/kotlin-js-browser-lib.mjs")
+                assertFileInProjectExists("lib/build/${Distribution.DIST}/js/productionLibrary/kotlin-js-browser-lib.mjs.map")
+
+                val mapFilePath = projectPath
+                    .resolve("lib/build/${Distribution.DIST}/js/productionLibrary/kotlin-js-browser-lib.mjs.map")
+
+                assertFileContains(mapFilePath, "\"../../../../../lib/src/jsMain/kotlin/Lib.kt\"")
             }
         }
     }
@@ -811,13 +1520,13 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |allprojects {
                 |   tasks.withType<KotlinJsCompile> {
-                |        kotlinOptions.sourceMap = false
+                |        compilerOptions.sourceMap.set(false)
                 |   }
                 |}
                 |
                 """.trimMargin()
             )
-            build("compileDevelopmentExecutableKotlinJs") {
+            build("jsDevelopmentExecutableCompileSync") {
                 val jsFilePath = projectPath.resolve("build/js/packages/$projectName-app/kotlin/$projectName-app.js")
                 assertFileExists(jsFilePath)
                 assertFileNotExists(Path("$jsFilePath.map"))
@@ -833,21 +1542,23 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |project("lib") {
                 |   tasks.withType<KotlinJsCompile>() {
-                |        kotlinOptions {
-                |            sourceMap = true
-                |            sourceMapEmbedSources = "always"
+                |        compilerOptions {
+                |            sourceMap.set(true)
+                |            sourceMapEmbedSources.set(org.jetbrains.kotlin.gradle.dsl.JsSourceMapEmbedMode.SOURCE_MAP_SOURCE_CONTENT_ALWAYS)
                 |        }
                 |    }
                 |}
                 |project("app") {
                 |    tasks.withType<KotlinJsCompile> {
-                |        kotlinOptions.sourceMapEmbedSources = "always"
+                |        compilerOptions.sourceMapEmbedSources.set(
+                |            org.jetbrains.kotlin.gradle.dsl.JsSourceMapEmbedMode.SOURCE_MAP_SOURCE_CONTENT_ALWAYS
+                |        )
                 |    }
                 |}
                 |
                 """.trimMargin()
             )
-            build("compileDevelopmentExecutableKotlinJs") {
+            build("jsDevelopmentExecutableCompileSync") {
                 val mapFilePath = projectPath.resolve("build/js/packages/$projectName-app/kotlin/$projectName-app.js.map")
                 assertFileContains(
                     mapFilePath,
@@ -866,21 +1577,25 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 """
                 |project("lib") {
                 |   tasks.withType<KotlinJsCompile>() {
-                |        kotlinOptions {
-                |            sourceMap = true
-                |            sourceMapEmbedSources = "always"
+                |        compilerOptions {
+                |            sourceMap.set(true)
+                |            sourceMapEmbedSources.set(
+                |                 org.jetbrains.kotlin.gradle.dsl.JsSourceMapEmbedMode.SOURCE_MAP_SOURCE_CONTENT_ALWAYS
+                |            )
                 |        }
                 |    }
                 |}
                 |project("app") {
                 |    tasks.withType<KotlinJsCompile> {
-                |        kotlinOptions.sourceMapEmbedSources = "inlining"
+                |        compilerOptions.sourceMapEmbedSources.set(
+                |            org.jetbrains.kotlin.gradle.dsl.JsSourceMapEmbedMode.SOURCE_MAP_SOURCE_CONTENT_INLINING
+                |        )
                 |    }
                 |}
                 |
                 """.trimMargin()
             )
-            build("compileDevelopmentExecutableKotlinJs") {
+            build("jsDevelopmentExecutableCompileSync") {
                 val mapFilePath = projectPath.resolve("build/js/packages/$projectName-app/kotlin/$projectName-app.js.map")
                 assertFileDoesNotContain(
                     mapFilePath,
@@ -896,16 +1611,17 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("smoke test of org.jetbrains.kotlin.js plugin")
     @GradleTest
+    @TestMetadata("kotlin-js-plugin-project")
     fun testNewKotlinJsPlugin(gradleVersion: GradleVersion) {
         project("kotlin-js-plugin-project", gradleVersion) {
-            build("publish", "assemble", "test", "compileBenchmarkKotlinJs") {
+            build("publish", "assemble", "jsTest", "compileBenchmarkKotlinJs") {
                 assertTasksExecuted(
                     ":compileKotlinJs", ":compileTestKotlinJs", ":compileBenchmarkKotlinJs"
                 )
 
-                val moduleDir = projectPath.resolve("build/repo/com/example/kotlin-js-plugin/1.0/")
+                val moduleDir = projectPath.resolve("build/repo/com/example/kotlin-js-plugin-js/1.0/")
 
-                val kjsManifest = moduleDir.resolve("kotlin-js-plugin-1.0.klib")
+                val kjsManifest = moduleDir.resolve("kotlin-js-plugin-js-1.0.klib")
                     .useAsZipFile { zipFile ->
                         zipFile.readKLibManifest()
                     }
@@ -914,20 +1630,24 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                     kjsManifest.isNotEmpty()
                 }
 
-                val publishedPom = moduleDir.resolve("kotlin-js-plugin-1.0.pom")
+                val publishedPom = moduleDir.resolve("kotlin-js-plugin-js-1.0.pom")
                 val pomText = publishedPom.readText().replace(Regex("\\s+"), "")
                 assertTrue { "kotlinx-html-js</artifactId><version>0.7.5</version><scope>compile</scope>" in pomText }
                 assertTrue { "kotlin-stdlib-js</artifactId><scope>runtime</scope>" in pomText }
 
-                assertFileExists(moduleDir.resolve("kotlin-js-plugin-1.0-sources.jar"))
+                assertFileExists(moduleDir.resolve("kotlin-js-plugin-js-1.0-sources.jar"))
 
-                assertTestResults(projectPath.resolve("tests.xml"), "nodeTest")
+                assertTestResults(
+                    projectPath.resolve(if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_3)) "tests.xml" else "gradle93-tests.xml"),
+                    "jsNodeTest"
+                )
             }
         }
     }
 
     @DisplayName("yarn is set up")
     @GradleTest
+    @TestMetadata("yarn-setup")
     fun testYarnSetup(gradleVersion: GradleVersion) {
         project("yarn-setup", gradleVersion) {
             build("yarnFolderRemove")
@@ -942,7 +1662,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             buildGradleKts.appendText(
                 """
                 |
-                |yarn.version = "1.9.3"
+                |the<YarnRootEnvSpec>().version.set("1.9.3")
                 """.trimMargin()
             )
 
@@ -964,10 +1684,11 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             buildGradleKts.appendText(
                 """
                 |
-                |project.rootProject.extensions.findByType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension>()?.apply {
-                |    downloadBaseUrl = projectDir.toURI().toString()
-                |    version = "1.22.22"
+                |rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
+                |   the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootEnvSpec>().version.set("1.22.22")
+                |   the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootEnvSpec>().downloadBaseUrl.set(projectDir.toURI().toString())
                 |}
+                |
                 """.trimMargin()
             )
 
@@ -977,6 +1698,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("NPM dependencies are installed")
     @GradleTest
+    @TestMetadata("npm-dependencies")
     fun testNpmDependencies(gradleVersion: GradleVersion) {
         project("npm-dependencies", gradleVersion) {
             build("build") {
@@ -990,6 +1712,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("public NPM dependencies are included into package.json")
     @GradleTest
+    @TestMetadata("npm-dependencies")
     fun testPackageJsonWithPublicNpmDependencies(gradleVersion: GradleVersion) {
         project(
             "npm-dependencies",
@@ -1067,8 +1790,9 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                     }
             }
 
-            build(UPGRADE_PACKAGE_LOCK) {
-                assertTasksExecuted(":$UPGRADE_PACKAGE_LOCK")
+            val upgradePackageLock = JsPlatformDisambiguator.extensionName(UPGRADE_PACKAGE_LOCK_BASE_NAME)
+            build(upgradePackageLock) {
+                assertTasksExecuted(":$upgradePackageLock")
             }
 
             build("jsJar") {
@@ -1091,6 +1815,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("browser distribution is generated")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testBrowserDistribution(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
 
@@ -1103,7 +1828,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             }
 
             build("assemble") {
-                assertTasksExecuted(":app:browserProductionWebpack")
+                assertTasksExecuted(":app:jsBrowserProductionWebpack")
 
                 assertDirectoryInProjectExists("build/js/packages/kotlin-js-browser-base")
                 assertDirectoryInProjectExists("build/js/packages/kotlin-js-browser-lib")
@@ -1112,10 +1837,10 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 assertFileInProjectExists("app/build/${Distribution.DIST}/js/productionExecutable/app.js")
             }
 
-            build("clean", "browserDistribution") {
+            build("clean", "jsBrowserDistribution") {
                 assertTasksExecuted(
-                    ":app:processResources",
-                    ":app:browserDistribution"
+                    ":app:jsProcessResources",
+                    ":app:jsBrowserDistribution"
                 )
 
                 assertFileInProjectExists("app/build/${Distribution.DIST}/js/productionExecutable/index.html")
@@ -1123,13 +1848,34 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
         }
     }
 
+    @DisplayName("browser distribution is generated with KMP plugin")
+    @GradleTest
+    @TestMetadata("kotlin-multiplatform-browser-project")
+    fun testMultiplatformBrowserDistribution(gradleVersion: GradleVersion) {
+        project("kotlin-multiplatform-browser-project", gradleVersion) {
+
+            build("compileProductionExecutableKotlinJs") {
+                assertTasksExecuted(":app:compileProductionExecutableKotlinJs")
+                assert(task(":kotlinNpmInstall") == null) {
+                    printBuildOutput()
+                    "NPM install should not be run"
+                }
+            }
+
+            build("assemble") {
+                assertTasksExecuted(":app:jsBrowserProductionWebpack")
+            }
+        }
+    }
+
     @DisplayName("package.json custom fields")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testPackageJsonCustomField(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
 
             build("rootPackageJson") {
-                assertTasksExecuted(":app:packageJson")
+                assertTasksExecuted(":app:jsPackageJson")
 
                 val jso = projectPath.resolve("build/js/packages/kotlin-js-browser-app")
                     .resolve(NpmProject.PACKAGE_JSON)
@@ -1153,19 +1899,20 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
         project("kotlin-js-nodejs-custom-node-module", gradleVersion) {
             build("build") {
                 // It makes sense only since Tests will be run on Gradle 7.2
-                assertOutputDoesNotContain("Execution optimizations have been disabled for task ':nodeTest'")
+                assertOutputDoesNotContain("Execution optimizations have been disabled for task ':jsNodeTest'")
 
-                assertTasksExecuted(":nodeTest")
+                assertTasksExecuted(":jsNodeTest")
             }
         }
     }
 
     @DisplayName("no dependencies from other modules are declared")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testNoUnintendedDevDependencies(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
 
-            build("browserProductionWebpack") {
+            build("jsBrowserProductionWebpack") {
                 val appPackageJson = getSubprojectPackageJson(projectName = "kotlin-js-browser", subProject = "app")
                 val libPackageJson = getSubprojectPackageJson(projectName = "kotlin-js-browser", subProject = "lib")
 
@@ -1191,7 +1938,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 )
             )
         ) {
-            build("packageJson", "rootPackageJson", "kotlinNpmInstall") {
+            build("jsPackageJson", "rootPackageJson", "kotlinNpmInstall") {
                 fun getPackageJson() =
                     projectPath.resolve("build/js")
                         .resolve(NpmProject.PACKAGE_JSON)
@@ -1220,17 +1967,16 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @GradleTest
     fun testDirectoryDependencyNotFailProjectResolution(gradleVersion: GradleVersion) {
         project("kotlin-js-nodejs-project", gradleVersion) {
-            buildGradle.appendText(
-                """
-                |
-                |dependencies {
-                |     implementation(files("${"$"}{projectDir}/custom"))
-                |     implementation(files("${"$"}{projectDir}/custom2"))
-                |}
-                """.trimMargin()
-            )
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    sourceSets.jsMain.dependencies {
+                        implementation(project.files("${project.projectDir}/custom"))
+                        implementation(project.files("${project.projectDir}/custom2"))
+                    }
+                }
+            }
 
-            build("packageJson")
+            build("jsPackageJson")
         }
     }
 
@@ -1247,6 +1993,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("task configuration avoidance on browser project when help is requested")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testBrowserNoTasksConfigurationOnHelp(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             buildGradleKts.appendText(
@@ -1267,6 +2014,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("task configuration avoidance on nodejs project when help is requested")
     @GradleTest
+    @TestMetadata("kotlin-js-nodejs-project")
     fun testNodeJsNoTasksConfigurationOnHelp(gradleVersion: GradleVersion) {
         project("kotlin-js-nodejs-project", gradleVersion) {
             buildGradle.appendText(
@@ -1289,11 +2037,11 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @GradleTest
     fun testMochaFailedModuleNotFound(gradleVersion: GradleVersion) {
         project("kotlin-js-nodejs-project", gradleVersion) {
-            build("nodeTest") {
+            build("jsNodeTest") {
                 assertOutputDoesNotContain("##teamcity[")
             }
 
-            projectPath.resolve("src/test/kotlin/Tests.kt").appendText(
+            projectPath.resolve("src/jsTest/kotlin/Tests.kt").appendText(
                 "\n" + """
                 |class Tests3 {
                 |   @Test
@@ -1303,16 +2051,22 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 |}
                 """.trimMargin()
             )
-            buildAndFail("nodeTest") {
-                assertTasksFailed(":nodeTest")
+            buildAndFail("jsNodeTest") {
+                assertTasksFailed(":jsNodeTest")
 
                 assertTestResults(
-                    projectPath.resolve("TEST-all.xml"),
-                    "nodeTest"
+                    projectPath.resolve(
+                        if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_3)) {
+                            "TEST-all.xml"
+                        } else {
+                            "Gradle93-TEST-all.xml"
+                        }
+                    ),
+                    "jsNodeTest"
                 )
             }
 
-            projectPath.resolve("src/test/kotlin/Tests.kt").appendText(
+            projectPath.resolve("src/jsTest/kotlin/Tests.kt").appendText(
                 "\n" + """
                 |
                 |@JsModule("foo")
@@ -1327,8 +2081,8 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 |}
                 """.trimMargin()
             )
-            buildAndFail("nodeTest") {
-                assertTasksFailed(":nodeTest")
+            buildAndFail("jsNodeTest") {
+                assertTasksFailed(":jsNodeTest")
                 assertOutputContains("Cannot find module 'foo'")
             }
         }
@@ -1338,7 +2092,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @GradleTest
     fun testMochaHasNoDryRunOutput(gradleVersion: GradleVersion) {
         project("kotlin-js-nodejs-project", gradleVersion) {
-            build("nodeTest") {
+            build("jsNodeTest") {
                 assertOutputDoesNotContain("0 passing")
             }
         }
@@ -1348,15 +2102,15 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @GradleTest
     fun testWebpackConfig(gradleVersion: GradleVersion) {
         project("kotlin-js-test-webpack-config", gradleVersion) {
-            build("browserDevelopmentWebpack")
+            build("jsBrowserDevelopmentWebpack")
 
-            build("checkConfigDevelopmentWebpack")
+            build("jsCheckConfigDevelopmentWebpack")
 
-            build("checkConfigProductionWebpack")
+            build("jsCheckConfigProductionWebpack")
 
-            build("checkConfigDevelopmentRun")
+            build("jsCheckConfigDevelopmentRun")
 
-            build("checkConfigProductionRun")
+            build("jsCheckConfigProductionRun")
         }
     }
 
@@ -1369,6 +2123,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("smoothly fail npm install")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testFailNpmInstall(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             buildGradleKts.modify { originalScript ->
@@ -1380,9 +2135,10 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                         |
                         |plugins.withType<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin> {
                         |    val nodejs = the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootExtension>()
+                        |    val npmResolutionManager = project.rootProject.kotlinNpmResolutionManager
                         |    tasks.named<org.jetbrains.kotlin.gradle.targets.js.npm.tasks.KotlinNpmInstallTask>("kotlinNpmInstall") {
                         |        doFirst {
-                        |            project.rootProject.kotlinNpmResolutionManager.get().state = 
+                        |            npmResolutionManager.get().state = 
                         |            org.jetbrains.kotlin.gradle.targets.js.npm.KotlinNpmResolutionManager.ResolutionState.Error(GradleException("someSpecialException"))
                         |        }
                         |    }
@@ -1396,26 +2152,6 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 assertTasksFailed(":kotlinNpmInstall")
                 assertOutputContains("someSpecialException")
             }
-        }
-    }
-
-    @DisplayName("test deprecated kotlin-js gradle plugin message reported")
-    @GradleTest
-    fun testDeprecatedMessageReported(gradleVersion: GradleVersion) {
-        project("kotlin2JsInternalTest", gradleVersion) {
-            build("help") { // just to trigger plugin registration
-                assertOutputContains("w: 'kotlin-js' Gradle plugin is deprecated and will be removed in the future.")
-            }
-        }
-    }
-
-    @DisplayName("nodejs up-to-date check works")
-    @GradleTest
-    fun testNodeJsAndYarnDownload(gradleVersion: GradleVersion) {
-        project("cleanTask", gradleVersion) {
-            build("checkDownloadedFolder")
-
-            build("checkIfLastModifiedNotNow", "--rerun-tasks")
         }
     }
 
@@ -1435,12 +2171,12 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 it + "\n" +
                         """
                         rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin> {
-                            rootProject.the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootExtension>().nodeVersion = "unspecified"
-                            rootProject.the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootExtension>().download = false
+                            the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsEnvSpec>().version.set("unspecified")
+                            the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsEnvSpec>().download.set(false)
                         }
                         rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
-                            rootProject.the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension>().version = "unspecified"
-                            rootProject.the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension>().download = false
+                            the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootEnvSpec>().version.set("unspecified")
+                            the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootEnvSpec>().download.set(false)
                         }
                         """
             }
@@ -1452,7 +2188,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     @GradleTest
     fun testKotlinJsDependencyWithJsFiles(gradleVersion: GradleVersion) {
         project("kotlin-js-dependency-with-js-files", gradleVersion) {
-            build("packageJson") {
+            build("jsPackageJson") {
                 val dependency = "2p-parser-core"
                 val version = "0.11.1"
 
@@ -1473,6 +2209,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
     }
 
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testJsIrWholeProgram(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             gradleProperties.appendText(
@@ -1503,30 +2240,30 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
             subProject("app").buildGradleKts.modify {
                 it + """
                     
-                    tasks.named("testPackageJson") {
+                    tasks.named("jsTestPackageJson") {
                         enabled = false
                     }
 
-                    tasks.named("testPublicPackageJson") {
+                    tasks.named("jsTestPublicPackageJson") {
                         enabled = false
                     }
                 """.trimIndent()
             }
 
             build("assemble") {
-                assertTasksExecuted(":app:packageJson")
-                assertTasksExecuted(":base:packageJson")
-                assertTasksExecuted(":lib:packageJson")
+                assertTasksExecuted(":app:jsPackageJson")
+                assertTasksExecuted(":base:jsPackageJson")
+                assertTasksExecuted(":lib:jsPackageJson")
             }
 
             build("check") {
-                assertTasksUpToDate(":app:packageJson")
-                assertTasksUpToDate(":base:packageJson")
-                assertTasksUpToDate(":lib:packageJson")
+                assertTasksUpToDate(":app:jsPackageJson")
+                assertTasksUpToDate(":base:jsPackageJson")
+                assertTasksUpToDate(":lib:jsPackageJson")
 
-                assertTasksSkipped(":app:testPackageJson")
-                assertTasksExecuted(":lib:testPackageJson")
-                assertTasksExecuted(":base:testPackageJson")
+                assertTasksSkipped(":app:jsTestPackageJson")
+                assertTasksExecuted(":lib:jsTestPackageJson")
+                assertTasksExecuted(":base:jsTestPackageJson")
             }
         }
     }
@@ -1596,11 +2333,11 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 it + """
                     
                     rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin> {
-                        rootProject.the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootExtension>().download = false
+                        the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsEnvSpec>().download.set(false)
                     }
 
                     rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
-                        rootProject.the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension>().download = false
+                        the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootEnvSpec>().download.set(false)
                     }
                 """.trimIndent()
             }
@@ -1612,7 +2349,7 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
         }
     }
 
-    @DisplayName("Check that nodeTest run tests with commonjs module kind")
+    @DisplayName("Check that jsNodeTest run tests with commonjs module kind")
     @GradleTest
     fun testFailedJsTestWithCommonJs(gradleVersion: GradleVersion) {
         project("kotlin-js-project-failed-test", gradleVersion) {
@@ -1626,18 +2363,24 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 |}
                """.trimMargin()
             )
-            buildAndFail("nodeTest") {
-                assertTasksFailed(":nodeTest")
+            buildAndFail("jsNodeTest") {
+                assertTasksFailed(":jsNodeTest")
 
                 assertTestResults(
-                    projectPath.resolve("TEST-all.xml"),
-                    "nodeTest"
+                    projectPath.resolve(
+                        if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_3)) {
+                            "TEST-all.xml"
+                        } else {
+                            "Gradle93-TEST-all.xml"
+                        }
+                    ),
+                    "jsNodeTest"
                 )
             }
         }
     }
 
-    @DisplayName("Check that nodeTest run tests with ESM module kind")
+    @DisplayName("Check that jsNodeTest run tests with ESM module kind")
     @GradleTest
     fun testFailedJsTestWithESM(gradleVersion: GradleVersion) {
         project("kotlin-js-project-failed-test", gradleVersion) {
@@ -1651,12 +2394,16 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
                 |}
                """.trimMargin()
             )
-            buildAndFail("nodeTest") {
-                assertTasksFailed(":nodeTest")
+            buildAndFail("jsNodeTest") {
+                assertTasksFailed(":jsNodeTest")
 
                 assertTestResults(
-                    projectPath.resolve("TEST-all.xml"),
-                    "nodeTest"
+                    if (gradleVersion < GradleVersion.version(TestVersions.Gradle.G_9_3)) {
+                        projectPath.resolve("TEST-all.xml")
+                    } else {
+                        projectPath.resolve("Gradle93-TEST-all.xml")
+                    },
+                    "jsNodeTest"
                 )
             }
         }
@@ -1664,10 +2411,11 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
     @DisplayName("Check source map config of webpack")
     @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
     fun testWebpackSourceMapConfig(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             build("assemble") {
-                assertTasksExecuted(":app:browserProductionWebpack")
+                assertTasksExecuted(":app:jsBrowserProductionWebpack")
 
                 val sourceMapConfig = """
                 |config.module.rules.push({
@@ -1714,6 +2462,98 @@ class Kotlin2JsIrGradlePluginIT : KGPBaseTest() {
 
             build("assemble") {
                 assertTasksExecuted(":jsBrowserProductionWebpack")
+            }
+        }
+    }
+
+    @DisplayName("Changed output module name")
+    @GradleTest
+    @TestMetadata("kotlin-js-browser-project")
+    fun testChangedOutputModuleName(gradleVersion: GradleVersion) {
+        project("kotlin-js-browser-project", gradleVersion) {
+            val moduleName = "hello"
+            subProject("app").buildGradleKts.modify {
+                it.replace(
+                    "js {",
+                    """
+                        js {
+                            outputModuleName.set("$moduleName")
+                    """.trimIndent()
+                )
+            }
+
+            build("assemble") {
+                assertFileExists(
+                    subProject("app").projectPath.resolve("build/compileSync/js/main/productionExecutable/kotlin/$moduleName.mjs")
+                )
+            }
+        }
+    }
+
+    @DisplayName("KT-37105: Project is properly rebuilt when @JsModule name is changed")
+    @GradleTest
+    @TestMetadata("empty")
+    @GradleTestVersions(minVersion = TestVersions.Gradle.MAX_SUPPORTED) // Gradle version is irrelevant
+    fun testKt37105(gradleVersion: GradleVersion) {
+        project("empty", gradleVersion) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                kotlinMultiplatform.apply {
+                    js {
+                        browser()
+                        binaries.executable()
+                    }
+                    sourceSets.jsMain.configure {
+                        it.dependencies {
+                            implementation(npm("decamelize", "6.0.0"))
+                        }
+                    }
+                }
+            }
+            val npmKt = kotlinSourcesDir("jsMain").resolve("npm.kt").apply {
+                createParentDirectories()
+                writeText(
+                    //language=kt
+                    """
+                    |@file:JsModule("decamelize")
+                    |@file:JsNonModule
+                    |external fun decamelize(input: String): String
+                    """.trimMargin()
+                )
+            }
+            kotlinSourcesDir("jsMain").resolve("main.kt").apply {
+                createParentDirectories()
+                writeText(
+                    //language=kt
+                    """
+                    |fun main() {
+                    |    decamelize("test")
+                    |}
+                    """.trimMargin()
+                )
+            }
+
+            fun getResultingJsFile(): String {
+                assertFileInProjectExists("build/js/packages/empty/kotlin/empty.js")
+                return projectPath.resolve("build/js/packages/empty/kotlin/empty.js").readText()
+            }
+
+            build(":compileProductionExecutableKotlinJs") {
+                val jsFileContents = getResultingJsFile()
+                assert("'decamelize'" in jsFileContents && "'decamelize-fake'" !in jsFileContents) {
+                    "Expected only 'decamelize' to be in the resulting JS file. File contents:\n$jsFileContents"
+                }
+            }
+            npmKt.modify {
+                it.replace("JsModule(\"decamelize\")", "JsModule(\"decamelize-fake\")")
+            }
+            build(":compileProductionExecutableKotlinJs") {
+                val jsFileContents = getResultingJsFile()
+                assert("'decamelize'" !in jsFileContents && "'decamelize-fake'" in jsFileContents) {
+                    "Expected only 'decamelize-fake' to be in the resulting JS file. File contents:\n$jsFileContents"
+                }
             }
         }
     }

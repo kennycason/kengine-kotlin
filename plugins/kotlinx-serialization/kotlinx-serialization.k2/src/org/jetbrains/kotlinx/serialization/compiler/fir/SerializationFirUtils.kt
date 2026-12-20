@@ -19,6 +19,7 @@ import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
 import org.jetbrains.kotlin.fir.resolve.substitution.ChainedSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
+import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
@@ -27,6 +28,7 @@ import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.platform.isCommon
 import org.jetbrains.kotlin.platform.isJs
 import org.jetbrains.kotlin.platform.isWasm
 import org.jetbrains.kotlin.platform.konan.isNative
@@ -64,7 +66,7 @@ fun FirBasedSymbol<*>.getSerialNameAnnotation(session: FirSession): FirAnnotatio
     resolvedAnnotationsWithArguments.getAnnotationByClassId(serialNameAnnotationClassId, session)
 
 fun FirBasedSymbol<*>.getSerialNameValue(session: FirSession): String? =
-    getSerialNameAnnotation(session)?.getStringArgument(AnnotationParameterNames.VALUE, session)
+    getSerialNameAnnotation(session)?.getStringArgument(AnnotationParameterNames.VALUE)
 
 fun FirBasedSymbol<*>.getSerialRequired(session: FirSession): Boolean =
     hasAnnotation(SerializationAnnotations.requiredAnnotationClassId, session)
@@ -110,10 +112,10 @@ fun FirClassSymbol<*>.hasSerializableAnnotationWithArgs(session: FirSession): Bo
 }
 
 internal fun FirBasedSymbol<*>.getSerializableWith(session: FirSession): ConeKotlinType? =
-    serializableAnnotation(needArguments = true, session)?.getKClassArgument(AnnotationParameterNames.WITH, session)
+    serializableAnnotation(needArguments = true, session)?.getKClassArgument(AnnotationParameterNames.WITH)
 
 internal fun List<FirAnnotation>.getSerializableWith(session: FirSession): ConeKotlinType? =
-    serializableAnnotation(session)?.getKClassArgument(AnnotationParameterNames.WITH, session)
+    serializableAnnotation(session)?.getKClassArgument(AnnotationParameterNames.WITH)
 
 fun FirAnnotation.getGetKClassArgument(name: Name): FirGetClassCall? {
     return findArgumentByName(name) as? FirGetClassCall
@@ -125,7 +127,7 @@ internal fun FirClassSymbol<*>.getSerializerAnnotation(session: FirSession): Fir
 // ---------------------- class utils ----------------------
 internal fun FirClassSymbol<*>.getSerializerForClass(session: FirSession): ConeKotlinType? = resolvedAnnotationsWithArguments
     .getAnnotationByClassId(SerializationAnnotations.serializerAnnotationClassId, session)
-    ?.getKClassArgument(AnnotationParameterNames.FOR_CLASS, session)
+    ?.getKClassArgument(AnnotationParameterNames.FOR_CLASS)
 
 internal fun FirClassLikeDeclaration.getSerializerFor(session: FirSession): FirGetClassCall? =
     getAnnotationByClassId(SerializationAnnotations.serializerAnnotationClassId, session)
@@ -188,6 +190,8 @@ internal fun FirClassSymbol<*>.shouldHaveGeneratedMethods(session: FirSession): 
             || (keepGeneratedSerializer(session) && !classKind.isEnumClass && !classKind.isObject)
 }
 
+// TODO: rewrite me according to phase contracts (KT-76122)
+@OptIn(SymbolInternals::class)
 internal fun FirClassSymbol<*>.keepGeneratedSerializer(session: FirSession): Boolean {
     return annotations.getAnnotationByClassId(
         keepGeneratedSerializerAnnotationClassId,
@@ -196,7 +200,7 @@ internal fun FirClassSymbol<*>.keepGeneratedSerializer(session: FirSession): Boo
 }
 
 internal fun FirClassSymbol<*>.hasPolymorphicAnnotation(session: FirSession): Boolean {
-    return annotations.getAnnotationByClassId(
+    return resolvedAnnotationsWithClassIds.getAnnotationByClassId(
         polymorphicClassId,
         session
     ) != null
@@ -285,8 +289,9 @@ fun ConeKotlinType.classSymbolOrUpperBound(session: FirSession): FirClassSymbol<
     }
 }
 
+@DirectDeclarationsAccess
 fun FirDeclaration.excludeFromJsExport(session: FirSession) {
-    if (!session.moduleData.platform.isJs()) {
+    if (!session.moduleData.platform.isJs() && !session.moduleData.platform.isCommon()) {
         return
     }
     val jsExportIgnore = session.symbolProvider.getClassLikeSymbolByClassId(SerializationJsDependenciesClassIds.jsExportIgnore)

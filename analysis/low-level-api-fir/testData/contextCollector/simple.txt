@@ -12,17 +12,19 @@ Tower Data Context:
     Element 5
         Scope: FirExplicitSimpleImportingScope
     Element 6
+        Static scope owner symbol: FirRegularClassSymbol public final class Foo : R|kotlin/Any|
+    Element 7
         Implicit receiver:
             FirRegularClassSymbol public final class Foo : R|kotlin/Any|
                 Type: foo.Foo
-    Element 7
-        Scope: FirLocalScope
-            Properties:
-                FirValueParameterSymbol p: R|kotlin/String|
     Element 8
         Scope: FirLocalScope
             Properties:
-                FirPropertySymbol lval x: R|kotlin/Float|
+                FirValueParameterSymbol p: R|kotlin/String|
+    Element 9
+        Scope: FirLocalScope
+            Properties:
+                FirLocalPropertySymbol lval x: R|kotlin/Float|
 
 FILE: [ResolvedTo(IMPORTS)] simple.kt
     public final [ResolvedTo(STATUS)] class Foo : R|kotlin/Any| {

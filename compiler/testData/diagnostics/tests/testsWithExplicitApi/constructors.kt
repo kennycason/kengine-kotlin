@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 
 public class Foo1 () {}
 public class Foo2 constructor() {}
@@ -16,3 +15,5 @@ public class Foo5 {
 public class Foo6 {
     public constructor() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, primaryConstructor, secondaryConstructor */

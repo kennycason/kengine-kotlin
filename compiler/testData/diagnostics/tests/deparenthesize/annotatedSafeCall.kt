@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 @Target(AnnotationTarget.EXPRESSION)
 @Retention(AnnotationRetention.SOURCE)
 annotation class foo
@@ -6,3 +6,6 @@ annotation class foo
 fun f(s : String?) : Boolean {
     return (@foo s?.equals("a"))!!
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, checkNotNullCall, functionDeclaration, nullableType, safeCall,
+stringLiteral */

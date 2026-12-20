@@ -9,29 +9,32 @@ import org.gradle.api.Action
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTargetType
 import org.jetbrains.kotlin.gradle.targets.js.dsl.ExperimentalMainFunctionArgumentsDsl
-import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsBinaryMode
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsNodeDsl
 import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsExec
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsPlugin.Companion.kotlinNodeJsEnvSpec
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
 import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinJsTest
 import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinWasmNode
-import org.jetbrains.kotlin.gradle.tasks.dependsOn
-import org.jetbrains.kotlin.gradle.tasks.locateTask
-import org.jetbrains.kotlin.gradle.tasks.withType
+import org.jetbrains.kotlin.gradle.targets.js.webTargetVariant
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootExtension
+import org.jetbrains.kotlin.gradle.utils.withType
 import javax.inject.Inject
 
-abstract class KotlinNodeJsIr @Inject constructor(target: KotlinJsIrTarget) :
-    KotlinJsIrSubTargetBase(target, "node"),
+abstract class KotlinNodeJsIr
+@Inject
+internal constructor(
+    target: KotlinJsIrTarget,
+) :
+    KotlinJsIrNpmBasedSubTarget(target, "node"),
     KotlinJsNodeDsl {
-
-    private val nodeJs = project.kotlinNodeJsEnvSpec
 
     override val testTaskDescription: String
         get() = "Run all ${target.name} tests inside nodejs using the builtin test framework"
 
     override fun runTask(body: Action<NodeJsExec>) {
-        project.tasks.withType<NodeJsExec>().named(runTaskName).configure(body)
+        subTargetConfigurators
+            .withType<NodeJsEnvironmentConfigurator>()
+            .configureEach {
+                it.configureRun(body)
+            }
     }
 
     @ExperimentalMainFunctionArgumentsDsl
@@ -39,48 +42,25 @@ abstract class KotlinNodeJsIr @Inject constructor(target: KotlinJsIrTarget) :
         target.passAsArgumentToMainFunction("process.argv")
     }
 
-    override fun locateOrRegisterRunTask(binary: JsIrBinary, name: String) {
-        if (project.locateTask<NodeJsExec>(name) != null) return
-
-        val compilation = binary.compilation
-        val runTaskHolder = NodeJsExec.create(compilation, name) {
-            group = taskGroupName
-            val inputFile = if ((compilation.target as KotlinJsIrTarget).wasmTargetType == KotlinWasmTargetType.WASI) {
-                sourceMapStackTraces = false
-                if (binary is ExecutableWasm && binary.mode == KotlinJsBinaryMode.PRODUCTION) {
-                    dependsOn(binary.optimizeTask)
-                    binary.mainOptimizedFile
-                } else {
-                    dependsOn(binary.linkTask)
-                    binary.mainFile
-                }
-            } else {
-                dependsOn(binary.linkSyncTask)
-                binary.mainFileSyncPath
-            }
-            inputFileProperty.set(
-                inputFile
-            )
-        }
-        target.runTask.dependsOn(runTaskHolder)
+    @ExperimentalMainFunctionArgumentsDsl
+    override fun passCliArgumentsToMainFunction() {
+        target.passAsArgumentToMainFunction("process.argv.slice(2)")
     }
 
-    override fun configureTestDependencies(test: KotlinJsTest) {
-        with(nodeJs) {
+    override fun configureTestDependencies(test: KotlinJsTest, binary: JsIrBinary) {
+        with(nodeJsEnvSpec) {
             test.dependsOn(project.nodeJsSetupTaskProvider)
         }
+
         if (target.wasmTargetType != KotlinWasmTargetType.WASI) {
-            val nodeJsRoot = project.rootProject.kotlinNodeJsRootExtension
-            test.dependsOn(
-                nodeJsRoot.npmInstallTaskProvider,
-            )
-            test.dependsOn(nodeJsRoot.packageManagerExtension.map { it.postInstallTasks })
+            test.dependsOnNpmTooling(binary.compilation)
+            test.dependsOn(binary.linkSyncTask)
         }
+        test.dependsOn(binary.linkTask)
     }
 
     override fun configureDefaultTestFramework(test: KotlinJsTest) {
         if (target.platformType != KotlinPlatformType.wasm) {
-            val nodeJsRoot = project.rootProject.kotlinNodeJsRootExtension
             if (test.testFramework == null) {
                 test.useMocha { }
             }

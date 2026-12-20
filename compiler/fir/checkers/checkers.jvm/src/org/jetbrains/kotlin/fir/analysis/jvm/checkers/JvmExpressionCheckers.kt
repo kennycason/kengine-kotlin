@@ -19,24 +19,26 @@ object JvmExpressionCheckers : ExpressionCheckers() {
     override val qualifiedAccessExpressionCheckers: Set<FirQualifiedAccessExpressionChecker>
         get() = setOf(
             FirInterfaceDefaultMethodCallChecker,
-            FirJavaSamInterfaceConstructorReferenceChecker,
             FirQualifiedAccessJavaNullabilityWarningChecker,
             FirJvmModuleAccessibilityQualifiedAccessChecker,
             FirJvmInlineTargetQualifiedAccessChecker,
             FirJavaClassInheritsKtPrivateClassExpressionChecker,
-            FirArrayOfNullableNothingExpressionChecker,
+            FirArrayOfNullableNothingQualifiedChecker,
         )
 
     override val propertyAccessExpressionCheckers: Set<FirPropertyAccessExpressionChecker>
         get() = setOf(
             FirSyntheticPropertyWithoutJavaOriginChecker,
             FirFieldAccessShadowedByInvisibleKotlinProperty,
+            FirJavaClassOnCompanionChecker,
         )
 
     override val callableReferenceAccessCheckers: Set<FirCallableReferenceAccessChecker>
         get() = setOf(
             FirUnsupportedSyntheticCallableReferenceChecker,
             FirFieldReferenceShadowedByInvisibleKotlinProperty,
+            FirJavaSamInterfaceConstructorReferenceChecker,
+            FirJavaClassPropertyReferenceChecker,
         )
 
     override val functionCallCheckers: Set<FirFunctionCallChecker>
@@ -44,10 +46,13 @@ object JvmExpressionCheckers : ExpressionCheckers() {
             FirJavaGenericVarianceViolationTypeChecker,
             FirSuperCallWithDefaultsChecker,
             FirJvmSuspensionPointInsideMutexLockChecker,
-            FirJvmSynchronizedByValueClassOrPrimitiveChecker,
+            FirJvmIdentitySensitiveCallWithValueTypeObjectChecker,
             FirJvmInconsistentOperatorFromJavaCallChecker,
             FirJvmPolymorphicSignatureCallChecker,
+            FirJvmAtomicReferenceToPrimitiveCallChecker,
+            FirJvmAtomicReferenceArrayToPrimitiveCallChecker,
             FirJavaSamConstructorNullabilityChecker,
+            FirJavaAnnotationsConstructorCallChecker,
         )
 
     override val annotationCheckers: Set<FirAnnotationChecker>
@@ -65,6 +70,7 @@ object JvmExpressionCheckers : ExpressionCheckers() {
     override val whenExpressionCheckers: Set<FirWhenExpressionChecker>
         get() = setOf(
             FirWhenConditionJavaNullabilityWarningChecker,
+            FirJavaWhenExhaustivenessWarningChecker,
         )
 
     override val booleanOperatorExpressionCheckers: Set<FirBooleanOperatorExpressionChecker>
@@ -95,5 +101,20 @@ object JvmExpressionCheckers : ExpressionCheckers() {
     override val resolvedQualifierCheckers: Set<FirResolvedQualifierChecker>
         get() = setOf(
             FirJvmModuleAccessibilityResolvedQualifierChecker,
+        )
+
+    override val returnExpressionCheckers: Set<FirReturnExpressionChecker>
+        get() = setOf(
+            FirReturnJavaNullabilityWarningChecker,
+        )
+
+    override val equalityOperatorCallCheckers: Set<FirEqualityOperatorCallChecker>
+        get() = setOf(
+            FirJvmIdentityEqualsOnJavaValueBasedClass,
+        )
+
+    override val getClassCallCheckers: Set<FirGetClassCallChecker>
+        get() = setOf(
+            FirArrayOfNullableNothingClassLiteralChecker,
         )
 }

@@ -6,56 +6,32 @@
 package org.jetbrains.kotlin.gradle.targets.js.npm.tasks
 
 import org.gradle.api.DefaultTask
-import org.gradle.api.file.Directory
-import org.gradle.api.file.FileCollection
-import org.gradle.api.file.RegularFile
-import org.gradle.api.provider.Provider
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.*
 import org.gradle.work.DisableCachingByDefault
 import org.gradle.work.NormalizeLineEndings
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsEnvSpec
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsPlugin.Companion.kotlinNodeJsEnvSpec
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootExtension
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
+import org.jetbrains.kotlin.gradle.InternalKotlinGradlePluginApi
+import org.jetbrains.kotlin.gradle.targets.js.internal.checkIsJsToolingProject
+import org.jetbrains.kotlin.gradle.targets.js.internal.jsToolingProject
 import org.jetbrains.kotlin.gradle.targets.js.npm.KotlinNpmResolutionManager
-import org.jetbrains.kotlin.gradle.targets.js.npm.NpmProject
+import org.jetbrains.kotlin.gradle.targets.js.npm.NodeJsEnvironmentTask
+import org.jetbrains.kotlin.gradle.targets.js.npm.PackageJsonFilesTask
 import org.jetbrains.kotlin.gradle.targets.js.npm.UsesKotlinNpmResolutionManager
-import org.jetbrains.kotlin.gradle.targets.js.npm.asNodeJsEnvironment
-import org.jetbrains.kotlin.gradle.targets.js.npm.resolver.KotlinRootNpmResolver
-import org.jetbrains.kotlin.gradle.utils.getFile
-import java.io.File
+import org.jetbrains.kotlin.gradle.utils.property
 
 @DisableCachingByDefault
 abstract class KotlinNpmInstallTask :
     DefaultTask(),
+    NodeJsEnvironmentTask,
+    PackageJsonFilesTask,
     UsesKotlinNpmResolutionManager {
     init {
-        check(project == project.rootProject)
+        checkIsJsToolingProject(project) {
+            "Cannot register ${KotlinNpmInstallTask::class.simpleName} in ${project.displayName}. It can only be registered in ${project.jsToolingProject().displayName}."
+        }
     }
-
-    // Only in configuration phase
-    // Not part of configuration caching
-
-    private val nodeJsRoot: NodeJsRootExtension
-        get() = project.rootProject.kotlinNodeJsRootExtension
-
-    private val nodeJs: NodeJsEnvSpec
-        get() = project.rootProject.kotlinNodeJsEnvSpec
-
-    private val rootResolver: KotlinRootNpmResolver
-        get() = nodeJsRoot.resolver
-
-    // -----
-
-    private val nodsJsEnvironment by lazy {
-        asNodeJsEnvironment(nodeJsRoot, nodeJs.produceEnv(project.providers).get())
-    }
-
-    private val packageManagerEnv by lazy {
-        nodeJsRoot.packageManagerExtension.get().environment
-    }
-
-    private val packagesDir: Provider<Directory> = nodeJsRoot.projectPackagesDirectory
 
     @Input
     val args: MutableList<String> = mutableListOf()
@@ -64,63 +40,46 @@ abstract class KotlinNpmInstallTask :
     @get:IgnoreEmptyDirectories
     @get:NormalizeLineEndings
     @get:InputFiles
-    val preparedFiles: Collection<File> by lazy {
-        nodeJsRoot.packageManagerExtension.get().packageManager.preparedFiles(nodsJsEnvironment)
-    }
-
-    @get:PathSensitive(PathSensitivity.RELATIVE)
-    @get:IgnoreEmptyDirectories
-    @get:NormalizeLineEndings
-    @get:InputFiles
-    val packageJsonFiles: List<RegularFile> by lazy {
-        rootResolver.projectResolvers.values
-            .flatMap { it.compilationResolvers }
-            .map { it.compilationNpmResolution }
-            .map { resolution ->
-                val name = resolution.npmProjectName
-                packagesDir.map { it.dir(name).file(NpmProject.PACKAGE_JSON) }.get()
-            }
-    }
+    abstract val preparedFiles: ConfigurableFileCollection
 
     @get:OutputFiles
-    val additionalFiles: FileCollection by lazy {
-        nodeJsRoot.packageManagerExtension.get().additionalInstallOutput
-    }
-
-    @Deprecated(
-        "This property is deprecated and will be removed in future. Use additionalFiles instead",
-        replaceWith = ReplaceWith("additionalFiles")
-    )
-    @get:Internal
-    val yarnLockFile: Provider<RegularFile> = nodeJsRoot.rootPackageDirectory.map { it.file("yarn.lock") }
-
-    @Suppress("DEPRECATION")
-    @Deprecated(
-        "This property is deprecated and will be removed in future. Use additionalFiles instead",
-        replaceWith = ReplaceWith("additionalFiles")
-    )
-    @get:Internal
-    val yarnLock: File
-        get() = yarnLockFile.getFile()
+    abstract val additionalFiles: ConfigurableFileCollection
 
     // node_modules as OutputDirectory is performance problematic
     // so input will only be existence of its directory
     @get:Internal
-    val nodeModules: Provider<Directory> = nodeJsRoot.rootPackageDirectory.map { it.dir("node_modules") }
+    abstract val nodeModules: DirectoryProperty
+
+    private val isOffline = project.gradle.startParameter.isOffline()
+
+    @get:Internal // tracks below
+    internal val withForce: Property<Boolean> = project.objects.property<Boolean>().convention(false)
+
+    init {
+        // When --force flag is set, task must re-run; when not set, use previous state
+        outputs.upToDateWhen { !withForce.get() }
+        outputs.doNotCacheIf("--force flag set, task must re-run") { withForce.get() }
+    }
 
     @TaskAction
     fun resolve() {
+        val args = buildList {
+            addAll(args)
+            if (isOffline) add("--offline")
+            if (withForce.get()) add("--force")
+        }
+
         npmResolutionManager.get()
             .installIfNeeded(
                 args = args,
-                services = services,
                 logger = logger,
-                nodsJsEnvironment,
-                packageManagerEnv,
+                nodeJsEnvironment.get(),
+                packageManagerEnv.get(),
             ) ?: throw (npmResolutionManager.get().state as KotlinNpmResolutionManager.ResolutionState.Error).wrappedException
     }
 
     companion object {
-        const val NAME = "kotlinNpmInstall"
+        @InternalKotlinGradlePluginApi
+        const val BASE_NAME = "npmInstall"
     }
 }

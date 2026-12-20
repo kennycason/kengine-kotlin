@@ -1,7 +1,6 @@
 // WITH_STDLIB
 // WORKS_WHEN_VALUE_CLASS
-// IGNORE_BACKEND: JVM, JS_IR, JS_IR_ES6
-// LANGUAGE: +ValueClasses, +GenericInlineClassParameter
+// IGNORE_BACKEND: JS_IR, JS_IR_ES6
 
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Z1<T: String>(val x: T)

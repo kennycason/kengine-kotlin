@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class A {
     <!WRONG_MODIFIER_TARGET!>external<!> constructor() {}
     inner class B {
@@ -9,3 +9,5 @@ class A {
 }
 
 class C <!WRONG_MODIFIER_TARGET!>external<!> constructor()
+
+/* GENERATED_FIR_TAGS: classDeclaration, inner, primaryConstructor, secondaryConstructor */

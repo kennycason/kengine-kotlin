@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SafeCastCheckBoundSmartCasts
+// RUN_PIPELINE_TILL: CODEGEN
 // See KT-20752
 
 class Unstable {
@@ -24,3 +23,6 @@ fun foo(list: StringList, arg: Unstable) {
         list.remove(arg.first)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, elvisExpression, equalityExpression, funWithExtensionReceiver,
+functionDeclaration, getter, ifExpression, localProperty, nullableType, propertyDeclaration, smartcast, stringLiteral */

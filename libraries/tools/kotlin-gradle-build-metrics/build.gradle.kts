@@ -4,9 +4,10 @@ import plugins.signLibraryPublication
 description = "kotlin-gradle-statistics"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     `java-library`
     id("org.jetbrains.kotlin.jvm")
-    id("jps-compatible")
     `maven-publish`
 }
 
@@ -15,14 +16,8 @@ configureCommonPublicationSettingsForGradle(signLibraryPublication)
 extensions.extraProperties["kotlin.stdlib.default.dependency"] = "false"
 
 dependencies {
-    compileOnly(kotlinStdlib())
-
-    testImplementation(kotlinTest("junit"))
-    testImplementation(libs.junit4)
-}
-
-projectTest {
-    workingDir = rootDir
+    val coreDepsVersion = libs.versions.kotlin.`for`.gradle.plugins.compilation.get()
+    compileOnly("org.jetbrains.kotlin:kotlin-stdlib:$coreDepsVersion")
 }
 
 publishing {

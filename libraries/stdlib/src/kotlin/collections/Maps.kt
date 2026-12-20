@@ -148,10 +148,9 @@ public fun <K, V> linkedMapOf(vararg pairs: Pair<K, V>): LinkedHashMap<K, V> = p
  * @sample samples.collections.Builders.Maps.buildMapSample
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
-@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
-public inline fun <K, V> buildMap(@BuilderInference builderAction: MutableMap<K, V>.() -> Unit): Map<K, V> {
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND", "DEPRECATION")
+public inline fun <K, V> buildMap(builderAction: MutableMap<K, V>.() -> Unit): Map<K, V> {
     contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
     return buildMapInternal(builderAction)
 }
@@ -176,13 +175,12 @@ internal expect inline fun <K, V> buildMapInternal(builderAction: MutableMap<K, 
  *
  * @throws IllegalArgumentException if the given [capacity] is negative.
  *
- * @sample samples.collections.Builders.Maps.buildMapSample
+ * @sample samples.collections.Builders.Maps.buildMapSampleWithCapacity
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
-@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
-public inline fun <K, V> buildMap(capacity: Int, @BuilderInference builderAction: MutableMap<K, V>.() -> Unit): Map<K, V> {
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND", "DEPRECATION")
+public inline fun <K, V> buildMap(capacity: Int, builderAction: MutableMap<K, V>.() -> Unit): Map<K, V> {
     contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
     return buildMapInternal(capacity, builderAction)
 }
@@ -261,6 +259,8 @@ public inline operator fun <@kotlin.internal.OnlyInputTypes K, V> Map<out K, V>.
 
 /**
  * Allows to use the index operator for storing values in a mutable map.
+ *
+ * Equivalent to calling [MutableMap.put] with the given [key] and [value].
  */
 @kotlin.internal.InlineOnly
 public inline operator fun <K, V> MutableMap<K, V>.set(key: K, value: V): Unit {
@@ -296,6 +296,7 @@ public inline fun <K, @kotlin.internal.OnlyInputTypes V> Map<K, V>.containsValue
  * Allows to overcome type-safety restriction of `remove` that requires to pass a key of type `K`.
  */
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public inline fun <@kotlin.internal.OnlyInputTypes K, V> MutableMap<out K, V>.remove(key: K): V? =
     @Suppress("UNCHECKED_CAST") (this as MutableMap<K, V>).remove(key)
 
@@ -326,14 +327,45 @@ public inline operator fun <K, V> Map.Entry<K, V>.component1(): K = key
 public inline operator fun <K, V> Map.Entry<K, V>.component2(): V = value
 
 /**
- * Converts entry to [Pair] with key being first component and value being second.
+ * Converts this map entry to a [Pair] with its key being the first component and its value being the second.
  */
 @kotlin.internal.InlineOnly
 public inline fun <K, V> Map.Entry<K, V>.toPair(): Pair<K, V> = Pair(key, value)
 
 /**
+ * Returns an immutable copy of this [map entry][Map.Entry] with the same key and value.
+ *
+ * The returned entry is not connected to the map this entry was obtained from.
+ * The key and value of the returned entry remain the same even after the map the original entry was obtained from was modified.
+ *
+ * @return An immutable entry that is equal to `this` entry but not connected to any map.
+ * The function may return the same entry if `this` entry was obtained from the call to [copy].
+ * The returned entry, while still implementing [Map.Entry] interface, may not be an instance of the same class as the original entry.
+ *
+ * @sample samples.collections.Maps.CoreApi.entryCopy
+ */
+@SinceKotlin("2.3")
+@ExperimentalStdlibApi
+public fun <K, V> Map.Entry<K, V>.copy(): Map.Entry<K, V> {
+    return (this as? DetachedMapEntry) ?: mapEntryOf(this.key, this.value)
+}
+
+// TODO: Decide about exposing this function as Map.Companion.Entry(k, v) or Map.Entry.Companion.invoke/of(k, v) once companion becomes available
+internal fun <K, V> mapEntryOf(key: K, value: V): Map.Entry<K, V> = DetachedMapEntry(key, value)
+
+private class DetachedMapEntry<out K, out V>(override val key: K, override val value: V) : Map.Entry<K, V> {
+    override fun equals(other: Any?): Boolean = AbstractMap.entryEquals(this, other)
+    override fun hashCode(): Int = AbstractMap.entryHashCode(this)
+    override fun toString(): String = AbstractMap.entryToString(this)
+}
+
+/**
  * Returns the value for the given [key] if the value is present and not `null`.
  * Otherwise, returns the result of the [defaultValue] function.
+ *
+ * Note: it's not recommended to use this function if the map is expected to contain `null` values.
+ * Use either [getOrElseIfNull], or [getOrElseIfMissing] instead to express the intent
+ * what to return when the key is mapped to `null` value more clearly.
  *
  * @sample samples.collections.Maps.Usage.getOrElse
  */
@@ -345,8 +377,43 @@ public inline fun <K, V> Map<K, V>.getOrElse(key: K, defaultValue: () -> V): V {
     return get(key) ?: defaultValue()
 }
 
+/**
+ * Returns the value for the given [key] if the value is present and not `null`.
+ * Otherwise, returns the result of the [defaultValue] function.
+ *
+ * In contrast to [getOrElseIfMissing], this function returns
+ * the result of the [defaultValue] function if the [key] is mapped to a `null` value.
+ *
+ * @sample samples.collections.Maps.Usage.getOrElseIfNull
+ */
+@SinceKotlin("2.4")
+@kotlin.internal.InlineOnly
+@ExperimentalStdlibApi
+public inline fun <K, V> Map<K, V>.getOrElseIfNull(key: K, defaultValue: () -> V): V {
+    contract {
+        callsInPlace(defaultValue, InvocationKind.AT_MOST_ONCE)
+    }
+    return getOrElse(key, defaultValue)
+}
 
-internal inline fun <K, V> Map<K, V>.getOrElseNullable(key: K, defaultValue: () -> V): V {
+/**
+ * Returns the value for the given [key] if the value is present.
+ * Otherwise, returns the result of the [defaultValue] function.
+ *
+ * In contrast to [getOrElseIfNull], this function returns
+ * the mapped value, even if that value is `null`.
+ *
+ * Note that the operation is not guaranteed to be atomic if the map is being modified concurrently.
+ *
+ * @sample samples.collections.Maps.Usage.getOrElseIfMissing
+ */
+@SinceKotlin("2.4")
+@kotlin.internal.InlineOnly
+@ExperimentalStdlibApi
+public inline fun <K, V> Map<K, V>.getOrElseIfMissing(key: K, defaultValue: () -> V): V {
+    contract {
+        callsInPlace(defaultValue, InvocationKind.AT_MOST_ONCE)
+    }
     val value = get(key)
     if (value == null && !containsKey(key)) {
         return defaultValue()
@@ -364,6 +431,9 @@ internal inline fun <K, V> Map<K, V>.getOrElseNullable(key: K, defaultValue: () 
  *
  * @throws NoSuchElementException when the map doesn't contain a value for the specified key and
  * no implicit default value was provided for that map.
+ *
+ * @sample samples.collections.Maps.Usage.getValueWithoutDefault
+ * @sample samples.collections.Maps.Usage.getValueWithDefault
  */
 @SinceKotlin("1.1")
 public fun <K, V> Map<K, V>.getValue(key: K): V = getOrImplicitDefault(key)
@@ -371,9 +441,20 @@ public fun <K, V> Map<K, V>.getValue(key: K): V = getOrImplicitDefault(key)
 /**
  * Returns the value for the given [key] if the value is present and not `null`.
  * Otherwise, calls the [defaultValue] function,
- * puts its result into the map under the given key and returns the call result.
+ * puts its result into the map under the given key, and returns the call result.
+ *
+ * Note: it's not recommended to use this function if the map is expected to contain `null` values.
+ * Use either [getOrPutIfNull], or [getOrPutIfMissing] instead to express the intent
+ * what to do when the key is mapped to `null` value more clearly.
+ *
+ * When the given [key] is not in this map or is mapped to a `null`, the result of [defaultValue],
+ * even if `null`, is put into the map under the key.
+ * If [defaultValue] throws an exception, the exception is rethrown.
  *
  * Note that the operation is not guaranteed to be atomic if the map is being modified concurrently.
+ *
+ * @throws NullPointerException if the specified [key] or the result of [defaultValue] is `null`,
+ *   and this map does not support `null` keys or values.
  *
  * @sample samples.collections.Maps.Usage.getOrPut
  */
@@ -385,6 +466,73 @@ public inline fun <K, V> MutableMap<K, V>.getOrPut(key: K, defaultValue: () -> V
         answer
     } else {
         value
+    }
+}
+
+/**
+ * Returns the value for the given [key] if the value is present and not `null`.
+ * Otherwise, calls the [defaultValue] function,
+ * puts its result into the map under the given key, and returns the call result.
+ *
+ * In contrast to [getOrPutIfMissing], this function puts and returns
+ * the result of the [defaultValue] function if the [key] is mapped to a `null` value.
+ *
+ * When the given [key] is not in this map or is mapped to a `null`, the result of [defaultValue],
+ * even if `null`, is put into the map under the key.
+ * If [defaultValue] throws an exception, the exception is rethrown.
+ *
+ * Note that the operation is not guaranteed to be atomic if the map is being modified concurrently.
+ *
+ * @throws NullPointerException if the specified [key] or the result of [defaultValue] is `null`,
+ *   and this map does not support `null` keys or values.
+ *
+ * @sample samples.collections.Maps.Usage.getOrPutIfNull
+ */
+@SinceKotlin("2.4")
+@kotlin.internal.InlineOnly
+@ExperimentalStdlibApi
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
+public inline fun <K, V> MutableMap<K, V>.getOrPutIfNull(key: K, crossinline defaultValue: () -> V): V {
+    contract {
+        callsInPlace(defaultValue, InvocationKind.AT_MOST_ONCE)
+    }
+    return getOrPut(key, defaultValue)
+}
+
+/**
+ * Returns the value for the given [key] if the value is present.
+ * Otherwise, calls the [defaultValue] function,
+ * puts its result into the map under the given key, and returns the call result.
+ *
+ * In contrast to [getOrPutIfNull], this function returns
+ * the mapped value, even if that value is `null`.
+ *
+ * When the given [key] is not in this map, the result of [defaultValue],
+ * even if `null`, is put into the map under the key.
+ * If [defaultValue] throws an exception, the exception is rethrown.
+ *
+ * Note that the operation is not guaranteed to be atomic if the map is being modified concurrently.
+ *
+ * @throws NullPointerException if the specified [key] or the result of [defaultValue] is `null`,
+ *   and this map does not support `null` keys or values.
+ *
+ * @sample samples.collections.Maps.Usage.getOrPutIfMissing
+ */
+@SinceKotlin("2.4")
+@kotlin.internal.InlineOnly
+@ExperimentalStdlibApi
+public inline fun <K, V> MutableMap<K, V>.getOrPutIfMissing(key: K, crossinline defaultValue: () -> V): V {
+    contract {
+        callsInPlace(defaultValue, InvocationKind.AT_MOST_ONCE)
+    }
+    val value = get(key)
+    return if (value == null && !containsKey(key)) {
+        val answer = defaultValue()
+        put(key, answer)
+        answer
+    } else {
+        @Suppress("UNCHECKED_CAST")
+        value as V
     }
 }
 
@@ -408,6 +556,7 @@ public inline operator fun <K, V> MutableMap<K, V>.iterator(): MutableIterator<M
  * Populates the given [destination] map with entries having the keys of this map and the values obtained
  * by applying the [transform] function to each entry in this [Map].
  */
+@IgnorableReturnValue
 public inline fun <K, V, R, M : MutableMap<in K, in R>> Map<out K, V>.mapValuesTo(destination: M, transform: (Map.Entry<K, V>) -> R): M {
     return entries.associateByTo(destination, { it.key }, transform)
 }
@@ -419,6 +568,7 @@ public inline fun <K, V, R, M : MutableMap<in K, in R>> Map<out K, V>.mapValuesT
  * In case if any two entries are mapped to the equal keys, the value of the latter one will overwrite
  * the value associated with the former one.
  */
+@IgnorableReturnValue
 public inline fun <K, V, R, M : MutableMap<in R, in V>> Map<out K, V>.mapKeysTo(destination: M, transform: (Map.Entry<K, V>) -> R): M {
     return entries.associateByTo(destination, transform, { it.value })
 }
@@ -427,7 +577,7 @@ public inline fun <K, V, R, M : MutableMap<in R, in V>> Map<out K, V>.mapKeysTo(
  * Puts all the given [pairs] into this [MutableMap] with the first component in the pair being the key and the second the value.
  */
 public fun <K, V> MutableMap<in K, in V>.putAll(pairs: Array<out Pair<K, V>>): Unit {
-    for ((key, value) in pairs) {
+    for ([key, value] in pairs) {
         put(key, value)
     }
 }
@@ -436,7 +586,7 @@ public fun <K, V> MutableMap<in K, in V>.putAll(pairs: Array<out Pair<K, V>>): U
  * Puts all the elements of the given collection into this [MutableMap] with the first component in the pair being the key and the second the value.
  */
 public fun <K, V> MutableMap<in K, in V>.putAll(pairs: Iterable<Pair<K, V>>): Unit {
-    for ((key, value) in pairs) {
+    for ([key, value] in pairs) {
         put(key, value)
     }
 }
@@ -445,7 +595,7 @@ public fun <K, V> MutableMap<in K, in V>.putAll(pairs: Iterable<Pair<K, V>>): Un
  * Puts all the elements of the given sequence into this [MutableMap] with the first component in the pair being the key and the second the value.
  */
 public fun <K, V> MutableMap<in K, in V>.putAll(pairs: Sequence<Pair<K, V>>): Unit {
-    for ((key, value) in pairs) {
+    for ([key, value] in pairs) {
         put(key, value)
     }
 }
@@ -516,6 +666,7 @@ public inline fun <K, V> Map<out K, V>.filterValues(predicate: (V) -> Boolean): 
  * @return the destination map.
  * @sample samples.collections.Maps.Filtering.filterTo
  */
+@IgnorableReturnValue
 public inline fun <K, V, M : MutableMap<in K, in V>> Map<out K, V>.filterTo(destination: M, predicate: (Map.Entry<K, V>) -> Boolean): M {
     for (element in this) {
         if (predicate(element)) {
@@ -541,6 +692,7 @@ public inline fun <K, V> Map<out K, V>.filter(predicate: (Map.Entry<K, V>) -> Bo
  * @return the destination map.
  * @sample samples.collections.Maps.Filtering.filterNotTo
  */
+@IgnorableReturnValue
 public inline fun <K, V, M : MutableMap<in K, in V>> Map<out K, V>.filterNotTo(destination: M, predicate: (Map.Entry<K, V>) -> Boolean): M {
     for (element in this) {
         if (!predicate(element)) {
@@ -580,6 +732,7 @@ public fun <K, V> Iterable<Pair<K, V>>.toMap(): Map<K, V> {
 /**
  * Populates and returns the [destination] mutable map with key-value pairs from the given collection of pairs.
  */
+@IgnorableReturnValue
 public fun <K, V, M : MutableMap<in K, in V>> Iterable<Pair<K, V>>.toMap(destination: M): M =
     destination.apply { putAll(this@toMap) }
 
@@ -598,6 +751,7 @@ public fun <K, V> Array<out Pair<K, V>>.toMap(): Map<K, V> = when (size) {
 /**
  *  Populates and returns the [destination] mutable map with key-value pairs from the given array of pairs.
  */
+@IgnorableReturnValue
 public fun <K, V, M : MutableMap<in K, in V>> Array<out Pair<K, V>>.toMap(destination: M): M =
     destination.apply { putAll(this@toMap) }
 
@@ -612,6 +766,7 @@ public fun <K, V> Sequence<Pair<K, V>>.toMap(): Map<K, V> = toMap(LinkedHashMap<
 /**
  * Populates and returns the [destination] mutable map with key-value pairs from the given sequence of pairs.
  */
+@IgnorableReturnValue
 public fun <K, V, M : MutableMap<in K, in V>> Sequence<Pair<K, V>>.toMap(destination: M): M =
     destination.apply { putAll(this@toMap) }
 
@@ -639,6 +794,7 @@ public fun <K, V> Map<out K, V>.toMutableMap(): MutableMap<K, V> = LinkedHashMap
  * Populates and returns the [destination] mutable map with key-value pairs from the given map.
  */
 @SinceKotlin("1.1")
+@IgnorableReturnValue
 public fun <K, V, M : MutableMap<in K, in V>> Map<out K, V>.toMap(destination: M): M =
     destination.apply { putAll(this@toMap) }
 

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: TSFBuilder.java
 public abstract class TSFBuilder<F extends CharSequence, B extends TSFBuilder<F,B>> {
     public B configure() { return null; }
@@ -29,3 +28,5 @@ fun main() {
             .build()
     )
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, nullableType, starProjection */

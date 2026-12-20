@@ -12,54 +12,51 @@ import org.jetbrains.kotlin.backend.common.serialization.DeserializationStrategy
 import org.jetbrains.kotlin.backend.common.serialization.IrModuleDeserializer
 import org.jetbrains.kotlin.backend.common.serialization.KotlinIrLinker
 import org.jetbrains.kotlin.backend.konan.serialization.KonanManglerIr
-import org.jetbrains.kotlin.descriptors.ModuleDescriptor
-import org.jetbrains.kotlin.ir.IrBuiltIns
-import org.jetbrains.kotlin.ir.types.IrTypeSystemContextImpl
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.util.KotlinMangler
 import org.jetbrains.kotlin.ir.util.SymbolTable
 import org.jetbrains.kotlin.library.KotlinAbiVersion
 import org.jetbrains.kotlin.library.KotlinLibrary
-import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
 internal class KlibToolIrLinker(
-        output: KlibToolOutput,
-        module: ModuleDescriptor,
-        irBuiltIns: IrBuiltIns,
-        symbolTable: SymbolTable
-) : KotlinIrLinker(module, KlibToolLogger(output), irBuiltIns, symbolTable, exportedDependencies = emptyList()) {
+    output: KlibToolOutput,
+    symbolTable: SymbolTable,
+) : KotlinIrLinker(symbolTable, errorCallback = output::logError) {
+    override val irMangler: KotlinMangler.IrMangler = KonanManglerIr
+
     override val fakeOverrideBuilder = IrLinkerFakeOverrideProvider(
-            linker = this,
-            symbolTable = symbolTable,
-            mangler = KonanManglerIr,
-            typeSystem = IrTypeSystemContextImpl(builtIns),
-            friendModules = emptyMap(),
-            partialLinkageSupport = PartialLinkageSupportForLinker.DISABLED,
+        linker = this,
+        symbolTable = symbolTable,
+        mangler = irMangler,
+        friendModules = emptyMap(), // TODO(KT-62534) can be removed when ModuleDescriptorImpl.shouldSeeInternalsOf is fixed
+        partialLinkageSupport = PartialLinkageSupportForLinker.DISABLED,
     )
 
     override val returnUnboundSymbolsIfSignatureNotFound get() = true
 
-    override val translationPluginContext get() = shouldNotBeCalled()
-
     override fun createModuleDeserializer(
-            moduleDescriptor: ModuleDescriptor,
-            klib: KotlinLibrary?,
-            strategyResolver: (String) -> DeserializationStrategy
+        moduleFragment: IrModuleFragment,
+        klib: KotlinLibrary?,
+        strategyResolver: (String) -> DeserializationStrategy,
     ): IrModuleDeserializer = KlibToolModuleDeserializer(
-            module = moduleDescriptor,
-            klib = klib ?: error("Expecting kotlin library for $moduleDescriptor"),
-            strategyResolver = strategyResolver
+        moduleFragment = moduleFragment,
+        klib = klib ?: error("Expecting kotlin library for $moduleFragment"),
+        strategyResolver = strategyResolver
     )
 
-    override fun isBuiltInModule(moduleDescriptor: ModuleDescriptor) = false
+    override fun isBuiltInModule(module: IrModuleFragment) = false
 
     private inner class KlibToolModuleDeserializer(
-            module: ModuleDescriptor,
-            klib: KotlinLibrary,
-            strategyResolver: (String) -> DeserializationStrategy
+        moduleFragment: IrModuleFragment,
+        klib: KotlinLibrary,
+        strategyResolver: (String) -> DeserializationStrategy,
     ) : BasicIrModuleDeserializer(
-            this,
-            module,
-            klib,
-            strategyResolver,
-            klib.versions.abiVersion ?: KotlinAbiVersion.CURRENT
+        linker = this,
+        moduleFragment = moduleFragment,
+        strategyResolver = strategyResolver,
+        klib = klib,
+        libraryAbiVersion = klib.versions.abiVersion ?: KotlinAbiVersion.CURRENT,
+        allowErrorNodes = true,
+        deserializeTypeAliases = true,
     )
 }

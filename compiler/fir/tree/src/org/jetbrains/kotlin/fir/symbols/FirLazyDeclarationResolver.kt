@@ -10,9 +10,12 @@ import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSessionComponent
 import org.jetbrains.kotlin.fir.declarations.FirClass
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
+import org.jetbrains.kotlin.fir.declarations.FirTypeParameter
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticProperty
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticPropertyAccessor
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
+import org.jetbrains.kotlin.util.PrivateForInline
 
 /**
  * A component to lazy resolve [FirBasedSymbol] to the required phase.
@@ -22,23 +25,54 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
  * @see org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
  */
 abstract class FirLazyDeclarationResolver : FirSessionComponent {
-    var lazyResolveContractChecksEnabled: Boolean = true
+    @PrivateForInline
+    @Suppress("PropertyName")
+    val _lazyResolveContractChecksEnabled: ThreadLocal<Boolean> = ThreadLocal.withInitial { true }
+
+    @OptIn(PrivateForInline::class)
+    val lazyResolveContractChecksEnabled: Boolean
+        get() = _lazyResolveContractChecksEnabled.get()
+
+
+    @PrivateForInline
+    @Suppress("PropertyName")
+    val _lazyResolveIsAllowed: ThreadLocal<Boolean> = ThreadLocal.withInitial { true }
 
     abstract fun startResolvingPhase(phase: FirResolvePhase)
 
     abstract fun finishResolvingPhase(phase: FirResolvePhase)
 
+    @OptIn(PrivateForInline::class)
     fun disableLazyResolveContractChecks() {
-        lazyResolveContractChecksEnabled = false
+        _lazyResolveContractChecksEnabled.set(false)
     }
 
+    @OptIn(PrivateForInline::class)
     inline fun <T> disableLazyResolveContractChecksInside(action: () -> T): T {
-        val current = lazyResolveContractChecksEnabled
-        lazyResolveContractChecksEnabled = false
+        val current = _lazyResolveContractChecksEnabled.get()
+        _lazyResolveContractChecksEnabled.set(false)
         try {
             return action()
         } finally {
-            lazyResolveContractChecksEnabled = current
+            _lazyResolveContractChecksEnabled.set(current)
+        }
+    }
+
+    @OptIn(PrivateForInline::class)
+    inline fun <T> forbidLazyResolveInside(action: () -> T): T {
+        val current = _lazyResolveIsAllowed.get()
+        _lazyResolveIsAllowed.set(false)
+        try {
+            return action()
+        } finally {
+            _lazyResolveIsAllowed.set(current)
+        }
+    }
+
+    @OptIn(PrivateForInline::class)
+    protected fun assertLazyResolveAllowed() {
+        if (!_lazyResolveIsAllowed.get()) {
+            throw FirLazyResolveForbiddenException()
         }
     }
 
@@ -53,10 +87,26 @@ abstract class FirLazyDeclarationResolver : FirSessionComponent {
     abstract fun lazyResolveToPhaseWithCallableMembers(clazz: FirClass, toPhase: FirResolvePhase)
 
     /**
+     * @see org.jetbrains.kotlin.fir.symbols.lazyResolveToPhaseWithCallableMembersInSupertypes
+     */
+    abstract fun lazyResolveToPhaseWithCallableMembersInSupertypes(clazz: FirClass, useSiteSession: FirSession, toPhase: FirResolvePhase)
+
+    /**
+     * @see org.jetbrains.kotlin.fir.symbols.lazyResolveBoundsToPhaseWithCallableMembersInSupertypes
+     */
+    abstract fun lazyResolveBoundsToPhaseWithCallableMembersInSupertypes(
+        typeParameter: FirTypeParameter,
+        useSiteSession: FirSession,
+        toPhase: FirResolvePhase,
+    )
+
+    /**
      * @see org.jetbrains.kotlin.fir.symbols.lazyResolveToPhaseRecursively
      */
     abstract fun lazyResolveToPhaseRecursively(element: FirElementWithResolveState, toPhase: FirResolvePhase)
 }
+
+class FirLazyResolveForbiddenException() : IllegalStateException("Lazy resolve is forbidden")
 
 class FirLazyResolveContractViolationException(
     currentPhase: FirResolvePhase,
@@ -132,6 +182,39 @@ fun FirClassSymbol<*>.lazyResolveToPhaseWithCallableMembers(toPhase: FirResolveP
  */
 fun FirClass.lazyResolveToPhaseWithCallableMembers(toPhase: FirResolvePhase) {
     lazyDeclarationResolver.lazyResolveToPhaseWithCallableMembers(this, toPhase)
+}
+
+/**
+ * Lazy resolve [FirClass], all its supertypes and their callable members to [FirResolvePhase].
+ *
+ * A member scope of a class exposes callable members of the entire class hierarchy,
+ * so the phase required for its members is a guarantee for all of them rather than an input of a scope:
+ * scopes are cached regardless of the phase they are requested with.
+ *
+ * Unlike [lazyResolveToPhaseWithCallableMembers], it covers supertypes regardless of the phase and of their origin,
+ * e.g., Kotlin supertypes of a Java class.
+ *
+ * @param useSiteSession the session to look up supertypes in
+ * @see lazyResolveToPhaseWithCallableMembers
+ */
+fun FirClass.lazyResolveToPhaseWithCallableMembersInSupertypes(useSiteSession: FirSession, toPhase: FirResolvePhase) {
+    lazyDeclarationResolver.lazyResolveToPhaseWithCallableMembersInSupertypes(this, useSiteSession, toPhase)
+}
+
+/**
+ * Lazy resolve the classes of the [FirTypeParameterSymbol] bounds, all their supertypes and their callable members to [FirResolvePhase].
+ *
+ * Bounds that are type parameters are traversed transitively.
+ * A type parameter scope is cached regardless of the phase as well, as are the class scopes of the bounds,
+ * so the bound classes have to be resolved before the lookup.
+ *
+ * For the compiler mode, it does nothing, without traversing the bounds.
+ *
+ * @param useSiteSession the session to look up the bound classes and their supertypes in
+ * @see lazyResolveToPhaseWithCallableMembersInSupertypes
+ */
+fun FirTypeParameterSymbol.lazyResolveBoundsToPhaseWithCallableMembersInSupertypes(useSiteSession: FirSession, toPhase: FirResolvePhase) {
+    fir.lazyDeclarationResolver.lazyResolveBoundsToPhaseWithCallableMembersInSupertypes(fir, useSiteSession, toPhase)
 }
 
 /**

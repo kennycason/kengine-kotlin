@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57166
 
 // FILE: PsiType.java
@@ -24,3 +24,6 @@ abstract class KtCodeFragment : JavaCodeFragment {
         thisType = psiType
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, javaType, nullableType, override,
+propertyDeclaration */

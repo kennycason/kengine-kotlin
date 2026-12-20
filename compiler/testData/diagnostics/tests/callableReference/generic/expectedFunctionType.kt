@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun <K> id(x: K) = x
@@ -22,6 +23,9 @@ class A3<T> {
     fun test2(): (T) -> Unit = A3<T>()::a3
     fun test3(): (Int) -> String = A3<Int>()::a3
 
-    fun <R> test4(): (R) -> Unit = this::<!TYPE_MISMATCH!>a3<!>
+    fun <R> test4(): (R) -> Unit = <!RETURN_TYPE_MISMATCH!>this::<!CANNOT_INFER_PARAMETER_TYPE!>a3<!><!>
     fun <R> test5(): (T) -> R = this::a3
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, functionalType, nullableType,
+thisExpression, typeParameter */

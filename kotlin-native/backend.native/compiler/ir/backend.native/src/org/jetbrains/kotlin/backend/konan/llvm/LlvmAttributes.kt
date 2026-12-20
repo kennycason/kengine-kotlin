@@ -6,17 +6,16 @@
 package org.jetbrains.kotlin.backend.konan.llvm
 
 import llvm.*
-import org.jetbrains.kotlin.backend.konan.Context
+import org.jetbrains.kotlin.backend.konan.NativeBackendContext
 import org.jetbrains.kotlin.konan.target.Architecture
 import org.jetbrains.kotlin.konan.target.Family
-import org.jetbrains.kotlin.konan.target.KonanTarget
 
 
 /**
  * Mimics parts of clang's `CodeGenModule::getDefaultFunctionAttributes`
  * that are required for Kotlin/Native compiler.
  */
-internal fun addDefaultLlvmFunctionAttributes(context: Context, llvmFunction: LLVMValueRef) {
+internal fun addDefaultLlvmFunctionAttributes(context: NativeBackendContext, llvmFunction: LLVMValueRef) {
     if (shouldEnforceFramePointer(context)) {
         // Note: this is default for clang on at least on iOS and macOS.
         enforceFramePointer(llvmFunction, context)
@@ -26,7 +25,7 @@ internal fun addDefaultLlvmFunctionAttributes(context: Context, llvmFunction: LL
 /**
  * Set target cpu and its features to make LLVM generate correct machine code.
  */
-internal fun addTargetCpuAndFeaturesAttributes(context: Context, llvmFunction: LLVMValueRef) {
+internal fun addTargetCpuAndFeaturesAttributes(context: NativeBackendContext, llvmFunction: LLVMValueRef) {
     context.config.platform.targetCpu?.let {
         LLVMAddTargetDependentFunctionAttr(llvmFunction, "target-cpu", it)
     }
@@ -35,7 +34,7 @@ internal fun addTargetCpuAndFeaturesAttributes(context: Context, llvmFunction: L
     }
 }
 
-private fun shouldEnforceFramePointer(context: Context): Boolean {
+private fun shouldEnforceFramePointer(context: NativeBackendContext): Boolean {
     // TODO: do we still need it?
     if (!context.shouldOptimize()) {
         return true
@@ -43,12 +42,11 @@ private fun shouldEnforceFramePointer(context: Context): Boolean {
 
     return when (context.config.target.family) {
         Family.OSX, Family.IOS, Family.WATCHOS, Family.TVOS -> context.shouldContainLocationDebugInfo()
-        Family.LINUX, Family.MINGW, Family.ANDROID, Family.SWITCH -> false
-        Family.LINUX, Family.MINGW, Family.ANDROID, Family.N64 -> false
+        Family.LINUX, Family.MINGW, Family.ANDROID, Family.SWITCH, Family.N64 -> false
     }
 }
 
-private fun enforceFramePointer(llvmFunction: LLVMValueRef, context: Context) {
+private fun enforceFramePointer(llvmFunction: LLVMValueRef, context: NativeBackendContext) {
     val target = context.config.target
 
     // Matches Clang behaviour.
@@ -101,4 +99,7 @@ sealed class LlvmFunctionAttribute(private val llvmAttributeName: String) : Llvm
     object NoInline : LlvmFunctionAttribute("noinline")
     object AlwaysInline : LlvmFunctionAttribute("alwaysinline")
     object SanitizeThread : LlvmFunctionAttribute("sanitize_thread")
+    object Ssp : LlvmFunctionAttribute("ssp")
+    object SspStrong : LlvmFunctionAttribute("sspstrong")
+    object SspReq : LlvmFunctionAttribute("sspreq")
 }

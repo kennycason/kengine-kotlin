@@ -38,7 +38,11 @@ class IdSignatureDeserializer(
     private fun deserializePublicIdSignature(proto: ProtoCommonIdSignature): IdSignature.CommonSignature {
         val pkg = irInterner.string(libraryFile.deserializeFqName(proto.packageFqNameList))
         val cls = irInterner.string(libraryFile.deserializeFqName(proto.declarationFqNameList))
-        val memberId = if (proto.hasMemberUniqId()) proto.memberUniqId else null
+        val memberId = when {
+            proto.hasMemberUniqId() -> proto.memberUniqId
+            proto.hasMemberUniqIdPre240() -> proto.memberUniqIdPre240
+            else -> null
+        }
         val description = if (proto.hasDebugInfo()) libraryFile.debugInfo(proto.debugInfo)?.let(irInterner::string) else null
 
         return IdSignature.CommonSignature(
@@ -88,8 +92,7 @@ class IdSignatureDeserializer(
     private fun deserializeLocalIdSignature(proto: ProtoLocalSignature): IdSignature.LocalSignature {
         val localFqn = irInterner.string(libraryFile.deserializeFqName(proto.localFqNameList))
         val localHash = if (proto.hasLocalHash()) proto.localHash else null
-        val description = if (proto.hasDebugInfo()) libraryFile.debugInfo(proto.debugInfo) else null
-        return IdSignature.LocalSignature(localFqn, localHash, description)
+        return IdSignature.LocalSignature(localFqn, localHash)
     }
 
     @Suppress("UNUSED_PARAMETER")

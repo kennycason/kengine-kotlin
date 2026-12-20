@@ -18,14 +18,17 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirPropertyAccessorSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.name.StandardClassIds
 
+@ScopeFunctionRequiresPrewarm
 fun filterOutOverriddenFunctions(extractedOverridden: Collection<MemberWithBaseScope<FirNamedFunctionSymbol>>): Collection<MemberWithBaseScope<FirNamedFunctionSymbol>> {
     return filterOutOverridden(extractedOverridden, FirTypeScope::processDirectOverriddenFunctionsWithBaseScope)
 }
 
+@ScopeFunctionRequiresPrewarm
 fun filterOutOverriddenProperties(extractedOverridden: Collection<MemberWithBaseScope<FirPropertySymbol>>): Collection<MemberWithBaseScope<FirPropertySymbol>> {
     return filterOutOverridden(extractedOverridden, FirTypeScope::processDirectOverriddenPropertiesWithBaseScope)
 }
 
+@ScopeFunctionRequiresPrewarm
 fun <D : FirCallableSymbol<*>> filterOutOverridden(
     extractedOverridden: Collection<MemberWithBaseScope<D>>,
     processAllOverridden: ProcessOverriddenWithBaseScope<D>,
@@ -48,11 +51,11 @@ fun <D : FirCallableSymbol<*>> overrides(
     gMember: D,
     processAllOverridden: ProcessAllOverridden<D>,
 ): Boolean {
-    val (fMember, fScope) = f
+    (val fMember = member, val fScope = baseScope) = f
 
     var result = false
 
-    fScope.processAllOverridden(fMember) { overridden ->
+    val _ = fScope.processAllOverridden(fMember) { overridden ->
         if (overridden == gMember) {
             result = true
             ProcessorAction.STOP
@@ -78,17 +81,17 @@ inline fun <D> chooseIntersectionVisibilityOrNull(
     toSymbol: (D) -> FirCallableSymbol<*>,
     isAbstract: (D) -> Boolean,
 ): Visibility? {
-    val nonAbstract = nonSubsumedOverrides.filter {
+    val nonAbstractOverrides = nonSubsumedOverrides.filter {
         // Kotlin's Cloneable interface contains phantom `protected open fun clone()`.
         !isAbstract(it) && toSymbol(it).callableId != StandardClassIds.Callables.clone
     }
-    val allAreAbstract = nonAbstract.isEmpty()
+    val allAreAbstract = nonAbstractOverrides.isEmpty()
 
     if (allAreAbstract) {
         return findMaxVisibilityOrNull(nonSubsumedOverrides, toSymbol)
     }
 
-    return nonAbstract.singleOrNull()?.let(toSymbol)?.rawStatus?.visibility
+    return nonAbstractOverrides.mapTo(mutableSetOf()) { toSymbol(it).rawStatus.visibility }.singleOrNull()
 }
 
 val FirCallableSymbol<*>.isAbstractAccordingToRawStatus: Boolean

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63578
 
 abstract class Nav {
@@ -16,3 +16,6 @@ interface SimplePortalTransitionProvider {
 internal abstract class BaseFeaturePortal<K> : SimplePortalTransitionProvider by VerticalPortalTransitionProvider
 
 internal class FeaturePortal : BaseFeaturePortal<Nav>()
+
+/* GENERATED_FIR_TAGS: classDeclaration, inheritanceDelegation, interfaceDeclaration, nullableType, objectDeclaration,
+override, propertyDeclaration, stringLiteral, typeParameter */

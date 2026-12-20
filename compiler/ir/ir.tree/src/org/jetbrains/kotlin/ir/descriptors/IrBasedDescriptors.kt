@@ -52,8 +52,7 @@ abstract class IrBasedDeclarationDescriptor<T : IrDeclaration>(val owner: T) : D
         }
     }
 
-    @OptIn(ObsoleteDescriptorBasedAPI::class)
-    protected fun IrType.toIrBasedKotlinType(): KotlinType = toIrBasedKotlinType(owner.module.builtIns)
+    protected fun IrType.toIrBasedKotlinType(): KotlinType = toIrBasedKotlinType(owner.moduleFragment.descriptor.builtIns)
 
     override fun getContainingDeclaration(): DeclarationDescriptor =
         getContainingDeclaration(owner)
@@ -78,7 +77,6 @@ fun IrDeclaration.toIrBasedDescriptor(): DeclarationDescriptor = when (this) {
     is IrProperty -> toIrBasedDescriptor()
     is IrField -> toIrBasedDescriptor()
     is IrTypeAlias -> toIrBasedDescriptor()
-    is IrErrorDeclaration -> toIrBasedDescriptor()
     is IrScript -> toIrBasedDescriptor()
     else -> error("Unknown declaration kind")
 }
@@ -140,7 +138,18 @@ abstract class IrBasedCallableDescriptor<T : IrDeclaration>(owner: T) : Callable
 open class IrBasedValueParameterDescriptor(owner: IrValueParameter) : ValueParameterDescriptor,
     IrBasedCallableDescriptor<IrValueParameter>(owner) {
 
-    override val index get() = owner.index
+    override val index: Int
+        get() {
+            if (owner.indexInParameters == -1)
+                return -1
+            val function = owner._parent as? IrFunction
+                ?: return -1
+
+            // Find index in imaginary list that contains only Regular and Context parameters.
+            return function.parameters
+                .subList(0, owner.indexInParameters)
+                .count { it.kind == IrParameterKind.Context || it.kind == IrParameterKind.Regular }
+        }
     override val isCrossinline get() = owner.isCrossinline
     override val isNoinline get() = owner.isNoinline
     override val varargElementType get() = owner.varargElementType?.toIrBasedKotlinType()
@@ -205,11 +214,10 @@ open class IrBasedReceiverParameterDescriptor(owner: IrValueParameter) : Receive
     }
 }
 
-fun IrValueParameter.toIrBasedDescriptor() =
-    if (index < 0)
-        IrBasedReceiverParameterDescriptor(this)
-    else
-        IrBasedValueParameterDescriptor(this)
+fun IrValueParameter.toIrBasedDescriptor() = when (kind) {
+    IrParameterKind.DispatchReceiver, IrParameterKind.ExtensionReceiver -> IrBasedReceiverParameterDescriptor(this)
+    IrParameterKind.Context, IrParameterKind.Regular -> IrBasedValueParameterDescriptor(this)
+}
 
 open class IrBasedTypeParameterDescriptor(owner: IrTypeParameter) : TypeParameterDescriptor,
     IrBasedDeclarationDescriptor<IrTypeParameter>(owner) {
@@ -350,22 +358,22 @@ fun IrLocalDelegatedProperty.toIrBasedDescriptor() = IrBasedVariableDescriptorWi
 
 abstract class IrBasedFunctionDescriptor<Function : IrFunction>(owner: Function) : IrBasedCallableDescriptor<Function>(owner) {
 
-    override fun getExtensionReceiverParameter() = owner.extensionReceiverParameter?.toIrBasedDescriptor() as? ReceiverParameterDescriptor
+    override fun getExtensionReceiverParameter() = owner.parameters
+        .firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }
+        ?.toIrBasedDescriptor() as? ReceiverParameterDescriptor
 
-    override fun getContextReceiverParameters() = owner.valueParameters
-        .asSequence()
-        .take(owner.contextReceiverParametersCount)
+    override fun getContextReceiverParameters() = owner.parameters
+        .filter { it.kind == IrParameterKind.Context }
         .map(::IrBasedReceiverParameterDescriptor)
-        .toMutableList()
+        .toList()
 
-    override fun getValueParameters() = owner.valueParameters
-        .asSequence()
-        .drop(owner.contextReceiverParametersCount)
+    override fun getValueParameters() = owner.parameters
+        .filter { it.kind == IrParameterKind.Regular }
         .map(::IrBasedValueParameterDescriptor)
-        .toMutableList()
+        .toList()
 }
 
-// We make all IR-based function descriptors instances of DescriptorWithContainerSource, and use .parentClassId to
+// We make all IR-based function descriptors instances of DescriptorWithContainerSource, and use .outerClassId to
 // check whether declaration is deserialized. See IrInlineCodegen.descriptorIsDeserialized
 open class IrBasedSimpleFunctionDescriptor(owner: IrSimpleFunction) : SimpleFunctionDescriptor, DescriptorWithContainerSource,
     IrBasedFunctionDescriptor<IrSimpleFunction>(owner) {
@@ -578,7 +586,7 @@ open class IrBasedClassDescriptor(owner: IrClass) : ClassDescriptor, IrBasedDecl
 
     override fun isData() = owner.isData
 
-    override fun isInline() = owner.isSingleFieldValueClass
+    override fun isInline() = error("Should not be called, use K2")
 
     override fun isFun() = owner.isFun
 
@@ -848,8 +856,9 @@ open class IrBasedPropertyDescriptor(owner: IrProperty) :
 
     override fun isLateInit() = owner.isLateinit
 
-    override fun getExtensionReceiverParameter() =
-        owner.getter?.extensionReceiverParameter?.toIrBasedDescriptor() as? ReceiverParameterDescriptor
+    override fun getExtensionReceiverParameter() = owner.getter?.parameters
+        ?.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }
+        ?.toIrBasedDescriptor() as? ReceiverParameterDescriptor
 
     override fun getContextReceiverParameters(): List<ReceiverParameterDescriptor> {
         return getter?.contextReceiverParameters ?: emptyList()
@@ -1132,25 +1141,6 @@ fun IrField.toIrBasedDescriptor() = if (origin == IrDeclarationOrigin.DELEGATE) 
     IrBasedFieldDescriptor(this)
 }
 
-class IrBasedErrorDescriptor(owner: IrErrorDeclaration) : IrBasedDeclarationDescriptor<IrErrorDeclaration>(owner) {
-    override fun getName(): Name = error("IrBasedErrorDescriptor.getName: Should not be reached")
-
-    override fun getOriginal(): DeclarationDescriptorWithSource =
-        error("IrBasedErrorDescriptor.getOriginal: Should not be reached")
-
-    override fun getContainingDeclaration(): DeclarationDescriptor =
-        error("IrBasedErrorDescriptor.getContainingDeclaration: Should not be reached")
-
-    override fun <R : Any?, D : Any?> accept(visitor: DeclarationDescriptorVisitor<R, D>?, data: D): R {
-        error("IrBasedErrorDescriptor.accept: Should not be reached")
-    }
-
-    override fun acceptVoid(visitor: DeclarationDescriptorVisitor<Void, Void>?) {
-    }
-}
-
-fun IrErrorDeclaration.toIrBasedDescriptor() = IrBasedErrorDescriptor(this)
-
 @OptIn(ObsoleteDescriptorBasedAPI::class)
 private fun getContainingDeclaration(declaration: IrDeclaration): DeclarationDescriptor {
     val parent = declaration.parent
@@ -1285,14 +1275,14 @@ private fun IrElement.toConstantValue(): ConstantValue<*> {
 
         is IrClassReference -> KClassValue((classType.classifierOrFail.owner as IrClass).toIrBasedDescriptor().classId!!, /*TODO*/0)
 
-        is IrConstructorCall -> AnnotationValue(this.toAnnotationDescriptor())
+        is IrAnnotation -> AnnotationValue(this.toAnnotationDescriptor())
 
         else -> error("$this is not expected: ${this.dump()}")
     }
 }
 
-private fun IrConstructorCall.toAnnotationDescriptor(): AnnotationDescriptor {
-    val annotationClass = symbol.owner.parentAsClass
+private fun IrAnnotation.toAnnotationDescriptor(): AnnotationDescriptor {
+    val annotationClass = classSymbol.owner
 
     @OptIn(ObsoleteDescriptorBasedAPI::class)
     if (annotationClass.symbol.descriptor == ErrorUtils.errorClass || type is IrErrorType) {
@@ -1307,14 +1297,15 @@ private fun IrConstructorCall.toAnnotationDescriptor(): AnnotationDescriptor {
     }
     return AnnotationDescriptorImpl(
         annotationClass.defaultType.toIrBasedKotlinType(),
-        symbol.owner.valueParameters.memoryOptimizedMap { it.name to getValueArgument(it.index) }
-            .filter { it.second != null }
-            .associate { it.first to it.second!!.toConstantValue() },
+        argumentMapping
+            .filter { it.value != null }
+            .map { it.key to it.value!!.toConstantValue() }
+            .toMap(),
         source
     )
 }
 
 private fun IrDeclaration.toAnnotations(): Annotations {
     val ownerAnnotations = (this as? IrAnnotationContainer)?.annotations ?: return Annotations.EMPTY
-    return Annotations.create(ownerAnnotations.memoryOptimizedMap(IrConstructorCall::toAnnotationDescriptor))
+    return Annotations.create(ownerAnnotations.memoryOptimizedMap(IrAnnotation::toAnnotationDescriptor))
 }

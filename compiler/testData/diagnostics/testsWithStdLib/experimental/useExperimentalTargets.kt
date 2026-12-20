@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: api.kt
@@ -57,3 +57,7 @@ fun expression(): String {
 
 @OptIn(E::class)
 typealias TypeAlias = Foo
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, functionDeclaration, getter, init,
+localProperty, primaryConstructor, propertyDeclaration, secondaryConstructor, setter, stringLiteral,
+typeAliasDeclaration */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // CHECK_TYPE_WITH_EXACT
 
 // ISSUE: KT-63477
@@ -14,12 +15,12 @@
 
 // PTV is returned as a last statement of the builder argument
 fun testLastStatementReturn() {
-    val buildee = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER!>build<!> {
+    val buildee = build {
         materialize()
     }
     // exact type equality check — turns unexpected compile-time behavior into red code
     // considered to be non-user-reproducible code for the purposes of these tests
-    checkExactType<Buildee<Unit>>(<!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>buildee<!>)
+    checkExactType<Buildee<Unit>>(buildee)
 }
 
 /* REQUIRED DECLARATIONS */
@@ -33,3 +34,6 @@ fun <FT> build(
 ): Buildee<FT> {
     return Buildee<FT>().apply { this.instructions() }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, functionDeclaration, functionalType, lambdaLiteral,
+localProperty, nullableType, propertyDeclaration, stringLiteral, thisExpression, typeParameter, typeWithExtension */

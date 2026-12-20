@@ -1,30 +1,33 @@
 description = "Kotlin compiler client embeddable"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
 }
 
-val testCompilerClasspath by configurations.creating {
+val testCompilerClasspath = configurations.create("testCompilerClasspath") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
         attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
     }
 }
 
-val testCompilationClasspath by configurations.creating
+val testCompilationClasspath = configurations.create("testCompilationClasspath")
 
 dependencies {
-    embedded(project(":compiler:cli-common")) { isTransitive = false }
+    embedded(project(":compiler:cli-base")) { isTransitive = false }
     embedded(project(":daemon-common")) { isTransitive = false }
     embedded(project(":kotlin-daemon-client")) { isTransitive = false }
     
-    testApi(project(":compiler:cli-common"))
-    testApi(project(":daemon-common"))
-    testApi(project(":kotlin-daemon-client"))
-    testImplementation(libs.junit4)
-    testApi(kotlinTest("junit"))
+    testImplementation(project(":compiler:cli-base"))
+    testImplementation(project(":daemon-common"))
+    testImplementation(project(":kotlin-daemon-client"))
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testCompilerClasspath(project(":kotlin-compiler"))
-    testCompilerClasspath(commonDependency("org.jetbrains.intellij.deps", "trove4j"))
     testCompilerClasspath(project(":kotlin-scripting-compiler"))
     testCompilerClasspath(project(":kotlin-daemon"))
     testCompilationClasspath(kotlinStdlib())
@@ -36,14 +39,16 @@ sourceSets {
     "test" { projectDefault() }
 }
 
-projectTest {
-    dependsOn(":kotlin-compiler:jar")
-    systemProperty("kotlin.test.script.classpath", testSourceSet.output.classesDirs.joinToString(File.pathSeparator))
-    val testCompilerClasspathProvider = project.provider { testCompilerClasspath.asPath }
-    val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
-    doFirst {
-        systemProperty("compilerClasspath", testCompilerClasspathProvider.get())
-        systemProperty("compilationClasspath", testCompilationClasspathProvider.get())
+projectTests {
+    testTask {
+        dependsOn(":kotlin-compiler:jar")
+        systemProperty("kotlin.test.script.classpath", testSourceSet.output.classesDirs.joinToString(File.pathSeparator))
+        val testCompilerClasspathProvider = project.provider { testCompilerClasspath.asPath }
+        val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
+        doFirst {
+            systemProperty("compilerClasspath", testCompilerClasspathProvider.get())
+            systemProperty("compilationClasspath", testCompilationClasspathProvider.get())
+        }
     }
 }
 

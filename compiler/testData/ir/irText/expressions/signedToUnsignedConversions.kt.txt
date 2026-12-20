@@ -36,13 +36,13 @@ fun takeUShort(@ImplicitIntegerCoercion u: UShort) {
 }
 
 fun test() {
-  takeUByte(u = <get-IMPLICIT_INT>().toUByte())
-  takeUByte(u = <get-EXPLICIT_INT>().toUByte())
-  takeUShort(u = <get-IMPLICIT_INT>().toUShort())
-  takeUShort(u = <get-BIGGER_THAN_UBYTE>().toUShort())
-  takeUInt(u = <get-IMPLICIT_INT>().toUInt())
-  takeULong(u = <get-IMPLICIT_INT>().toULong())
-  takeUBytes(u = [<get-IMPLICIT_INT>().toUByte(), <get-EXPLICIT_INT>().toUByte(), 42B])
+  takeUByte(u = toUByte(/* <this> = 255 */))
+  takeUByte(u = toUByte(/* <this> = 255 */))
+  takeUShort(u = toUShort(/* <this> = 255 */))
+  takeUShort(u = toUShort(/* <this> = 256 */))
+  takeUInt(u = toUInt(/* <this> = 255 */))
+  takeULong(u = toULong(/* <this> = 255 */))
+  takeUBytes(u = [toUByte(/* <this> = 255 */), toUByte(/* <this> = 255 */), 42B])
 }
 
 @ImplicitIntegerCoercion

@@ -9,7 +9,7 @@ import kotlin.metadata.*
 import kotlin.metadata.jvm.*
 import org.jetbrains.org.objectweb.asm.ClassWriter
 import org.jetbrains.org.objectweb.asm.Opcodes
-import org.junit.Test
+import org.junit.jupiter.api.Test
 import java.net.URLClassLoader
 import kotlin.coroutines.CoroutineContext
 import kotlin.metadata.internal._flagAccess
@@ -185,8 +185,7 @@ class MetadataSmokeTest {
         assertFailsWith<IllegalArgumentException> { KotlinClassMetadata.MultiFileClassFacade(listOf("A"), mv, 0).write() }
         assertFailsWith<IllegalArgumentException> { KotlinClassMetadata.MultiFileClassPart(KmPackage(), "A", mv, 0).write() }
         assertFailsWith<IllegalArgumentException> { KotlinClassMetadata.SyntheticClass(null, mv, 0).write() }
-
-        KotlinModuleMetadata(KmModule(), mv).write()
+        assertFailsWith<IllegalArgumentException> { KotlinModuleMetadata(KmModule(), mv).write() }
     }
 
     @Test

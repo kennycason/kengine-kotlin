@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: -ForbidInferringTypeVariablesIntoEmptyIntersection
 // RENDER_DIAGNOSTICS_FULL_TEXT
 // DIAGNOSTICS: -UNUSED_PARAMETER
@@ -20,3 +20,5 @@ fun test1(a: In<A>, b: In<B>) {
 fun test2(a: Out<A>, b: Out<B>) {
     genericOut(select(a, b))
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, in, intersectionType, nullableType, out, typeParameter */

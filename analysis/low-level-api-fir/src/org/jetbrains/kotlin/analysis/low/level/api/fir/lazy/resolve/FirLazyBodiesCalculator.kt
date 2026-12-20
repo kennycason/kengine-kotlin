@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -10,16 +10,19 @@ import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentList
 import org.jetbrains.annotations.TestOnly
-import org.jetbrains.kotlin.KtFakeSourceElementKind
+import org.jetbrains.kotlin.analysis.low.level.api.fir.LLFirInternals
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.FirDesignation
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.withFirDesignationEntry
-import org.jetbrains.kotlin.analysis.low.level.api.fir.util.forEachDeclaration
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.builder.PsiRawFirBuilder
-import org.jetbrains.kotlin.fir.contracts.FirRawContractDescription
+import org.jetbrains.kotlin.fir.contracts.*
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.impl.FirPrimaryConstructor
 import org.jetbrains.kotlin.fir.declarations.utils.getExplicitBackingField
+import org.jetbrains.kotlin.fir.declarations.utils.hasGeneratedDelegateBody
+import org.jetbrains.kotlin.fir.declarations.utils.replSnippetDelegatedPropertyCopies
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.expressions.impl.FirContractCallBlock
 import org.jetbrains.kotlin.fir.expressions.impl.FirLazyDelegatedConstructorCall
 import org.jetbrains.kotlin.fir.expressions.impl.FirSingleExpressionBlock
 import org.jetbrains.kotlin.fir.references.FirDelegateFieldReference
@@ -27,49 +30,58 @@ import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
 import org.jetbrains.kotlin.fir.references.builder.buildDelegateFieldReference
 import org.jetbrains.kotlin.fir.references.builder.buildImplicitThisReference
 import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
+import org.jetbrains.kotlin.fir.scopes.impl.typeAliasConstructorInfo
 import org.jetbrains.kotlin.fir.scopes.kotlinScopeProvider
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirReceiverParameterSymbol
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterType
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
 import org.jetbrains.kotlin.fir.types.builder.buildTypeProjectionWithVariance
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
+import org.jetbrains.kotlin.fir.util.listMultimapOf
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirSymbolEntry
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.transformSingle
-import org.jetbrains.kotlin.psi.KtAnnotated
-import org.jetbrains.kotlin.psi.KtAnnotationEntry
-import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi
+import org.jetbrains.kotlin.psi.*
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.contract
 
-internal object FirLazyBodiesCalculator {
-    fun calculateBodies(designation: FirDesignation) {
+@LLFirInternals
+object FirLazyBodiesCalculator {
+    internal fun calculateBodies(designation: FirDesignation) {
         designation.target.transformSingle(
             FirTargetLazyBodiesCalculatorTransformer,
             designation.path.toPersistentList(),
         )
     }
 
+    internal fun calculateContracts(designation: FirDesignation) {
+        designation.target.transformSingle(
+            FirTargetLazyContractsCalculatorTransformer,
+            designation.path.toPersistentList(),
+        )
+    }
+
     @TestOnly
     fun calculateAllLazyExpressionsInFile(firFile: FirFile) {
+        firFile.transformSingle(FirAllLazyContractsCalculatorTransformer, persistentListOf())
         firFile.accept(RecursiveLazyAnnotationCalculatorVisitor, firFile.moduleData.session)
         firFile.transformSingle(FirAllLazyBodiesCalculatorTransformer, persistentListOf())
     }
 
     fun calculateAnnotations(firElement: FirElementWithResolveState) {
-        calculateAnnotations(firElement, firElement.moduleData.session)
+        firElement.accept(LazyAnnotationCalculatorVisitor, firElement.moduleData.session)
     }
 
-    fun calculateAnnotations(firElement: FirElement, session: FirSession) {
-        firElement.accept(LazyAnnotationCalculatorVisitor, session)
-    }
-
-    fun calculateLazyArgumentsForAnnotation(annotationCall: FirAnnotationCall, session: FirSession): FirArgumentList {
-        require(needCalculatingAnnotationCall(annotationCall))
-        return createArgumentsForAnnotation(annotationCall, session)
+    fun calculateAnnotation(annotationCall: FirAnnotationCall, session: FirSession) {
+        calculateAnnotationCallIfNeeded(annotationCall, session)
     }
 
     fun createArgumentsForAnnotation(annotationCall: FirAnnotationCall, session: FirSession): FirArgumentList {
@@ -90,7 +102,7 @@ private inline fun <reified T : FirDeclaration> revive(
 ): T {
     val session = designation.target.moduleData.session
 
-    return RawFirNonLocalDeclarationBuilder.buildWithFunctionSymbolRebind(
+    return RawFirNonLocalDeclarationBuilder.buildWithSymbolRebind(
         session = session,
         scopeProvider = session.kotlinScopeProvider,
         designation = designation,
@@ -103,29 +115,35 @@ private fun replaceLazyValueParameters(target: FirFunction, copy: FirFunction) {
     val copyParameters = copy.valueParameters
     require(targetParameters.size == copyParameters.size)
 
-    for ((valueParameter, newValueParameter) in targetParameters.zip(copyParameters)) {
+    for ([valueParameter, newValueParameter] in targetParameters.zip(copyParameters)) {
         if (valueParameter.defaultValue is FirLazyExpression) {
             valueParameter.replaceDefaultValue(newValueParameter.defaultValue)
         }
     }
 }
 
-private fun replaceLazyBody(target: FirFunction, copy: FirFunction) {
-    if (target.body is FirLazyBlock) {
-        target.replaceBody(copy.body)
-    }
-}
+/**
+ * @param isContractResolved is **false** during [FirResolvePhase.CONTRACTS]
+ * and **true** for the following phases.
+ * **true** flag assumes that the declaration already passes the [FirResolvePhase.CONTRACTS] phase,
+ * so it is possible to depend on [FirContractDescriptionOwner.contractDescription].
+ *
+ * Raw body may have false-positive contracts, so the final decision will be made only during the [FirResolvePhase.CONTRACTS] phase.
+ * In the case of a false positive the redundant [FirContractCallBlock] should be unwrapped to allow the body be processed
+ * correctly by other transformers and checkers.
+ */
+private fun replaceLazyBody(target: FirFunction, copy: FirFunction, isContractResolved: Boolean = true) {
+    if (target.body !is FirLazyBlock) return
 
-private fun replaceLazyContractDescription(target: FirContractDescriptionOwner, copy: FirContractDescriptionOwner) {
-    val shouldReplace = when (val currentContractDescription = target.contractDescription) {
-        is FirRawContractDescription -> currentContractDescription.rawEffects.any { it is FirLazyExpression }
-        null -> copy.contractDescription != null
-        else -> false
+    val newBody = copy.body
+    if (isContractResolved && target is FirContractDescriptionOwner) {
+        val newContractBlock = newBody?.statements?.firstOrNull() as? FirContractCallBlock
+        if (newContractBlock != null && target.contractDescription !is FirResolvedContractDescription) {
+            newBody.replaceFirstStatement<FirStatement> { newContractBlock.call }
+        }
     }
 
-    if (shouldReplace) {
-        target.replaceContractDescription(copy.contractDescription)
-    }
+    target.replaceBody(newBody)
 }
 
 private fun replaceLazyDelegatedConstructor(target: FirConstructor, copy: FirConstructor) {
@@ -142,7 +160,7 @@ private fun replaceLazyDelegatedConstructor(target: FirConstructor, copy: FirCon
             require(targetCall.delegatedConstructorCalls.size == copyCall.delegatedConstructorCalls.size)
 
             val newCalls = targetCall.delegatedConstructorCalls.zip(copyCall.delegatedConstructorCalls)
-                .map { (target, copy) -> target.takeUnless { it is FirLazyDelegatedConstructorCall } ?: copy }
+                .map { [target, copy] -> target.takeUnless { it is FirLazyDelegatedConstructorCall } ?: copy }
 
             targetCall.replaceDelegatedConstructorCalls(newCalls)
         }
@@ -161,27 +179,124 @@ private fun replaceLazyDelegate(target: FirVariable, copy: FirVariable) {
     }
 }
 
+private val FirCallableDeclaration.originalPsi: PsiElement? get() = unwrapFakeOverridesOrDelegated().psi
+
 private fun calculateLazyBodiesForFunction(designation: FirDesignation) {
-    val simpleFunction = designation.target as FirSimpleFunction
+    val simpleFunction = designation.target as FirNamedFunction
     require(needCalculatingLazyBodyForFunction(simpleFunction))
+    if (simpleFunction.origin == FirDeclarationOrigin.Synthetic.ReplEvalFunction) {
+        calculateLazyBodyForEvalFunction(simpleFunction, designation)
+        return
+    }
 
-    val newSimpleFunction = revive<FirSimpleFunction>(designation, simpleFunction.unwrapFakeOverridesOrDelegated().psi)
+    val newSimpleFunction = revive<FirNamedFunction>(designation, simpleFunction.originalPsi)
 
-    replaceLazyContractDescription(simpleFunction, newSimpleFunction)
     replaceLazyBody(simpleFunction, newSimpleFunction)
     replaceLazyValueParameters(simpleFunction, newSimpleFunction)
+}
+
+private fun calculateLazyBodyForEvalFunction(
+    function: FirNamedFunction,
+    designation: FirDesignation,
+) {
+    val newSnippet = reviveReplSnippet(designation)
+    val newFunction = newSnippet.evalFunctionSymbol.fir
+    replaceLazyBody(function, newFunction)
+    replacePropertyCopies(function, newFunction)
+    rebindDestructuringDeclarationEntries(function, designation)
+}
+
+private fun rebindDestructuringDeclarationEntries(
+    function: FirNamedFunction,
+    designation: FirDesignation,
+) {
+    val replSnippet = designation.replSnippet
+    val map = listMultimapOf<KtDestructuringDeclaration, FirProperty>()
+    for (declaration in replSnippet.snippetClass.declarations) {
+        if (declaration !is FirProperty) continue
+        val container = declaration.destructuringDeclarationContainerVariable ?: continue
+        val destructuringDeclaration = container.source?.psi
+        requireWithAttachment(
+            condition = destructuringDeclaration is KtDestructuringDeclaration,
+            message = {
+                "Unexpected declaration: ${declaration.source?.psi?.let { it::class.simpleName }}"
+            },
+        ) {
+            withFirSymbolEntry("container", container)
+            withFirEntry("declaration", declaration)
+        }
+
+        map.put(destructuringDeclaration, declaration)
+    }
+
+    if (map.none()) {
+        return
+    }
+
+    for (statement in function.body?.statements.orEmpty()) {
+        if (statement !is FirProperty || statement.isDestructuringDeclarationContainerVariable != true) continue
+        val psi = statement.source.psi
+        requireWithAttachment(
+            condition = psi is KtDestructuringDeclaration,
+            message = { "Unexpected PSI element for destructuring declaration: ${psi?.let { it::class.simpleName }}" },
+        ) {
+            withFirEntry("statement", statement)
+        }
+
+        for (property in map[psi]) {
+            property.destructuringDeclarationContainerVariable = statement.symbol
+        }
+    }
+}
+
+private fun reviveReplSnippet(designation: FirDesignation): FirReplSnippet {
+    val replDesignation = FirDesignation(listOf(designation.file), designation.replSnippet)
+    return revive<FirReplSnippet>(replDesignation)
+}
+
+@OptIn(FirImplementationDetail::class)
+private fun replacePropertyCopies(
+    target: FirNamedFunction,
+    newFunction: FirNamedFunction,
+) {
+    val copies = target.replSnippetDelegatedPropertyCopies?.entries ?: return
+    val newProperties = newFunction.replSnippetDelegatedPropertyCopies?.values
+    requireWithAttachment(copies.size == newProperties?.size, { "Unexpected copies size" }) {
+        withFirEntry("target", target)
+        withFirEntry("newFunction", newFunction)
+    }
+
+    copies.zip(newProperties).forEach { [copy, newProperty] ->
+        copy.setValue(newProperty)
+    }
 }
 
 private fun calculateLazyBodyForConstructor(designation: FirDesignation) {
     val constructor = designation.target as FirConstructor
     require(needCalculatingLazyBodyForConstructor(constructor))
 
-    val newConstructor = revive<FirConstructor>(designation)
+    // TODO A temporary hack to avoid problems with lazy resolve of typealiased constructors; see KT-73481
+    val constructorPsi = (constructor.typeAliasConstructorInfo?.originalConstructor ?: constructor).psi
 
-    replaceLazyContractDescription(constructor, newConstructor)
+    val newConstructor = reviveConstructor(designation, constructorPsi)
+
     replaceLazyBody(constructor, newConstructor)
     replaceLazyDelegatedConstructor(constructor, newConstructor)
     replaceLazyValueParameters(constructor, newConstructor)
+}
+
+private fun reviveConstructor(designation: FirDesignation, psi: PsiElement?): FirConstructor = when (psi) {
+    is KtScript -> {
+        val newSnippet = reviveReplSnippet(designation)
+        val snippetClass = newSnippet.snippetClass
+        snippetClass.declarations.firstNotNullOfOrNull { it as? FirPrimaryConstructor }
+            ?: errorWithAttachment("Primary constructor is not found") {
+                withFirDesignationEntry("designation", designation)
+                withFirEntry("snippet", newSnippet)
+            }
+    }
+
+    else -> revive<FirConstructor>(designation, psi)
 }
 
 private fun calculateLazyBodyForProperty(designation: FirDesignation) {
@@ -192,18 +307,16 @@ private fun calculateLazyBodyForProperty(designation: FirDesignation) {
         return
     }
 
-    val recreatedProperty = revive<FirProperty>(designation, firProperty.unwrapFakeOverridesOrDelegated().psi)
+    val recreatedProperty = revive<FirProperty>(designation, firProperty.originalPsi)
 
     firProperty.getter?.let { getter ->
         val recreatedGetter = recreatedProperty.getter!!
-        replaceLazyContractDescription(getter, recreatedGetter)
         replaceLazyBody(getter, recreatedGetter)
         rebindDelegatedAccessorBody(newTarget = getter, oldTarget = recreatedGetter)
     }
 
     firProperty.setter?.let { setter ->
         val recreatedSetter = recreatedProperty.setter!!
-        replaceLazyContractDescription(setter, recreatedSetter)
         replaceLazyBody(setter, recreatedSetter)
         rebindDelegatedAccessorBody(newTarget = setter, oldTarget = recreatedSetter)
     }
@@ -247,6 +360,11 @@ private fun calculateLazyBodyForResultProperty(firProperty: FirProperty, designa
  */
 private fun rebindDelegate(newTarget: FirProperty, oldTarget: FirProperty) {
     val delegate = newTarget.delegate ?: return
+    // Repl has a reference instead of the delegate
+    if (delegate is FirReplExpressionReference) {
+        return
+    }
+
     requireWithAttachment(
         delegate is FirWrappedDelegateExpression,
         { "Unexpected delegate type: ${delegate::class.simpleName}" },
@@ -275,7 +393,7 @@ private fun rebindDelegate(newTarget: FirProperty, oldTarget: FirProperty) {
  * @see rebindDelegate
  */
 private fun rebindDelegatedAccessorBody(newTarget: FirPropertyAccessor, oldTarget: FirPropertyAccessor) {
-    if (newTarget.source?.kind != KtFakeSourceElementKind.DelegatedPropertyAccessor) return
+    if (!newTarget.hasGeneratedDelegateBody()) return
     val body = newTarget.body
     requireWithAttachment(
         body is FirSingleExpressionBlock,
@@ -353,17 +471,22 @@ private fun rebindThisRef(
     ) {
         withFirSymbolEntry("newTarget", newTarget)
         withFirSymbolEntry("oldTarget", oldTarget)
-        boundSymbol?.let { withFirSymbolEntry("boundSymbol", boundSymbol) }
+        boundSymbol?.let { withFirSymbolEntry("boundSymbol", boundSymbol as FirBasedSymbol<*>) }
     }
 
-    requireWithAttachment(boundSymbol == oldTarget, { "Unexpected bound symbol: ${boundSymbol?.let { it::class.simpleName }}" }) {
+    requireWithAttachment(
+        boundSymbol is FirReceiverParameterSymbol && boundSymbol.containingDeclarationSymbol == oldTarget,
+        {
+            "Unexpected bound symbol: ${boundSymbol?.let { it::class.simpleName }}"
+        }
+    ) {
         withFirSymbolEntry("newTarget", newTarget)
         withFirSymbolEntry("oldTarget", oldTarget)
-        boundSymbol?.let { withFirSymbolEntry("boundSymbol", boundSymbol) }
+        boundSymbol?.let { withFirSymbolEntry("boundSymbol", boundSymbol as FirBasedSymbol<*>) }
     }
 
     expression.replaceCalleeReference(buildImplicitThisReference {
-        this.boundSymbol = newTarget
+        this.boundSymbol = newTarget.receiverParameterSymbol!!
     })
 }
 
@@ -496,7 +619,7 @@ private fun rebindPropertyRef(
             source = expression.source
             variance = Variance.INVARIANT
             typeRef = buildResolvedTypeRef {
-                coneType = ConeTypeParameterTypeImpl(it.symbol.toLookupTag(), false)
+                coneType = ConeTypeParameterType(it.symbol.toLookupTag(), false)
             }
         }
     })
@@ -596,19 +719,8 @@ private fun calculateLazyBodiesForField(designation: FirDesignation) {
     field.replaceInitializer(newField.initializer)
 }
 
-private fun needCalculatingLazyBodyForContractDescriptionOwner(firContractOwner: FirContractDescriptionOwner): Boolean {
-    val contractDescription = firContractOwner.contractDescription
-    if (contractDescription is FirRawContractDescription) {
-        return contractDescription.rawEffects.any { it is FirLazyExpression }
-    }
-
-    return false
-}
-
 private fun needCalculatingLazyBodyForFunction(firFunction: FirFunction): Boolean {
-    return (firFunction.body is FirLazyBlock
-            || firFunction.valueParameters.any { it.defaultValue is FirLazyExpression })
-            || (firFunction is FirContractDescriptionOwner && needCalculatingLazyBodyForContractDescriptionOwner(firFunction))
+    return firFunction.body is FirLazyBlock || firFunction.valueParameters.any { it.defaultValue is FirLazyExpression }
 }
 
 private fun needCalculatingLazyBodyForProperty(firProperty: FirProperty): Boolean =
@@ -649,28 +761,19 @@ private object LazyAnnotationCalculatorVisitor : NonLocalAnnotationVisitor<FirSe
 private fun calculateAnnotationCallIfNeeded(annotation: FirAnnotation, session: FirSession) {
     if (annotation !is FirAnnotationCall || !FirLazyBodiesCalculator.needCalculatingAnnotationCall(annotation)) return
 
-    val newArgumentList = FirLazyBodiesCalculator.calculateLazyArgumentsForAnnotation(annotation, session)
+    val newArgumentList = FirLazyBodiesCalculator.createArgumentsForAnnotation(annotation, session)
     annotation.replaceArgumentList(newArgumentList)
 }
 
 private object FirAllLazyBodiesCalculatorTransformer : FirLazyBodiesCalculatorTransformer() {
     override fun <E : FirElement> transformElement(element: E, data: PersistentList<FirDeclaration>): E {
-        if (element is FirFile || element is FirScript || element is FirRegularClass) {
-            val newList = data.add(element as FirDeclaration)
-            element.forEachDeclaration {
-                it.transformSingle(this, newList)
-            }
-
-            element.transformChildren(this, newList)
-        }
-
-        return element
+        return recursiveTransformation(element, data)
     }
 }
 
 private object FirTargetLazyBodiesCalculatorTransformer : FirLazyBodiesCalculatorTransformer()
 
-private abstract class FirLazyBodiesCalculatorTransformer : FirTransformer<PersistentList<FirDeclaration>>() {
+private sealed class FirLazyBodiesCalculatorTransformer : FirTransformer<PersistentList<FirDeclaration>>() {
     override fun <E : FirElement> transformElement(element: E, data: PersistentList<FirDeclaration>): E = element
 
     override fun transformField(field: FirField, data: PersistentList<FirDeclaration>): FirStatement {
@@ -682,16 +785,16 @@ private abstract class FirLazyBodiesCalculatorTransformer : FirTransformer<Persi
         return field
     }
 
-    override fun transformSimpleFunction(
-        simpleFunction: FirSimpleFunction,
+    override fun transformNamedFunction(
+        namedFunction: FirNamedFunction,
         data: PersistentList<FirDeclaration>,
-    ): FirSimpleFunction {
-        if (needCalculatingLazyBodyForFunction(simpleFunction)) {
-            val designation = FirDesignation(data, simpleFunction)
+    ): FirNamedFunction {
+        if (needCalculatingLazyBodyForFunction(namedFunction)) {
+            val designation = FirDesignation(data, namedFunction)
             calculateLazyBodiesForFunction(designation)
         }
 
-        return simpleFunction
+        return namedFunction
     }
 
     override fun transformConstructor(
@@ -720,8 +823,8 @@ private abstract class FirLazyBodiesCalculatorTransformer : FirTransformer<Persi
         return property
     }
 
-    override fun transformPropertyAccessor(propertyAccessor: FirPropertyAccessor, data: PersistentList<FirDeclaration>): FirStatement {
-        return propertyAccessor.also { transformProperty(it.propertySymbol.fir, data) }
+    override fun transformErrorProperty(errorProperty: FirErrorProperty, data: PersistentList<FirDeclaration>): FirStatement {
+        return transformProperty(errorProperty, data)
     }
 
     override fun transformEnumEntry(enumEntry: FirEnumEntry, data: PersistentList<FirDeclaration>): FirStatement {
@@ -734,7 +837,8 @@ private abstract class FirLazyBodiesCalculatorTransformer : FirTransformer<Persi
     }
 
     override fun transformAnonymousInitializer(
-        anonymousInitializer: FirAnonymousInitializer, data: PersistentList<FirDeclaration>,
+        anonymousInitializer: FirAnonymousInitializer,
+        data: PersistentList<FirDeclaration>,
     ): FirAnonymousInitializer {
         if (anonymousInitializer.body is FirLazyBlock) {
             val designation = FirDesignation(data, anonymousInitializer)
@@ -751,5 +855,127 @@ private abstract class FirLazyBodiesCalculatorTransformer : FirTransformer<Persi
         }
 
         return codeFragment
+    }
+}
+
+private fun <E : FirElement> FirTransformer<PersistentList<FirDeclaration>>.recursiveTransformation(
+    element: E,
+    data: PersistentList<FirDeclaration>,
+): E {
+    if (element is FirFile || element is FirScript || element is FirRegularClass || element is FirReplSnippet) {
+        val newList = data.adding(element as FirDeclaration)
+        element.transformChildren(this, newList)
+    }
+
+    return element
+}
+
+@OptIn(ExperimentalContracts::class)
+private fun needCalculatingLazyContractsForFunction(function: FirFunction): Boolean {
+    contract {
+        returns(true) implies (function is FirContractDescriptionOwner)
+    }
+
+    if (function !is FirContractDescriptionOwner) return false
+
+    return when (val contractDescription = function.contractDescription) {
+        null -> false
+        is FirRawContractDescription -> contractDescription.rawEffects.any { it is FirLazyExpression }
+        is FirLazyContractDescription -> true
+        is FirLegacyRawContractDescription, is FirErrorContractDescription, is FirResolvedContractDescription -> errorWithAttachment("Unexpected contract description type: ${contractDescription::class.simpleName}") {
+            withFirEntry("function", function)
+        }
+    }
+}
+
+private fun needCalculatingLazyContractsForProperty(property: FirProperty): Boolean {
+    return property.getter?.let(::needCalculatingLazyContractsForFunction) == true ||
+            property.setter?.let(::needCalculatingLazyContractsForFunction) == true
+}
+
+private object FirAllLazyContractsCalculatorTransformer : FirLazyContractsCalculatorTransformer() {
+    override fun <E : FirElement> transformElement(element: E, data: PersistentList<FirDeclaration>): E {
+        return recursiveTransformation(element, data)
+    }
+}
+
+private fun calculateLazyContractsForFunction(designation: FirDesignation) {
+    val function = designation.target as FirFunction
+    require(needCalculatingLazyContractsForFunction(function))
+
+    val newFunction = revive<FirFunction>(designation, function.originalPsi)
+    requireWithAttachment(newFunction is FirContractDescriptionOwner, { "Unexpected function type: ${newFunction::class.simpleName}" }) {
+        withFirEntry("originalFunction", function)
+        withFirEntry("newFunction", newFunction)
+    }
+
+    replaceLazyContracts(target = function, copy = newFunction)
+}
+
+private fun calculateLazyContractsForProperty(designation: FirDesignation) {
+    val property = designation.target as FirProperty
+    require(needCalculatingLazyContractsForProperty(property))
+
+    val newProperty = revive<FirProperty>(designation, property.originalPsi)
+    property.getter?.let { getter ->
+        val newGetter = newProperty.getter!!
+        replaceLazyContracts(target = getter, copy = newGetter)
+    }
+
+    property.setter?.let { setter ->
+        val newSetter = newProperty.setter!!
+        replaceLazyContracts(target = setter, copy = newSetter)
+    }
+}
+
+private fun <F> replaceLazyContracts(target: F, copy: F) where F : FirFunction, F : FirContractDescriptionOwner {
+    val contractDescription = copy.contractDescription
+    target.replaceContractDescription(contractDescription)
+
+    if (contractDescription is FirLegacyRawContractDescription) {
+        replaceLazyBody(target = target, copy = copy, isContractResolved = false)
+    }
+}
+
+private object FirTargetLazyContractsCalculatorTransformer : FirLazyContractsCalculatorTransformer()
+
+private sealed class FirLazyContractsCalculatorTransformer : FirTransformer<PersistentList<FirDeclaration>>() {
+    override fun <E : FirElement> transformElement(element: E, data: PersistentList<FirDeclaration>): E = element
+
+    override fun transformNamedFunction(
+        namedFunction: FirNamedFunction,
+        data: PersistentList<FirDeclaration>,
+    ): FirNamedFunction {
+        if (needCalculatingLazyContractsForFunction(namedFunction)) {
+            val designation = FirDesignation(data, namedFunction)
+            calculateLazyContractsForFunction(designation)
+        }
+
+        return namedFunction
+    }
+
+    override fun transformConstructor(
+        constructor: FirConstructor,
+        data: PersistentList<FirDeclaration>,
+    ): FirConstructor {
+        if (needCalculatingLazyContractsForFunction(constructor)) {
+            val designation = FirDesignation(data, constructor)
+            calculateLazyContractsForFunction(designation)
+        }
+
+        return constructor
+    }
+
+    override fun transformProperty(property: FirProperty, data: PersistentList<FirDeclaration>): FirProperty {
+        if (needCalculatingLazyContractsForProperty(property)) {
+            val designation = FirDesignation(data, property)
+            calculateLazyContractsForProperty(designation)
+        }
+
+        return property
+    }
+
+    override fun transformErrorProperty(errorProperty: FirErrorProperty, data: PersistentList<FirDeclaration>): FirStatement {
+        return transformProperty(errorProperty, data)
     }
 }

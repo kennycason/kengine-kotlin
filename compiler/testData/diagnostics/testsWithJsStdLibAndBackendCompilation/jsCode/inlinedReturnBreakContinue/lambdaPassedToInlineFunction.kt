@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
-// IGNORE_BACKEND_K1: ANY
-// LANGUAGE: +BreakContinueInInlineLambdas
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +BreakContinueInInlineLambdas +IrIntraModuleInlinerBeforeKlibSerialization +IrCrossModuleInlinerBeforeKlibSerialization
 // ISSUE: KT-68975
 // See same test for codegen: compiler/testData/codegen/box/js/inlinedReturnBreakContinue/lambdaPassedToInlineFunction.kt
 
@@ -10,7 +9,7 @@ import kotlin.test.assertEquals
 @Retention(AnnotationRetention.SOURCE)
 public annotation class SomeAnnotation
 
-inline fun foo(block: () -> Unit) = js("block()")
+inline fun foo(block: () -> Unit) = js(<!JS_CODE_CAPTURES_INLINABLE_FUNCTION_ERROR!>"block()"<!>)
 
 fun box(): String {
     val visited = mutableListOf<Pair<Int, Int>>()

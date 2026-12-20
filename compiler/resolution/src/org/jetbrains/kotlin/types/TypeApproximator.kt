@@ -16,12 +16,14 @@
 
 package org.jetbrains.kotlin.types
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.resolve.calls.components.ClassicTypeSystemContextForCS
 import org.jetbrains.kotlin.types.checker.KotlinTypeRefiner
 
+@K1Deprecation
 class TypeApproximator(
     builtIns: KotlinBuiltIns,
     languageVersionSettings: LanguageVersionSettings,
@@ -40,11 +42,11 @@ class TypeApproximator(
     // null means that this input type is the result, i.e. input type not contains not-allowed kind of types
     // type <: resultType
     fun approximateToSuperType(type: UnwrappedType, conf: TypeApproximatorConfiguration): UnwrappedType? =
-        super.approximateToSuperType(type, conf) as UnwrappedType?
+        super.approximateToSuperType(type, conf, caches = null) as UnwrappedType?
 
     // resultType <: type
     fun approximateToSubType(type: UnwrappedType, conf: TypeApproximatorConfiguration): UnwrappedType? =
-        super.approximateToSubType(type, conf) as UnwrappedType?
+        super.approximateToSubType(type, conf, caches = null) as UnwrappedType?
 
     fun approximateTo(type: UnwrappedType, conf: TypeApproximatorConfiguration, toSuperType: Boolean): UnwrappedType? =
         if (toSuperType) approximateToSuperType(type, conf) else approximateToSubType(type, conf)

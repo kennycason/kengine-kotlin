@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 sealed class Outer {
     class NestedSubClass : Outer() {
@@ -10,3 +9,5 @@ sealed class Outer {
 
     private inner class Inner
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, nestedClass, sealed */

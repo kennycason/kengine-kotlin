@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-53792, KT-66369
 
 class MyBoxInv<T : String?>(val value: T)
@@ -15,16 +16,19 @@ class MyBoxIn<in T : String?> {
 }
 
 fun <T : String?> MyBoxIn<T & Any>.fooExt(arg: T) {
-    foo(<!TYPE_MISMATCH!>arg<!>)
+    foo(<!ARGUMENT_TYPE_MISMATCH!>arg<!>)
 }
 
 fun main() {
     val emptyBoxInv = MyBoxInv<String?>(null)
-    emptyBoxInv.getSizeInv()
+    emptyBoxInv.<!CANNOT_INFER_PARAMETER_TYPE, UNRESOLVED_REFERENCE_WRONG_RECEIVER!>getSizeInv<!>()
 
     val emptyBoxOut = MyBoxOut<String?>(null)
-    emptyBoxOut.getSizeOut()
+    emptyBoxOut.<!CANNOT_INFER_PARAMETER_TYPE, UNRESOLVED_REFERENCE_WRONG_RECEIVER!>getSizeOut<!>()
 
     val emptyBoxIn = MyBoxIn<String?>()
     emptyBoxIn.fooExt(null)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, dnnType, funWithExtensionReceiver, functionDeclaration, in, localProperty,
+nullableType, out, primaryConstructor, propertyDeclaration, typeConstraint, typeParameter */

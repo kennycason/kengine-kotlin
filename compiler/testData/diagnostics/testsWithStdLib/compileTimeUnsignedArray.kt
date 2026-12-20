@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57211
 
 @file:OptIn(ExperimentalUnsignedTypes::class)
@@ -20,3 +20,6 @@ annotation class Ann(
     ulongArrayOf(1u, 1u),
 )
 fun foo() {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetFile, classReference, collectionLiteral,
+functionDeclaration, primaryConstructor, propertyDeclaration, unsignedLiteral */

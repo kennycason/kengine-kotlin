@@ -10,7 +10,7 @@ import org.jetbrains.kotlin.gradle.plugin.KOTLIN_NATIVE_BUNDLE_CONFIGURATION_NAM
 import org.jetbrains.kotlin.gradle.plugin.extraProperties
 import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
 import org.jetbrains.kotlin.konan.target.HostManager
-import org.junit.Assume
+import org.junit.jupiter.api.Assumptions
 import kotlin.test.Test
 import kotlin.test.assertNull
 
@@ -18,10 +18,11 @@ class KT71398KotlinNativeBundleConfigurationOnUnsupportedPlatform {
 
     @Test
     fun `KT-71398 - project with multiplatform plugin should not add kotlinNativeBundleConfiguration`() {
-        Assume.assumeTrue(!HostManager.hostIsMac)
+        Assumptions.assumeTrue(!HostManager.hostIsMac)
         val project = buildProjectWithMPP(preApplyCode = {
             project.extraProperties.set("kotlin.native.distribution.downloadFromMaven", "true")
             project.extraProperties.set("kotlin.native.toolchain.enabled", "true")
+            project.extraProperties.set("kotlin.native.enableKlibsCrossCompilation", "false")
         }) {
             val kotlin = project.multiplatformExtension
             kotlin.macosArm64()
@@ -35,5 +36,4 @@ class KT71398KotlinNativeBundleConfigurationOnUnsupportedPlatform {
             "Kotlin Native bundle configuration should not be created on current platform for current target"
         )
     }
-
 }

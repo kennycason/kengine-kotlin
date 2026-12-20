@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun <K> id1(k: K): K = k
 fun <V> id2(v: V): V = v
@@ -10,3 +10,5 @@ fun test() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, lambdaLiteral, nullableType, typeParameter */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-66158
 // FILE: Java1.java
 public class Java1 extends KotlinClass { }
@@ -12,5 +13,8 @@ open class KotlinClass<T : Number> {
 class A : Java1()
 
 fun test(a: A) {
-    val k: Number = <!TYPE_MISMATCH!>a.bar()<!>
+    val k: Number = a.<!INITIALIZER_TYPE_MISMATCH!>bar<!>()
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, functionDeclaration, javaType, localProperty, nullableType,
+propertyDeclaration, typeConstraint, typeParameter */

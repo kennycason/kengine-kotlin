@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-62137
 
 class PersonDto (
@@ -9,10 +10,13 @@ fun test() {
     val person: PersonDto? = null
 
     if (!name.isNullOrEmpty()) {
-        <!DEBUG_INFO_SMARTCAST!>name<!>.length // Smart cast work
+        name.length // Smart cast work
     }
 
     if (!person?.name.isNullOrEmpty()) {
-        person<!UNSAFE_CALL!>.<!>name // Smart cast doesn't work
+        person.name // Smart cast doesn't work
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, localProperty, nullableType,
+primaryConstructor, propertyDeclaration, safeCall, smartcast */

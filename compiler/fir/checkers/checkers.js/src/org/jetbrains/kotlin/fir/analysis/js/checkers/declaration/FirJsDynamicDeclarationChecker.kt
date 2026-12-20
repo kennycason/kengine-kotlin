@@ -18,10 +18,14 @@ import org.jetbrains.kotlin.fir.types.ConeDynamicType
 import org.jetbrains.kotlin.fir.types.resolvedType
 
 object FirJsDynamicDeclarationChecker : FirClassChecker(MppCheckerKind.Common) {
-    override fun check(declaration: FirClass, context: CheckerContext, reporter: DiagnosticReporter) {
+    override val platformSpecificCheckerEnabledInMetadataCompilation: Boolean
+        get() = true
+
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirClass) {
         val delegatedFields = declaration.delegateFieldsMap ?: return
 
-        for ((_, delegate) in delegatedFields) {
+        for ([_, delegate] in delegatedFields) {
             @OptIn(SymbolInternals::class)
             // Accessing fir here is ok, because it still
             // belongs to the current `declaration: FirClass`,
@@ -29,7 +33,7 @@ object FirJsDynamicDeclarationChecker : FirClassChecker(MppCheckerKind.Common) {
             val initializer = delegate.fir.initializer ?: continue
 
             if (initializer.resolvedType is ConeDynamicType) {
-                reporter.reportOn(initializer.source, FirJsErrors.DELEGATION_BY_DYNAMIC, context)
+                reporter.reportOn(initializer.source, FirJsErrors.DELEGATION_BY_DYNAMIC)
             }
         }
     }

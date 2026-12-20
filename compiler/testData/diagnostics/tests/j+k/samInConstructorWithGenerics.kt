@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: j/OnSubscribe.java
 package j;
 
@@ -22,3 +22,5 @@ import j.*
 class K : Observable<String>({})
 
 class J : Observable<String>(null)
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, javaType, lambdaLiteral, samConversion */

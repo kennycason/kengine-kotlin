@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface Controller<F> {
     fun yield(t: F)
@@ -13,3 +13,6 @@ fun foo(
         prop()
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral, nullableType, suspend,
+typeParameter, typeWithExtension */

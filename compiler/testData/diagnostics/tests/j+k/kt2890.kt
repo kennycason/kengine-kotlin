@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //FILE:_03_collections/CollectionTest.java
 package _03_collections;
 
@@ -19,3 +19,5 @@ fun test() {
   val c = CollectionTest()
   CollectionTest.add(ArrayList())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, localProperty, propertyDeclaration */

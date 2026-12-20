@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNREACHABLE_CODE, -USELESS_ELVIS
 
 typealias Void = Nothing?
@@ -15,3 +15,7 @@ suspend fun hasNext(): Boolean {
 
     return result is IteratorYieldResult
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, elvisExpression, functionDeclaration, interfaceDeclaration, isExpression,
+localProperty, nullableType, outProjection, propertyDeclaration, starProjection, suspend, typeAliasDeclaration,
+typeParameter */

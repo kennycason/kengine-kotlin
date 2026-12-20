@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 public fun foo(x: String?, y: String?): Int {
     while (true) {
         x ?: <!INVALID_IF_AS_EXPRESSION!>if<!> (y == null) break
@@ -8,3 +8,6 @@ public fun foo(x: String?, y: String?): Int {
     // y is null because of the break
     return y<!UNSAFE_CALL!>.<!>length
 }
+
+/* GENERATED_FIR_TAGS: break, elvisExpression, equalityExpression, functionDeclaration, ifExpression, nullableType,
+smartcast, whileLoop */

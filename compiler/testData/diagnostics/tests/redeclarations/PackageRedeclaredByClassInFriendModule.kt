@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1
 // FILE: m1a.kt
 package a
@@ -15,3 +15,5 @@ package a.b
 package c
 
 class d
+
+/* GENERATED_FIR_TAGS: classDeclaration */

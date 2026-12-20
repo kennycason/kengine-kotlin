@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 internal class My
 
 class Your
@@ -11,3 +11,5 @@ fun bar(your: Your, f: (Your) -> Unit) = f(your)
 
 // Exposed, returns My
 fun <!EXPOSED_FUNCTION_RETURN_TYPE!>gav<!>(<!EXPOSED_PARAMETER_TYPE!>f: () -> My<!>) = f()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType */

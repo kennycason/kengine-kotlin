@@ -16,6 +16,7 @@
 
 package org.jetbrains.kotlin.codegen.optimization.fixStack
 
+import org.jetbrains.kotlin.codegen.inline.isCatchStoreInstruction
 import org.jetbrains.kotlin.codegen.optimization.common.findNextOrNull
 import org.jetbrains.kotlin.codegen.optimization.common.hasOpcode
 import org.jetbrains.kotlin.codegen.pseudoInsns.PseudoInsn
@@ -26,7 +27,6 @@ import org.jetbrains.org.objectweb.asm.tree.AbstractInsnNode
 import org.jetbrains.org.objectweb.asm.tree.LabelNode
 import org.jetbrains.org.objectweb.asm.tree.MethodNode
 import org.jetbrains.org.objectweb.asm.tree.TryCatchBlockNode
-import java.util.*
 
 private class DecompiledTryDescriptor(val tryStartLabel: LabelNode) {
     // Only used for assertions
@@ -100,12 +100,14 @@ private fun insertSaveRestoreStackMarkers(
                 if (!doneHandlerLabels.contains(handlerStartLabel)) {
                     doneHandlerLabels.add(handlerStartLabel)
 
-                    val storeNode = handlerStartLabel.findNextOrNull { it.hasOpcode() }!!
-                    assert(storeNode.opcode == Opcodes.ASTORE) { "${methodNode.instructions.indexOf(storeNode)}: handler should start with ASTORE" }
+                    val firstInstruction = handlerStartLabel.findNextOrNull { it.hasOpcode() }!!
+                    assert(isCatchStoreInstruction(firstInstruction)) {
+                        "${methodNode.instructions.indexOf(firstInstruction)}: handler should start with ASTORE"
+                    }
 
                     val restoreStackMarker = PseudoInsn.RESTORE_STACK_IN_TRY_CATCH.createInsnNode()
                     restoreStackToSaveMarker[restoreStackMarker] = saveStackMarker
-                    methodNode.instructions.insert(storeNode, restoreStackMarker)
+                    methodNode.instructions.insert(firstInstruction, restoreStackMarker)
                 }
             }
         }

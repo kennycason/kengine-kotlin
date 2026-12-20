@@ -6,14 +6,15 @@
 package org.jetbrains.kotlin.compose.compiler.gradle
 
 import org.gradle.api.Project
-import org.gradle.kotlin.dsl.getByType
-import org.gradle.kotlin.dsl.named
-import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
-import org.junit.jupiter.api.Test
 import org.jetbrains.kotlin.compose.compiler.gradle.testUtils.buildProjectWithJvm
+import org.jetbrains.kotlin.compose.compiler.gradle.testUtils.buildProjectWithMPP
 import org.jetbrains.kotlin.compose.compiler.gradle.testUtils.composeOptions
+import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+import org.jetbrains.kotlin.gradle.utils.named
+import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ExtensionConfigurationTest {
@@ -22,8 +23,7 @@ class ExtensionConfigurationTest {
         testComposeOptions { options, _ ->
             assertEquals(
                 listOf(
-                    "generateFunctionKeyMetaClasses" to "false",
-                    "sourceInformation" to "false",
+                    "sourceInformation" to "true",
                     "traceMarkersEnabled" to "true",
                 ),
                 options
@@ -32,7 +32,7 @@ class ExtensionConfigurationTest {
     }
 
     @Test
-    fun testIncludeMetricsDestination() {
+    fun testIncludeMetricsDestinationJvm() {
         testComposeOptions(
             { extension, project ->
                 extension.metricsDestination.value(
@@ -42,10 +42,82 @@ class ExtensionConfigurationTest {
         ) { options, project ->
             assertTrue(
                 options.contains(
-                    "metricsDestination" to project.layout.buildDirectory.dir("composeMetrics").get().asFile.path
+                    "metricsDestination" to project.layout.buildDirectory.dir("composeMetrics").get().asFile
+                        .resolve(KotlinCompilation.MAIN_COMPILATION_NAME).path
                 )
             )
         }
+    }
+
+    @Test
+    fun testIncludeMetricsDestinationKmp() {
+        val project = buildProjectWithMPP {
+            val composeExtension = extensions.getByType(ComposeCompilerGradlePluginExtension::class.java)
+            composeExtension.metricsDestination.value(project.layout.buildDirectory.dir("composeMetrics"))
+
+            with(extensions.getByType(KotlinMultiplatformExtension::class.java)) {
+                jvm()
+            }
+        }
+
+        project.evaluate()
+
+        val jvmTask = project.tasks.named<KotlinJvmCompile>("compileKotlinJvm").get()
+        val composeOptions = jvmTask.composeOptions()
+        assertTrue(
+            composeOptions.contains(
+                "metricsDestination" to project.layout.buildDirectory.dir("composeMetrics").get().asFile
+                    .resolve("jvm").resolve(KotlinCompilation.MAIN_COMPILATION_NAME).path
+            )
+        )
+    }
+
+    @Test
+    fun testIncludeMetricsDestinationKmpCustomTargetName() {
+        val project = buildProjectWithMPP {
+            val composeExtension = extensions.getByType(ComposeCompilerGradlePluginExtension::class.java)
+            composeExtension.metricsDestination.value(project.layout.buildDirectory.dir("composeMetrics"))
+
+            with(extensions.getByType(KotlinMultiplatformExtension::class.java)) {
+                jvm("desktop")
+            }
+        }
+
+        project.evaluate()
+
+        val jvmTask = project.tasks.named<KotlinJvmCompile>("compileKotlinDesktop").get()
+        val composeOptions = jvmTask.composeOptions()
+        assertTrue(
+            composeOptions.contains(
+                "metricsDestination" to project.layout.buildDirectory.dir("composeMetrics").get().asFile
+                    .resolve("desktop").resolve(KotlinCompilation.MAIN_COMPILATION_NAME).path
+            )
+        )
+    }
+
+    @Test
+    fun testIncludeMetricsDestinationKmpCustomCompilation() {
+        val project = buildProjectWithMPP {
+            val composeExtension = extensions.getByType(ComposeCompilerGradlePluginExtension::class.java)
+            composeExtension.metricsDestination.value(project.layout.buildDirectory.dir("composeMetrics"))
+
+            with(extensions.getByType(KotlinMultiplatformExtension::class.java)) {
+                jvm {
+                    compilations.register("jdk9")
+                }
+            }
+        }
+
+        project.evaluate()
+
+        val jvmTask = project.tasks.named<KotlinJvmCompile>("compileJdk9KotlinJvm").get()
+        val composeOptions = jvmTask.composeOptions()
+        assertTrue(
+            composeOptions.contains(
+                "metricsDestination" to project.layout.buildDirectory.dir("composeMetrics").get().asFile
+                    .resolve("jvm").resolve("jdk9").path
+            )
+        )
     }
 
     @Test
@@ -60,24 +132,6 @@ class ExtensionConfigurationTest {
             assertTrue(
                 options.contains(
                     "reportsDestination" to project.layout.buildDirectory.dir("reportsMetrics").get().asFile.path
-                )
-            )
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    @Test
-    fun testStabilityConfigurationFile() {
-        testComposeOptions(
-            { extension, project ->
-                extension.stabilityConfigurationFile.value(
-                    project.layout.projectDirectory.file("compose.conf")
-                )
-            }
-        ) { options, project ->
-            assertTrue(
-                options.contains(
-                    "stabilityConfigurationPath" to project.layout.projectDirectory.file("compose.conf").asFile.path
                 )
             )
         }
@@ -107,167 +161,44 @@ class ExtensionConfigurationTest {
     }
 
     @Test
-    fun notIncludeSourceInformationOnAgpPresence() {
+    fun doesIncludeSourceInformationOnAgpPresence() {
         testComposeOptions(
             { _, project ->
                 project.simulateAgpPresence()
             }
         ) { options, _ ->
-            assertFalse(
+            assertTrue(
                 options.map { it.first }.contains("sourceInformation")
             )
         }
     }
 
     @Test
-    fun disableIntrinsicRemember() {
-        testComposeFeatureFlags(listOf("-IntrinsicRemember")) { extension ->
-            extension.featureFlags.value(setOf(ComposeFeatureFlag.IntrinsicRemember.disabled()))
+    fun disableNonSkippingGroupOptimization() {
+        @Suppress("DEPRECATION_ERROR")
+        testComposeFeatureFlags(listOf("-OptimizeNonSkippingGroups")) { extension ->
+            extension.featureFlags.value(setOf(ComposeFeatureFlag.OptimizeNonSkippingGroups.disabled()))
         }
     }
 
     @Test
-    fun disableStrongSkipping() {
-        testComposeFeatureFlags(listOf("-StrongSkipping")) { extension ->
-            extension.featureFlags.value(setOf(ComposeFeatureFlag.StrongSkipping.disabled()))
-        }
-    }
-
-    @Test
-    fun enableNonSkippingGroupOptimization() {
-        testComposeFeatureFlags(listOf("OptimizeNonSkippingGroups")) { extension ->
-            extension.featureFlags.value(setOf(ComposeFeatureFlag.OptimizeNonSkippingGroups))
-        }
-    }
-
-    @Test
-    fun enablePausableComposition() {
-        testComposeFeatureFlags(listOf("PausableComposition")) { extension ->
-            extension.featureFlags.value(setOf(ComposeFeatureFlag.PausableComposition))
-        }
-    }
-
-    @Test
-    fun disableIntrinsicRememberCompatibility() {
-        testComposeFeatureFlags(listOf("-IntrinsicRemember")) { extension ->
-            @Suppress("DEPRECATION")
-            extension.enableIntrinsicRemember.value(false)
-        }
-    }
-
-    @Test
-    fun disableStrongSkippingCompatibility() {
-        testComposeFeatureFlags(listOf("-StrongSkipping")) { extension ->
-            @Suppress("DEPRECATION")
-            extension.enableStrongSkippingMode.value(false)
-        }
-    }
-
-    @Test
-    fun enableNonSkippingGroupOptimizationCompatibility() {
-        testComposeFeatureFlags(listOf("OptimizeNonSkippingGroups")) { extension ->
-            @Suppress("DEPRECATION")
-            extension.enableNonSkippingGroupOptimization.value(true)
+    fun disablePausableComposition() {
+        @Suppress("DEPRECATION_ERROR")
+        testComposeFeatureFlags(listOf("-PausableComposition")) { extension ->
+            extension.featureFlags.value(setOf(ComposeFeatureFlag.PausableComposition.disabled()))
         }
     }
 
     @Test
     fun enableMultipleFlags() {
-        testComposeFeatureFlags(listOf("OptimizeNonSkippingGroups", "-StrongSkipping", "-IntrinsicRemember")) { extension ->
+        @Suppress("DEPRECATION_ERROR", "DEPRECATION")
+        testComposeFeatureFlags(listOf("OptimizeNonSkippingGroups", "-PausableComposition")) { extension ->
             extension.featureFlags.set(
                 setOf(
-                    ComposeFeatureFlag.StrongSkipping.disabled(),
-                    ComposeFeatureFlag.IntrinsicRemember.disabled(),
+                    ComposeFeatureFlag.PausableComposition.disabled(),
                     ComposeFeatureFlag.OptimizeNonSkippingGroups
                 )
             )
-        }
-    }
-
-    @Test
-    fun enableMultipleFlagsCompatibility() {
-        @Suppress("DEPRECATION")
-        testComposeFeatureFlags(listOf("OptimizeNonSkippingGroups", "-StrongSkipping", "-IntrinsicRemember")) { extension ->
-            extension.enableStrongSkippingMode.value(false)
-            extension.enableNonSkippingGroupOptimization.value(true)
-            extension.enableIntrinsicRemember.value(false)
-        }
-    }
-
-    @Test
-    fun enableMultipleFlagsCompatibilityDefaults() {
-        @Suppress("DEPRECATION")
-        testComposeFeatureFlags(emptyList()) { extension ->
-            extension.enableStrongSkippingMode.value(true)
-            extension.enableNonSkippingGroupOptimization.value(false)
-            extension.enableIntrinsicRemember.value(true)
-        }
-    }
-
-    @Test
-    fun combineDeprecatedPropertiesWithFeatureFlags() {
-        @Suppress("DEPRECATION")
-        val project = buildProjectWithJvm {
-            val composeExtension = extensions.getByType<ComposeCompilerGradlePluginExtension>()
-            composeExtension.enableNonSkippingGroupOptimization.set(true)
-            composeExtension.enableIntrinsicRemember.set(false)
-            composeExtension.featureFlags.addAll(ComposeFeatureFlag.StrongSkipping)
-        }
-
-        project.evaluate()
-
-        val jvmTask = project.tasks.named<KotlinJvmCompile>("compileKotlin").get()
-        val composeOptions = jvmTask.composeOptions()
-
-        listOf(
-            "OptimizeNonSkippingGroups",
-            "StrongSkipping",
-            "-IntrinsicRemember"
-        ).forEach { flag ->
-            composeOptions.assertFeature(flag)
-        }
-    }
-
-    @Test
-    fun contradictInConfiguredFlags() {
-        @Suppress("DEPRECATION")
-        val project = buildProjectWithJvm {
-            val composeExtension = extensions.getByType<ComposeCompilerGradlePluginExtension>()
-            composeExtension.enableStrongSkippingMode.set(false)
-            composeExtension.featureFlags.addAll(ComposeFeatureFlag.StrongSkipping)
-        }
-
-        project.evaluate()
-
-        val jvmTask = project.tasks.named<KotlinJvmCompile>("compileKotlin").get()
-        val composeOptions = jvmTask.composeOptions()
-
-        listOf(
-            "StrongSkipping",
-        ).forEach { flag ->
-            composeOptions.assertFeature(flag)
-        }
-    }
-
-    @Test
-    fun combineDeprecatedPropertiesWithFeatureFlags_StrongSkipping() {
-        @Suppress("DEPRECATION")
-        val project = buildProjectWithJvm {
-            val composeExtension = extensions.getByType<ComposeCompilerGradlePluginExtension>()
-            composeExtension.enableStrongSkippingMode.set(false)
-            composeExtension.featureFlags.addAll(ComposeFeatureFlag.IntrinsicRemember.disabled())
-        }
-
-        project.evaluate()
-
-        val jvmTask = project.tasks.named<KotlinJvmCompile>("compileKotlin").get()
-        val composeOptions = jvmTask.composeOptions()
-
-        listOf(
-            "-StrongSkipping",
-            "-IntrinsicRemember"
-        ).forEach { flag ->
-            composeOptions.assertFeature(flag)
         }
     }
 
@@ -282,7 +213,7 @@ class ExtensionConfigurationTest {
         assertions: (List<Pair<String, String>>, Project) -> Unit
     ) {
         val project = buildProjectWithJvm {
-            val composeExtension = extensions.getByType<ComposeCompilerGradlePluginExtension>()
+            val composeExtension = extensions.getByType(ComposeCompilerGradlePluginExtension::class.java)
             configureExtension(composeExtension, this)
         }
 

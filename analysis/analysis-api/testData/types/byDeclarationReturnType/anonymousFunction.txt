@@ -2,15 +2,17 @@ KaUsualClassType:
   abbreviation: null
   annotations: []
   classId: kotlin/Unit
-  nullability: NON_NULLABLE
   qualifiers: [
-    qualifier:
+    KaResolvedClassTypeQualifier:
       name: Unit
       symbol: KaNamedClassSymbol(kotlin/Unit)
       typeArguments: []
   ]
   symbol: KaNamedClassSymbol(kotlin/Unit)
   typeArguments: []
+  isMarkedNullable: false
+  isNullable: false
+  hasFlexibleNullability: false
 
 Rendered type:
 kotlin.Unit

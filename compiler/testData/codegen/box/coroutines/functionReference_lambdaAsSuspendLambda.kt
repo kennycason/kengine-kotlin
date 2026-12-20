@@ -1,9 +1,7 @@
-/*
- * Copyright 2010-2019 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
- * that can be found in the LICENSE file.
- */
-// KT-66093: ClassCastException
-// IGNORE_BACKEND: JS_IR, JS_IR_ES6, WASM
+// IGNORE_BACKEND: WASM_JS, WASM_WASI
+// ^^^ KT-66093: ClassCastException
+// IGNORE_BACKEND: JS_IR, JS_IR_ES6
+// ^^^ KT-82349: ClassCastException
 // WITH_STDLIB
 // WITH_COROUTINES
 

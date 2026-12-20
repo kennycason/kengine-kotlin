@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 @PublishedApi
 internal interface History<T> {
     var isIgnoringPlatformChanges: Boolean
@@ -13,3 +13,6 @@ internal class VirtueNavControllerImpl<R>(
         history.isIgnoringPlatformChanges = true
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, inline, interfaceDeclaration, nullableType,
+primaryConstructor, propertyDeclaration, typeParameter */

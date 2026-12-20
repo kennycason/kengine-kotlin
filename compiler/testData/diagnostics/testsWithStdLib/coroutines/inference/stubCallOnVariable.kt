@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 // ISSUE: KT-64823 (K2/PCLA difference)
 
@@ -18,3 +18,6 @@ fun main() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, typeConstraint, typeParameter, typeWithExtension */

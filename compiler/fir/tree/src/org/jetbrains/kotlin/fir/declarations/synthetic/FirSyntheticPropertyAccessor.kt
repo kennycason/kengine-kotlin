@@ -23,7 +23,7 @@ import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedContainerSource
 
 class FirSyntheticPropertyAccessor @FirImplementationDetail internal constructor(
-    val delegate: FirSimpleFunction,
+    val delegate: FirNamedFunction,
     override val isGetter: Boolean,
     override val propertySymbol: FirPropertySymbol,
 ) : FirPropertyAccessor() {
@@ -58,7 +58,7 @@ class FirSyntheticPropertyAccessor @FirImplementationDetail internal constructor
         get() = delegate.annotations
 
     override val typeParameters: List<FirTypeParameter>
-        get() = emptyList()
+        get() = delegate.typeParameters
 
     override val isSetter: Boolean
         get() = !isGetter
@@ -74,14 +74,17 @@ class FirSyntheticPropertyAccessor @FirImplementationDetail internal constructor
         bind(this@FirSyntheticPropertyAccessor)
     }
 
-    override val contextReceivers: List<FirContextReceiver>
-        get() = delegate.contextReceivers
+    override val contextParameters: List<FirValueParameter>
+        get() = delegate.contextParameters
 
     override val controlFlowGraphReference: FirControlFlowGraphReference? = null
 
     override val contractDescription: FirContractDescription? = null
 
     override val containerSource: DeserializedContainerSource? get() = null
+
+    override val isLocal: Boolean
+        get() = false
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {
         delegate.accept(visitor, data)
@@ -102,6 +105,10 @@ class FirSyntheticPropertyAccessor @FirImplementationDetail internal constructor
     }
 
     override fun <D> transformReceiverParameter(transformer: FirTransformer<D>, data: D): FirPropertyAccessorImpl {
+        notSupported()
+    }
+
+    override fun <D> transformContextParameters(transformer: FirTransformer<D>, data: D): FirPropertyAccessor {
         notSupported()
     }
 
@@ -153,7 +160,7 @@ class FirSyntheticPropertyAccessor @FirImplementationDetail internal constructor
         notSupported()
     }
 
-    override fun replaceContextReceivers(newContextReceivers: List<FirContextReceiver>) {
+    override fun replaceContextParameters(newContextParameters: List<FirValueParameter>) {
         notSupported()
     }
 

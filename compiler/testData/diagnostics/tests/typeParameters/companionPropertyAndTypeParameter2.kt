@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58028, KT-63377
 // FIR_DUMP
 
@@ -15,3 +15,6 @@ class Owner<test> {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, inner, integerLiteral, localProperty,
+nullableType, objectDeclaration, propertyDeclaration, typeParameter */

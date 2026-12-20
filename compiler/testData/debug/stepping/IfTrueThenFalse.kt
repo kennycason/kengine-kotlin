@@ -9,7 +9,14 @@ fun box() {
          false
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
+// test.kt:6 box
+// test.kt:3 cond
+// test.kt:6 box
+// test.kt:9 box
+// test.kt:10 box
+
+// EXPECTATIONS NATIVE
 // test.kt:6 box
 // test.kt:3 cond
 // test.kt:6 box
@@ -19,13 +26,12 @@ fun box() {
 // EXPECTATIONS JS_IR
 // test.kt:6 box
 // test.kt:3 cond
-// EXPECTATIONS FIR JS_IR
 // test.kt:9 box
-// EXPECTATIONS JS_IR
 // test.kt:10 box
 
 // EXPECTATIONS WASM
-// test.kt:6 $box
+// test.kt:6 $box (8)
 // test.kt:3 $cond (13, 18)
-// test.kt:9 $box
-// test.kt:10 $box
+// test.kt:6 $box (8)
+// test.kt:9 $box (9)
+// test.kt:10 $box (1)

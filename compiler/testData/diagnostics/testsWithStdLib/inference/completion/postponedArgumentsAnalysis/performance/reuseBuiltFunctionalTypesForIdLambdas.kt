@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_ANONYMOUS_PARAMETER
 
 fun <T> id(x: T) = x
@@ -38,3 +37,6 @@ class A {
             "" to id { a, b, c, d -> }
         )
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, lambdaLiteral, nullableType, propertyDeclaration,
+stringLiteral, typeParameter */

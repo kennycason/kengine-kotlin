@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-61959
 
 package test
@@ -12,3 +12,6 @@ class Outer<OuterParam> {
 fun main() {
     Outer.Nested<OuterParam>()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, nestedClass, nullableType,
+typeConstraint, typeParameter */

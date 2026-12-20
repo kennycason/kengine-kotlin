@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 import kotlin.reflect.*
@@ -20,3 +20,7 @@ fun main() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, localClass, localFunction, nullableType, propertyDeclaration, stringLiteral, typeParameter,
+typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 fun Any.<!EXTENSION_SHADOWED_BY_MEMBER!>equals<!>(other : Any?) : Boolean = true
 
 fun main() {
@@ -8,3 +8,6 @@ fun main() {
     command<!UNNECESSARY_SAFE_CALL!>?.<!>equals(null)
     command.equals(null)
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, integerLiteral, localProperty, nullableType,
+propertyDeclaration, safeCall */

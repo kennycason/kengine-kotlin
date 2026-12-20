@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-59789
 // FILE: a/A.java
 package a;
@@ -21,3 +21,5 @@ interface DependencyAnalyzerDependency : A {
 fun bar(d: DependencyAnalyzerDependency) {
     foo(d)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, javaType, nullableType, propertyDeclaration */

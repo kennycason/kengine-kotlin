@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Query<out T : Any> private constructor(
     private val result: T?,
     private val error: Throwable?,
@@ -19,3 +19,7 @@ fun main() {
     val liveData = MutableLiveData<Query<Int>>()
     liveData.value = Query.inProgress // Type mismatch: inferred type is Query<Any> but Query<Int> was expected
 }
+
+/* GENERATED_FIR_TAGS: assignment, checkNotNullCall, classDeclaration, companionObject, functionDeclaration,
+localProperty, nullableType, objectDeclaration, out, primaryConstructor, propertyDeclaration, typeConstraint,
+typeParameter */

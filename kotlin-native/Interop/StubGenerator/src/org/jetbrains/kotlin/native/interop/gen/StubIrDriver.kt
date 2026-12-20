@@ -4,13 +4,14 @@
  */
 package org.jetbrains.kotlin.native.interop.gen
 
+import kotlinx.metadata.klib.KlibMetadataVersion
 import kotlinx.metadata.klib.KlibModuleMetadata
 import org.jetbrains.kotlin.library.KLIB_PROPERTY_EXPORT_FORWARD_DECLARATIONS
 import org.jetbrains.kotlin.library.KLIB_PROPERTY_INCLUDED_FORWARD_DECLARATIONS
+import org.jetbrains.kotlin.native.interop.gen.jvm.CCallMode
 import org.jetbrains.kotlin.native.interop.gen.jvm.GenerationMode
 import org.jetbrains.kotlin.native.interop.gen.jvm.InteropConfiguration
 import org.jetbrains.kotlin.native.interop.gen.jvm.KotlinPlatform
-import org.jetbrains.kotlin.native.interop.gen.jvm.Plugin
 import org.jetbrains.kotlin.native.interop.indexer.*
 import java.io.File
 import java.util.*
@@ -23,7 +24,8 @@ class StubIrContext(
         val platform: KotlinPlatform,
         val generationMode: GenerationMode,
         val libName: String,
-        val plugin: Plugin
+        val allowPrecompiledHeaders: Boolean,
+        val metadataVersion: KlibMetadataVersion,
 ) {
     val libraryForCStubs = configuration.library.copy(
             includes = mutableListOf<IncludeInfo>().apply {
@@ -43,7 +45,9 @@ class StubIrContext(
                         Language.C, Language.CPP -> emptyList()
                         Language.OBJECTIVE_C -> listOf("void objc_terminate();")
                     }
-    ).precompileHeaders()
+    ).let {
+        if (allowPrecompiledHeaders) it.precompileHeaders() else it
+    }
 
     // TODO: Used only for JVM.
     val jvmFileClassName = if (configuration.pkgName.isEmpty()) {
@@ -148,13 +152,17 @@ class StubIrDriver(
     }
 
     fun run(): Result {
-        val (entryPoint, moduleName, outCFile, outKtFile) = options
+        (val entryPoint, val moduleName, val outCFile, val outKtFile = outKtFileCreator) = options
 
         val builderResult = StubIrBuilder(context).build()
         val bridgeBuilderResult = StubIrBridgeBuilder(context, builderResult).build()
 
-        outCFile.bufferedWriter().use {
-            emitCFile(context, it, entryPoint, bridgeBuilderResult.nativeBridges)
+        // In header mode, we only need metadata and can skip emitting the C stubs file
+        // since we bypass native bridge/bitcode compilation entirely.
+        if (!context.configuration.headerMode) {
+            outCFile.bufferedWriter().use {
+                emitCFile(context, it, entryPoint, bridgeBuilderResult.nativeBridges)
+            }
         }
 
         if (options.dumpBridges) {
@@ -186,7 +194,27 @@ class StubIrDriver(
     ) = Result.Metadata(StubIrMetadataEmitter(context, builderResult, moduleName, bridgeBuilderResult).emit())
 
     private fun emitCFile(context: StubIrContext, cFile: Appendable, entryPoint: String?, nativeBridges: NativeBridges) {
-        val out = { it: String -> cFile.appendLine(it) }
+        if (context.configuration.cCallMode == CCallMode.DIRECT) {
+            // There should be no bridges, because this source code won't be included in the generated cinterop klib
+            // and won't even be compiled.
+            check(nativeBridges.nativeLines.count() == 0) {
+                "Expected no native bridges, found:\n${nativeBridges.nativeLines.take(10).joinToString("\n")}"
+            }
+
+            // `entryPoint` is also prohibited in this case.
+            check(entryPoint == null) {
+                "Expected no entry point, found: $entryPoint"
+            }
+
+            // `preambleLines` below is a more tricky thing.
+            // The list can legitimately contain something.
+            // For example, function declarations -- they don't contribute to the compiled bitcode.
+            // So it is allowed to be non-empty but is not added here in any way.
+
+            return
+        }
+
+        val out: (String) -> Unit = { cFile.appendLine(it) }
 
         context.libraryForCStubs.preambleLines.forEach {
             out(it)

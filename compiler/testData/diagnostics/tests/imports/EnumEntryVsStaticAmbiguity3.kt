@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // KT-49200
 // RENDER_DIAGNOSTICS_FULL_TEXT
 // FILE: first/KtNodeTypes.java
@@ -23,7 +24,10 @@ import second.SomeEnum.SOME
 
 fun test(arg: String): Boolean {
     return when (arg) {
-        <!DEPRECATED_RESOLVE_WITH_AMBIGUOUS_ENUM_ENTRY!>SOME<!> -> true
+        <!OVERLOAD_RESOLUTION_AMBIGUITY!>SOME<!> -> true
         else -> false
     }
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, equalityExpression, functionDeclaration, whenExpression,
+whenWithSubject */

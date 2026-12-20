@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // FILE: test/A.java
 
@@ -23,3 +23,6 @@ fun foo(args: Array<String>) {
     main2(args)
     (A::main)(args)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, javaCallableReference, localProperty, nullableType, propertyDeclaration, typeParameter, typeWithExtension */

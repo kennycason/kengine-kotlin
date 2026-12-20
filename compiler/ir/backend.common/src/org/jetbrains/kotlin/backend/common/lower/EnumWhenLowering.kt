@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2019 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,8 +8,10 @@ package org.jetbrains.kotlin.backend.common.lower
 import org.jetbrains.kotlin.backend.common.CommonBackendContext
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
+import org.jetbrains.kotlin.backend.common.compilationException
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.ir.builders.*
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrEnumEntry
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -17,21 +19,24 @@ import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
+import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.types.classifierOrNull
 import org.jetbrains.kotlin.ir.types.getClass
-import org.jetbrains.kotlin.ir.types.isNullable
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.utils.addToStdlib.getOrSetIfNull
 
-/** Look for when-constructs where subject is enum entry.
- * Replace branches that are comparisons with compile-time known enum entries
- * with comparisons of ordinals.
+/**
+ * Optimization: replaces `when` subjects of enum types with their ordinals.
  */
 open class EnumWhenLowering(protected open val context: CommonBackendContext) : IrElementTransformerVoidWithContext(), FileLoweringPass {
 
-    protected open fun mapConstEnumEntry(entry: IrEnumEntry): Int =
-        entry.parentAsClass.declarations.filterIsInstance<IrEnumEntry>().indexOf(entry).also {
-            assert(it >= 0) { "enum entry ${entry.dump()} not in parent class" }
-        }
+    protected open fun mapConstEnumEntry(entry: IrEnumEntry): Int {
+        val enumEntriesMap = enumEntriesMap(entry.parentAsClass)
+        val description = enumEntriesMap[entry.name]
+            ?: compilationException("Could not find enum entry ${entry.name}", entry.parentAsClass)
+        return description.ordinal
+    }
 
     protected open fun mapRuntimeEnumEntry(builder: IrBuilderWithScope, subject: IrExpression): IrExpression =
         builder.irCall(subject.type.getClass()!!.symbol.getPropertyGetter("ordinal")!!).apply { dispatchReceiver = subject }
@@ -85,8 +90,8 @@ open class EnumWhenLowering(protected open val context: CommonBackendContext) : 
             if (condition.symbol != context.irBuiltIns.eqeqSymbol)
                 return false
 
-            val lhs = condition.getValueArgument(0)!!
-            val rhs = condition.getValueArgument(1)!!
+            val lhs = condition.arguments[0]!!
+            val rhs = condition.arguments[1]!!
             val other = getOther(lhs, rhs, subject)
             if (other is IrCall) {
                 return false
@@ -150,8 +155,8 @@ open class EnumWhenLowering(protected open val context: CommonBackendContext) : 
         if (expression.symbol != context.irBuiltIns.eqeqSymbol) {
             return expression
         }
-        val lhs = expression.getValueArgument(0)!!
-        val rhs = expression.getValueArgument(1)!!
+        val lhs = expression.arguments[0]!!
+        val rhs = expression.arguments[1]!!
         val other = getOther(lhs, rhs, subject) ?: return expression
         val entryOrdinal = when {
             other is IrGetEnumValue && subject.type.classifierOrNull?.owner == other.symbol.owner.parent ->
@@ -167,9 +172,27 @@ open class EnumWhenLowering(protected open val context: CommonBackendContext) : 
             expression.type, expression.symbol,
             typeArgumentsCount = 0
         ).apply {
-            putValueArgument(0, IrGetValueImpl(lhs.startOffset, lhs.endOffset, subjectOrdinal.type, subjectOrdinal.symbol))
-            putValueArgument(1, IrConstImpl.int(rhs.startOffset, rhs.endOffset, context.irBuiltIns.intType, entryOrdinal))
+            arguments[0] = IrGetValueImpl(lhs.startOffset, lhs.endOffset, subjectOrdinal.type, subjectOrdinal.symbol)
+            arguments[1] = IrConstImpl.int(rhs.startOffset, rhs.endOffset, context.irBuiltIns.intType, entryOrdinal)
         }
     }
 
+}
+
+private var IrClass.enumEntriesMap: Map<Name, LoweredEnumEntryDescription>? by irAttribute(copyByDefault = false)
+
+data class LoweredEnumEntryDescription(val ordinal: Int, val getterId: Int)
+
+fun enumEntriesMap(enumClass: IrClass): Map<Name, LoweredEnumEntryDescription> {
+    require(enumClass.isEnumClass) { "Expected enum class but was: ${enumClass.render()}" }
+    return enumClass::enumEntriesMap.getOrSetIfNull {
+        data class NameWithOrdinal(val name: Name, val ordinal: Int)
+        enumClass.declarations.asSequence()
+            .filterIsInstance<IrEnumEntry>()
+            .mapIndexed { index, it -> NameWithOrdinal(it.name, index) }
+            .sortedBy { it.name }
+            .withIndex()
+            .associate { it.value.name to LoweredEnumEntryDescription(it.value.ordinal, it.index) }
+            .toMap()
+    }
 }

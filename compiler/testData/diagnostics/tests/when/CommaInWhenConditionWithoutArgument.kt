@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (POSITIVE)
  *
@@ -17,3 +17,6 @@ fun bar(x: Int): Int =
             0 -> 0
             else -> 1
         }
+
+/* GENERATED_FIR_TAGS: comparisonExpression, disjunctionExpression, equalityExpression, functionDeclaration,
+integerLiteral, whenExpression, whenWithSubject */

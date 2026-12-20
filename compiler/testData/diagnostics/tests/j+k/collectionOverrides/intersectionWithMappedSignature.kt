@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // SCOPE_DUMP: B1:remove, B2:remove
 // FILE: Java1.java
@@ -35,3 +35,5 @@ public abstract class MyString implements CharSequence {
 abstract class B3 : MyString(), Java2 {
     override fun get(i: Int?): Char? = null
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaType, nullableType, operator, override */

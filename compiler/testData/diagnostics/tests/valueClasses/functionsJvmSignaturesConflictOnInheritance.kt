@@ -1,7 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
-// FIR_IDENTICAL
-// LANGUAGE: +InlineClasses
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
 
 package kotlin.jvm
@@ -22,3 +19,6 @@ interface PasswordVerifier {
 }
 
 interface NameAndPasswordVerifier : NameVerifier, PasswordVerifier
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, interfaceDeclaration,
+primaryConstructor, propertyDeclaration, value */

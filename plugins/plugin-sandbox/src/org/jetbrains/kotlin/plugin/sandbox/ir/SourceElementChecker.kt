@@ -7,8 +7,7 @@ package org.jetbrains.kotlin.plugin.sandbox.ir
 
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.descriptors.SourceElement
-import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
-import org.jetbrains.kotlin.fir.java.JavaBinarySourceElement
+import org.jetbrains.kotlin.fir.java.VirtualFileBasedSourceElement
 import org.jetbrains.kotlin.fir.lazy.Fir2IrLazyClass
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
@@ -18,15 +17,14 @@ import org.jetbrains.kotlin.ir.declarations.IrFunction
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.util.fqNameForIrSerialization
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
-import org.jetbrains.kotlin.load.java.structure.impl.VirtualFileBoundJavaClass
 import org.jetbrains.kotlin.load.kotlin.KotlinJvmBinarySourceElement
 import org.jetbrains.kotlin.load.kotlin.VirtualFileKotlinClass
 import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedContainerSource
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-class SourceElementChecker(val context: IrPluginContext) : IrElementVisitorVoid {
+class SourceElementChecker(val context: IrPluginContext) : IrVisitorVoid() {
     override fun visitElement(element: IrElement) {
         element.acceptChildrenVoid(this)
     }
@@ -40,6 +38,11 @@ class SourceElementChecker(val context: IrPluginContext) : IrElementVisitorVoid 
         if (klass.origin is IrDeclarationOrigin.GeneratedByPlugin) {
             return
         }
+        // kotlinx.serialization generates elements with its own SERIALIZATION_PLUGIN_ORIGIN
+        // which is marked as synthetic, so we ignore synthetic elements here.
+        if (klass.origin.isSynthetic) {
+            return
+        }
         if (klass is Fir2IrLazyClass && klass.fir.origin.isBuiltIns) {
             return
         }
@@ -50,10 +53,8 @@ class SourceElementChecker(val context: IrPluginContext) : IrElementVisitorVoid 
                     throw AssertionError("No virtual file found: ${binaryClass.classId}")
                 }
             }
-            is JavaBinarySourceElement -> {
-                val javaClass = sourceElement.javaClass
-                (javaClass as VirtualFileBoundJavaClass).virtualFile
-                    ?: throw AssertionError("No virtual file found: ${javaClass.fqName}")
+            is VirtualFileBasedSourceElement -> {
+                sourceElement.virtualFile
             }
             is DeserializedContainerSource -> {
                 // Klib element is possible here in JS test

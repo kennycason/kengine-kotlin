@@ -5,11 +5,13 @@
 
 package org.jetbrains.kotlin.gradle.native
 
+import org.gradle.kotlin.dsl.kotlin
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
 import org.jetbrains.kotlin.konan.target.HostManager
-import org.jetbrains.kotlin.test.KotlinTestUtils
-import org.jetbrains.kotlin.test.TestMetadata
+import org.jetbrains.kotlin.test.TestDataAssertions.assertEqualsToFile
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
@@ -18,23 +20,37 @@ import java.nio.file.Path
 @DisplayName("Tests for checking klib cross-compilation in KGP")
 @NativeGradlePluginTests
 class KlibCrossCompilationNativeIT : KGPBaseTest() {
+    override val defaultBuildOptions: BuildOptions
+        get() = super.defaultBuildOptions.copy(
+            ignoreWarningModeSeverityOverride = true
+        )
 
     @GradleTest
-    @TestMetadata("klibCrossCompilationDefaultSettings")
     @OsCondition(supportedOn = [OS.LINUX, OS.WINDOWS], enabledOnCI = [OS.LINUX, OS.WINDOWS])
-    fun compileIosTargetOnNonDarwinHostWithDefaultSettings(gradleVersion: GradleVersion) {
-        nativeProject("klibCrossCompilationDefaultSettings", gradleVersion) {
+    fun compileIosTargetOnNonDarwinHostWithGradlePropertyDisabled(gradleVersion: GradleVersion) {
+        nativeProject("empty", gradleVersion, buildOptions = defaultBuildOptions.disableKlibsCrossCompilation()) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    iosArm64()
+                }
+            }
+            embedDirectoryFromTestData("klibCrossCompilationWithGradlePropertyDisabled", "data")
             build(":compileKotlinIosArm64") {
-                KotlinTestUtils.assertEqualsToFile(projectPath.resolve("diagnostics.txt"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    projectPath.resolve("data/diagnostics.txt").toFile(),
+                    extractProjectsAndTheirDiagnostics()
+                )
                 assertTasksSkipped(":compileKotlinIosArm64")
             }
         }
     }
 
     @GradleTest
-    @TestMetadata("klibCrossCompilationWithGradlePropertyEnabled")
     @OsCondition(supportedOn = [OS.LINUX, OS.WINDOWS], enabledOnCI = [OS.LINUX, OS.WINDOWS])
-    fun compileIosTargetOnNonDarwinHostWithGradlePropertyEnabled(gradleVersion: GradleVersion, @TempDir konanDataDir: Path) {
+    fun compileIosTargetOnNonDarwinHostWithDefaultSettings(gradleVersion: GradleVersion, @TempDir konanDataDir: Path) {
         val buildOptions =
             // KT-62761: on Windows machine there are problems with removing tmp directory due to opened files
             // Thus, the logic of Kotlin Native toolchain provisioning may not be involved here, KT-72068 may not be tested
@@ -42,31 +58,36 @@ class KlibCrossCompilationNativeIT : KGPBaseTest() {
             if (HostManager.hostIsMingw)
                 defaultBuildOptions
             else defaultBuildOptions.copy(
-                // This line is required for the custom konan home location, to check that it is downloaded,
-                // even when target is not supported(@see KT-72068). Even without this line the test will not fail,
+                // This line is required for the custom konan home location to check that it is downloaded,
+                // even when the target is not supported(@see KT-72068). Even without this line the test will not fail,
                 // but please don't remove while `kotlin.native.enableKlibsCrossCompilation` flag exists.
                 konanDataDir = konanDataDir,
-                // TODO: remove explicit version selection after resolution of KTI-1928
-                nativeOptions = defaultBuildOptions.nativeOptions.copy(
-                    version = "2.0.20",
-                )
             )
         nativeProject(
-            "klibCrossCompilationWithGradlePropertyEnabled",
+            "empty",
             gradleVersion,
             buildOptions = buildOptions
         ) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    iosArm64 {
+                        binaries.executable()
+                    }
+                    sourceSets.commonMain.get().compileStubSourceWithSourceSetName()
+                    sourceSets.commonTest.get().compileStubSourceWithSourceSetName()
+                }
+            }
+
             build(":compileKotlinIosArm64") {
-                KotlinTestUtils.assertEqualsToFile(
-                    projectPath.resolve("diagnostics-compileKotlinIosArm64.txt"), extractProjectsAndTheirDiagnostics()
-                )
+                assertNoDiagnostic(KotlinToolingDiagnostics.DisabledKotlinNativeTargets)
                 assertTasksExecuted(":compileKotlinIosArm64")
             }
 
             build(":linkIosArm64") {
-                KotlinTestUtils.assertEqualsToFile(
-                    projectPath.resolve("diagnostics-linkIosArm64.txt"), extractProjectsAndTheirDiagnostics()
-                )
+                assertNoDiagnostic(KotlinToolingDiagnostics.DisabledKotlinNativeTargets)
                 // Do not assert :linkIosArm64, because it's a plain umbrella-like `org.gradle.DefaultTask` instance,
                 // and it doesn't get disabled even on linuxes (see [KotlinNativeConfigureBinariesSideEffect])
                 assertTasksSkipped(":linkDebugTestIosArm64")

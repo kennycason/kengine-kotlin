@@ -14,9 +14,11 @@ import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
 import org.jetbrains.kotlin.ir.backend.js.utils.realOverrideTarget
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrFunction
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
@@ -24,9 +26,10 @@ import org.jetbrains.kotlin.ir.symbols.IrReturnTargetSymbol
 import org.jetbrains.kotlin.ir.symbols.IrReturnableBlockSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.*
+import org.jetbrains.kotlin.ir.util.defaultType
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.ir.util.isPrimitiveArray
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
-import org.jetbrains.kotlin.ir.util.render
 
 
 // Copied and adapted from Kotlin/Native
@@ -68,24 +71,16 @@ abstract class AbstractValueUsageLowering(
     private val IrCall.callTarget: IrFunction
         get() = symbol.owner.realOverrideTarget
 
-
-    override fun IrExpression.useAsDispatchReceiver(expression: IrFunctionAccessExpression): IrExpression {
-        return if (expression.symbol.owner.dispatchReceiverParameter?.let { icUtils.shouldValueParameterBeBoxed(it) } == true)
-            this.useAs(irBuiltIns.anyType)
-        else
-            this.useAsArgument(expression.target.dispatchReceiverParameter!!)
-    }
-
-    override fun IrExpression.useAsExtensionReceiver(expression: IrFunctionAccessExpression): IrExpression {
-        return this.useAsArgument(expression.target.extensionReceiverParameter!!)
-    }
-
     override fun IrExpression.useAsValueArgument(
         expression: IrFunctionAccessExpression,
         parameter: IrValueParameter
     ): IrExpression {
-
-        return this.useAsArgument(expression.target.valueParameters[parameter.index])
+        return if (parameter.kind == IrParameterKind.DispatchReceiver &&
+            expression.symbol.owner.dispatchReceiverParameter?.let { icUtils.shouldValueParameterBeBoxed(it) } == true
+        )
+            this.useAs(irBuiltIns.anyType)
+        else
+            this.useAsValue(expression.target.parameters[parameter.indexInParameters])
     }
 
     override fun useAsVarargElement(element: IrExpression, expression: IrVararg): IrExpression =
@@ -125,7 +120,7 @@ abstract class AbstractValueUsageLowering(
     }
 }
 
-class AutoboxingTransformer(context: JsCommonBackendContext, replaceTypesInsideInlinedFunctionBlock: Boolean = false) :
+open class AutoboxingTransformer(context: JsCommonBackendContext, replaceTypesInsideInlinedFunctionBlock: Boolean = false) :
     AbstractValueUsageLowering(context, replaceTypesInsideInlinedFunctionBlock) {
     private var processingReturnStack = mutableListOf<IrReturn>()
 
@@ -196,7 +191,7 @@ class AutoboxingTransformer(context: JsCommonBackendContext, replaceTypesInsideI
                 expectedType,
                 typeArguments = listOf(actualType, expectedType)
             ).also {
-                it.putValueArgument(0, arg)
+                it.arguments[0] = arg
             }
         }
     }
@@ -218,8 +213,8 @@ class AutoboxingTransformer(context: JsCommonBackendContext, replaceTypesInsideI
             val nullCheck = buildIfElse(
                 type = resultType,
                 cond = buildCall(irBuiltIns.eqeqSymbol).apply {
-                    putValueArgument(0, buildGetValue(tmp.symbol))
-                    putValueArgument(1, buildNull(irBuiltIns.nothingNType))
+                    arguments[0] = buildGetValue(tmp.symbol)
+                    arguments[1] = buildNull(irBuiltIns.nothingNType)
                 },
                 thenBranch = buildNull(irBuiltIns.nothingNType),
                 elseBranch = call(buildGetValue(tmp.symbol))
@@ -232,6 +227,18 @@ class AutoboxingTransformer(context: JsCommonBackendContext, replaceTypesInsideI
                 )
             )
         }
+    }
+
+    // Backing fields of inline classes are accessed directly on the unboxed value (see codegen),
+    // so the receiver must be unboxed if it is represented as a boxed instance (e.g. `Any?` after an implicit cast removal).
+    override fun visitFieldAccess(expression: IrFieldAccessExpression): IrExpression {
+        val fieldParent = expression.symbol.owner.parent as? IrClass ?
+
+        if (fieldParent != null && icUtils.isClassInlineLike(fieldParent)) {
+            expression.receiver = expression.receiver?.useAs(fieldParent.defaultType)
+        }
+
+        return super.visitFieldAccess(expression)
     }
 
     override fun visitCall(expression: IrCall): IrExpression {

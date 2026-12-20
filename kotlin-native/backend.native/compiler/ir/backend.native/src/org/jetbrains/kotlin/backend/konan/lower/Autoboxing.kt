@@ -7,11 +7,14 @@ package org.jetbrains.kotlin.backend.konan.lower
 
 import org.jetbrains.kotlin.backend.common.*
 import org.jetbrains.kotlin.backend.common.AbstractValueUsageTransformer
+import org.jetbrains.kotlin.backend.common.linkage.partial.ClassifierPartialLinkageStatus
+import org.jetbrains.kotlin.backend.common.linkage.partial.partialLinkageStatus
 import org.jetbrains.kotlin.utils.atMostOne
 import org.jetbrains.kotlin.backend.common.lower.*
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.konan.*
-import org.jetbrains.kotlin.backend.konan.cgen.hasCCallAnnotation
 import org.jetbrains.kotlin.backend.konan.ir.*
+import org.jetbrains.kotlin.backend.konan.optimizations.STATEMENT_ORIGIN_NO_CAST_NEEDED
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrStatement
@@ -21,22 +24,24 @@ import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstantPrimitiveImpl
 import org.jetbrains.kotlin.ir.irAttribute
-import org.jetbrains.kotlin.ir.objcinterop.isObjCForwardDeclaration
-import org.jetbrains.kotlin.ir.objcinterop.isObjCMetaClass
 import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.symbols.impl.IrFieldSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrPropertySymbolImpl
 import org.jetbrains.kotlin.ir.transformStatement
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.isNullable
+import org.jetbrains.kotlin.ir.util.isSubtypeOfClass
 import org.jetbrains.kotlin.ir.visitors.*
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.utils.addToStdlib.getOrSetIfNull
+import org.jetbrains.kotlin.ir.objcinterop.isObjCClass
 
 /**
  * Boxes and unboxes values of value types when necessary.
  */
-internal class Autoboxing(val context: Context) : FileLoweringPass {
+@PhasePrerequisites(BridgesBuilding::class, NativeSuspendFunctionsLowering::class, GenericCallsReturnTypeEraser::class)
+internal class Autoboxing(val context: NativeLoweringContext) : FileLoweringPass {
 
     private val transformer = AutoboxingTransformer(context)
 
@@ -47,28 +52,56 @@ internal class Autoboxing(val context: Context) : FileLoweringPass {
 
 }
 
-private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTransformer(
-        context.ir.symbols,
+private class AutoboxingTransformer(val context: NativeLoweringContext) : AbstractValueUsageTransformer(
+        context.symbols,
         context.irBuiltIns
 ) {
     private val insertSafeCasts = context.config.genericSafeCasts
+    private val anyClass = context.irBuiltIns.anyClass.owner
 
     // TODO: should we handle the cases when expression type
     // is not equal to e.g. called function return type?
 
-    override fun IrExpression.useInTypeOperator(operator: IrTypeOperator, typeOperand: IrType) = when {
+    override fun IrExpression.useInTypeOperator(operator: IrTypeOperator, typeOperand: IrType) =
+            this.useInTypeOperator(operator, typeOperand, forceSkipTypeCheck = false)
+
+    fun IrExpression.useInTypeOperator(operator: IrTypeOperator, typeOperand: IrType, forceSkipTypeCheck: Boolean) = when {
         operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT || operator == IrTypeOperator.IMPLICIT_INTEGER_COERCION -> this
         insertSafeCasts && operator == IrTypeOperator.IMPLICIT_CAST -> {
             if (typeOperand.isInlinedNative())
-                this.useAs(context.irBuiltIns.anyNType)
-                        .useAs(typeOperand)
+                this.useAs(context.irBuiltIns.anyNType, forceSkipTypeCheck)
+                        .useAs(typeOperand, forceSkipTypeCheck)
             else
-                this.useAs(typeOperand)
+                this.useAs(typeOperand, forceSkipTypeCheck)
         }
         else -> {
             // Codegen expects the argument of type-checking operator to be an object reference:
-            this.useAs(context.irBuiltIns.anyNType)
+            this.useAs(context.irBuiltIns.anyNType, forceSkipTypeCheck)
         }
+    }
+
+    override fun visitBlock(expression: IrBlock): IrExpression {
+        if (expression.origin != STATEMENT_ORIGIN_NO_CAST_NEEDED)
+            return super.visitBlock(expression)
+        val irTypeOperatorCall = expression.statements.singleOrNull()
+                ?: error("Expected exactly one statement in IrBlock marked with $STATEMENT_ORIGIN_NO_CAST_NEEDED")
+        check(irTypeOperatorCall is IrTypeOperatorCall) {
+            "Expected a type operator call: ${irTypeOperatorCall::class.java}"
+        }
+        check(irTypeOperatorCall.operator == IrTypeOperator.IMPLICIT_CAST) {
+            "Expected an implicit cast: ${irTypeOperatorCall.operator}"
+        }
+
+        irTypeOperatorCall.transformChildrenVoid(this)
+        // Albeit no cast is needed here, it is incorrect to just return the operand because of possible box/unbox operations.
+        irTypeOperatorCall.argument = irTypeOperatorCall.argument.useInTypeOperator(
+                irTypeOperatorCall.operator, irTypeOperatorCall.typeOperand,
+                // Note: IMPLICIT_CAST is considered a noop in codegen, so it can be left here as is with no performance penalty.
+                // But no additional type checks should be added.
+                forceSkipTypeCheck = true
+        )
+
+        return irTypeOperatorCall
     }
 
     private var currentFunction: IrFunction? = null
@@ -105,8 +138,8 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
         val actualType = when (this) {
             is IrGetField -> this.symbol.owner.type
             is IrCall -> when (this.symbol) {
-                symbols.reinterpret -> this.getTypeArgument(1)!!
-                else -> this.callTarget.returnType
+                symbols.reinterpret -> this.typeArguments[1]!!
+                else -> this.type
             }
             is IrTypeOperatorCall -> when (this.operator) {
                 IrTypeOperator.CAST -> context.irBuiltIns.anyNType
@@ -122,21 +155,6 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
             this.adaptIfNecessary(actualType, type, skipTypeCheck)
     }
 
-    private val IrFunctionAccessExpression.target: IrFunction
-        get() = when (this) {
-            is IrCall -> this.callTarget
-            is IrDelegatingConstructorCall -> this.symbol.owner
-            is IrConstructorCall -> this.symbol.owner
-            is IrEnumConstructorCall -> compilationException("IrEnumConstructorCall is not supported here", this)
-        }
-
-    private val IrCall.callTarget: IrFunction
-        get() = if (this.isVirtualCall) {
-            symbol.owner
-        } else {
-            symbol.owner.target
-        }
-
     override fun IrExpression.useAsDispatchReceiver(expression: IrFunctionAccessExpression): IrExpression {
         val target = expression.target
         return useAs(target.dispatchReceiverParameter!!.type,
@@ -144,13 +162,9 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
                 forceSkipTypeCheck = (currentFunction as? IrSimpleFunction)?.bridgeTarget == target)
     }
 
-    override fun IrExpression.useAsExtensionReceiver(expression: IrFunctionAccessExpression): IrExpression {
-        return this.useAsArgument(expression.target.extensionReceiverParameter!!)
-    }
-
-    override fun IrExpression.useAsValueArgument(expression: IrFunctionAccessExpression,
-                                                 parameter: IrValueParameter): IrExpression {
-        return this.useAsArgument(expression.target.valueParameters[parameter.index])
+    override fun IrExpression.useAsNonDispatchArgument(expression: IrFunctionAccessExpression,
+                                                       parameter: IrValueParameter): IrExpression {
+        return this.useAsArgument(expression.target.parameters[parameter.indexInParameters])
     }
 
     /**
@@ -165,25 +179,57 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
             }
 
     private fun IrClass.canBeAssignedTo(expectedClass: IrClass) =
-            this.isNothing() || this.symbol.isSubtypeOfClass(expectedClass.symbol)
+            this.isNothing() || expectedClass == anyClass /* A workaround for plugins emitting classes with empty superTypes */
+                    || (expectedClass.isCompanion && expectedClass.parentAsClass.isObjCClass()) // TODO: a workaround for CMP-9000.
+                    || this.symbol.isSubtypeOfClass(expectedClass.symbol)
 
     private fun IrExpression.adaptIfNecessary(actualType: IrType, expectedType: IrType, skipTypeCheck: Boolean = false): IrExpression {
         val conversion = context.getTypeConversion(actualType, expectedType)
         return if (conversion == null) {
             val actualClass = actualType.classOrNull?.owner
-            val erasedExpectedType = expectedType.erasure()
+            val erasedExpectedType = expectedType.eraseTypeParameters()
             val erasedExpectedClass = erasedExpectedType.classOrFail.owner
             return when {
                 actualType.makeNotNull() == expectedType.makeNotNull() -> this
                 expectedType.isUnit() ->
                     irBuilders.peek()!!.at(this).irImplicitCoercionToUnit(this)
+                erasedExpectedClass.partialLinkageStatus is ClassifierPartialLinkageStatus.Unusable -> {
+                    this
+                }
+                expectedType.isNullableNothing() -> this // Work around KT-82040. Remove when K1 is deprecated.
                 insertSafeCasts && !skipTypeCheck
                         // For type parameters, actualClass is null, and we
                         // conservatively insert type check for them (due to unsafe casts).
                         && actualClass?.canBeAssignedTo(erasedExpectedType.getClass()!!) != true
                         && actualType.getInlinedClassNative() == null
-                        && !erasedExpectedClass.isObjCForwardDeclaration()
-                        && !erasedExpectedClass.isObjCMetaClass() // See KT-65260 for details.
+                        /*
+                        Objective-C is tricky.
+
+                        First of all, it is common to use "duck typing" in Objective-C:
+                        e.g., if an Obj-C method has an Obj-C class or protocol as the return type, the return value doesn't need to
+                        actually be of that type: it is enough to respond to the same method calls.
+                        Such mismatches happen even in Apple's own frameworks, e.g. in KT-85508.
+
+                        Next, there are forward declarations, and a cast to one shouldn't be generated as we don't have enough information
+                        for that.
+
+                        Another kind of problem is when the target type can't be found by the linker, like in KT-84678.
+
+                        Finally, sometimes cinterop translates Objective-C types wrong, e.g. in KT-56860.
+                        So, even if the Objective-C code returns a real instance of the declared type, Kotlin can get the latter wrong.
+
+                        In other words, in many cases, casts to Obj-C types shouldn't be generated here.
+                        On the other hand, we won't lose much if we don't generate casts to Obj-C types here at all:
+                        most usages of Obj-C objects in Kotlin go through dynamic Objective-C method dispatch. So, having the wrong type
+                        won't lead to heap corruption. Instead, a method call can fail with "unrecognized selector sent to instance", which
+                        is close enough to a `TypeCastException`.
+                        There are also `objc_direct` methods that use direct dispatch (and thus could lead to heap corruption if the type is
+                        wrong), but they are not widely used.
+
+                        All in all, it is safe and easier to not generate casts to Obj-C types here.
+                        Improving this is tracked in KT-85681.
+                         */
+                        && !erasedExpectedClass.isObjCClass()
                 -> {
                     this.checkedCast(actualType, erasedExpectedType)
                 }
@@ -199,20 +245,14 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
                 it.type = expectedType
                 return it
             }
-            val parameter = conversion.owner.valueParameters.single()
-            val argument = if (insertSafeCasts && !skipTypeCheck && expectedType.isInlinedNative())
+            val parameter = conversion.owner.parameters.single()
+            val argument = if (insertSafeCasts && !skipTypeCheck && expectedType.isInlinedNative() && !actualType.isNothing())
                 this.checkedCast(actualType, conversion.owner.returnType)
             else this
 
             irBuilders.peek()!!.at(this)
-                    .irCall(conversion).apply { this.putValueArgument(parameter.index, argument) }
+                    .irCall(conversion).apply { this.arguments[parameter.indexInParameters] = argument }
         }
-    }
-
-    override fun visitFunctionReference(expression: IrFunctionReference): IrExpression {
-        expression.transformChildrenVoid()
-        assert(expression.getArgumentsWithIr().isEmpty())
-        return expression
     }
 
     override fun visitCall(expression: IrCall): IrExpression {
@@ -221,12 +261,25 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
                 expression.transformChildrenVoid()
 
                 // TODO: check types has the same binary representation.
-                val oldType = expression.getTypeArgument(0)!!
-                val newType = expression.getTypeArgument(1)!!
+                val oldType = expression.typeArguments[0]!!
+                val newType = expression.typeArguments[1]!!
 
                 assert(oldType.computePrimitiveBinaryTypeOrNull() == newType.computePrimitiveBinaryTypeOrNull())
 
-                expression.extensionReceiver = expression.extensionReceiver!!.useAs(oldType)
+                expression.arguments[0] = expression.arguments[0]!!.useAs(oldType)
+
+                expression
+            }
+
+            symbols.initInstance -> {
+                val instance = expression.arguments[0]!!
+                val constructorCall = expression.arguments[1]!!
+                check(constructorCall is IrConstructorCall || constructorCall is IrDelegatingConstructorCall) {
+                    "Expected a constructor call: ${constructorCall.render()}"
+                }
+                expression.arguments[0] = instance.transform(this, data = null).useAs(irBuiltIns.anyType)
+                // Leave the second argument of [initInstance] as is, but coerce its arguments.
+                super.visitFunctionAccess(constructorCall)
 
                 expression
             }
@@ -237,17 +290,15 @@ private class AutoboxingTransformer(val context: Context) : AbstractValueUsageTr
 
 }
 
-private class InlineClassTransformer(private val context: Context) : IrBuildingTransformer(context) {
+private class InlineClassTransformer(private val context: NativeLoweringContext) : IrBuildingTransformer(context) {
+    private val symbols = context.symbols
 
-    private val symbols = context.ir.symbols
-    private val irBuiltIns = context.irBuiltIns
-
-    private val builtBoxUnboxFunctions = mutableListOf<IrFunction>()
+    private val builtSpecialFunctions = mutableListOf<IrFunction>()
 
     override fun visitFile(declaration: IrFile): IrFile {
         declaration.transformChildrenVoid(this)
-        declaration.declarations.addAll(builtBoxUnboxFunctions)
-        builtBoxUnboxFunctions.clear()
+        declaration.declarations.addAll(builtSpecialFunctions)
+        builtSpecialFunctions.clear()
         return declaration
     }
 
@@ -262,6 +313,7 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
 
                 buildBoxFunction(declaration, context.getBoxFunction(declaration))
                 buildUnboxFunction(declaration, context.getUnboxFunction(declaration))
+                buildBackingFieldSetter(declaration, context.getInlineClassFieldSetter(declaration))
             }
 
             if (declaration.isNativePrimitiveType()) {
@@ -289,7 +341,7 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
                     .irCall(symbols.reinterpret, field.type,
                             listOf(parentClass.defaultType, field.type)
                     ).apply {
-                        extensionReceiver = expression.receiver!!
+                        arguments[0] = expression.receiver!!
                     }
         }
     }
@@ -322,6 +374,27 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
         }
     }
 
+    override fun visitCall(expression: IrCall): IrExpression {
+        if (expression.symbol != symbols.initInstance)
+            return super.visitCall(expression)
+
+        val instance = expression.arguments[0]!!
+        val constructorCall = expression.arguments[1]!!
+        if (constructorCall is IrDelegatingConstructorCall) return super.visitCall(expression)
+        check(constructorCall is IrConstructorCall) { "Expected a constructor call: ${constructorCall.render()}" }
+        val constructor = constructorCall.symbol.owner
+        return if (!constructor.constructedClass.isInlined())
+            super.visitCall(expression)
+        else {
+            val backingFieldSetter = context.getInlineClassFieldSetter(constructor.constructedClass)
+            builder.at(expression).irCall(backingFieldSetter).apply {
+                arguments[0] = instance.transform(this@InlineClassTransformer, data = null)
+                constructorCall.transformChildrenVoid()
+                arguments[1] = builder.lowerConstructorCallToValue(constructorCall, constructor)
+            }
+        }
+    }
+
     override fun visitConstructor(declaration: IrConstructor): IrStatement {
         super.visitConstructor(declaration)
 
@@ -329,10 +402,6 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
             if (declaration.constructedClass.isNativePrimitiveType()) {
                 // Constructors for these types aren't used and actually are malformed (e.g. lack the parameter).
                 // Skipping here for simplicity.
-            } else if (declaration.hasCCallAnnotation("CppClassConstructor") && !declaration.isPrimary) {
-                // At this point secondary cpp constructor calls have already been transformed
-                // by interop lowering. So don't mess with them.
-                // Otherwise we could assert having assumptions on (empty at the moment) body of the constructor.
             } else {
                 buildLoweredConstructor(declaration)
             }
@@ -349,13 +418,13 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
             is BinaryType.Primitive -> {
                 assert(binary.type == PrimitiveBinaryType.POINTER)
                 irCall(symbols.areEqualByValue[binary.type]!!.owner).apply {
-                    putValueArgument(0, expression)
-                    putValueArgument(1, irNullPointer())
+                    arguments[0] =  expression
+                    arguments[1] =  irNullPointer()
                 }
             }
             is BinaryType.Reference -> irCall(context.irBuiltIns.eqeqeqSymbol).apply {
-                putValueArgument(0, expression)
-                putValueArgument(1, irNull())
+                arguments[0] = expression
+                arguments[1] = irNull()
             }
         }
     }
@@ -365,7 +434,7 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
         val cache = BoxCache.values().toList().atMostOne { context.irBuiltIns.getKotlinClass(it) == irClass }
 
         function.body = builder.irBlockBody(function) {
-            val valueToBox = function.valueParameters[0]
+            val valueToBox = function.parameters[0]
             if (valueToBox.type.isNullable()) {
                 +irIfThen(
                         condition = irIsNull(irGet(valueToBox)),
@@ -376,23 +445,23 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
             if (cache != null) {
                 +irIfThen(
                         condition = irCall(symbols.boxCachePredicates[cache]!!.owner).apply {
-                            putValueArgument(0, irGet(valueToBox))
+                            arguments[0] = irGet(valueToBox)
                         },
                         thenPart = irReturn(irCall(symbols.boxCacheGetters[cache]!!.owner).apply {
-                            putValueArgument(0, irGet(valueToBox))
+                            arguments[0] = irGet(valueToBox)
                         })
                 )
             }
 
             // Note: IR variable created below has reference type intentionally.
             val box = irTemporary(irCall(symbols.createUninitializedInstance.owner).also {
-                it.putTypeArgument(0, irClass.defaultType)
+                it.typeArguments[0] = irClass.defaultType
             })
             +irSetField(irGet(box), getInlineClassBackingField(irClass), irGet(valueToBox))
             +irReturn(irGet(box))
         }
 
-        builtBoxUnboxFunctions += function
+        builtSpecialFunctions += function
     }
 
     private fun IrBuilderWithScope.irNullPointerOrReference(type: IrType): IrExpression =
@@ -408,7 +477,7 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
         val builder = context.createIrBuilder(function.symbol)
 
         function.body = builder.irBlockBody(function) {
-            val boxParameter = function.valueParameters.single()
+            val boxParameter = function.parameters.single()
             if (boxParameter.type.isNullable()) {
                 +irIfThen(
                         condition = irEqeqeq(irGet(boxParameter), irNull()),
@@ -418,7 +487,18 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
             +irReturn(irGetField(irGet(boxParameter), getInlineClassBackingField(irClass)))
         }
 
-        builtBoxUnboxFunctions += function
+        builtSpecialFunctions += function
+    }
+
+    private fun buildBackingFieldSetter(irClass: IrClass, function: IrFunction) {
+        val builder = context.createIrBuilder(function.symbol)
+
+        function.body = builder.irBlockBody(function) {
+            val field = getInlineClassBackingField(irClass)
+            +irSetField(irGet(function.parameters[0]), field, irGet(function.parameters[1]))
+        }
+
+        builtSpecialFunctions += function
     }
 
     private fun buildBoxField(declaration: IrClass) {
@@ -463,14 +543,14 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
         this.at(expression)
         val loweredConstructor = this@InlineClassTransformer.context.getLoweredInlineClassConstructor(callee)
         return if (callee.isPrimary) this.irBlock {
-            val argument = irTemporary(expression.getValueArgument(0)!!, irType = loweredConstructor.valueParameters.single().type)
+            val argument = irTemporary(expression.arguments[0]!!, irType = loweredConstructor.parameters.single().type)
             +irCall(loweredConstructor).apply {
-                putValueArgument(0, irGet(argument))
+                arguments[0] = irGet(argument)
             }
             +irGet(argument)
         } else this.irCall(loweredConstructor).apply {
-            (0 until expression.valueArgumentsCount).forEach {
-                putValueArgument(it, expression.getValueArgument(it)!!)
+            for ([idx, arg] in expression.arguments.withIndex()) {
+                arguments[idx] = arg
             }
         }
     }
@@ -488,8 +568,8 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
                 irGet(thisVar)
             }
 
-            val parameterMapping = result.valueParameters.associateBy {
-                irConstructor.valueParameters[it.index].symbol
+            val parameterMapping = result.parameters.associateBy {
+                irConstructor.parameters[it.indexInParameters].symbol
             }
 
             (irConstructor.body as IrBlockBody).statements.forEach { statement ->
@@ -501,7 +581,7 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
                         return irBlock(expression) {
                             thisVar = if (irConstructor.isPrimary) {
                                 // Note: block is empty in this case.
-                                result.valueParameters.single()
+                                result.parameters.single()
                             } else {
                                 val value = lowerConstructorCallToValue(expression, expression.symbol.owner)
                                 irTemporary(value)
@@ -538,7 +618,9 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
                     }
                 })
             }
-            +irReturn(genReturnValue())
+            // return Unit will be added anyway by ReturnsInsertionLowering.
+            if (!irConstructor.isPrimary)
+                +irReturn(genReturnValue())
         }
     }
 
@@ -546,9 +628,9 @@ private class InlineClassTransformer(private val context: Context) : IrBuildingT
             irClass.declarations.filterIsInstance<IrProperty>().mapNotNull { it.backingField?.takeUnless { it.isStatic } }.single()
 }
 
-private var IrConstructor.loweredInlineClassConstructor: IrSimpleFunction? by irAttribute(followAttributeOwner = false)
+private var IrConstructor.loweredInlineClassConstructor: IrSimpleFunction? by irAttribute(copyByDefault = false)
 
-private fun Context.getLoweredInlineClassConstructor(irConstructor: IrConstructor): IrSimpleFunction = irConstructor::loweredInlineClassConstructor.getOrSetIfNull {
+private fun NativeLoweringContext.getLoweredInlineClassConstructor(irConstructor: IrConstructor): IrSimpleFunction = irConstructor::loweredInlineClassConstructor.getOrSetIfNull {
     require(irConstructor.constructedClass.isInlined())
 
     val returnType = if (irConstructor.isPrimary) {
@@ -576,6 +658,6 @@ private fun Context.getLoweredInlineClassConstructor(irConstructor: IrConstructo
         // So it is just a trick to make [copyTo] happy:
         val remapTypeMap = irConstructor.constructedClass.typeParameters.associateBy { it }
 
-        valueParameters = irConstructor.valueParameters.map { it.copyTo(this, remapTypeMap = remapTypeMap) }
+        parameters = irConstructor.parameters.map { it.copyTo(this, remapTypeMap = remapTypeMap, defaultValue = null) }
     }
 }

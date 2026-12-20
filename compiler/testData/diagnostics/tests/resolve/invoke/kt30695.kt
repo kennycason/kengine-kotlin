@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 class A {
     val lambda: () -> Unit = TODO()
     val memberInvoke: B = TODO()
@@ -12,7 +13,10 @@ class C
 operator fun C.invoke() {}
 
 fun test(a: A?) {
-    a?.<!UNSAFE_IMPLICIT_INVOKE_CALL!>lambda<!>()
-    a?.<!UNSAFE_IMPLICIT_INVOKE_CALL!>memberInvoke<!>()
+    a?.lambda()
+    a?.memberInvoke()
     a?.extensionInvoke()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, nullableType,
+operator, propertyDeclaration, safeCall */

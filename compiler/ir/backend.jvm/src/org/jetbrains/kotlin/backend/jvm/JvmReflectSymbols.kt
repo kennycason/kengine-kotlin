@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.ir.builders.declarations.addFunction
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
 import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrPackageFragment
 import org.jetbrains.kotlin.ir.declarations.createEmptyExternalPackageFragment
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
@@ -18,18 +19,18 @@ import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.types.typeWith
-import org.jetbrains.kotlin.ir.util.createImplicitParameterDeclarationWithWrappedDescriptor
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
-class JvmReflectSymbols(val context: JvmBackendContext) {
+class JvmReflectSymbols(val context: JvmBackendContext, irModule: IrModuleFragment) {
     private val irBuiltIns: IrBuiltIns = context.irBuiltIns
 
     private val javaLangReflect: FqName = FqName("java.lang.reflect")
 
     private val javaLangReflectPackage: IrPackageFragment =
-        createEmptyExternalPackageFragment(context.state.module, javaLangReflect)
+        createEmptyExternalPackageFragment(irModule, javaLangReflect)
 
     val javaLangReflectField: IrClassSymbol =
         createJavaLangReflectClass(FqName("java.lang.reflect.Field")) { klass ->
@@ -75,7 +76,7 @@ class JvmReflectSymbols(val context: JvmBackendContext) {
         }
 
     init {
-        val klass = context.ir.symbols.javaLangClass.owner
+        val klass = context.symbols.javaLangClass.owner
         klass.addFunction("getDeclaredMethod", javaLangReflectMethod.defaultType.makeNullable()).apply {
             addValueParameter("methodName", irBuiltIns.stringType.makeNullable())
             addValueParameter {
@@ -106,13 +107,13 @@ class JvmReflectSymbols(val context: JvmBackendContext) {
         javaLangReflectConstructor.functionByName("setAccessible")
 
     val getDeclaredField: IrSimpleFunctionSymbol =
-        context.ir.symbols.javaLangClass.functionByName("getDeclaredField")
+        context.symbols.javaLangClass.functionByName("getDeclaredField")
 
     val getDeclaredMethod: IrSimpleFunctionSymbol =
-        context.ir.symbols.javaLangClass.functionByName("getDeclaredMethod")
+        context.symbols.javaLangClass.functionByName("getDeclaredMethod")
 
     val getDeclaredConstructor: IrSimpleFunctionSymbol =
-        context.ir.symbols.javaLangClass.functionByName("getDeclaredConstructor")
+        context.symbols.javaLangClass.functionByName("getDeclaredConstructor")
 
     val javaLangReflectFieldGet: IrSimpleFunctionSymbol =
         javaLangReflectField.functionByName("get")
@@ -138,7 +139,7 @@ class JvmReflectSymbols(val context: JvmBackendContext) {
             modality = classModality
         }.apply {
             parent = javaLangReflectPackage
-            createImplicitParameterDeclarationWithWrappedDescriptor()
+            createThisReceiverParameter()
             block(this)
         }.symbol
 }

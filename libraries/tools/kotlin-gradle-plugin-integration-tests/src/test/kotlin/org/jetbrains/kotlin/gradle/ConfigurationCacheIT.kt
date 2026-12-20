@@ -5,16 +5,24 @@
 
 package org.jetbrains.kotlin.gradle
 
+import org.gradle.api.Task
 import org.gradle.api.logging.LogLevel
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.report.BuildReportType
 import org.jetbrains.kotlin.gradle.testbase.*
 import org.jetbrains.kotlin.gradle.util.replaceText
 import org.jetbrains.kotlin.test.TestMetadata
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.assertAll
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 
 @DisplayName("Configuration cache")
 class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
@@ -68,9 +76,8 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
     fun testMppWithMavenPublish(gradleVersion: GradleVersion) {
         project("new-mpp-lib-and-app/sample-lib", gradleVersion) {
             val publishedTargets = mutableListOf("kotlinMultiplatform", "jvm6", "nodeJs", "linux64", "mingw64")
-            if (patchKmpSampleLibForIsolatedProjects()) {
-                publishedTargets.remove("nodeJs")
-            }
+            patchKmpSampleLibForIsolatedProjects()
+            publishedTargets.remove("nodeJs")
             testConfigurationCacheOf(
                 taskNames = publishedTargets
                     .map { ":publish${it.replaceFirstChar(Char::uppercaseChar)}PublicationToLocalRepoRepository" }
@@ -94,13 +101,14 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
     @NativeGradlePluginTests
     @DisplayName("works with commonizer")
     @GradleTest
+    @TestMetadata("native-configuration-cache")
     fun testCommonizer(gradleVersion: GradleVersion) {
-        project("native-configuration-cache", gradleVersion) {
-            val (commonizeNativeDistributionTask, cleanNativeDistributionCommonizationTask) = if (kmpIsolatedProjectsSupportEnabled) {
-                ":lib:commonizeNativeDistribution" to ":lib:cleanNativeDistributionCommonization"
-            } else {
-                ":commonizeNativeDistribution" to ":cleanNativeDistributionCommonization"
-            }
+        project(
+            "native-configuration-cache",
+            gradleVersion,
+        ) {
+            val commonizeNativeDistributionTask = ":lib:commonizeNativeDistribution"
+            val cleanNativeDistributionCommonizationTask = ":lib:cleanNativeDistributionCommonization"
 
             build(":lib:compileCommonMainKotlinMetadata") {
                 assertTasksExecuted(commonizeNativeDistributionTask)
@@ -123,14 +131,12 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
 
     @NativeGradlePluginTests
     @DisplayName("Configuration cache works with Kotlin Native bundle and its dependencies downloading")
-    @GradleTestVersions(
-        additionalVersions = [TestVersions.Gradle.G_8_6],
-    )
     @OsCondition(
         supportedOn = [OS.LINUX, OS.MAC], // disabled on Windows because of tmp dir problem KT-62761
         enabledOnCI = [OS.LINUX, OS.MAC],
     )
     @GradleTest
+    @TestMetadata("native-configuration-cache")
     fun testWithDownloadingKotlinNativeAndDependencies(gradleVersion: GradleVersion, @TempDir konanTempDir: Path) {
         // with Configuration Cache we currently have such a problem KT-66423
         val buildOptions = buildOptionsToAvoidKT66423(gradleVersion, konanTempDir)
@@ -148,6 +154,7 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
 
     @NativeGradlePluginTests
     @GradleTest
+    @TestMetadata("native-configuration-cache")
     fun testCInteropCommonizer(gradleVersion: GradleVersion) {
         project("native-configuration-cache", gradleVersion) {
             testConfigurationCacheOf(":lib:commonizeCInterop")
@@ -213,12 +220,13 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
     }
 
     @MppGradlePluginTests
-    @GradleTestVersions(
-        minVersion = TestVersions.Gradle.G_8_0 // configuration cache and precompiled script plugins fails on earlier versions
-    )
     @GradleTest
     fun `test composite build with precompiled script plugins and multiplatform`(gradleVersion: GradleVersion) {
-        project("composite-build-with-precompiled-script-plugins", gradleVersion) {
+        val buildOptions = if (gradleVersion < GradleVersion.version(TestVersions.Gradle.MAX_SUPPORTED)) {
+            defaultBuildOptions.disableIsolatedProjects()
+        } else defaultBuildOptions
+
+        project("composite-build-with-precompiled-script-plugins", gradleVersion, buildOptions = buildOptions) {
             settingsGradleKts.replaceText(
                 "pluginManagement {",
                 """
@@ -299,7 +307,7 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
     }
 
     @MppGradlePluginTests
-    @DisplayName("works in MPP withJava project")
+    @DisplayName("works in MPP with Java project")
     @GradleTest
     fun testJvmWithJavaConfigurationCache(gradleVersion: GradleVersion) {
         project("mppJvmWithJava", gradleVersion) {
@@ -312,9 +320,6 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
 
     @JvmGradlePluginTests
     @DisplayName("with build report")
-    @GradleTestVersions(
-        additionalVersions = [TestVersions.Gradle.G_8_0],
-    )
     @GradleTest
     fun testBuildReportSmokeTestForConfigurationCache(gradleVersion: GradleVersion) {
         project(
@@ -347,32 +352,115 @@ class ConfigurationCacheIT : AbstractConfigurationCacheIT() {
             }
         }
     }
+
+    @DisplayName("with native dependencies downloader")
+    @NativeGradlePluginTests
+    @GradleTest
+    @OsCondition(
+        // disabled on Windows because of tmp dir problem KT-62761
+        supportedOn = [OS.LINUX, OS.MAC],
+        enabledOnCI = [OS.LINUX],
+    )
+    @GradleTestVersions(minVersion = TestVersions.Gradle.MAX_SUPPORTED)
+    fun testNativeBundleDownloadForConfigurationCache(gradleVersion: GradleVersion, @TempDir konanDirTemp: Path) {
+        nativeProject(
+            "native-simple-project", gradleVersion, buildOptions = defaultBuildOptions.copy(
+                nativeOptions = super.defaultBuildOptions.nativeOptions.copy(
+                    version = TestVersions.Kotlin.STABLE_RELEASE,
+                    distributionDownloadFromMaven = true,
+                ),
+                konanDataDir = konanDirTemp,
+            ),
+        ) {
+            testConfigurationCacheOf(":assemble")
+        }
+    }
+
+    // FIXME: Actually objects SHOULD be the same even after deserialisation
+    //  https://github.com/gradle/gradle/issues/38577
+    @GradleTest
+    @OtherGradlePluginTests
+    @GradleTestVersions(minVersion = TestVersions.Gradle.MAX_SUPPORTED)
+    fun gradleConfigurationCacheDuplicatesTaskStateObjects(version: GradleVersion) {
+        project("empty", version, buildOptions = defaultBuildOptions.disableIsolatedProjects()) {
+            class Foo
+            abstract class Bs : BuildService<BuildServiceParameters.None> {
+                val state = ConcurrentHashMap<Task, Foo>()
+            }
+
+            buildScriptInjection {
+                val foo = Foo()
+                val bs = project.gradle.sharedServices.registerIfAbsent("bs", Bs::class.java) {}
+                project.tasks.register("one") {
+                    it.doLast { task ->
+                        bs.get().state[task] = foo
+                    }
+                }
+                project.tasks.register("two") {
+                    it.doLast { task ->
+                        bs.get().state[task] = foo
+                    }
+                }
+                project.tasks.register("all") {
+                    it.dependsOn("one", "two")
+                }
+            }
+
+            val provider = providerBuildScriptReturn {
+                val bs = project.gradle.sharedServices.registerIfAbsent("bs", Bs::class.java) {}
+                project.tasks.named("all").flatMap {
+                    it.outputs.files.elements
+                }.map {
+                    bs.get().state.map {
+                        it.key.name to it.value.hashCode()
+                    }.toMap()
+                }
+            }
+
+            assertAll(
+                {
+                    val hashesWithCc = provider.buildAndReturn(
+                        ":all",
+                    )
+                    assertNotNull(hashesWithCc["one"])
+                    assertNotEquals(hashesWithCc["one"], hashesWithCc["two"])
+                },
+                {
+                    val hashesWithCc = provider.buildAndReturn(
+                        ":all",
+                        deriveBuildOptions = {
+                            buildOptions.copy(
+                                configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED,
+                                isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+                            )
+                        },
+                    )
+                    assertNotNull(hashesWithCc["one"])
+                    assertEquals(hashesWithCc["one"], hashesWithCc["two"])
+                },
+            )
+        }
+    }
 }
 
 /** @return true when the patch was applied */
-private fun TestProject.patchKmpSampleLibForIsolatedProjects() =
-    if (kmpIsolatedProjectsSupportEnabled) {
-        // TODO: KT-70569 add support for JS/WASM JS. The current problem with buildModulesInfo for Incremental Compilation
-        buildGradle.replaceText(
-            "shouldBeJs = true",
-            "shouldBeJs = false",
-        )
-        true
-    } else {
-        false
-    }
+private fun TestProject.patchKmpSampleLibForIsolatedProjects() {
+    // TODO: KT-70569 add support for JS/WASM JS. The current problem with buildModulesInfo for Incremental Compilation
+    buildGradle.replaceText(
+        "shouldBeJs = true",
+        "shouldBeJs = false",
+    )
+}
 
 abstract class AbstractConfigurationCacheIT : KGPBaseTest() {
 
-    override val defaultBuildOptions =
-        super.defaultBuildOptions
-            .copy(configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED)
-            .autoIsolatedProjects()
+    override val defaultBuildOptions = super.defaultBuildOptions.enableIsolatedProjects()
 
     protected fun TestProject.testConfigurationCacheOf(
         vararg taskNames: String,
         executedTaskNames: List<String>? = null,
         checkUpToDateOnRebuild: Boolean = true,
+        suppressAgpWarnings: Boolean = false,
         buildOptions: BuildOptions = this.buildOptions,
     ) {
         assertSimpleConfigurationCacheScenarioWorks(
@@ -384,19 +472,10 @@ abstract class AbstractConfigurationCacheIT : KGPBaseTest() {
     }
 
     protected fun buildOptionsToAvoidKT66423(gradleVersion: GradleVersion, konanTempDir: Path) =
-        if (gradleVersion >= GradleVersion.version(TestVersions.Gradle.G_8_6)) {
-            defaultBuildOptions.copy(
-                konanDataDir = konanDir,
-                nativeOptions = super.defaultBuildOptions.nativeOptions.copy(
-                    version = System.getProperty("kotlinNativeVersion")
-                )
-            )
-        } else defaultBuildOptions.copy(
-            configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED,
-            konanDataDir = konanTempDir,
+        defaultBuildOptions.copy(
+            konanDataDir = konanDir,
             nativeOptions = super.defaultBuildOptions.nativeOptions.copy(
-                // set the KGP's default Kotlin Native version, because in CI we don't have K/N versions in maven repo for each build
-                version = null
+                version = System.getProperty("kotlinNativeVersion")
             )
         )
 }

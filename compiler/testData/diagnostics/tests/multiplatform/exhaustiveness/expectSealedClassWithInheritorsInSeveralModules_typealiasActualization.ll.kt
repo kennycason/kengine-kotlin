@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +MultiPlatformProjects
 // ISSUE: KT-66960
 
@@ -30,3 +32,6 @@ fun platformTest_1(x: Base) = when (x) {
 fun platformTest_2(x: Base) = when (x) {
     is PlatformDerived -> 2
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral, isExpression,
+primaryConstructor, sealed, smartcast, typeAliasDeclaration, whenExpression, whenWithSubject */

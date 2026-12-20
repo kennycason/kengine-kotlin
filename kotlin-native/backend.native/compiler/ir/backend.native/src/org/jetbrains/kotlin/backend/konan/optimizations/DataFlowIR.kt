@@ -20,20 +20,23 @@ import org.jetbrains.kotlin.backend.konan.llvm.localHash
 import org.jetbrains.kotlin.backend.konan.lower.DECLARATION_ORIGIN_BRIDGE_METHOD
 import org.jetbrains.kotlin.backend.konan.lower.bridgeTarget
 import org.jetbrains.kotlin.backend.konan.lower.getDefaultValueForOverriddenBuiltinFunction
+import org.jetbrains.kotlin.backend.konan.lower.isEagerStaticInitializer
+import org.jetbrains.kotlin.backend.konan.util.CustomBitSet
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.*
-import org.jetbrains.kotlin.ir.objcinterop.*
+import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrGetField
+import org.jetbrains.kotlin.ir.objcinterop.getExternalObjCMethodInfo
+import org.jetbrains.kotlin.ir.objcinterop.isObjCClass
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.getClass
 import org.jetbrains.kotlin.ir.types.isNothing
 import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
-import org.jetbrains.kotlin.library.metadata.impl.KlibResolvedModuleDescriptorsFactoryImpl.Companion.FORWARD_DECLARATIONS_MODULE_NAME
+import org.jetbrains.kotlin.library.metadata.FORWARD_DECLARATIONS_MODULE_NAME
 
 internal object DataFlowIR {
     abstract class Type(
@@ -101,6 +104,7 @@ internal object DataFlowIR {
         val RETURNS_UNIT = 4
         val RETURNS_NOTHING = 8
         val EXPLICITLY_EXPORTED = 16
+        val IS_EAGER_STATIC_INITIALIZER = 32
     }
 
     class FunctionParameter(val type: Type, val boxFunction: FunctionSymbol?, val unboxFunction: FunctionSymbol?)
@@ -119,6 +123,7 @@ internal object DataFlowIR {
         val returnsUnit = attributes.and(FunctionAttributes.RETURNS_UNIT) != 0
         val returnsNothing = attributes.and(FunctionAttributes.RETURNS_NOTHING) != 0
         val explicitlyExported = attributes.and(FunctionAttributes.EXPLICITLY_EXPORTED) != 0
+        val isEagerStaticInitializer = attributes.and(FunctionAttributes.IS_EAGER_STATIC_INITIALIZER) != 0
 
         val irFunction: IrSimpleFunction? get() = irDeclaration as? IrSimpleFunction
         val irFile: IrFile? get() = irDeclaration?.fileOrNull
@@ -224,8 +229,8 @@ internal object DataFlowIR {
         class StaticCall(callee: FunctionSymbol, arguments: List<Edge>, returnType: Type, irCallSite: IrCall?)
             : Call(callee, arguments, returnType, irCallSite)
 
-        open class VirtualCall(callee: FunctionSymbol, arguments: List<Edge>,
-                               val receiverType: Type, returnType: Type, irCallSite: IrCall?)
+        sealed class VirtualCall(callee: FunctionSymbol, arguments: List<Edge>,
+                                 val receiverType: Type, returnType: Type, irCallSite: IrCall?)
             : Call(callee, arguments, returnType, irCallSite)
 
         class VtableCall(callee: FunctionSymbol, receiverType: Type, val calleeVtableIndex: Int,
@@ -253,6 +258,8 @@ internal object DataFlowIR {
         class ArrayRead(val callee: FunctionSymbol, val array: Edge, val index: Edge, val type: Type, val irCallSite: IrCall?) : Node()
 
         class ArrayWrite(val callee: FunctionSymbol, val array: Edge, val index: Edge, val value: Edge, val type: Type) : Node()
+
+        class SaveCoroutineState(val liveVariables: List<Variable>) : Node()
 
         class Variable(values: List<Edge>, val type: Type, val kind: VariableKind) : Node() {
             val values = mutableListOf<Edge>().also { it += values }
@@ -380,6 +387,13 @@ internal object DataFlowIR {
                     appendCastTo(node.value.castToType)
                 }
 
+                is Node.SaveCoroutineState -> buildString {
+                    appendLine("        SAVE COROUTINE STATE")
+                    appendList(node.liveVariables) {
+                        append("            VAL #${ids[it]!!}")
+                    }
+                }
+
                 is Node.Variable -> buildString {
                     append("       ${node.kind}")
                     appendList(node.values) {
@@ -413,25 +427,64 @@ internal object DataFlowIR {
         }
     }
 
-    class SymbolTable(val context: Context, val module: Module) {
+    class TypeHierarchy(val allTypes: Array<Type>) {
+        private val typesSubTypes = Array(allTypes.size) { mutableListOf<Type>() }
+        private val allInheritors = Array(allTypes.size) { CustomBitSet() }
 
+        init {
+            val visited = CustomBitSet()
+
+            fun processType(type: Type) {
+                if (visited[type.index]) return
+                visited.set(type.index)
+                type.superTypes
+                        .forEach { superType ->
+                            val subTypes = typesSubTypes[superType.index]
+                            subTypes += type
+                            processType(superType)
+                        }
+            }
+
+            allTypes.forEach { processType(it) }
+        }
+
+        fun inheritorsOf(type: Type): CustomBitSet {
+            val typeId = type.index
+            val inheritors = allInheritors[typeId]
+            if (!inheritors.isEmpty || type == Type.Virtual) return inheritors
+            inheritors.set(typeId)
+            for (subType in typesSubTypes[typeId])
+                inheritors.or(inheritorsOf(subType))
+            return inheritors
+        }
+    }
+
+    class SymbolTable(val context: NativeBackendContext, val module: Module) {
         private val TAKE_NAMES = true // Take fqNames for all functions and types (for debug purposes).
 
         private inline fun takeName(block: () -> String) = if (TAKE_NAMES) block() else null
 
+        private var sealed = false
         val classMap = mutableMapOf<IrClass, Type>()
         val primitiveMap = mutableMapOf<PrimitiveBinaryType, Type>()
         val functionMap = mutableMapOf<IrDeclaration, FunctionSymbol>()
         val fieldMap = mutableMapOf<IrField, Field>()
+        val typeHierarchy by lazy {
+            require(sealed) { "The symbol table has been sealed" }
 
-        private val getContinuationSymbol = context.ir.symbols.getContinuation
-        private val continuationType = getContinuationSymbol.owner.returnType
+            val allDeclaredTypes = listOf(Type.Virtual) + classMap.values + primitiveMap.values
+            val allTypes = Array<Type>(allDeclaredTypes.size) { Type.Virtual }
+            for (type in allDeclaredTypes)
+                allTypes[type.index] = type
 
-        var privateTypeIndex = 1 // 0 for [Virtual]
-        var privateFunIndex = 0
+            TypeHierarchy(allTypes)
+        }
+
+        private var privateTypeIndex = 1 // 0 for [Virtual]
+        private var privateFunIndex = 0
 
         fun populateWith(irModule: IrModuleFragment) {
-            irModule.accept(object : IrElementVisitorVoid {
+            irModule.accept(object : IrVisitorVoid() {
                 override fun visitElement(element: IrElement) {
                     element.acceptChildrenVoid(this)
                 }
@@ -453,6 +506,8 @@ internal object DataFlowIR {
                     mapClassReferenceType(declaration)
                 }
             }, data = null)
+
+            sealed = true
         }
 
         fun mapField(field: IrField): Field = fieldMap.getOrPut(field) {
@@ -464,10 +519,9 @@ internal object DataFlowIR {
             )
         }
 
-        @OptIn(ObsoleteDescriptorBasedAPI::class)
         fun mapClassReferenceType(irClass: IrClass): Type {
             // Do not try to devirtualize ObjC classes.
-            if (irClass.module.name == FORWARD_DECLARATIONS_MODULE_NAME || irClass.isObjCClass())
+            if (irClass.moduleFragment.name == FORWARD_DECLARATIONS_MODULE_NAME || irClass.isObjCClass())
                 return Type.Virtual
 
             val isFinal = irClass.isFinalClass
@@ -475,9 +529,10 @@ internal object DataFlowIR {
             val name = irClass.fqNameForIrSerialization.asString()
             classMap[irClass]?.let { return it }
 
+            require(!sealed) { "The symbol table has been sealed. irClass = ${irClass.render()}" }
             val placeToClassTable = true
             val symbolTableIndex = if (placeToClassTable) module.numberOfClasses++ else -1
-            val type = if (irClass.isExported())
+            val type = if (irClass.isExported)
                 Type.Public(localHash(name.toByteArray()), privateTypeIndex++, isFinal, isAbstract,
                         module, symbolTableIndex, irClass, takeName { name })
             else
@@ -529,11 +584,12 @@ internal object DataFlowIR {
         private fun choosePrimary(erasure: List<IrClass>): IrClass {
             if (erasure.size == 1) return erasure[0]
             // A parameter with constraints - choose class if exists.
-            return erasure.singleOrNull { !it.isInterface } ?: context.ir.symbols.any.owner
+            return erasure.singleOrNull { !it.isInterface } ?: context.irBuiltIns.anyClass.owner
         }
 
         private fun mapPrimitiveBinaryType(primitiveBinaryType: PrimitiveBinaryType): Type =
                 primitiveMap.getOrPut(primitiveBinaryType) {
+                    require(!sealed) { "The symbol table has been sealed. primitiveBinaryType = $primitiveBinaryType" }
                     Type.Public(
                             primitiveBinaryType.ordinal.toLong(),
                             privateTypeIndex++,
@@ -585,13 +641,17 @@ internal object DataFlowIR {
                 attributes = attributes or FunctionAttributes.RETURNS_NOTHING
             if (it.hasAnnotation(RuntimeNames.exportForCppRuntime)
                     || it.hasAnnotation(RuntimeNames.exportedBridge)
+                    || it.hasAnnotation(RuntimeNames.bindReverseBridgeToMethod)
                     || it.getExternalObjCMethodInfo() != null // TODO-DCE-OBJC-INIT
                     || it.hasAnnotation(RuntimeNames.objCMethodImp)) {
                 attributes = attributes or FunctionAttributes.EXPLICITLY_EXPORTED
             }
+            if (function.isEagerStaticInitializer) {
+                attributes = attributes or FunctionAttributes.IS_EAGER_STATIC_INITIALIZER
+            }
             val symbol = when {
                 it.isExternal || it.isBuiltInOperator -> {
-                    FunctionSymbol.External(localHash(name.toByteArray()), attributes, it, takeName { name }, it.isExported()).apply {
+                    FunctionSymbol.External(localHash(name.toByteArray()), attributes, it, takeName { name }, it.isExported).apply {
                         escapes  = it.escapes
                         pointsTo = it.pointsTo
                     }
@@ -608,7 +668,7 @@ internal object DataFlowIR {
                     val placeToFunctionsTable = !isAbstract && irClass != null
                             && (it.isOverridableOrOverrides || bridgeTarget != null || function.isSpecial || !irClass.isFinalClass)
                     val symbolTableIndex = if (placeToFunctionsTable) module.numberOfFunctions++ else -1
-                    val functionSymbol = if (it.isExported())
+                    val functionSymbol = if (it.isExported)
                         FunctionSymbol.Public(localHash(name.toByteArray()), module, symbolTableIndex, attributes, it, bridgeTargetSymbol, takeName { name })
                     else
                         FunctionSymbol.Private(privateFunIndex++, module, symbolTableIndex, attributes, it, bridgeTargetSymbol, takeName { name })
@@ -617,7 +677,7 @@ internal object DataFlowIR {
             }
             functionMap[it] = symbol
 
-            symbol.parameters = function.allParameters.map { it.type }
+            symbol.parameters = function.parameters.map { it.type }
                     .map { mapTypeToFunctionParameter(it) }
                     .toTypedArray()
             symbol.returnParameter = mapTypeToFunctionParameter(function.returnType)

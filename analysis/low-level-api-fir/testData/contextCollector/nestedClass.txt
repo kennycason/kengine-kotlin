@@ -16,6 +16,7 @@ Tower Data Context:
             Classifiers:
                 FirRegularClassSymbol public final? class Bar<B> : R|kotlin/Any|
                 FirRegularClassSymbol public final? class Baz : R|kotlin/Any|
+        Static scope owner symbol: FirRegularClassSymbol public final class Foo<A> : R|kotlin/Any|
     Element 7
         Scope: FirMemberTypeParameterScope
             Classifiers:
@@ -27,7 +28,7 @@ Tower Data Context:
 
 FILE: [ResolvedTo(IMPORTS)] nestedClass.kt
     public final [ResolvedTo(STATUS)] class Foo<[ResolvedTo(STATUS)] A> : R|kotlin/Any| {
-        public [ResolvedTo(STATUS)] constructor<[ResolvedTo(STATUS)] A>(): R|Foo<A>| {
+        public? [ResolvedTo(RAW_FIR)] constructor<[ResolvedTo(STATUS)] A>(): R|Foo<A>| {
             LAZY_super<R|kotlin/Any|>
         }
 

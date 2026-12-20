@@ -1,13 +1,28 @@
 element: e
-implicit receivers:
-  type: A
-  owner symbol: KaFirAnonymousFunctionSymbol
+implicit values:
+  KaImplicitReceiver:
+    scopeIndexInTower = 1
+    type = A
+    ownerSymbol = KaAnonymousFunctionSymbol:
+      <anonymous function>(): kotlin.Unit
+    label = withA
 
-  type: B
-  owner symbol: KaFirAnonymousFunctionSymbol
 
-  type: C
-  owner symbol: KaFirNamedClassSymbol
+  KaImplicitReceiver:
+    scopeIndexInTower = 4
+    type = B
+    ownerSymbol = KaAnonymousFunctionSymbol:
+      <anonymous function>(): kotlin.Unit
+    label = withB
+
+
+  KaImplicitReceiver:
+    scopeIndexInTower = 11
+    type = C
+    ownerSymbol = KaNamedClassSymbol:
+      /C
+    label = C
+
 
 scopes:
   LocalScope, index = 0
@@ -133,10 +148,11 @@ scopes:
       kotlin
       org
       sun
-    classifiers: 3
+    classifiers: 4
       class A
       class B
       class C : JavaClass()
+      class JavaClass
     callables: 4
       fun withA(f: A.() -> kotlin.Unit)
       fun withB(f: B.() -> kotlin.Unit)
@@ -156,3 +172,11 @@ scopes:
 
   DefaultStarImportingScope, index = 19
 
+possible smart casts:
+  source:
+    symbol = KaValueParameterSymbol:
+      param: kotlin.String?
+    originalType = kotlin.String?
+  isStable = true
+  smartCastTypes:
+    kotlin.Any

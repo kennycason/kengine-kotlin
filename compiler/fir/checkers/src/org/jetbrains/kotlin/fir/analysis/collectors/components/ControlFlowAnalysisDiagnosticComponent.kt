@@ -5,11 +5,10 @@
 
 package org.jetbrains.kotlin.fir.analysis.collectors.components
 
-import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
+import org.jetbrains.kotlin.diagnostics.PendingDiagnosticReporter
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.cfa.util.PropertyInitializationInfoData
-import org.jetbrains.kotlin.fir.analysis.cfa.util.VariableInitializationInfoData
 import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.checkers.declaration.DeclarationCheckers
@@ -20,16 +19,18 @@ import org.jetbrains.kotlin.fir.expressions.FirLoop
 import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
 import org.jetbrains.kotlin.fir.references.toResolvedPropertySymbol
 import org.jetbrains.kotlin.fir.resolve.dfa.cfg.ControlFlowGraph
+import org.jetbrains.kotlin.fir.resolve.dfa.cfg.isUsedInControlFlowGraph
 import org.jetbrains.kotlin.fir.resolve.dfa.controlFlowGraph
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
 import org.jetbrains.kotlin.fir.visitors.FirDefaultVisitor
 
 class ControlFlowAnalysisDiagnosticComponent(
     session: FirSession,
-    reporter: DiagnosticReporter,
+    reporter: PendingDiagnosticReporter,
     declarationCheckers: DeclarationCheckers,
 ) : AbstractDiagnosticCollectorComponent(session, reporter) {
-    constructor(session: FirSession, reporter: DiagnosticReporter, mppKind: MppCheckerKind) : this(
+    constructor(session: FirSession, reporter: PendingDiagnosticReporter, mppKind: MppCheckerKind) : this(
         session,
         reporter,
         when (mppKind) {
@@ -42,15 +43,24 @@ class ControlFlowAnalysisDiagnosticComponent(
     private val variableAssignmentCheckers = declarationCheckers.variableAssignmentCfaBasedCheckers
 
     private fun analyze(declaration: FirControlFlowGraphOwner, context: CheckerContext) {
-        val graph = declaration.controlFlowGraphReference?.controlFlowGraph ?: return
-        if (graph.isSubGraph) return
-        cfaCheckers.forEach { it.analyze(graph, reporter, context) }
+        analyze(declaration, declaration.controlFlowGraphReference?.controlFlowGraph, context)
+    }
 
-        val collector = LocalPropertyCollector().apply { declaration.acceptChildren(this, graph.subGraphs.toSet()) }
-        val properties = collector.properties
-        if (properties.isNotEmpty()) {
-            val data = PropertyInitializationInfoData(properties, collector.conditionallyInitializedProperties, receiver = null, graph)
-            variableAssignmentCheckers.forEach { it.analyze(data, reporter, context) }
+    private fun analyze(declaration: FirControlFlowGraphOwner, graph: ControlFlowGraph?, context: CheckerContext) {
+        if (graph == null) return
+        if (graph.isSubGraph) return
+        val container = context.containingDeclarations.lastOrNull()
+        if (container != null && declaration.isUsedInControlFlowGraph(container)) return
+
+        context(context, reporter) {
+            cfaCheckers.forEach { it.analyze(graph) }
+
+            val collector = LocalPropertyCollector().apply { declaration.acceptChildren(this, graph) }
+            val properties = collector.properties
+            if (properties.isNotEmpty()) {
+                val data = PropertyInitializationInfoData(properties, collector.conditionallyInitializedProperties, receiver = null, graph)
+                variableAssignmentCheckers.forEach { it.analyze(data) }
+            }
         }
     }
 
@@ -69,7 +79,8 @@ class ControlFlowAnalysisDiagnosticComponent(
     // ------------------------------- Class initializer -------------------------------
 
     override fun visitRegularClass(regularClass: FirRegularClass, data: CheckerContext) {
-        analyze(regularClass, data)
+        analyze(regularClass, regularClass.controlFlowGraphReference?.controlFlowGraph, data)
+        analyze(regularClass, regularClass.staticControlFlowGraphReference?.controlFlowGraph, data)
     }
 
     override fun visitAnonymousObject(anonymousObject: FirAnonymousObject, data: CheckerContext) {
@@ -88,8 +99,8 @@ class ControlFlowAnalysisDiagnosticComponent(
         analyze(function, data)
     }
 
-    override fun visitSimpleFunction(simpleFunction: FirSimpleFunction, data: CheckerContext) {
-        analyze(simpleFunction, data)
+    override fun visitNamedFunction(namedFunction: FirNamedFunction, data: CheckerContext) {
+        analyze(namedFunction, data)
     }
 
     override fun visitPropertyAccessor(propertyAccessor: FirPropertyAccessor, data: CheckerContext) {
@@ -111,7 +122,7 @@ class ControlFlowAnalysisDiagnosticComponent(
      * LocalPropertyCollector().apply { element.acceptChildren(this, graph.subGraphs.toSet()) }
      * ```
      */
-    private class LocalPropertyCollector : FirDefaultVisitor<Unit, Set<ControlFlowGraph>>() {
+    private class LocalPropertyCollector : FirDefaultVisitor<Unit, ControlFlowGraph>() {
         val properties = mutableSetOf<FirPropertySymbol>()
 
         // Properties which may not be initialized when accessed, even if they have an initializer.
@@ -123,26 +134,25 @@ class ControlFlowAnalysisDiagnosticComponent(
         private val doWhileLoopProperties = ArrayDeque<Pair<FirLoop, MutableSet<FirPropertySymbol>>>()
         private val insideDoWhileConditions = mutableSetOf<FirLoop>()
 
-        override fun visitElement(element: FirElement, data: Set<ControlFlowGraph>) {
+        override fun visitElement(element: FirElement, data: ControlFlowGraph) {
             when (element) {
                 is FirControlFlowGraphOwner -> {
-                    // Only traverse elements that can have a graph when...
-                    // 1. They do not have a graph,
-                    // 2. Or their graph is in the allowed set of sub-graphs.
-                    val elementGraph = element.controlFlowGraphReference?.controlFlowGraph
-                    if (elementGraph == null) {
-                        element.acceptChildren(this, data)
-                    } else if (elementGraph in data) {
-                        element.acceptChildren(this, elementGraph.subGraphs.toSet())
+                    // When visiting an element which can have a CFG, check it is used by the containing graph before recursing.
+                    // Recusing to a CFG-independent element is a navigation violation in the Analysis API.
+                    if (element.isUsedInControlFlowGraph(container = data)) {
+                        val container = element.controlFlowGraphReference?.controlFlowGraph ?: data
+                        element.acceptChildren(this, container)
                     }
                 }
+
+                // If an element is not a CFG owner, it is always used by the containing graph and should be visited.
                 else -> element.acceptChildren(this, data)
             }
         }
 
-        override fun visitProperty(property: FirProperty, data: Set<ControlFlowGraph>) {
+        override fun visitProperty(property: FirProperty, data: ControlFlowGraph) {
             if (
-                !property.isLocal ||
+                property.symbol is FirRegularPropertySymbol ||
                 property.origin == FirDeclarationOrigin.ScriptCustomization.Parameter ||
                 property.origin == FirDeclarationOrigin.ScriptCustomization.ParameterFromBaseClass
             ) return visitElement(property, data)
@@ -154,7 +164,7 @@ class ControlFlowAnalysisDiagnosticComponent(
             visitElement(property, data)
         }
 
-        override fun visitQualifiedAccessExpression(qualifiedAccessExpression: FirQualifiedAccessExpression, data: Set<ControlFlowGraph>) {
+        override fun visitQualifiedAccessExpression(qualifiedAccessExpression: FirQualifiedAccessExpression, data: ControlFlowGraph) {
             if (insideDoWhileConditions.isNotEmpty()) {
                 val symbol = qualifiedAccessExpression.calleeReference.toResolvedPropertySymbol() ?: return
 
@@ -168,7 +178,7 @@ class ControlFlowAnalysisDiagnosticComponent(
             visitElement(qualifiedAccessExpression, data)
         }
 
-        override fun visitDoWhileLoop(doWhileLoop: FirDoWhileLoop, data: Set<ControlFlowGraph>) {
+        override fun visitDoWhileLoop(doWhileLoop: FirDoWhileLoop, data: ControlFlowGraph) {
             doWhileLoopProperties.addLast(doWhileLoop to mutableSetOf())
 
             // Manually navigate children of do-while loop, so it is known when the loop condition is being navigated.

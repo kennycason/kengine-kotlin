@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-316 Members of traits must be open by default
 
 interface B {
@@ -9,3 +9,5 @@ interface B {
 open class A() : B{
     override fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, override, primaryConstructor */

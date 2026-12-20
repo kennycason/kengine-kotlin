@@ -1,15 +1,18 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.extensions
 
-import com.intellij.openapi.project.Project
+import org.jetbrains.kotlin.diagnostics.KtDiagnosticsContainer
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.SessionConfiguration
+import org.jetbrains.kotlin.fir.analysis.diagnostics.registeredDiagnosticFactoriesStorage
 import org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension
+import org.jetbrains.kotlin.fir.backend.Fir2IrReplSnippetConfiguratorExtension
 import org.jetbrains.kotlin.fir.backend.Fir2IrScriptConfiguratorExtension
+import org.jetbrains.kotlin.fir.builder.FirReplSnippetConfiguratorExtension
 import org.jetbrains.kotlin.fir.builder.FirScriptConfiguratorExtension
 import org.jetbrains.kotlin.fir.resolve.FirSamConversionTransformerExtension
 import org.jetbrains.kotlin.fir.serialization.FirMetadataSerializerPlugin
@@ -17,11 +20,6 @@ import kotlin.reflect.KClass
 
 abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
     companion object {
-        fun getInstances(project: Project): List<FirExtensionRegistrar> {
-            @Suppress("UNCHECKED_CAST")
-            return FirExtensionRegistrarAdapter.getInstances(project) as List<FirExtensionRegistrar>
-        }
-
         internal val AVAILABLE_EXTENSIONS = listOf(
             FirStatusTransformerExtension::class,
             FirDeclarationGenerationExtension::class,
@@ -35,6 +33,8 @@ abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
             FirScriptConfiguratorExtension::class,
             FirScriptResolutionConfigurationExtension::class,
             Fir2IrScriptConfiguratorExtension::class,
+            Fir2IrReplSnippetConfiguratorExtension::class,
+            FirReplSnippetConfiguratorExtension::class,
             FirFunctionTypeKindExtension::class,
             @OptIn(FirExtensionApiInternals::class)
             FirMetadataSerializerPlugin::class,
@@ -111,6 +111,16 @@ abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
         @JvmName("plusFir2IrScriptConfiguratorExtension")
         operator fun (Fir2IrScriptConfiguratorExtension.Factory).unaryPlus() {
             registerExtension(Fir2IrScriptConfiguratorExtension::class, this)
+        }
+
+        @JvmName("plusFir2IrReplStateDeclarationsProviderExtension")
+        operator fun (Fir2IrReplSnippetConfiguratorExtension.Factory).unaryPlus() {
+            registerExtension(Fir2IrReplSnippetConfiguratorExtension::class, this)
+        }
+
+        @JvmName("plusReplSnippetConfiguratorExtension")
+        operator fun (FirReplSnippetConfiguratorExtension.Factory).unaryPlus() {
+            registerExtension(FirReplSnippetConfiguratorExtension::class, this)
         }
 
         @JvmName("plusFunctionTypeKindExtension")
@@ -192,6 +202,16 @@ abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
             Fir2IrScriptConfiguratorExtension.Factory { this.invoke(it) }.unaryPlus()
         }
 
+        @JvmName("plusFir2IrReplStateDeclarationsProviderExtension")
+        operator fun ((FirSession) -> Fir2IrReplSnippetConfiguratorExtension).unaryPlus() {
+            Fir2IrReplSnippetConfiguratorExtension.Factory { this.invoke(it) }.unaryPlus()
+        }
+
+        @JvmName("plusReplSnippetConfiguratorExtension")
+        operator fun ((FirSession) -> FirReplSnippetConfiguratorExtension).unaryPlus() {
+            FirReplSnippetConfiguratorExtension.Factory { this.invoke(it) }.unaryPlus()
+        }
+
         @JvmName("plusFunctionTypeKindExtension")
         operator fun ((FirSession) -> FirFunctionTypeKindExtension).unaryPlus() {
             FirFunctionTypeKindExtension.Factory { this.invoke(it) }.unaryPlus()
@@ -209,6 +229,12 @@ abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
             FirFunctionCallRefinementExtension.Factory { this.invoke(it) }.unaryPlus()
         }
 
+        // ------------------ diagnostics ------------------
+
+        fun registerDiagnosticContainers(vararg diagnosticContainers: KtDiagnosticsContainer) {
+            this@FirExtensionRegistrar.diagnosticsContainers += diagnosticContainers
+        }
+
         // ------------------ utilities ------------------
 
         @JvmName("bindLeft")
@@ -224,13 +250,15 @@ abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
 
     @OptIn(PluginServicesInitialization::class)
     fun configure(): BunchOfRegisteredExtensions {
-        return BunchOfRegisteredExtensions(configuredExtensionFactories)
+        return BunchOfRegisteredExtensions(configuredExtensionFactories, diagnosticsContainers)
     }
 
     private val extensionFactories: Map<KClass<out FirExtension>, MutableList<FirExtension.Factory<FirExtension>>> =
         AVAILABLE_EXTENSIONS.associateWith {
             mutableListOf()
         }
+
+    private val diagnosticsContainers: MutableList<KtDiagnosticsContainer> = mutableListOf()
 
     /**
      * A lazy property which returns the [extensionFactories] map, but calls
@@ -258,12 +286,16 @@ abstract class FirExtensionRegistrar : FirExtensionRegistrarAdapter() {
 }
 
 class BunchOfRegisteredExtensions @PluginServicesInitialization constructor(
-    val extensions: Map<KClass<out FirExtension>, List<FirExtension.Factory<FirExtension>>>
+    val extensions: Map<KClass<out FirExtension>, List<FirExtension.Factory<FirExtension>>>,
+    val diagnosticsContainers: List<KtDiagnosticsContainer>
 ) {
     companion object {
         @OptIn(PluginServicesInitialization::class)
         fun empty(): BunchOfRegisteredExtensions {
-            return BunchOfRegisteredExtensions(FirExtensionRegistrar.AVAILABLE_EXTENSIONS.associateWith { listOf() })
+            return BunchOfRegisteredExtensions(
+                extensions = FirExtensionRegistrar.AVAILABLE_EXTENSIONS.associateWith { listOf() },
+                diagnosticsContainers = emptyList()
+            )
         }
     }
 
@@ -274,18 +306,23 @@ class BunchOfRegisteredExtensions @PluginServicesInitialization constructor(
                 put(extensionClass, extensions.getValue(extensionClass) + other.extensions.getValue(extensionClass))
             }
         }
-        return BunchOfRegisteredExtensions(combinedExtensions)
+        val diagnosticContainers = diagnosticsContainers + other.diagnosticsContainers
+        return BunchOfRegisteredExtensions(combinedExtensions, diagnosticContainers)
     }
 }
 
 @SessionConfiguration
 @OptIn(PluginServicesInitialization::class)
 fun FirExtensionService.registerExtensions(registeredExtensions: BunchOfRegisteredExtensions) {
-    registeredExtensions.extensions.forEach { (extensionClass, extensionFactories) ->
+    registeredExtensions.extensions.forEach { [extensionClass, extensionFactories] ->
         registerExtensions(extensionClass, extensionFactories)
     }
     extensionSessionComponents.forEach {
         session.register(it.componentClass, it)
     }
     session.registeredPluginAnnotations.initialize()
+    if (session.kind == FirSession.Kind.Source) {
+        session.registeredDiagnosticFactoriesStorage?.registerDiagnosticContainers(registeredExtensions.diagnosticsContainers)
+    }
 }
+

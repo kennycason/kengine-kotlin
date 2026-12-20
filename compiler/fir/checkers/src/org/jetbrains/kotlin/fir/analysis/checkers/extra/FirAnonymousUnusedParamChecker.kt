@@ -5,7 +5,7 @@
 
 package org.jetbrains.kotlin.fir.analysis.checkers.extra
 
-import org.jetbrains.kotlin.KtFakeSourceElement
+import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.FirElement
@@ -17,25 +17,37 @@ import org.jetbrains.kotlin.fir.declarations.FirAnonymousFunction
 import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
 import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
+import org.jetbrains.kotlin.name.SpecialNames
 
 object FirAnonymousUnusedParamChecker : FirAnonymousFunctionChecker(MppCheckerKind.Common) {
-    override fun check(declaration: FirAnonymousFunction, context: CheckerContext, reporter: DiagnosticReporter) {
-        context.lambdaBodyContext?.checkUnusedParams(declaration, context, reporter)
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirAnonymousFunction) {
+        context.lambdaBodyContext?.checkUnusedParams(declaration)
     }
 
     class LambdaBodyContext(private val outermostLambda: FirAnonymousFunction) {
-        internal fun checkUnusedParams(declaration: FirAnonymousFunction, context: CheckerContext, reporter: DiagnosticReporter) {
+        context(context: CheckerContext, reporter: DiagnosticReporter)
+        internal fun checkUnusedParams(
+            declaration: FirAnonymousFunction,
+        ) {
             // We need to check only outermost Lambda which will detect unused params of nested Lambdas too.
             if (declaration != outermostLambda)
                 return
 
-            val unusedParams = declaration.valueParameters.map { it.symbol }.filter { it.source !is KtFakeSourceElement }.toMutableSet()
+            val unusedParams = declaration.getReportableParameters()
+
             declaration.body?.accept(unusedParamsVisitor, unusedParams)
 
             unusedParams.forEach {
-                reporter.reportOn(it.source, UNUSED_ANONYMOUS_PARAMETER, it, context)
+                reporter.reportOn(it.source, UNUSED_ANONYMOUS_PARAMETER, it)
             }
         }
+    }
+
+    private fun FirAnonymousFunction.getReportableParameters(): MutableSet<FirValueParameterSymbol> {
+        return valueParameters
+            .filter { it.source?.kind !is KtFakeSourceElementKind && it.name != SpecialNames.UNDERSCORE_FOR_UNUSED_VAR }
+            .mapTo(mutableSetOf()) { it.symbol }
     }
 
     private val unusedParamsVisitor: FirVisitor<Unit, MutableSet<FirValueParameterSymbol>> =
@@ -50,7 +62,7 @@ object FirAnonymousUnusedParamChecker : FirAnonymousFunctionChecker(MppCheckerKi
                 resolvedNamedReference: FirResolvedNamedReference,
                 data: MutableSet<FirValueParameterSymbol>,
             ) {
-                data.removeAll { resolvedNamedReference.resolvedSymbol == it }
+                data.remove(resolvedNamedReference.resolvedSymbol)
             }
 
             override fun visitAnonymousFunction(anonymousFunction: FirAnonymousFunction, data: MutableSet<FirValueParameterSymbol>) {
@@ -59,9 +71,7 @@ object FirAnonymousUnusedParamChecker : FirAnonymousFunctionChecker(MppCheckerKi
                     return
                 }
 
-                val unusedParams =
-                    anonymousFunction.valueParameters.map { it.symbol }.filter { it.source !is KtFakeSourceElement }.toMutableSet()
-                data.addAll(unusedParams)
+                data.addAll(anonymousFunction.getReportableParameters())
 
                 anonymousFunction.acceptChildren(this, data)
             }

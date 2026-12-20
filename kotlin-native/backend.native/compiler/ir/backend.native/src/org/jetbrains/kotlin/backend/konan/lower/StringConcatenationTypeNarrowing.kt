@@ -5,10 +5,12 @@
 
 package org.jetbrains.kotlin.backend.konan.lower
 
-import org.jetbrains.kotlin.backend.konan.Context
+import org.jetbrains.kotlin.backend.common.CommonBackendContext
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.lower.IrBuildingTransformer
+import org.jetbrains.kotlin.backend.common.lower.StringConcatenationLowering
 import org.jetbrains.kotlin.backend.common.lower.at
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrCall
@@ -16,6 +18,9 @@ import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.functions
+import org.jetbrains.kotlin.ir.util.hasShape
+import org.jetbrains.kotlin.ir.util.isNullable
+import org.jetbrains.kotlin.ir.util.nonDispatchParameters
 import org.jetbrains.kotlin.ir.util.shallowCopy
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.Name
@@ -31,26 +36,36 @@ import org.jetbrains.kotlin.util.OperatorNameConventions
  * - "if (arg==null) null else arg.toString()"  to pass to StringBuilder.append(String?)
  * - "if (arg==null) "null" else arg.toString()"  to pass to other methods as non-nullable String
  */
-internal class StringConcatenationTypeNarrowing(val context: Context) : FileLoweringPass, IrBuildingTransformer(context) {
+@PhasePrerequisites(StringConcatenationLowering::class)
+internal class StringConcatenationTypeNarrowing(val context: CommonBackendContext) : FileLoweringPass, IrBuildingTransformer(context) {
 
-    private val string = context.ir.symbols.string.owner
-    private val stringBuilder = context.ir.symbols.stringBuilder.owner
+    private val string = context.irBuiltIns.stringClass.owner
+    private val stringBuilder = context.symbols.stringBuilder.owner
     private val namePlusImpl = Name.identifier("plusImpl")
     private val nameAppend = Name.identifier("append")
 
     private val appendNullableStringFunction = stringBuilder.functions.single {  // StringBuilder.append(String?)
-        it.name == nameAppend &&
-                it.valueParameters.singleOrNull()?.type?.isNullableString() == true
+        it.name == nameAppend && it.hasShape(
+                dispatchReceiver = true,
+                regularParameters = 1,
+                parameterTypes = listOf(stringBuilder.typeWith(), context.irBuiltIns.stringType.makeNullable())
+        )
     }
+
     private val appendAnyFunction = stringBuilder.functions.single {  // StringBuilder.append(Any?)
-        it.name == nameAppend &&
-                it.valueParameters.singleOrNull()?.type?.isNullableAny() == true
+        it.name == nameAppend && it.hasShape(
+                dispatchReceiver = true,
+                regularParameters = 1,
+                parameterTypes = listOf(stringBuilder.typeWith(), context.irBuiltIns.anyNType)
+        )
     }
 
     private val plusImplFunction = string.functions.single { // external fun String.plusImpl(String)
-        it.name == namePlusImpl &&
-                it.valueParameters.size == 1 &&
-                it.valueParameters.single().type.isString()
+        it.name == namePlusImpl && it.hasShape(
+                dispatchReceiver = true,
+                regularParameters = 1,
+                parameterTypes = listOf(context.irBuiltIns.stringType, context.irBuiltIns.stringType)
+        )
     }
 
     override fun lower(irFile: IrFile) {
@@ -63,13 +78,13 @@ internal class StringConcatenationTypeNarrowing(val context: Context) : FileLowe
             builder.at(this)
             when (symbol) {
                 appendAnyFunction.symbol -> // StringBuilder.append(Any?)
-                    buildConcatenationCall(appendNullableStringFunction, dispatchReceiver!!, buildArgForAppend(getValueArgument(0)!!))
+                    buildConcatenationCall(appendNullableStringFunction, arguments[0]!!, buildArgForAppend(arguments[1]!!))
 
-                context.irBuiltIns.memberStringPlus ->
-                    buildConcatenationCall(plusImplFunction, dispatchReceiver!!, buildNullableArgToString(getValueArgument(0)!!))
+                context.symbols.memberStringPlus ->
+                    buildConcatenationCall(plusImplFunction, arguments[0]!!, buildNullableArgToString(arguments[1]!!))
 
-                context.irBuiltIns.extensionStringPlus ->
-                    buildConcatenationCall(plusImplFunction, buildNullableArgToString(extensionReceiver!!), buildNullableArgToString(getValueArgument(0)!!))
+                context.symbols.extensionStringPlus ->
+                    buildConcatenationCall(plusImplFunction, buildNullableArgToString(arguments[0]!!), buildNullableArgToString(arguments[1]!!))
 
                 else -> expression
             }
@@ -77,10 +92,10 @@ internal class StringConcatenationTypeNarrowing(val context: Context) : FileLowe
     }
 
     private fun buildConcatenationCall(function: IrSimpleFunction, receiver: IrExpression, argument: IrExpression): IrExpression =
-            builder.irCall(function.symbol, function.returnType, valueArgumentsCount = 1, typeArgumentsCount = 0)
+            builder.irCall(function.symbol, function.returnType, typeArgumentsCount = 0)
                     .apply {
-                        putValueArgument(0, argument)
-                        dispatchReceiver = receiver
+                        arguments[0] = receiver
+                        arguments[1] = argument
                     }
 
     /** Builds snippet of type String
@@ -117,7 +132,7 @@ internal class StringConcatenationTypeNarrowing(val context: Context) : FileLowe
      *  In case "argument" is IrGetValue => temporary val is omitted due to side effect absence
      */
     private fun IrBlockBuilder.nullableArgToStringType(argument: IrExpression, stringType: IrType, ifNull: IrExpression) {
-        val (firstExpression, secondExpression) = twoExpressionsForSubsequentUsages(argument)
+        val [firstExpression, secondExpression] = twoExpressionsForSubsequentUsages(argument)
         +irIfThenElse(
                 stringType,
                 condition = irEqeqeq(firstExpression, irNull()),
@@ -137,12 +152,12 @@ internal class StringConcatenationTypeNarrowing(val context: Context) : FileLowe
             argument
         else {
             val calleeOrNull = argument.type.classOrNull?.owner?.functions?.singleOrNull {
-                it.name == OperatorNameConventions.TO_STRING && it.valueParameters.isEmpty()
+                it.name == OperatorNameConventions.TO_STRING && it.nonDispatchParameters.isEmpty()
             }?.symbol
-            val callee = calleeOrNull ?: context.ir.symbols.memberToString  // defaults to `Any.toString()`
+            val callee = calleeOrNull ?: context.symbols.memberToString  // defaults to `Any.toString()`
             builder
-                    .irCall(callee, callee.owner.returnType, valueArgumentsCount = 0, typeArgumentsCount = 0)
-                    .apply { dispatchReceiver = argument }
+                    .irCall(callee, callee.owner.returnType, typeArgumentsCount = 0)
+                    .apply { arguments[0] = argument }
         }
     }
 

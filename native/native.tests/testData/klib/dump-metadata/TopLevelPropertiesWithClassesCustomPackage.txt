@@ -1,28 +1,28 @@
 library {
-  // module name: <TopLevelPropertiesWithClassesCustomPackage.kt>
+  // module name: <main>
 
   library fragment {
     // package name: custom.pkg
 
-    // class name: custom/pkg/Bar
     // class name: custom/pkg/Foo
-
-    public final object custom/pkg/Bar : kotlin/Any {
-
-      private constructor()
-    }
+    // class name: custom/pkg/Bar
 
     public final class custom/pkg/Foo : kotlin/Any {
 
       public constructor()
     }
 
+    public final object custom/pkg/Bar : kotlin/Any {
+
+      private constructor()
+    }
+
     package {
 
-      public final val v1: kotlin/Int /* = 1 */
+      public final val v1: kotlin/Int /* = ... */
         public final get
 
-      public final val v2: kotlin/String /* = "hello" */
+      public final val v2: kotlin/String /* = ... */
         public final get
 
       public final val v3: kotlin/Function1<kotlin/String, kotlin/Int>

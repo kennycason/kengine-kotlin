@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNCHECKED_CAST
 
 internal class Demo() {
@@ -14,3 +14,6 @@ suspend fun demo(callback: suspend () -> Unit) = when {
     }
     else -> TODO()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+operator, primaryConstructor, propertyDeclaration, stringLiteral, suspend, typeParameter, whenExpression */

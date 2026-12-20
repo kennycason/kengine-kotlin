@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-71751
 
 fun <R> myRun(x: () -> R): R = TODO()
@@ -11,3 +11,5 @@ fun main() {
         myRun { null } ?: baz()
     }
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, functionalType, lambdaLiteral, nullableType, typeParameter */

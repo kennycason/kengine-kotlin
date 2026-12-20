@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-67593
 
 interface Foo {
@@ -53,6 +53,9 @@ class AB : A(), B {
     }
 
     override fun baz(x: Int) {
-        return super.baz<!NO_VALUE_FOR_PARAMETER!>()<!>
+        return super.<!NO_VALUE_FOR_PARAMETER!>baz<!>()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inheritanceDelegation, integerLiteral,
+interfaceDeclaration, nullableType, override, primaryConstructor, propertyDeclaration, superExpression, typeParameter */

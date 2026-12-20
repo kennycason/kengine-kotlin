@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn api.ExperimentalAPI
 // MODULE: api
 // FILE: api.kt
@@ -22,3 +22,5 @@ import api.*
 fun use() {
     function()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, functionDeclaration, stringLiteral */

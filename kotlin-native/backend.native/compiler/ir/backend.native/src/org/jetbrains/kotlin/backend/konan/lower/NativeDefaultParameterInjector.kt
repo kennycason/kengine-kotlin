@@ -7,7 +7,7 @@ package org.jetbrains.kotlin.backend.konan.lower
 
 import org.jetbrains.kotlin.backend.common.lower.DefaultParameterInjector
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.konan.KonanBackendContext
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.backend.konan.PrimitiveBinaryType
 import org.jetbrains.kotlin.backend.konan.computePrimitiveBinaryTypeOrNull
 import org.jetbrains.kotlin.backend.konan.getInlinedClassNative
@@ -18,14 +18,14 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
 import org.jetbrains.kotlin.ir.types.IrType
 
-internal class NativeDefaultParameterInjector(context: KonanBackendContext) : DefaultParameterInjector<KonanBackendContext>(
+internal class NativeDefaultParameterInjector(context: NativeLoweringContext) : DefaultParameterInjector<NativeLoweringContext>(
         context = context,
         factory = NativeDefaultArgumentFunctionFactory(context),
         skipInline = false
 ) {
 
     override fun nullConst(startOffset: Int, endOffset: Int, type: IrType): IrExpression {
-        val symbols = context.ir.symbols
+        val symbols = context.symbols
 
         // Actual scope for builder is the current function that we don't have access to. So we put a new symbol as scope here,
         // but it will not affect the result because we are not creating any declarations here.
@@ -49,7 +49,7 @@ internal class NativeDefaultParameterInjector(context: KonanBackendContext) : De
 
         return with(createIrBuilder()) {
             irCallWithSubstitutedType(symbols.reinterpret, listOf(nullConstOfEquivalentType.type, type)).apply {
-                extensionReceiver = nullConstOfEquivalentType
+                arguments[0] = nullConstOfEquivalentType
             }
         }
     }

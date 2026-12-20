@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (POSITIVE)
  *
@@ -13,11 +14,14 @@
 fun foo(b: Boolean): Int {
     val x: Int
     val y: Int
-    <!DEBUG_INFO_IMPLICIT_EXHAUSTIVE!>when (b) {
+    when (b) {
         true -> y = 1
         false -> y = 0
-    }<!>
+    }
     // x is initialized here
     x = 3
     return x + y
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, equalityExpression, functionDeclaration, integerLiteral,
+localProperty, propertyDeclaration, smartcast, whenExpression, whenWithSubject */

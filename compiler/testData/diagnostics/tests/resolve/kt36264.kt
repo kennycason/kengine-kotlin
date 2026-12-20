@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface A
@@ -17,3 +17,6 @@ class Cls {
 }
 
 fun take(arg: Any) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, ifExpression, interfaceDeclaration, isExpression,
+propertyDeclaration, propertyWithExtensionReceiver, smartcast */

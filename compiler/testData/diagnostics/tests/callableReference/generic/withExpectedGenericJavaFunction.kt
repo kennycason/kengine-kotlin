@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-71228
 // WITH_STDLIB
 // FULL_JDK
@@ -22,3 +23,6 @@ abstract class Derived : Base() {
     abstract fun baz(x: Int?)
     abstract fun baz(y: String?)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, flexibleType, functionDeclaration, javaFunction, javaType,
+localProperty, nullableType, propertyDeclaration, samConversion */

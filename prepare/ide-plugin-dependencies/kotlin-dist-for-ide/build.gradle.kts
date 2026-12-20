@@ -1,17 +1,20 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     java
 }
 
-idePluginDependency {
+idePluginPublishingLatch {
     publish()
 
-    val jar: Jar by tasks
+    val jar = tasks.getByName<Jar>("jar")
 
     jar.apply {
         val compilerProjectName = ":kotlin-compiler"
         val distTaskName = "distKotlinc"
 
         dependsOn("$compilerProjectName:$distTaskName")
+        dependsOn(":kotlin-compiler:dist")
 
         from {
             val distKotlincTask = project(compilerProjectName).tasks.getByName(distTaskName)

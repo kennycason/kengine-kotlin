@@ -25,14 +25,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 
-@DisplayName("KLibs in K1")
+@DisplayName("KLibs in K2")
 @MppGradlePluginTests
 open class KlibBasedMppIT : KGPBaseTest() {
 
-    override val defaultBuildOptions: BuildOptions = super
-        .defaultBuildOptions
-        .copyEnsuringK1()
-        .disableConfigurationCache_KT70416()
+    override val defaultBuildOptions: BuildOptions = super.defaultBuildOptions
+        .copyEnsuringK2()
+        // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+        .disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
 
     @DisplayName("Could be compiled with project dependency")
     @GradleTest
@@ -143,18 +143,18 @@ open class KlibBasedMppIT : KGPBaseTest() {
             )
 
             val commonModules = listOf(
-                "published-producer-1.0-commonMain-[\\w-]+.klib",
-                "published-dependency-1.0-commonMain-[\\w-]+.klib",
+                "published-producer-0P9ZdL-commonMain-[\\w-]+.klib",
+                "published-dependency-0P9ZdL-commonMain-[\\w-]+.klib",
             ).map(::Regex)
 
             val hostSpecificModules = listOf(
-                "published-producer-1.0-iosMain-[\\w-]+.klib",
-                "published-dependency-1.0-iosMain-[\\w-]+.klib",
+                "published-producer-0P9ZdL-iosMain-[\\w-]+.klib",
+                "published-dependency-0P9ZdL-iosMain-[\\w-]+.klib",
             ).map(::Regex)
 
             val windowsAndLinuxModules = listOf(
-                "published-producer-1.0-windowsAndLinuxMain-[\\w-]+.klib",
-                "published-dependency-1.0-windowsAndLinuxMain-[\\w-]+.klib",
+                "published-producer-0P9ZdL-windowsAndLinuxMain-[\\w-]+.klib",
+                "published-dependency-0P9ZdL-windowsAndLinuxMain-[\\w-]+.klib",
             ).map(::Regex)
 
             checkTaskCompileClasspath(
@@ -183,7 +183,7 @@ open class KlibBasedMppIT : KGPBaseTest() {
     @GradleTest
     fun testHostSpecificBuildWithPublishedDependency(
         gradleVersion: GradleVersion,
-        @TempDir localRepo: Path
+        @TempDir localRepo: Path,
     ) {
         testBuildWithDependency(gradleVersion, localRepo) {
             publishProjectDepAndAddDependency(validateHostSpecificPublication = true, localRepo)
@@ -194,7 +194,7 @@ open class KlibBasedMppIT : KGPBaseTest() {
     @GradleTest
     fun testKotlinNativeImplPublishedDeps(
         gradleVersion: GradleVersion,
-        @TempDir localRepo: Path
+        @TempDir localRepo: Path,
     ) {
         testKotlinNativeImplementationDependencies(gradleVersion, localRepo) {
             build(":$transitiveDepModuleName:publish", ":$dependencyModuleName:publish")
@@ -304,7 +304,7 @@ open class KlibBasedMppIT : KGPBaseTest() {
     private fun testBuildWithDependency(
         gradleVersion: GradleVersion,
         localRepo: Path,
-        configureDependency: TestProject.() -> Unit
+        configureDependency: TestProject.() -> Unit,
     ) {
         project("common-klib-lib-and-app", gradleVersion, localRepoDir = localRepo) {
             includeOtherProjectAsSubmodule(
@@ -383,8 +383,9 @@ open class KlibBasedMppIT : KGPBaseTest() {
     private fun classpathHasKNStdlib(classpath: Iterable<String>) = classpath.any { "klib/common/stdlib" in it.replace("\\", "/") }
 
     private fun BuildResult.getClasspath(taskPath: String): Iterable<String> {
-        val argsPrefix = " $taskPath Kotlin compiler args:"
-        return output.lines().single { argsPrefix in it }
+        val outputForTask = extractOutputForTask(taskPath)
+        val argsPrefix = "Kotlin compiler args:"
+        return outputForTask.lines().single { argsPrefix in it }
             .substringAfter("-classpath ").substringBefore(" -").split(File.pathSeparator)
     }
 

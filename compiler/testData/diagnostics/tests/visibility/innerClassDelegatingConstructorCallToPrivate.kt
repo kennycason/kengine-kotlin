@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 val w: Int = 2
 
@@ -8,3 +7,6 @@ class Outer {
         constructor() : this(w)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, inner, integerLiteral, primaryConstructor, propertyDeclaration,
+secondaryConstructor */

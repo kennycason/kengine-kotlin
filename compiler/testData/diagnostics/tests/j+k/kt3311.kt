@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Super.java
 public class Super {
     public boolean foo;
@@ -18,3 +18,6 @@ fun main() {
     x.foo = true
     x.bar = true
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, javaProperty, javaType, localProperty,
+propertyDeclaration */

@@ -23,7 +23,9 @@ import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
+import org.jetbrains.kotlin.gradle.plugin.KotlinTarget
 import javax.inject.Inject
 
 /**
@@ -38,13 +40,6 @@ import javax.inject.Inject
  */
 abstract class ComposeCompilerGradlePluginExtension @Inject internal constructor(objectFactory: ObjectFactory) {
     /**
-     * Generate function key metaclasses with annotations indicating the functions and their group keys.
-     *
-     * Generally used for tooling.
-     */
-    val generateFunctionKeyMetaClasses: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(false)
-
-    /**
      * Include source information in generated code.
      *
      * Records source information that can be used for tooling to determine the source location of the corresponding composable function.
@@ -52,13 +47,28 @@ abstract class ComposeCompilerGradlePluginExtension @Inject internal constructor
      * remove it. This option does NOT impact the presence of symbols or line information normally added by the Kotlin compiler; this option
      * controls only additional source information added by the Compose Compiler.
      */
-    val includeSourceInformation: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(false)
+    val includeSourceInformation: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(true)
 
     /**
      * Save Compose build metrics to this folder.
+     *
      * When specified, the Compose compiler will dump metrics about the current module, which can be useful when manually optimizing your
-     * application's runtime performance. The module.json will include the statistics about processed composables and classes, including
-     * number of stable classes/parameters, skippable functions, etc.
+     * application's runtime performance. The module.json file will include the statistics about processed composables and classes, including
+     * number of stable classes/parameters, skippable functions, and so on.
+     *
+     * To distinguish metrics files for different [KotlinTargets][KotlinTarget], the plugin uses a special subdirectory structure based on
+     * [KotlinTarget.disambiguationClassifier]/[KotlinCompilation.compilationName] values. For example, the following
+     * Kotlin multiplatform project configuration registers the JVM target with a custom compilation:
+     * ```
+     * kotlin {
+     *    jvm {
+     *       compilations.register("custom")
+     *    }
+     * }
+     * ```
+     * The Compose plugin uses this value to create the following subdirectory structure:
+     * - `<metricsDestination-value>/jvm/main`
+     * - `<metricsDestination-value>/jvm/custom`
      *
      * For more information, see these links:
      *  - [AndroidX compiler metrics](https://github.com/JetBrains/kotlin/blob/master/plugins/compose/design/compiler-metrics.md)
@@ -78,60 +88,6 @@ abstract class ComposeCompilerGradlePluginExtension @Inject internal constructor
      *  - [Composable metrics blog post](https://chrisbanes.me/posts/composable-metrics/)
      */
     abstract val reportsDestination: DirectoryProperty
-
-    /**
-     * Enable intrinsic remember performance optimization.
-     *
-     * Intrinsic Remember is an optimization mode which improves the runtime performance of your application by inlining `remember`
-     * invocations and replacing `.equals` comparison (for keys) with comparisons of the `$changed` meta parameter when possible. This
-     * results in fewer slots being used and fewer comparisons being done at runtime.
-     *
-     * It is enabled by default.
-     *
-     * To change the default value, use the following code:
-     * ```
-     * composeCompiler {
-     *     enableIntrinsicRemember.set(false)
-     * }
-     * ```
-     */
-    @Deprecated("Use the featureFlags option instead")
-    val enableIntrinsicRemember: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(true)
-
-    /**
-     * Remove groups around non-skipping composable functions.
-     *
-     * Removing groups around non-skipping composables is an experimental mode which improves the runtime performance of your application
-     * by skipping unnecessary groups around composables which do not skip (and thus do not require a group). This optimization will remove
-     * the groups around functions that are not skippable such as explicitly marked as `@NonSkippableComposable` and functions that are
-     * implicitly not skippable such inline functions and functions that return a non-Unit value such as remember.
-     *
-     * This feature is still considered experimental and is thus disabled by default.
-     */
-    @Deprecated("Use the featureFlags option instead")
-    val enableNonSkippingGroupOptimization: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(false)
-
-    /**
-     * Enable strong skipping mode.
-     *
-     * Strong Skipping is a mode that improves the runtime performance of your application by skipping unnecessary
-     * invocations of composable functions for which the parameters have not changed. In particular, when enabled, Composables with
-     * unstable parameters become skippable and lambdas with unstable captures will be memoized.
-     *
-     * For more information, see this link:
-     *  - [AndroidX strong skipping](https://github.com/JetBrains/kotlin/blob/master/plugins/compose/design/strong-skipping.md)
-     */
-    @Deprecated("Use the featureFlags option instead")
-    val enableStrongSkippingMode: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(true)
-
-    /**
-     * Path to the stability configuration file.
-     *
-     * For more information, see this link:
-     *  - [AndroidX stability configuration file](https://developer.android.com/develop/ui/compose/performance/stability/fix#configuration-file)
-     */
-    @Deprecated("Use the stabilityConfigurationFiles option instead")
-    abstract val stabilityConfigurationFile: RegularFileProperty
 
     /**
      * List of paths to stability configuration files.
@@ -198,18 +154,16 @@ abstract class ComposeCompilerGradlePluginExtension @Inject internal constructor
      *
      * @see ComposeFeatureFlag
      */
-    @Suppress("DEPRECATION")
     val featureFlags: SetProperty<ComposeFeatureFlag> = objectFactory
         .setProperty(ComposeFeatureFlag::class.java)
-        .convention(
-            // Add features that used to be added by deprecated options. No other features should be added this way.
-            enableIntrinsicRemember.zip(enableStrongSkippingMode) { intrinsicRemember, strongSkippingMode ->
-                setOfNotNull(
-                    if (!intrinsicRemember) ComposeFeatureFlag.IntrinsicRemember.disabled() else null,
-                    if (!strongSkippingMode) ComposeFeatureFlag.StrongSkipping.disabled() else null
-                )
-            }.zip(enableNonSkippingGroupOptimization) { features, nonSkippingGroupsOptimization ->
-                if (nonSkippingGroupsOptimization) features + ComposeFeatureFlag.OptimizeNonSkippingGroups else features
-            }
-        )
+
+    /**
+     * Enable addition of Compose-specific entries to the proguard mapping file
+     * produced by optimizers (such as R8) when compiling Android applications.
+     * These entries are used to deobfuscate group key based Compose stack traces
+     * in minified applications.
+     *
+     * Enabled by default.
+     */
+    val includeComposeMappingFile: Property<Boolean> = objectFactory.property(Boolean::class.java).convention(true)
 }

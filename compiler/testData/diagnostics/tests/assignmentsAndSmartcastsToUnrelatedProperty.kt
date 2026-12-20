@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68521
 // DIAGNOSTICS: -DEBUG_INFO_IMPLICIT_RECEIVER_SMARTCAST
 
@@ -19,3 +19,7 @@ fun A.foo() {
         ++a
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+ifExpression, incrementDecrementExpression, integerLiteral, interfaceDeclaration, intersectionType, isExpression,
+propertyDeclaration, smartcast, thisExpression */

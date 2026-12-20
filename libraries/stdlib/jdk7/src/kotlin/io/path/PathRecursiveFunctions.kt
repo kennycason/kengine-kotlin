@@ -56,6 +56,7 @@ import java.nio.file.attribute.BasicFileAttributes
  *   `true` to recursively copy the target of a symbolic link.
  * @param overwrite `false` to throw if a destination entry already exists.
  *   `true` to overwrite existing destination entries.
+ * @return the [target] path.
  * @throws NoSuchFileException if the entry located by this path does not exist.
  * @throws FileSystemException if [target] is an entry inside the source subtree.
  * @throws FileAlreadyExistsException if a destination entry already exists and [overwrite] is `false`.
@@ -71,6 +72,7 @@ import java.nio.file.attribute.BasicFileAttributes
  */
 @ExperimentalPathApi
 @SinceKotlin("1.8")
+@IgnorableReturnValue
 public fun Path.copyToRecursively(
     target: Path,
     onError: (source: Path, target: Path, exception: Exception) -> OnErrorResult = { _, _, exception -> throw exception },
@@ -143,6 +145,7 @@ public fun Path.copyToRecursively(
  *   `true` to recursively copy the target of a symbolic link.
  * @param copyAction the function to call for copying source entries to their destination path rooted in [target].
  *   By default, performs "directory merge" operation.
+ * @return the [target] path.
  * @throws NoSuchFileException if the entry located by this path does not exist.
  * @throws FileSystemException if [target] is an entry inside the source subtree.
  * @throws IOException if any errors occur while copying.
@@ -156,6 +159,7 @@ public fun Path.copyToRecursively(
  */
 @ExperimentalPathApi
 @SinceKotlin("1.8")
+@IgnorableReturnValue
 public fun Path.copyToRecursively(
     target: Path,
     onError: (source: Path, target: Path, exception: Exception) -> OnErrorResult = { _, _, exception -> throw exception },
@@ -198,10 +202,61 @@ public fun Path.copyToRecursively(
 
     val normalizedTarget = target.normalize()
 
-    fun destination(source: Path): Path {
+    fun validatePathsWithDifferentNameCount(
+        target: Path, relativeTargetPath: Path, resolvedTargetPath: Path,
+        source: Path, relativeSourcePath: Path, resolvedSourcePath: Path
+    ) {
+        val targetNameCount = target.nameCount
+        val sourceNameCount = source.nameCount
+
+        // Different filesystems can interpret the same path differently, for example, an empty path
+        // can have a single segment in one filesystem, but zero segments in another.
+        // To gracefully handle such discrepancies, let's only check that relative path's resolution
+        // in one filesystem will increase the number of segments by the same amount as in another.
+        if (resolvedTargetPath.nameCount - targetNameCount != resolvedSourcePath.nameCount - sourceNameCount) {
+            val sourceSegments = relativeSourcePath.joinToString(", ", prefix = "[", postfix = "]") { "\"${it}\"" }
+            val targetSegments = relativeTargetPath.joinToString(", ", prefix = "[", postfix = "]") { "\"${it}\"" }
+            throw IllegalFileNameException(
+                resolvedSourcePath,
+                resolvedTargetPath,
+                "Source path, when resolved in the target directory, " +
+                        "has a different number of name elements (parts relative to the source root: $sourceSegments) " +
+                        "than the target path (parts relative to the target root: $targetSegments)."
+            )
+        }
+    }
+
+    fun destination(source: Path, skipValidation: Boolean = false): Path {
         val relativePath = source.relativeTo(this@copyToRecursively)
-        val destination = target.resolve(relativePath.pathString)
-        if (!destination.normalize().startsWith(normalizedTarget)) {
+
+        // Source and target filesystems may use different path separators,
+        // so the only correct way to resolve a relative path from a source filesystem against
+        // a directory in a destination filesystem is by taking all its segments individually
+        // and resolving a file path starting from the `target`.
+        val destination = if (source.fileSystem === target.fileSystem) {
+            target.resolve(relativePath)
+        } else if (relativePath.nameCount > 0) {
+            val firstName = relativePath.getName(0).toString()
+            val trailingNames = Array(relativePath.nameCount - 1) {
+                relativePath.getName(it + 1).toString()
+            }
+            val relativeTargetPath = target.fileSystem.getPath(firstName, *trailingNames)
+            val resolved = target.resolve(relativeTargetPath)
+            // If the relative path has different name count in source and target filesystems,
+            // it may indicate that these filesystems may treat some of the segments differently,
+            // which could lead to different directory trees.
+            // Let's inspect the path and figure out if it's the case.
+            if (!skipValidation && relativeTargetPath.nameCount != relativePath.nameCount) {
+                validatePathsWithDifferentNameCount(
+                    target = target, relativeTargetPath = relativeTargetPath, resolvedTargetPath = resolved,
+                    source = this@copyToRecursively, relativeSourcePath = relativePath, resolvedSourcePath = source
+                )
+            }
+            resolved
+        } else {
+            target
+        }
+        if (!skipValidation && !destination.normalize().startsWith(normalizedTarget)) {
             throw IllegalFileNameException(
                 source,
                 destination,
@@ -212,7 +267,7 @@ public fun Path.copyToRecursively(
     }
 
     fun error(source: Path, exception: Exception): FileVisitResult {
-        return onError(source, destination(source), exception).toFileVisitResult()
+        return onError(source, destination(source, skipValidation = true), exception).toFileVisitResult()
     }
 
     val stack = arrayListOf<Path>()
@@ -353,14 +408,16 @@ private fun Path.deleteRecursivelyImpl(): List<Exception> {
     val collector = ExceptionsCollector()
     var useInsecure = true
 
-    // TODO: KT-54077
-    this.parent?.let { parent ->
+    // Will be `null` if this is a root, like a `/` on a Unix-like system, or `C:` on Windows
+    fileName?.let { fileName ->
+        val parent = this.parent // is `null` for single-component relative paths
+            ?: fileSystem.getPath("") // in that case, use the current working directory
         val directoryStream = try { Files.newDirectoryStream(parent) } catch (_: Throwable) { null }
         directoryStream?.use { stream ->
             if (stream is SecureDirectoryStream<Path>) {
                 useInsecure = false
                 collector.path = parent
-                stream.handleEntry(this.fileName, null, collector)
+                stream.handleEntry(fileName, null, collector)
             }
         }
     }
@@ -404,10 +461,10 @@ private fun SecureDirectoryStream<Path>.handleEntry(name: Path, parent: Path?, c
             // If something went wrong trying to delete the contents of the
             // directory, don't try to delete the directory as it will probably fail.
             if (preEnterTotalExceptions == collector.totalExceptions) {
-                tryIgnoreNoSuchFileException { this.deleteDirectory(name) }
+                val _ = tryIgnoreNoSuchFileException { this.deleteDirectory(name) }
             }
         } else {
-            tryIgnoreNoSuchFileException { this.deleteFile(name) } // deletes symlink itself, not its target
+            val _ = tryIgnoreNoSuchFileException { this.deleteFile(name) } // deletes symlink itself, not its target
         }
     }
 

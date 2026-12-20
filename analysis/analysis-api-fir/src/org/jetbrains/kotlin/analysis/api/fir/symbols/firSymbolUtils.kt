@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -11,13 +11,18 @@ import org.jetbrains.kotlin.analysis.api.fir.KaSymbolByFirBuilder
 import org.jetbrains.kotlin.analysis.api.fir.utils.asKaInitializerValue
 import org.jetbrains.kotlin.analysis.api.impl.base.KaBaseContextReceiver
 import org.jetbrains.kotlin.analysis.api.impl.base.symbols.asKaSymbolModality
+import org.jetbrains.kotlin.analysis.api.symbols.KaContextParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.FirDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
+import org.jetbrains.kotlin.fir.declarations.FirTypeParameter
+import org.jetbrains.kotlin.fir.declarations.FirTypeParameterRefsOwner
+import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.declarations.utils.modality
 import org.jetbrains.kotlin.fir.expressions.FirPropertyAccessExpression
 import org.jetbrains.kotlin.fir.references.impl.FirPropertyFromParameterResolvedNamedReference
@@ -26,20 +31,18 @@ import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.ConeDynamicType
 import org.jetbrains.kotlin.fir.types.create
-import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
-import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
-
-internal fun FirCallableSymbol<*>.invalidModalityError(): Nothing {
-    errorWithAttachment("Symbol modality should not be null, looks like the FIR symbol was not properly resolved") {
-        withFirEntry("fir", this@invalidModalityError.fir)
-    }
-}
 
 internal fun FirFunctionSymbol<*>.createKtValueParameters(builder: KaSymbolByFirBuilder): List<KaValueParameterSymbol> {
     return fir.valueParameters.map { valueParameter ->
         builder.variableBuilder.buildValueParameterSymbol(valueParameter.symbol)
+    }
+}
+
+internal fun FirCallableSymbol<*>.createKaContextParameters(builder: KaSymbolByFirBuilder): List<KaContextParameterSymbol> {
+    return fir.contextParameters.map { contextParameter ->
+        builder.variableBuilder.buildContextParameterSymbol(contextParameter.symbol)
     }
 }
 
@@ -62,34 +65,34 @@ internal fun <D> FirBasedSymbol<D>.createRegularKtTypeParameters(
 internal fun FirCallableSymbol<*>.createContextReceivers(
     builder: KaSymbolByFirBuilder
 ): List<KaContextReceiver> {
-    return resolvedContextReceivers.map { createContextReceiver(builder, it) }
+    return contextParameterSymbols.map { createContextReceiver(builder, it) }
 }
 
 internal fun FirRegularClassSymbol.createContextReceivers(
     builder: KaSymbolByFirBuilder
 ): List<KaContextReceiver> {
-    return resolvedContextReceivers.map { createContextReceiver(builder, it) }
+    return resolvedContextParameters.map { createContextReceiver(builder, it.symbol) }
 }
 
 private fun createContextReceiver(
     builder: KaSymbolByFirBuilder,
-    contextReceiver: FirContextReceiver
+    contextParameter: FirValueParameterSymbol
 ) = KaBaseContextReceiver(
-    builder.typeBuilder.buildKtType(contextReceiver.typeRef),
-    contextReceiver.customLabelName,
+    builder.typeBuilder.buildKtType(contextParameter.resolvedReturnType),
+    contextParameter.name,
     builder.token
 )
 
 internal fun FirCallableSymbol<*>.getCallableId(): CallableId? {
     return when {
         origin == FirDeclarationOrigin.DynamicScope -> null
-        callableId.isLocal -> null
+        isLocal -> null
         else -> callableId
     }
 }
 
 internal fun FirClassLikeSymbol<*>.getClassId(): ClassId? =
-    classId.takeUnless { it.isLocal }
+    classId.takeUnless { isLocal }
 
 internal fun FirCallableSymbol<*>.dispatchReceiverType(
     builder: KaSymbolByFirBuilder,

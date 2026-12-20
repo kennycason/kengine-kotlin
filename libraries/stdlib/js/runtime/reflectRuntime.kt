@@ -1,42 +1,52 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package kotlin.js
 
+import kotlin.internal.UsedFromCompilerGeneratedCode
+import kotlin.internal.throwUnsupportedOperationException
 import kotlin.reflect.KProperty
 
+@UsedFromCompilerGeneratedCode
 internal fun getPropertyCallableRef(
-    name: String,
+    name: String?,
     paramCount: Int,
     superType: dynamic,
     getter: dynamic,
-    setter: dynamic
+    setter: dynamic,
+    linkageError: String?,
 ): KProperty<*> {
     getter.get = getter
     getter.set = setter
     getter.callableName = name
+
     return getPropertyRefClass(
         getter,
         getKPropMetadata(paramCount, setter),
-        getInterfaceMaskFor(getter, superType)
+        superType
     ).unsafeCast<KProperty<*>>()
 }
 
-internal fun getLocalDelegateReference(name: String, superType: dynamic, mutable: Boolean, lambda: dynamic): KProperty<*> {
-    return getPropertyCallableRef(name, 0, superType, lambda, if (mutable) lambda else null)
+@UsedFromCompilerGeneratedCode
+internal fun getLocalDelegateReference(name: String, superType: dynamic, mutable: Boolean): KProperty<*> {
+    // getPropertyCallableRef will mutate the lambda, so it's important that the lambda is not transformed into a global function.
+    val lambda = @JsNoLifting { throwUnsupportedOperationException("Not supported for local property reference.") }
+    return getPropertyCallableRef(name, 0, superType, lambda, if (mutable) lambda else null, VOID)
 }
 
-private fun getPropertyRefClass(obj: Ctor, metadata: Metadata, imask: BitMask): dynamic {
+private fun getPropertyRefClass(obj: Ctor, metadata: Metadata, superType: Ctor): dynamic {
     obj.`$metadata$` = metadata
     obj.constructor = obj
-    obj.`$imask$` = imask
+
+    val symbol = superType.Symbol
+    if (symbol != null) {
+        obj.asDynamic()[symbol] = true
+    }
+    js("Object.assign(obj, superType.prototype)")
     return obj;
 }
-
-private fun getInterfaceMaskFor(obj: Ctor, superType: dynamic): BitMask =
-    obj.`$imask$` ?: implement(arrayOf(superType))
 
 @Suppress("UNUSED_PARAMETER")
 private fun getKPropMetadata(paramCount: Int, setter: Any?): dynamic {
@@ -54,3 +64,19 @@ private val propertyRefClassMetadataCache: Array<Array<dynamic>> = arrayOf<Array
     arrayOf<dynamic>(metadataObject(), metadataObject())  // 2
 )
 
+@UsedFromCompilerGeneratedCode
+internal fun constructCallableReference(
+    callable: dynamic,
+    arity: Int,
+    flags: Int?,
+    signatureId: Any?,
+    name: String?,
+    bounds: Array<Any>?
+): dynamic {
+    callable.callableName = name
+    callable.`$flags` = flags
+    callable.`$arity` = arity
+    callable.`$id` = signatureId
+    callable.`$bound` = bounds
+    return callable
+}

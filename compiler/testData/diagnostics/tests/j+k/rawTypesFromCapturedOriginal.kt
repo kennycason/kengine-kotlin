@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-56616
 
@@ -35,3 +36,6 @@ fun StubBasedPsiElement<*>.foo(): KtStringTemplateExpression? {
     }
     return null
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, javaProperty,
+javaType, lambdaLiteral, localProperty, nullableType, propertyDeclaration, safeCall, starProjection, stringLiteral */

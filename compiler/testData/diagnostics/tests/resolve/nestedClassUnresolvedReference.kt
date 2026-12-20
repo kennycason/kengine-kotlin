@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -DEBUG_INFO_MISSING_UNRESOLVED
 
 fun ch(
@@ -22,3 +22,5 @@ class Outer {
     inner class Inner
     object O
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, nestedClass, objectDeclaration */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // https://youtrack.jetbrains.com/issue/KT-49289
 
 inline fun <T> myRun(f: () -> T): T = f()
@@ -18,3 +18,6 @@ fun bar(arg: Boolean): Int {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, ifExpression, inline, integerLiteral, lambdaLiteral,
+nullableType, typeParameter */

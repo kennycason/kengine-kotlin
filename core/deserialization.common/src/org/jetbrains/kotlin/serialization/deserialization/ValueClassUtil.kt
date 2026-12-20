@@ -1,36 +1,41 @@
 /*
- * Copyright 2010-2022 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.serialization.deserialization
 
+import org.jetbrains.kotlin.descriptors.FullValueClassRepresentation
 import org.jetbrains.kotlin.descriptors.InlineClassRepresentation
-import org.jetbrains.kotlin.descriptors.MultiFieldValueClassRepresentation
 import org.jetbrains.kotlin.descriptors.ValueClassRepresentation
 import org.jetbrains.kotlin.metadata.ProtoBuf
-import org.jetbrains.kotlin.metadata.deserialization.NameResolver
-import org.jetbrains.kotlin.metadata.deserialization.TypeTable
-import org.jetbrains.kotlin.metadata.deserialization.inlineClassUnderlyingType
+import org.jetbrains.kotlin.metadata.deserialization.*
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.types.model.RigidTypeMarker
 
 fun <T : RigidTypeMarker> ProtoBuf.Class.loadValueClassRepresentation(
+    tryLoadFullValueClass: Boolean,
     nameResolver: NameResolver,
     typeTable: TypeTable,
     typeDeserializer: (ProtoBuf.Type) -> T,
     typeOfPublicProperty: (Name) -> T?,
 ): ValueClassRepresentation<T>? {
-    if (multiFieldValueClassUnderlyingNameCount > 0) {
-        val names = multiFieldValueClassUnderlyingNameList.map { nameResolver.getName(it) }
-        val typeIdCount = multiFieldValueClassUnderlyingTypeIdCount
-        val typeCount = multiFieldValueClassUnderlyingTypeCount
-        val types = when (typeIdCount to typeCount) {
-            names.size to 0 -> multiFieldValueClassUnderlyingTypeIdList.map { typeTable[it] }
-            0 to names.size -> multiFieldValueClassUnderlyingTypeList
-            else -> error("class ${nameResolver.getName(fqName)} has illegal multi-field value class representation")
-        }.map(typeDeserializer)
-        return MultiFieldValueClassRepresentation(names zip types)
+    val hasJvmInline = annotationList.any {
+        val annotationId = nameResolver.getClassId(it.id)
+        annotationId.relativeClassName.asString() == "JvmInline" && annotationId.packageFqName.asString() == "kotlin.jvm"
+    }
+    if (!hasJvmInline && tryLoadFullValueClass && Flags.IS_VALUE_CLASS.get(flags) && !hasInlineClassUnderlyingPropertyName()) {
+        val modality = Flags.MODALITY.get(flags)
+        val isAbstractOrSealed = modality == ProtoBuf.Modality.ABSTRACT || modality == ProtoBuf.Modality.SEALED
+        val fields = if (isAbstractOrSealed) {
+            null
+        } else {
+            val primaryConstructor = constructorList.singleOrNull { !Flags.IS_SECONDARY.get(it.flags) } ?: return null
+            primaryConstructor.valueParameterList.map {
+                nameResolver.getName(it.name) to typeDeserializer(it.type(typeTable))
+            }
+        }
+        return FullValueClassRepresentation(fields)
     }
 
     if (hasInlineClassUnderlyingPropertyName()) {

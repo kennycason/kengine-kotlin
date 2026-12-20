@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: TableView.java
 
@@ -31,3 +31,6 @@ fun foo(
     javaTable.selection = selection
     kotlinTable.selection = selection
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, flexibleType, functionDeclaration, javaProperty, javaType,
+nullableType, override, typeParameter */

@@ -6,27 +6,31 @@
 package org.jetbrains.kotlin.ir.backend.js.lower
 
 import org.jetbrains.kotlin.backend.common.*
+import org.jetbrains.kotlin.backend.common.ir.PreSerializationJsSymbols
 import org.jetbrains.kotlin.backend.common.ir.syntheticBodyIsNotSupported
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
-import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
+import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
 import org.jetbrains.kotlin.ir.backend.js.transformers.irToJs.FunctionWithJsFuncAnnotationInliner
 import org.jetbrains.kotlin.ir.backend.js.transformers.irToJs.translateJsCodeIntoStatementList
 import org.jetbrains.kotlin.ir.backend.js.utils.emptyScope
-import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
+import org.jetbrains.kotlin.ir.builders.irAnnotation
+import org.jetbrains.kotlin.ir.builders.irBlock
+import org.jetbrains.kotlin.ir.builders.irCall
+import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.util.constructors
+import org.jetbrains.kotlin.ir.util.isInlineParameter
 import org.jetbrains.kotlin.ir.util.parentDeclarationsWithSelf
-import org.jetbrains.kotlin.ir.util.toIrConst
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.js.backend.JsToStringGenerationVisitor
@@ -36,8 +40,11 @@ import org.jetbrains.kotlin.js.sourceMap.SourceMap3Builder
 import org.jetbrains.kotlin.js.sourceMap.SourceMapBuilderConsumer
 import org.jetbrains.kotlin.js.util.TextOutputImpl
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import java.io.File
+
+private typealias InlinableLambdaCapturingReporter = (IrExpression, IrValueDeclaration, IrDeclaration) -> Unit
 
 /**
  * Outlines `kotlin.js.js(code: String)` calls where the JavaScript code passed as a string literal references Kotlin locals.
@@ -80,13 +87,18 @@ import java.io.File
  *
  * The outlined functions are inlined again later by [FunctionWithJsFuncAnnotationInliner] during the codegen phase.
  */
-class JsCodeOutliningLowering(val backendContext: JsIrBackendContext) : BodyLoweringPass {
+class JsCodeOutliningLowering(
+    val loweringContext: LoweringContext,
+    val reportInlinableFunctionCaptured: InlinableLambdaCapturingReporter? = null,
+) : BodyLoweringPass {
+    private val symbols = loweringContext.symbols as PreSerializationJsSymbols
+
     override fun lower(irBody: IrBody, container: IrDeclaration) {
         // Fast path to avoid tracking locals scopes for bodies without js() calls
-        if (!irBody.containsCallsTo(backendContext.intrinsics.jsCode))
+        if (!irBody.containsCallsTo(symbols.jsCode))
             return
 
-        val replacer = JsCodeOutlineTransformer(backendContext, container)
+        val replacer = JsCodeOutlineTransformer(loweringContext, container, reportInlinableFunctionCaptured)
         irBody.transformChildrenVoid(replacer)
 
         val outlinedFunctions = replacer.outlinedFunctions
@@ -106,7 +118,7 @@ class JsCodeOutliningLowering(val backendContext: JsIrBackendContext) : BodyLowe
         when (irBody) {
             is IrBlockBody -> irBody.statements.addAll(0, outlinedFunctions)
             is IrExpressionBody -> {
-                val builder = backendContext.createIrBuilder(container.symbol)
+                val builder = loweringContext.createIrBuilder(container.symbol)
                 irBody.expression = builder.irBlock(irBody.startOffset, irBody.endOffset) {
                     +outlinedFunctions
                     +irBody.expression
@@ -123,7 +135,7 @@ class JsCodeOutliningLowering(val backendContext: JsIrBackendContext) : BodyLowe
 
 private fun IrElement.containsCallsTo(symbol: IrFunctionSymbol): Boolean {
     var result = false
-    acceptChildrenVoid(object : IrElementVisitorVoid {
+    acceptChildrenVoid(object : IrVisitorVoid() {
         override fun visitElement(element: IrElement) {
             if (result) return
             element.acceptChildrenVoid(this)
@@ -142,9 +154,11 @@ private fun IrElement.containsCallsTo(symbol: IrFunctionSymbol): Boolean {
 }
 
 private class JsCodeOutlineTransformer(
-    val backendContext: JsIrBackendContext,
+    val loweringContext: LoweringContext,
     val container: IrDeclaration,
+    val reportInlinableLambdaCaptured: InlinableLambdaCapturingReporter?,
 ) : IrElementTransformerVoid() {
+    private val symbols = loweringContext.symbols as PreSerializationJsSymbols
     val outlinedFunctions = mutableListOf<IrFunction>()
 
     val localScopes: MutableList<HashMap<String, IrValueDeclaration>> =
@@ -152,7 +166,7 @@ private class JsCodeOutlineTransformer(
 
     init {
         if (container is IrFunction) {
-            container.valueParameters.forEach {
+            container.parameters.forEach {
                 registerValueDeclaration(it)
             }
         }
@@ -207,19 +221,27 @@ private class JsCodeOutlineTransformer(
     }
 
     fun outlineJsCodeIfNeeded(expression: IrCall): IrExpression? {
-        if (expression.symbol != backendContext.intrinsics.jsCode)
+        if (expression.symbol != symbols.jsCode)
             return null
 
-        val jsCodeArg = expression.getValueArgument(0) ?: compilationException("Expected js code string", expression)
-        val jsStatements = translateJsCodeIntoStatementList(jsCodeArg, backendContext, container) ?: return null
+        val jsCodeArg = expression.arguments[0] ?: compilationException("Expected js code string", expression)
+        val jsStatements = translateJsCodeIntoStatementList(jsCodeArg, container) ?: return null
 
         // Collect used Kotlin local variables and parameters.
         val scope = JsScopesCollector().apply { acceptList(jsStatements) }
-        val localsUsageCollector = KotlinLocalsUsageCollector(scope, ::findValueDeclarationWithName).apply { acceptList(jsStatements) }
+        val localsUsageCollector =
+            KotlinLocalsUsageCollector(scope, ::findValueDeclarationWithName).apply { acceptList(jsStatements) }
         val kotlinLocalsUsedInJs = localsUsageCollector.usedLocals
 
         if (kotlinLocalsUsedInJs.isEmpty())
             return null
+
+        if (reportInlinableLambdaCaptured != null) {
+            for (capturedLocal in kotlinLocalsUsedInJs.values) {
+                if (capturedLocal !is IrValueParameter || !capturedLocal.isInlineParameter()) continue
+                reportInlinableLambdaCaptured(jsCodeArg, capturedLocal, container)
+            }
+        }
 
         // Building outlined IR function skeleton
         val outlinedFunction = createOutlinedFunction(kotlinLocalsUsedInJs)
@@ -228,23 +250,21 @@ private class JsCodeOutlineTransformer(
 
         // Building JS Ast function
         val newFun = createJsFunction(jsStatements, kotlinLocalsUsedInJs)
-        val (jsFunCode, sourceMap) = printJsCodeWithDebugInfo(newFun)
-        annotation.putValueArgument(0, jsFunCode.toIrConst(backendContext.irBuiltIns.stringType))
-        annotation.putValueArgument(1, sourceMap.toIrConst(backendContext.irBuiltIns.stringType))
+        val [jsFunCode, sourceMap] = printJsCodeWithDebugInfo(newFun)
+        annotation.arguments[0] = JsIrBuilder.buildString(loweringContext.irBuiltIns.stringType, jsFunCode)
+        annotation.arguments[1] = JsIrBuilder.buildString(loweringContext.irBuiltIns.stringType, sourceMap)
 
-        return with(backendContext.createIrBuilder(container.symbol)) {
+        return with(loweringContext.createIrBuilder(container.symbol)) {
             irCall(outlinedFunction).apply {
-                kotlinLocalsUsedInJs.values.forEachIndexed { index, local ->
-                    putValueArgument(index, irGet(local))
-                }
+                arguments.assignFrom(kotlinLocalsUsedInJs.values, ::irGet)
             }
         }
     }
 
-    private fun addSpecialAnnotation(outlinedFunction: IrSimpleFunction): IrConstructorCall {
-        val builder = backendContext.createIrBuilder(outlinedFunction.symbol)
-        val annotation = builder.irCallConstructor(
-            backendContext.intrinsics.jsOutlinedFunctionAnnotationSymbol.constructors.first(),
+    private fun addSpecialAnnotation(outlinedFunction: IrSimpleFunction): IrAnnotation {
+        val builder = loweringContext.createIrBuilder(outlinedFunction.symbol)
+        val annotation = builder.irAnnotation(
+            symbols.jsOutlinedFunctionAnnotationSymbol.constructors.first(),
             typeArguments = emptyList(),
         )
         outlinedFunction.annotations += annotation
@@ -282,7 +302,6 @@ private class JsCodeOutlineTransformer(
             File("."),
             sourceMapBuilder,
             SourceFilePathResolver(emptyList()),
-            provideCurrentModuleContent = false,
             provideExternalModuleContent = false,
         )
         JsToStringGenerationVisitor(jsCode, sourceMapBuilderConsumer).accept(jsFunction)
@@ -290,16 +309,16 @@ private class JsCodeOutlineTransformer(
     }
 
     private fun createOutlinedFunction(kotlinLocalsUsedInJs: Map<JsName, IrValueDeclaration>): IrSimpleFunction {
-        val outlinedFunction = backendContext.irFactory.buildFun {
+        val outlinedFunction = loweringContext.irFactory.buildFun {
             val containerName = (container as? IrDeclarationWithName)?.name?.asString()
             name = Name.identifier(containerName?.let { "$it\$outlinedJsCode\$" } ?: "outlinedJsCode\$")
-            returnType = backendContext.dynamicType
+            returnType = symbols.dynamicType
             visibility = DescriptorVisibilities.LOCAL
             isExternal = true
             origin = JsCodeOutliningLowering.OUTLINED_JS_CODE_ORIGIN
         }
         // We don't need this function's body. Using empty block body stub, because some code might expect all functions to have bodies.
-        outlinedFunction.body = backendContext.irFactory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET)
+        outlinedFunction.body = loweringContext.irFactory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET)
 
         kotlinLocalsUsedInJs.values.forEach { local ->
             outlinedFunction.addValueParameter {
@@ -332,15 +351,19 @@ class JsScopesCollector : RecursiveJsVisitor() {
     override fun visitVars(x: JsVars) {
         super.visitVars(x)
         val currentScope = functionsStack.last()
-        x.vars.forEach { currentScope.add(it.name.ident) }
+        x.vars.flatMap { it.declarable.names }.forEach { name ->
+            currentScope.add(name.ident)
+        }
     }
 
     override fun visitFunction(x: JsFunction) {
         val parentScope = functionsStack.last()
         val newScope = Scope(parentScope).apply {
-            val name = x.name?.ident
-            if (name != null) add(name)
-            x.parameters.forEach { add(it.name.ident) }
+            val funcName = x.name?.ident
+            if (funcName != null) add(funcName)
+            x.parameters.flatMap { it.declarable.names }.forEach { name ->
+                add(name.ident)
+            }
         }
         functionsStack.push(newScope)
         functionalScopes[x] = newScope
@@ -359,10 +382,9 @@ private class KotlinLocalsUsageCollector(
 ) : RecursiveJsVisitor() {
     private val functionStack = mutableListOf<JsFunction?>(null)
     private val processedNames = mutableSetOf<String>()
-    private val kotlinLocalsUsedInJs = mutableMapOf<JsName, IrValueDeclaration>()
 
     val usedLocals: Map<JsName, IrValueDeclaration>
-        get() = kotlinLocalsUsedInJs
+        field = linkedMapOf<JsName, IrValueDeclaration>()
 
     override fun visitFunction(x: JsFunction) {
         functionStack.push(x)
@@ -378,7 +400,7 @@ private class KotlinLocalsUsageCollector(
         // Keeping track of processed names to avoid registering them multiple times
         if (processedNames.add(name.ident) && !name.isDeclaredInsideJsCode()) {
             findValueDeclarationWithName(name.ident)?.let {
-                kotlinLocalsUsedInJs[name] = it
+                usedLocals[name] = it
             }
         }
     }

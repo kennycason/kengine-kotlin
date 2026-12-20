@@ -7,13 +7,15 @@ package org.jetbrains.kotlin.plugin.sandbox.fir
 
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
+import org.jetbrains.kotlin.compiler.plugin.registerExtension
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.fir.extensions.FirExtensionApiInternals
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
-import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import org.jetbrains.kotlin.plugin.sandbox.fir.generators.*
+import org.jetbrains.kotlin.plugin.sandbox.fir.supertypeswithoverrides.MissingOverrideStatusTransformer
+import org.jetbrains.kotlin.plugin.sandbox.fir.supertypeswithoverrides.SimpleAddSupertypeExtension
 import org.jetbrains.kotlin.plugin.sandbox.fir.types.FirNumberSignAttributeExtension
-import org.jetbrains.kotlin.plugin.sandbox.fir.types.ComposableLikeFunctionTypeKindExtension
+import org.jetbrains.kotlin.plugin.sandbox.fir.types.SandboxFunctionTypeKindExtension
 import org.jetbrains.kotlin.plugin.sandbox.ir.GeneratedDeclarationsIrBodyFiller
 
 class FirPluginPrototypeExtensionRegistrar : FirExtensionRegistrar() {
@@ -28,7 +30,7 @@ class FirPluginPrototypeExtensionRegistrar : FirExtensionRegistrar() {
         +::PluginAdditionalCheckers
         +::FirNumberSignAttributeExtension
         +::AlgebraReceiverInjector
-        +::ComposableLikeFunctionTypeKindExtension
+        +::SandboxFunctionTypeKindExtension
         @OptIn(FirExtensionApiInternals::class)
         +::DataFrameLikeCallsRefinementExtension
         +::DataFrameLikeReturnTypeInjector
@@ -39,6 +41,8 @@ class FirPluginPrototypeExtensionRegistrar : FirExtensionRegistrar() {
         +::TopLevelPrivateSuspendFunctionGenerator
         +::ExternalClassGenerator
         +::AdditionalMembersGenerator
+        +::MemberFunctionWithAnnotatedParametersGenerator
+        +::SamInterfaceFunctionGenerator
         +::CompanionGenerator
         +::MembersOfSerializerGenerator
         +::DataFrameLikeTypeMembersGenerator
@@ -47,15 +51,21 @@ class FirPluginPrototypeExtensionRegistrar : FirExtensionRegistrar() {
         +::NestedClassGeneratorWithLocalClassesSupport
         +::NestedClassSupertypesDependantOnAnnotationArgumentAdder
         +::SupertypesDependantOnAnnotationArgumentComponent
+
+        // Test generators for https://github.com/JetBrains/kotlin/pull/5466
+        +::MissingOverrideStatusTransformer
+        +::SimpleAddSupertypeExtension
     }
 }
 
 class FirPluginPrototypeComponentRegistrar : CompilerPluginRegistrar() {
+    override val pluginId: String get() = "org.jetbrains.kotlin.plugin.sandbox"
+
     override val supportsK2: Boolean
         get() = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
-        FirExtensionRegistrarAdapter.registerExtension(FirPluginPrototypeExtensionRegistrar())
+        FirExtensionRegistrar.registerExtension(FirPluginPrototypeExtensionRegistrar())
         IrGenerationExtension.registerExtension(GeneratedDeclarationsIrBodyFiller())
     }
 }

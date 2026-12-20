@@ -1,6 +1,7 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
+// LANGUAGE: -StrictEquals
+//  ^^^ KT-88389
 
 // MODULE: m1-common
 // FILE: common.kt
@@ -18,3 +19,6 @@ package kotlin.jvm
 
 @JvmInline
 actual value class VC(val a: Any)
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, expect, primaryConstructor, propertyDeclaration,
+value */

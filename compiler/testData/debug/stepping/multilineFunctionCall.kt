@@ -10,9 +10,15 @@ fun box() {
 fun foo(i: Int) {
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:6 box
 // test.kt:5 box
+// test.kt:11 foo
+// test.kt:8 box
+
+// EXPECTATIONS NATIVE
+// test.kt:5 box
+// test.kt:10 foo
 // test.kt:11 foo
 // test.kt:8 box
 
@@ -22,7 +28,7 @@ fun foo(i: Int) {
 // test.kt:8 box
 
 // EXPECTATIONS WASM
-// test.kt:6 $box
-// test.kt:5 $box
-// test.kt:11 $foo
-// test.kt:8 $box
+// test.kt:6 $box (12)
+// test.kt:5 $box (4)
+// test.kt:11 $foo (1)
+// test.kt:8 $box (1)

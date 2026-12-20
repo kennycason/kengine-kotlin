@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-62473
 // WITH_STDLIB
 
@@ -9,3 +9,6 @@ fun test(a: A) {
     @Suppress("UNCHECKED_CAST")
     result += (a.list as List<Int>).filter { it > 0 }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, comparisonExpression, functionDeclaration, integerLiteral,
+lambdaLiteral, localProperty, primaryConstructor, propertyDeclaration, starProjection, stringLiteral */

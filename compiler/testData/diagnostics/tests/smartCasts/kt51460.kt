@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-51460
 
 abstract class A {
@@ -16,3 +16,6 @@ abstract class A {
 
     class C(override val a: A?): A()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, isExpression, localProperty, nestedClass,
+nullableType, override, primaryConstructor, propertyDeclaration */

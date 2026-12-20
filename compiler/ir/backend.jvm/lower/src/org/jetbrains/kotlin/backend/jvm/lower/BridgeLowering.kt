@@ -10,26 +10,35 @@ import org.jetbrains.kotlin.backend.common.ir.syntheticBodyIsNotSupported
 import org.jetbrains.kotlin.backend.common.lower.SpecialMethodWithDefaultInfo
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.irNot
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.jvm.*
 import org.jetbrains.kotlin.backend.jvm.ir.*
 import org.jetbrains.kotlin.backend.jvm.mapping.MethodSignatureMapper
 import org.jetbrains.kotlin.codegen.AsmUtil
+import org.jetbrains.kotlin.config.JVMConfigurationKeys
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.addFunction
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.declarations.IrParameterKind.DispatchReceiver
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.types.isNullable
+import org.jetbrains.kotlin.ir.types.addAnnotations
 import org.jetbrains.kotlin.ir.types.isPrimitiveType
 import org.jetbrains.kotlin.ir.types.makeNullable
+import org.jetbrains.kotlin.ir.types.removeAnnotations
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.load.java.JvmAnnotationNames
+import org.jetbrains.kotlin.name.JvmStandardClassIds
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.resolve.descriptorUtil.EXACT_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.resolve.descriptorUtil.NO_INFER_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.utils.SmartList
+import org.jetbrains.kotlin.utils.memoryOptimizedPlus
 import org.jetbrains.org.objectweb.asm.Type
 import org.jetbrains.org.objectweb.asm.commons.Method
 
@@ -108,16 +117,15 @@ import org.jetbrains.org.objectweb.asm.commons.Method
  * the same signature already exists in a superclass. We only diverge from this idea to match the behavior of
  * the JVM backend in a few corner cases.
  */
-@PhaseDescription(
-    name = "Bridge",
-    description = "Generate bridges",
-    prerequisite = [JvmInlineClassLowering::class, InheritedDefaultMethodsOnClassesLowering::class]
-)
+@PhasePrerequisites(JvmInlineClassLowering::class, InheritedDefaultMethodsOnClassesLowering::class)
 internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPass {
+    private val useEnhancedBridges = context.config.languageVersionSettings.supportsFeature(LanguageFeature.JvmEnhancedBridges)
+
     // Represents a synthetic bridge to `overridden` with a precomputed signature
     private class Bridge(
         val overridden: IrSimpleFunction,
         val signature: Method,
+        val isErroneous: Boolean,
         val overriddenSymbols: MutableList<IrSimpleFunctionSymbol> = mutableListOf()
     )
 
@@ -125,12 +133,19 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         // Bridges in DefaultImpls classes are handled in InterfaceLowering.
         if (irClass.origin == JvmLoweredDeclarationOrigin.DEFAULT_IMPLS || irClass.isAnnotationClass) return
 
-        val bridgeTargets = irClass.functions.filterTo(SmartList()) { it.isPotentialBridgeTarget() }
+        val bridgeTargets = irClass.functions.mapNotNullTo(SmartList()) { it.asBridgeTargetOrNull() }
         if (bridgeTargets.isEmpty()) return
 
-        bridgeTargets.forEach { createBridges(irClass, it) }
+        // Only @JvmExposeBoxed targets consult this set, so skip building it in the common case.
+        val bridgeTargetFunctions: Set<IrSimpleFunction> =
+            if (bridgeTargets.any { it.function.hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) })
+                bridgeTargets.mapTo(hashSetOf()) { it.function }
+            else
+                emptySet()
 
-        if (irClass.isSingleFieldValueClass) {
+        bridgeTargets.forEach { createBridges(irClass, it.function, it.specialBridgeOrNull, bridgeTargetFunctions) }
+
+        if (irClass.isInlineClass) {
             // Inline class (implementing 'MutableCollection<T>', where T is Int or an inline class mapped to Int)
             // can contain a static replacement for a function 'remove', which forces value parameter boxing
             // in order to avoid signature clash with 'remove(int)' method in 'java.util.List'.
@@ -140,43 +155,61 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
                 original != null && MethodSignatureMapper.shouldBoxSingleValueParameterForSpecialCaseOfRemove(original)
             }
             if (remove != null) {
-                remove.valueParameters.last().let {
+                remove.parameters.last().let {
                     it.type = it.type.makeNullable()
                 }
             }
         }
     }
 
-    private fun IrSimpleFunction.isPotentialBridgeTarget(): Boolean {
+    private class BridgeTarget(val function: IrSimpleFunction, val specialBridgeOrNull: SpecialBridge?)
+
+    // If the function is a potential target for a general or special bridges, returns it mapped to a special bridge
+    // Otherwise, returns null
+    private fun IrSimpleFunction.asBridgeTargetOrNull(): BridgeTarget? {
         // Only overrides may need bridges and so in particular, private and static functions do not.
         // Note that this includes the static replacements for inline class functions (which are static, but have
         // overriddenSymbols in order to produce correct signatures in the type mapper).
         if (DescriptorVisibilities.isPrivate(visibility) || isStatic || overriddenSymbols.isEmpty())
-            return false
+            return null
 
         // None of the methods of Any have type parameters and so we will not need bridges for them.
         if (isMethodOfAny())
-            return false
+            return null
 
-        // We don't produce bridges for abstract functions in interfaces.
-        if (isJvmAbstract(context.config.jvmDefaultMode)) {
-            if (parentAsClass.isJvmInterface) {
-                // If function requires a special bridge, we should record it for generic signatures generation.
-                if (specialBridgeOrNull != null) {
-                    this.hasSpecialBridge = true
-                }
-                return false
+        // We don't produce bridges for fake overrides in interfaces.
+        if (isFakeOverride && parentAsClass.isJvmInterface)
+            return null
+
+
+        if (useEnhancedBridges) {
+            val specialBridgeOrNull = this.specialBridgeOrNull
+            val mayNeedSpecialBridge = specialBridgeOrNull != null && isJvmAbstract(context.config.jvmDefaultMode)
+
+            // Finally, the JVM backend also ignores concrete fake overrides whose implementation is directly inherited from an interface.
+            // This is sound, since we do not generate type-specialized versions of fake overrides and if the method
+            // were to override several interface methods the frontend would require a separate implementation.
+            if (!isFakeOverride || resolvesToClass() || mayNeedSpecialBridge)
+                return BridgeTarget(this, specialBridgeOrNull)
+
+            return null
+        } else {
+            // old behavior
+            val isCandidate = if (isJvmAbstract(context.config.jvmDefaultMode)) {
+                !parentAsClass.isJvmInterface
+            } else {
+                !isFakeOverride || resolvesToClass()
             }
-            return true
+            return if (isCandidate) BridgeTarget(this, specialBridgeOrNull) else null
         }
-
-        // Finally, the JVM backend also ignores concrete fake overrides whose implementation is directly inherited from an interface.
-        // This is sound, since we do not generate type-specialized versions of fake overrides and if the method
-        // were to override several interface methods the frontend would require a separate implementation.
-        return !isFakeOverride || resolvesToClass()
     }
 
-    private fun createBridges(irClass: IrClass, irFunction: IrSimpleFunction) {
+    private fun createBridges(
+        irClass: IrClass,
+        irFunction: IrSimpleFunction,
+        specialBridge: SpecialBridge?,
+        bridgeTargetFunctions: Set<IrSimpleFunction>,
+    ) {
         // Track final overrides and bridges to avoid clashes
         val blacklist = mutableSetOf<Method>()
 
@@ -190,11 +223,22 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         }
         // Add the current method to the blacklist if it is concrete or final
         val targetMethod = targetFunction.jvmMethod
-        if (!irFunction.isFakeOverride || irFunction.modality == Modality.FINAL)
+        val targetPropertyIsJvmFieldAnnotated = targetFunction.correspondingPropertySymbol?.owner?.hasJvmFieldAnnotation() == true
+        if (!irFunction.isFakeOverride || (irFunction.modality == Modality.FINAL && !targetPropertyIsJvmFieldAnnotated))
             blacklist += targetMethod
 
-        // Generate special bridges
-        val specialBridge = irFunction.specialBridgeOrNull
+        // Do not generate bridge methods for exposed methods, since we already generate bridges for
+        // their mangled counterparts. Generating both bridges will lead to declaration clash.
+        //
+        // However, if the exposed methods have separate signature to bridges, we need to generate bridges.
+        // For example, when the bridge is using Any?, but the exposed method uses String.
+        if (irFunction.hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) &&
+            irClass.hasNonExposedBridgeTargetCounterpart(irFunction, bridgeTargetFunctions)
+        ) {
+            return
+        }
+
+        // Generate special bridges, but only in classes
         var bridgeTarget = irFunction
         if (specialBridge != null) {
             // If the current function overrides a special bridge then it's possible that we already generated a final
@@ -225,6 +269,8 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
                             // INVOKESPECIAL to call the special bridge implementation in the superclass.
                             // We can be sure that an implementation exists in a superclass,
                             // since we do not generate bridges for fake overrides of interface methods.
+                            // (note that it becomes false if non-abstract fake-overrides special bridges that resolve to default
+                            //  interface methods are allowed in asBridgeTargetOrNull())
                             val overriddenFromClass = irFunction.overriddenFromClass()!!
                             val superBridge = SpecialBridge(
                                 overridden = irFunction,
@@ -234,18 +280,13 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
                                 isFinal = false,
                             )
 
-                            // The part after '?:' is needed for methods with default implementations in collection interfaces:
-                            // MutableMap.remove() and getOrDefault().
-                            val superTarget = overriddenFromClass.takeIf { !it.isFakeOverride || !specialBridge.isOverriding }
-                                ?: specialBridge.overridden
-
-                            if (superBridge.signature == superTarget.jvmMethod) {
+                            if (superBridge.signature == targetFunction.jvmMethod) {
                                 // If the resulting bridge to a super member matches the signature of the bridge callee,
                                 // bridge is not needed.
                                 irFunction
                             } else {
                                 irClass.declarations.remove(irFunction)
-                                irClass.addSpecialBridge(superBridge, superTarget)
+                                irClass.addSpecialBridge(superBridge, targetFunction)
                             }
                         }
 
@@ -299,7 +340,7 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
                     }
                 }
             }
-        } else if (irFunction.isJvmAbstract(context.config.jvmDefaultMode)) {
+        } else if (!useEnhancedBridges && irFunction.isJvmAbstract(context.config.jvmDefaultMode)) {
             // Do not generate bridge methods for abstract methods which do not override a special bridge method.
             // This matches the behavior of the JVM backend, but it does mean that we generate superfluous bridges
             // for abstract methods overriding a special bridge for which we do not create a bridge due to,
@@ -322,6 +363,11 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
             }
         }
 
+        // Some special-related bridge candidates should be considered erroneous, as they would be generated as self-recursive (KT-82651).
+        // Such bridges are generated only in compatibility mode, controlled by LanguageFeature.JvmEnhancedBridges
+        val isErroneousSpecialBridge = specialBridge != null && bridgeTarget.isFakeOverride && !bridgeTarget.resolvesToClass()
+        if (useEnhancedBridges && isErroneousSpecialBridge) return
+
         // Generate common bridges
         val generated = mutableMapOf<Method, Bridge>()
 
@@ -329,9 +375,12 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
             if (override.isFakeOverride) continue
 
             val signature = override.jvmMethod
-            if (targetMethod != signature && signature !in blacklist) {
+            if (signature in blacklist) continue
+
+            val isOverrideOfJvmFieldAnnotatedProperty = targetPropertyIsJvmFieldAnnotated && override.modality != Modality.FINAL
+            if (targetMethod != signature || isOverrideOfJvmFieldAnnotatedProperty) {
                 val bridge = generated.getOrPut(signature) {
-                    Bridge(override, signature)
+                    Bridge(override, signature, isErroneousSpecialBridge)
                 }
                 bridge.overriddenSymbols += override.symbol
             }
@@ -344,6 +393,18 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
             .filter { it.signature !in blacklist }
             .forEach { irClass.addBridge(it, bridgeTarget) }
     }
+
+    // Checks whether an exposed method has a non-exposed counterpart that should own bridge generation.
+    private fun IrClass.hasNonExposedBridgeTargetCounterpart(
+        irFunction: IrSimpleFunction,
+        bridgeTargetFunctions: Set<IrSimpleFunction>,
+    ): Boolean =
+        functions.any {
+            it !== irFunction &&
+                    it in bridgeTargetFunctions &&
+                    it.attributeOwnerId == irFunction.attributeOwnerId &&
+                    !it.hasAnnotation(JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME)
+        }
 
     private fun IrSimpleFunction.isClashingWithPotentialBridge(name: Name, signature: Method): Boolean =
         (!this.isFakeOverride || this.modality == Modality.FINAL) && this.name == name && this.jvmMethod == signature
@@ -378,7 +439,7 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
 
     // List of special bridge methods which were not implemented in Kotlin superclasses.
     private fun IrSimpleFunction.overriddenSpecialBridges(): List<SpecialBridge> {
-        val targetJvmMethod = context.defaultMethodSignatureMapper.mapCalleeToAsmMethod(this)
+        val targetJvmMethod = context.defaultMethodSignatureMapper.mapAsmMethod(findSuperDeclaration(this))
         return allOverridden()
             .filter { it.parentAsClass.isInterface || it.isFromJava() }
             .mapNotNull { it.specialBridgeOrNull }
@@ -399,10 +460,8 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
             // However, we cannot link in the new function as the new accessor for the property, since there might still
             // be references to the original fake override stub.
             copyCorrespondingPropertyFrom(irFunction)
-            dispatchReceiverParameter = thisReceiver?.copyTo(this, type = defaultType)
-            valueParameters = irFunction.valueParameters.map { param ->
-                param.copyTo(this, type = param.type)
-            }
+            thisReceiver?.let { parameters += it.copyTo(this, type = defaultType) }
+            parameters += irFunction.nonDispatchParameters.map { it.copyTo(this, type = it.type) }
             overriddenSymbols = irFunction.overriddenSymbols.toList()
         }
 
@@ -418,13 +477,27 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         }.apply {
             copyAttributes(target)
             copyParametersWithErasure(this@addBridge, bridge.overridden)
-            context.remapMultiFieldValueClassStructure(bridge.overridden, this, parametersMappingOrNull = null)
+            copyBridgeAnnotationsIfNeeded(bridge.overridden, target, bridge.isErroneous)
+
+            val resolvedFakeOverride = target.resolveFakeOverride()
+            val resolvedCorrespondingProperty = resolvedFakeOverride?.correspondingPropertySymbol?.owner
 
             // If target is a throwing stub, bridge also should just throw UnsupportedOperationException.
             // Otherwise, it might throw ClassCastException when downcasting bridge argument to expected type.
             // See KT-49765
             body = if (target.isThrowingStub()) {
                 createThrowingStubBody(context, this)
+            } else if (resolvedCorrespondingProperty?.hasJvmFieldAnnotation() == true) {
+                // @JvmField properties do not get accessors on their own, so there is nothing to delegate to.
+                val backingField = resolvedCorrespondingProperty.backingField!!
+                context.createIrBuilder(symbol, startOffset, endOffset).run {
+                    val expr = when (resolvedFakeOverride) {
+                        resolvedCorrespondingProperty.getter -> irCastIfNeeded(irGetField(irGet(parameters[0]), backingField), returnType)
+                        resolvedCorrespondingProperty.setter -> irSetField(irGet(parameters[0]), backingField, irCastIfNeeded(irGet(parameters[1]), backingField.type))
+                        else -> error("resolved fake override must be either getter or setter")
+                    }
+                    irExprBody(expr)
+                }
             } else {
                 context.createIrBuilder(symbol, startOffset, endOffset).run {
                     irExprBody(delegatingCall(this@apply, target))
@@ -455,7 +528,7 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         val body = this.body as? IrBlockBody ?: return false
         if (body.statements.size != 1) return false
         val irCall = body.statements[0] as? IrCall ?: return false
-        return irCall.symbol == context.ir.symbols.throwUnsupportedOperationException
+        return irCall.symbol == context.symbols.throwUnsupportedOperationException
     }
 
     private fun IrType.isTypeParameterWithPrimitiveUpperBound(): Boolean =
@@ -471,16 +544,16 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
             returnType = specialBridge.substitutedReturnType?.eraseToScope(target.parentAsClass)
                 ?: specialBridge.overridden.returnType.eraseTypeParameters()
         }.apply {
-            target.hasSpecialBridge = true
-
             copyParametersWithErasure(this@addSpecialBridge, specialBridge.overridden, specialBridge.substitutedParameterTypes)
-            context.remapMultiFieldValueClassStructure(specialBridge.overridden, this, parametersMappingOrNull = null)
+            copyBridgeAnnotationsIfNeeded(specialBridge.overridden, target, true)
 
             body = context.createIrBuilder(symbol, startOffset, endOffset).irBlockBody {
                 specialBridge.methodInfo?.let { info ->
-                    valueParameters.take(info.argumentsToCheck).forEach {
-                        +parameterTypeCheck(it, target.valueParameters[it.index].type, info.defaultValueGenerator(this@apply))
-                    }
+                    nonDispatchParameters
+                        .take(info.argumentsToCheck)
+                        .forEach {
+                            +parameterTypeCheck(it, target.parameters[it.indexInParameters].type, info.defaultValueGenerator(this@apply))
+                        }
                 }
                 +irReturn(delegatingCall(this@apply, target, specialBridge.superQualifierSymbol))
             }
@@ -490,7 +563,7 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
             }
 
             if (MethodSignatureMapper.shouldBoxSingleValueParameterForSpecialCaseOfRemove(this)) {
-                valueParameters.last().let {
+                parameters.last().let {
                     it.type = it.type.makeNullable()
                 }
             }
@@ -504,7 +577,7 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         // If there is an existing function that would conflict with a special bridge signature, insert the special bridge
         // code directly as a prelude in the existing method.
         if (specialOverrideSignature == ourSignature) {
-            val argumentsToCheck = valueParameters.take(specialOverrideInfo.argumentsToCheck)
+            val argumentsToCheck = nonDispatchParameters.take(specialOverrideInfo.argumentsToCheck)
             val shouldGenerateParameterChecks = argumentsToCheck.any { !it.type.isNullable() }
             if (shouldGenerateParameterChecks) {
                 // Rewrite the body to check if arguments have wrong type. If so, return the default value, otherwise,
@@ -538,7 +611,7 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         } else {
             // If the signature of this method will be changed in the output to take a boxed argument instead of a primitive,
             // rewrite the argument so that code will be generated for a boxed argument and not a primitive.
-            valueParameters.forEachIndexed { i, p ->
+            nonDispatchParameters.forEachIndexed { i, p ->
                 if (AsmUtil.isPrimitive(context.defaultTypeMapper.mapType(p.type)) && ourSignature.argumentTypes[i].sort == Type.OBJECT) {
                     p.type = p.type.makeNullable()
                 }
@@ -549,32 +622,115 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
     private fun IrBuilderWithScope.parameterTypeCheck(parameter: IrValueParameter, type: IrType, defaultValue: IrExpression) =
         irIfThen(context.irBuiltIns.unitType, irNot(irIs(irGet(parameter), type)), irReturn(defaultValue))
 
+
+    val ignoredMethodAnnotationsFilter: Function1<IrAnnotation, Boolean>
+    val userIgnoredAnnotationsFilter: Function1<IrAnnotation, Boolean>
+
+    init {
+        val userIgnoredAnnotations =
+            context.state.configuration.get(JVMConfigurationKeys.IGNORED_ANNOTATIONS_FOR_BRIDGES)?.toSet() ?: emptySet()
+        userIgnoredAnnotationsFilter = when {
+            userIgnoredAnnotations.isEmpty() -> { _ -> true }
+            userIgnoredAnnotations.contains("*") -> { _ -> false }
+            else -> { it -> !userIgnoredAnnotations.contains(it.classSymbol.owner.kotlinFqName.toString()) }
+        }
+
+        val kotlinIgnoredMethodAnnotations = setOf(
+            JvmStandardClassIds.STRICTFP_ANNOTATION_FQ_NAME,
+            JvmStandardClassIds.SYNCHRONIZED_ANNOTATION_FQ_NAME,
+            JvmStandardClassIds.JVM_NAME,
+            // copying of the following annotations is just useless for bridges, although it breaks nothing
+            JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME,
+            JvmStandardClassIds.JVM_SUPPRESS_WILDCARDS_ANNOTATION_FQ_NAME,
+            JvmStandardClassIds.JVM_OVERLOADS_FQ_NAME,
+        )
+        val ignoredMethodAnnotationNames = userIgnoredAnnotations + kotlinIgnoredMethodAnnotations.map { it.toString() }
+        ignoredMethodAnnotationsFilter = when {
+            userIgnoredAnnotations.contains("*") -> { _ -> false }
+            else -> { it -> !ignoredMethodAnnotationNames.contains(it.classSymbol.owner.kotlinFqName.toString()) }
+        }
+    }
+
+    // some annotations from "kotlin.internal" and "kotlin.jvm" packages can affect types generation, so
+    // they shall not be copied to the bridge methods from targets.
+    val kotlinSpecialTypeAnnotations = setOf(
+        JvmAnnotationNames.ENHANCED_NULLABILITY_ANNOTATION,
+        JvmAnnotationNames.ENHANCED_MUTABILITY_ANNOTATION,
+        JvmSymbols.FLEXIBLE_NULLABILITY_ANNOTATION_FQ_NAME,
+        JvmSymbols.FLEXIBLE_MUTABILITY_ANNOTATION_FQ_NAME,
+        JvmSymbols.FLEXIBLE_VARIANCE_ANNOTATION_FQ_NAME,
+        JvmSymbols.RAW_TYPE_ANNOTATION_FQ_NAME,
+        JvmStandardClassIds.JVM_WILDCARD_ANNOTATION_FQ_NAME,
+        NO_INFER_ANNOTATION_FQ_NAME,
+        EXACT_ANNOTATION_FQ_NAME,
+    )
+
+    fun IrAnnotation.isKotlinSpecialTypeAnnotation() =
+        classId.asSingleFqName() in kotlinSpecialTypeAnnotations
+
+    fun IrAnnotation.isThrowsAnnotation() =
+        classId.asSingleFqName() == JvmStandardClassIds.THROWS_ANNOTATION_FQ_NAME
+
+    // Copies annotations from the bridge target to the bridge function
+    // Similarly to JVM, the following annotations are copied:
+    // - function annotations
+    // - parameters annotations
+    // - parameters types annotations
+    // - return type annotations.
+    // Exceptions are as follows:
+    // - @Throws is taken from the overridden method rather from the target
+    // - some special `kotlin.jvm` annotations (such as @Synchronized) are ignored
+    // - some type annotations actually extend the type system, so they are not copied from the target
+    private fun IrSimpleFunction.copyBridgeAnnotationsIfNeeded(overridden: IrSimpleFunction, target: IrSimpleFunction, isSpecialOrErroneous: Boolean) {
+        if (!useEnhancedBridges) return
+
+        if (isSpecialOrErroneous && (target.origin == IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB || target.isFakeOverride)) {
+            // copying of Kotlin-defined annotations for special bridges seems unnecessary and would result in a lot of changes in
+            // the expected test data
+            return
+        }
+        // from the overridden methods, only @Throws is copied
+        annotations = overridden.copyAnnotations { it.isThrowsAnnotation() } memoryOptimizedPlus
+                target.copyAnnotations(ignoredMethodAnnotationsFilter)
+        // but for types, some annotations are actually a part of the type system, so they are taken from the overridden method,
+        // while others (e.g user-defined) annotations are taken from the bridge target.
+        returnType = returnType.withFilteredAnnotationsFrom(target.returnType)
+
+        for ([bridgeParameter, targetParameter] in this.parameters zip target.parameters) {
+            bridgeParameter.annotations = targetParameter.copyAnnotations(userIgnoredAnnotationsFilter)
+            bridgeParameter.type = bridgeParameter.type.withFilteredAnnotationsFrom(targetParameter.type)
+        }
+    }
+
+    private fun IrType.withFilteredAnnotationsFrom(source: IrType): IrType =
+        removeAnnotations { !it.isKotlinSpecialTypeAnnotation() }
+            .addAnnotations(
+                source.copyAnnotations { !it.isKotlinSpecialTypeAnnotation() && userIgnoredAnnotationsFilter(it) })
+
     private fun IrSimpleFunction.copyParametersWithErasure(
         irClass: IrClass,
         from: IrSimpleFunction,
         substitutedParameterTypes: List<IrType>? = null
     ) {
         val visibleTypeParameters = collectVisibleTypeParameters(this)
-        // This is a workaround for a bug affecting fake overrides. Sometimes we encounter fake overrides
-        // with dispatch receivers pointing at a superclass instead of the current class.
-        dispatchReceiverParameter = irClass.thisReceiver?.copyTo(this, type = irClass.defaultType)
-        extensionReceiverParameter = from.extensionReceiverParameter?.copyWithTypeErasure(this, visibleTypeParameters)
-        valueParameters = if (substitutedParameterTypes != null) {
-            from.valueParameters.zip(substitutedParameterTypes).map { (param, type) ->
-                param.copyWithTypeErasure(this, visibleTypeParameters, type)
+        parameters = from.parameters.map { param ->
+            if (param.kind == DispatchReceiver) {
+                // This is a workaround for a bug affecting fake overrides. Sometimes we encounter fake overrides
+                // with dispatch receivers pointing at a superclass instead of the current class.
+                irClass.thisReceiver!!.copyTo(this, type = irClass.defaultType)
+            } else {
+                val newType = substitutedParameterTypes?.get(param.indexInParameters)
+                param.copyWithTypeErasure(this, visibleTypeParameters, newType)
             }
-        } else {
-            from.valueParameters.map { it.copyWithTypeErasure(this, visibleTypeParameters) }
         }
-        contextReceiverParametersCount = from.contextReceiverParametersCount
     }
 
     private fun IrValueParameter.copyWithTypeErasure(
         target: IrSimpleFunction,
         visibleTypeParameters: Set<IrTypeParameter>,
-        substitutedType: IrType? = null
+        substitutedType: IrType?
     ): IrValueParameter = copyTo(
-        target, IrDeclarationOrigin.BRIDGE,
+        target,
         startOffset = target.startOffset,
         endOffset = target.endOffset,
         type = (substitutedType?.eraseToScope(visibleTypeParameters) ?: type.eraseTypeParameters()),
@@ -592,44 +748,14 @@ internal class BridgeLowering(val context: JvmBackendContext) : ClassLoweringPas
         superQualifierSymbol: IrClassSymbol? = null
     ) = irCastIfNeeded(irBlock {
         +irReturn(irCall(target, origin = IrStatementOrigin.BRIDGE_DELEGATION, superQualifierSymbol = superQualifierSymbol).apply {
-            if (getStructure(target) == null && getStructure(bridge) == null) {
-                for ((param, targetParam) in bridge.explicitParameters.zip(target.explicitParameters)) {
-                    val argument = irGet(param).let { argument ->
-                        if (param == bridge.dispatchReceiverParameter) argument else irCastIfNeeded(argument, targetParam.type.upperBound)
-                    }
-                    putArgument(targetParam, argument)
+            for ([param, targetParam] in bridge.parameters.zip(target.parameters)) {
+                val argument = irGet(param).let { argument ->
+                    if (param == bridge.dispatchReceiverParameter) argument else irCastIfNeeded(argument, targetParam.type.upperBound)
                 }
-            } else {
-                this@irBlock.addBoxedAndUnboxedMfvcArguments(target, bridge, this)
+                arguments[targetParam] = argument
             }
         })
     }.unwrapBlock(), bridge.returnType.upperBound)
-
-    private fun getStructure(function: IrSimpleFunction): List<MemoizedMultiFieldValueClassReplacements.RemappedParameter>? {
-        val structure = function.parameterTemplateStructureOfThisNewMfvcBidingFunction ?: return null
-        require(structure.sumOf { it.valueParameters.size } == function.explicitParametersCount) {
-            "Bad parameters structure: $structure"
-        }
-
-        return structure
-    }
-
-    private fun IrBlockBuilder.addBoxedAndUnboxedMfvcArguments(
-        target: IrSimpleFunction,
-        bridge: IrSimpleFunction,
-        irCall: IrCall
-    ) {
-        val parameters2arguments = this@BridgeLowering.context.multiFieldValueClassReplacements
-            .mapFunctionMfvcStructures(this, target, bridge) { sourceParameter, targetParameterType ->
-                if (sourceParameter == bridge.dispatchReceiverParameter) irGet(sourceParameter)
-                else irCastIfNeeded(irGet(sourceParameter), targetParameterType)
-            }
-        for ((parameter, argument) in parameters2arguments) {
-            if (argument != null) {
-                irCall.putArgument(parameter, argument)
-            }
-        }
-    }
 
     private val IrFunction.jvmMethod: Method
         get() = context.bridgeLoweringCache.computeJvmMethod(this)

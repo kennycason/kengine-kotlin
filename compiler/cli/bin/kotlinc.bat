@@ -2,7 +2,7 @@
 
 rem Based on scalac.bat from the Scala distribution
 rem Copyright 2002-2011, LAMP/EPFL
-rem Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+rem Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
 rem Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
 
 rem We adopt the following conventions:
@@ -47,9 +47,13 @@ goto loop
 setlocal EnableDelayedExpansion
 
 call :set_java_version
-if !_java_major_version! geq 9 (
-  rem Workaround the illegal reflective access warning from ReflectionUtil to ResourceBundle.setParent, see IDEA-248785.
-  set JAVA_OPTS=!JAVA_OPTS! "--add-opens" "java.base/java.util=ALL-UNNAMED"
+
+if !_java_major_version! geq 24 (
+  rem Allow JNI access for all compiler code. In particular, this is needed for jansi (see `PlainTextMessageRenderer`).
+  set JAVA_OPTS=!JAVA_OPTS! "--enable-native-access=ALL-UNNAMED"
+
+  rem Suppress unsafe deprecation warnings, see KT-76799 and IDEA-370928.
+  set JAVA_OPTS=!JAVA_OPTS! "--sun-misc-unsafe-memory-access=allow"
 )
 
 if "!_KOTLIN_RUNNER!"=="1" (
@@ -77,9 +81,7 @@ rem ##########################################################################
 rem # subroutines
 
 :set_home
-  set _BIN_DIR=
-  for %%i in (%~sf0) do set _BIN_DIR=%_BIN_DIR%%%~dpsi
-  set _KOTLIN_HOME=%_BIN_DIR%..
+  set "_KOTLIN_HOME=%~dp0.."
 goto :eof
 
 rem Parses "java -version" output and stores the major version to _java_major_version.

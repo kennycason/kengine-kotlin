@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 // MODULE: m1-common
@@ -32,3 +32,5 @@ import kotlin.annotation.AnnotationRetention;
 
 @Retention(AnnotationRetention.RUNTIME)
 public @interface JavaTypealiasKotlinAnnotationImpl {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, expect, javaType, typeAliasDeclaration */

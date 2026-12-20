@@ -12,9 +12,7 @@ import org.jetbrains.kotlin.fir.declarations.FirFile
 import org.jetbrains.kotlin.fir.references.FirControlFlowGraphReference
 import org.jetbrains.kotlin.fir.render
 import org.jetbrains.kotlin.fir.resolve.dfa.*
-import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
-import org.jetbrains.kotlin.utils.DFS
 import org.jetbrains.kotlin.utils.Printer
 
 private class ControlFlowGraphRenderer(
@@ -53,7 +51,7 @@ private class ControlFlowGraphRenderer(
     }
 
     fun renderPartialGraph(controlFlowGraph: ControlFlowGraph) {
-        val nodes = DFS.topologicalOrder(listOf(controlFlowGraph.enterNode)) { it.followingNodes }
+        val nodes = controlFlowGraph.topological()
             .associateWithTo(linkedMapOf()) { nodeCounter++ }
         printer.renderNodes(nodes.filterKeys { it.level >= controlFlowGraph.enterNode.level })
         printer.renderEdges(nodes)
@@ -62,7 +60,7 @@ private class ControlFlowGraphRenderer(
 
     private fun Printer.renderNodes(nodes: Map<CFGNode<*>, Int>) {
         var color = RED
-        for ((node, index) in nodes) {
+        for ([node, index] in nodes) {
             if (node is EnterNodeMarker) {
                 enterCluster(color)
                 color = BLUE
@@ -122,8 +120,8 @@ private class ControlFlowGraphRenderer(
         ).ifEmpty { null }?.joinToString(prefix = "[", separator = " ", postfix = "]")
 
     private fun Printer.renderEdges(nodes: Map<CFGNode<*>, Int>) {
-        for ((node, index) in nodes) {
-            for ((style, group) in node.followingNodes.groupBy { node.edgeTo(it).style }.entries.sortedBy { it.key }) {
+        for ([node, index] in nodes) {
+            for ([style, group] in node.followingNodes.groupBy { node.edgeTo(it).style }.entries.sortedBy { it.key }) {
                 val mappedGroup = group.map {
                     nodes.getValue(it)
                 }.sorted()
@@ -154,8 +152,21 @@ private class ControlFlowGraphRenderer(
     }
 
     private fun PersistentFlow.renderHtmlLike(): String {
-        return buildString {
-            for ((variable, variableName) in allVariablesForDebug.map { it to it.renderHtmlLike() }.sortedBy { it.second }) {
+        // Flow entities come from unordered maps, so, to ensure a consistent output, we need to sort them.
+        // Even though there might be several items with the same (often synthetic) name, the text may still differ.
+        class OutputEntity(val name: String, val text: String) : Comparable<OutputEntity> {
+            override fun compareTo(other: OutputEntity): Int {
+                return compareValuesBy(this, other, { it.name }, { it.text })
+            }
+        }
+
+        val variables = allVariablesForDebug
+        val variableOutputs = ArrayList<OutputEntity>(variables.size)
+
+        for (variable in variables) {
+            val variableName = variable.renderHtmlLike()
+
+            val variableText = buildString {
                 append("<BR/>")
                 append("<B>").append(variableName).append("</B>")
                 if (variable is RealVariable) {
@@ -164,19 +175,38 @@ private class ControlFlowGraphRenderer(
                         append(" = ").append(aliased.renderHtmlLike())
                     } else {
                         getTypeStatement(variable)?.let {
-                            append(": ").append(it.exactType.renderHtmlLike())
+                            append(": ").append(it.renderTypeHtmlLike())
                         }
                     }
                 } else if (variable is SyntheticVariable) {
                     append(" = '").append(variable.fir.render().renderHtmlLike()).append("'")
                 }
-                getImplications(variable)?.forEach {
-                    append("<BR/> ").append(it.condition.operation.renderHtmlLike())
-                    append(" =&gt; ").append(it.effect.renderHtmlLike())
+
+                val implications = getImplications(variable).orEmpty()
+                val implicationOutputs = ArrayList<OutputEntity>(implications.size)
+
+                for (implication in implications) {
+                    val implicationName = implication.effect.variable.renderHtmlLike()
+
+                    val implicationText = buildString {
+                        append("<BR/> ").append(implication.condition.operation.renderHtmlLike())
+                        append(" =&gt; ").append(implication.effect.renderHtmlLike())
+                    }
+
+                    implicationOutputs.add(OutputEntity(implicationName, implicationText))
                 }
+
+                implicationOutputs.sort()
+                implicationOutputs.joinTo(this, separator = "") { it.text }
+
                 append("<BR/>")
             }
+
+            variableOutputs.add(OutputEntity(variableName, variableText))
         }
+
+        variableOutputs.sort()
+        return variableOutputs.joinToString(separator = "") { it.text }
     }
 
     private val firElementIndices = mutableMapOf<FirElement, Int>()
@@ -188,11 +218,11 @@ private class ControlFlowGraphRenderer(
 
     private fun Statement.renderHtmlLike(): String = when (this) {
         is OperationStatement -> "${variable.renderHtmlLike()} ${operation.renderHtmlLike()}"
-        is TypeStatement -> "${variable.renderHtmlLike()}: ${exactType.renderHtmlLike()}"
+        is TypeStatement -> "${variable.renderHtmlLike()}: ${renderTypeHtmlLike()}"
     }
 
-    private fun Set<ConeKotlinType>.renderHtmlLike(): String =
-        joinToString(separator = " & ").renderHtmlLike()
+    private fun TypeStatement.renderTypeHtmlLike(): String =
+        renderType().renderHtmlLike()
 
     /**
      * Sanitize string for rendering with HTML-like syntax.
@@ -201,7 +231,58 @@ private class ControlFlowGraphRenderer(
         .replace("&", "&amp;")
         .replace(">", "&gt;")
         .replace("<", "&lt;")
-        .replace("\n", "<BR/>")
+        .replace(System.lineSeparator(), "<BR/>")
+
+    private enum class VisitState {
+        VISITING,
+        VISITED,
+    }
+
+    /**
+     * Return a list of all [nodes][CFGNode] contained within [this] graph and its subgraphs in topological order.
+     * Implemented using a non-recursive DFS, to avoid stack overflow issues from long paths through the graph.
+     */
+    private fun ControlFlowGraph.topological(): List<CFGNode<*>> {
+        val states = mutableMapOf<CFGNode<*>, VisitState>()
+        val stack = ArrayDeque<CFGNode<*>>().apply {
+            add(enterNode)
+        }
+
+        return buildList {
+            while (stack.isNotEmpty()) {
+                val node = stack.last()
+                when (states[node]) {
+                    // First time encountering node on the stack.
+                    null -> {
+                        states[node] = VisitState.VISITING
+                        for (next in node.followingNodes.asReversed()) {
+                            when (states[next]) {
+                                null -> stack.addLast(next) // First time, add to the stack.
+                                VisitState.VISITING -> Unit // Cycle... ...skip!
+                                VisitState.VISITED -> Unit // Already visited, skip!
+                            }
+                        }
+                    }
+
+                    // Returning to node on the stack, add node to the list.
+                    VisitState.VISITING -> {
+                        states[node] = VisitState.VISITED
+                        stack.removeLast()
+                        add(node)
+                    }
+
+                    // Already visited, skip!
+                    VisitState.VISITED -> {
+                        stack.removeLast()
+                    }
+                }
+            }
+
+            // Nodes were added in reverse-topological order,
+            // so reverse to get the correct order.
+            reverse()
+        }
+    }
 }
 
 data class ControlFlowGraphRenderOptions(

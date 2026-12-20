@@ -14,6 +14,7 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.FqNameUnsafe
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
+import org.jetbrains.kotlin.name.render
 import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.DescriptorUtils.isCompanionObject
 import org.jetbrains.kotlin.resolve.constants.AnnotationValue
@@ -24,7 +25,8 @@ import org.jetbrains.kotlin.resolve.descriptorUtil.annotationClass
 import org.jetbrains.kotlin.resolve.descriptorUtil.declaresOrInheritsDefaultValue
 import org.jetbrains.kotlin.types.*
 import org.jetbrains.kotlin.types.TypeUtils.CANNOT_INFER_FUNCTION_PARAM_TYPE
-import org.jetbrains.kotlin.types.error.*
+import org.jetbrains.kotlin.types.error.ErrorType
+import org.jetbrains.kotlin.types.error.ErrorTypeConstructor
 import org.jetbrains.kotlin.types.error.ErrorUtils
 import org.jetbrains.kotlin.types.typeUtil.isUnresolvedType
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
@@ -209,39 +211,13 @@ internal class DescriptorRendererImpl(
             return "$lowerRendered!"
         }
 
-        val kotlinCollectionsPrefix = classifierNamePolicy.renderClassifier(builtIns.collection, this).substringBefore("Collection")
-        val mutablePrefix = "Mutable"
-        // java.util.List<Foo> -> (Mutable)List<Foo!>!
-        val simpleCollection = replacePrefixesInTypeRepresentations(
+        return renderFlexibleMutabilityOrArrayElementVarianceType(
             lowerRendered,
-            kotlinCollectionsPrefix + mutablePrefix,
             upperRendered,
-            kotlinCollectionsPrefix,
-            "$kotlinCollectionsPrefix($mutablePrefix)"
-        )
-        if (simpleCollection != null) return simpleCollection
-        // java.util.Map.Entry<Foo, Bar> -> (Mutable)Map.(Mutable)Entry<Foo!, Bar!>!
-        val mutableEntry = replacePrefixesInTypeRepresentations(
-            lowerRendered,
-            kotlinCollectionsPrefix + "MutableMap.MutableEntry",
-            upperRendered,
-            kotlinCollectionsPrefix + "Map.Entry",
-            "$kotlinCollectionsPrefix(Mutable)Map.(Mutable)Entry"
-        )
-        if (mutableEntry != null) return mutableEntry
-
-        val kotlinPrefix = classifierNamePolicy.renderClassifier(builtIns.array, this).substringBefore("Array")
-        // Foo[] -> Array<(out) Foo!>!
-        val array = replacePrefixesInTypeRepresentations(
-            lowerRendered,
-            kotlinPrefix + escape("Array<"),
-            upperRendered,
-            kotlinPrefix + escape("Array<out "),
-            kotlinPrefix + escape("Array<(out) ")
-        )
-        if (array != null) return array
-
-        return "($lowerRendered..$upperRendered)"
+            { classifierNamePolicy.renderClassifier(builtIns.collection, this).substringBefore("Collection") },
+            { classifierNamePolicy.renderClassifier(builtIns.array, this).substringBefore("Array") },
+            ::escape,
+        ) ?: "($lowerRendered..$upperRendered)"
     }
 
     override fun renderTypeArguments(typeArguments: List<TypeProjection>): String =
@@ -367,6 +343,8 @@ internal class DescriptorRendererImpl(
             }
         }
 
+        renderModifier(this, isSuspend, "suspend")
+
         if (contextReceiversTypes.isNotEmpty()) {
             append("context(")
             val withoutLast = contextReceiversTypes.subList(0, contextReceiversTypes.lastIndex)
@@ -377,8 +355,6 @@ internal class DescriptorRendererImpl(
             renderNormalizedType(contextReceiversTypes.last())
             append(") ")
         }
-
-        renderModifier(this, isSuspend, "suspend")
 
         if (receiverType != null) {
             val surroundReceiver = shouldRenderAsPrettyFunctionType(receiverType) && !receiverType.isMarkedNullable ||
@@ -400,7 +376,7 @@ internal class DescriptorRendererImpl(
             append("???")
         } else {
             val parameterTypes = type.getValueParameterTypesFromFunctionType()
-            for ((index, typeProjection) in parameterTypes.withIndex()) {
+            for ([index, typeProjection] in parameterTypes.withIndex()) {
                 if (index > 0) append(", ")
 
                 val name = if (parameterNamesInFunctionalTypes) typeProjection.type.extractParameterNameFromFunctionTypeArgument() else null
@@ -503,7 +479,7 @@ internal class DescriptorRendererImpl(
             .orEmpty()
         val defaultList = parameterDescriptorsWithDefaultValue.filter { it !in allValueArguments }.map { "${it.asString()} = ..." }
         val argumentList = allValueArguments.entries
-            .map { (name, value) ->
+            .map { [name, value] ->
                 "${name.asString()} = ${if (name !in parameterDescriptorsWithDefaultValue) renderConstant(value) else "..."}"
             }
         return (defaultList + argumentList).sorted()
@@ -761,9 +737,9 @@ internal class DescriptorRendererImpl(
         }
     }
 
-    private fun KotlinType.renderForReceiver(): String {
+    private fun KotlinType.renderForReceiver(wrapAnnotated: Boolean = false): String {
         var result = renderType(this)
-        if ((shouldRenderAsPrettyFunctionType(this) && !TypeUtils.isNullableType(this)) || this is DefinitelyNotNullType) {
+        if ((shouldRenderAsPrettyFunctionType(this) && !TypeUtils.isNullableType(this)) || this is DefinitelyNotNullType || wrapAnnotated && !this.annotations.isEmpty()) {
             result = "($result)"
         }
         return result
@@ -775,9 +751,9 @@ internal class DescriptorRendererImpl(
         } else {
             return
         }
-        for ((i, contextReceiver) in contextReceivers.withIndex()) {
-            builder.renderAnnotations(contextReceiver, AnnotationUseSiteTarget.RECEIVER)
-            val typeString = contextReceiver.type.renderForReceiver()
+        for ([i, contextReceiver] in contextReceivers.withIndex()) {
+            // Context receivers have to wrap type annotation to be parsed correctly
+            val typeString = contextReceiver.type.renderForReceiver(wrapAnnotated = true)
             builder.append(typeString)
             if (i == contextReceivers.lastIndex) {
                 builder.append(") ")
@@ -865,7 +841,7 @@ internal class DescriptorRendererImpl(
         val includeNames = shouldRenderParameterNames(synthesizedParameterNames)
         val parameterCount = parameters.size
         valueParametersHandler.appendBeforeValueParameters(parameterCount, builder)
-        for ((index, parameter) in parameters.withIndex()) {
+        for ([index, parameter] in parameters.withIndex()) {
             valueParametersHandler.appendBeforeValueParameter(parameter, index, parameterCount, builder)
             renderValueParameter(parameter, includeNames, builder, false)
             valueParametersHandler.appendAfterValueParameter(parameter, index, parameterCount, builder)

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +OverloadResolutionByLambdaReturnType
+// RUN_PIPELINE_TILL: FRONTEND
 // ALLOW_KOTLIN_PACKAGE
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE -UNUSED_EXPRESSION -OPT_IN_USAGE -EXPERIMENTAL_UNSIGNED_LITERALS
 // ISSUE: KT-11265
@@ -51,3 +50,6 @@ fun test_2(a: Array<String>, b: Boolean) {
         it.toList()
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, checkNotNullCall, funWithExtensionReceiver, functionDeclaration,
+functionalType, ifExpression, inline, lambdaLiteral, nullableType, outProjection, stringLiteral, typeParameter */

@@ -6,12 +6,19 @@
 package org.jetbrains.kotlin.ir.backend.js.dce
 
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.backend.js.EffectsKind
 import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
+import org.jetbrains.kotlin.ir.backend.js.computeEffectsKind
 import org.jetbrains.kotlin.ir.backend.js.lower.PrimaryConstructorLowering
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrSetField
+import org.jetbrains.kotlin.ir.expressions.impl.IrCompositeImpl
 import org.jetbrains.kotlin.ir.util.dumpKotlinLike
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.util.nonDispatchParameters
+import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import java.io.File
 
@@ -19,7 +26,7 @@ internal fun IrDeclaration.fqNameForDceDump(): String {
     // TODO: sanitize names
     val fqn = (this as? IrDeclarationWithName)?.fqNameWhenAvailable?.asString() ?: "<unknown>"
     val signature = when (this is IrFunction) {
-        true -> this.valueParameters.joinToString(prefix = "(", postfix = ")") { it.type.dumpKotlinLike() }
+        true -> this.nonDispatchParameters.joinToString(prefix = "(", postfix = ")") { it.type.dumpKotlinLike() }
         else -> ""
     }
     val synthetic = when (this.origin == PrimaryConstructorLowering.SYNTHETIC_PRIMARY_CONSTRUCTOR) {
@@ -38,7 +45,7 @@ fun dumpDeclarationIrSizesIfNeed(path: String?, allModules: List<IrModuleFragmen
     val declarations = linkedSetOf<IrDeclarationDumpInfo>()
 
     allModules.forEach {
-        it.acceptChildrenVoid(object : IrElementVisitorVoid {
+        it.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 element.acceptChildrenVoid(this)
             }
@@ -67,7 +74,7 @@ fun dumpDeclarationIrSizesIfNeed(path: String?, allModules: List<IrModuleFragmen
     }
 
     val out = File(path)
-    val (prefix, postfix, separator, indent) = when (out.extension) {
+    val [prefix, postfix, separator, indent] = when (out.extension) {
         "json" -> listOf("{\n", "\n}", ",\n", "    ")
         "js" -> listOf("export const kotlinDeclarationsSize = {\n", "\n};\n", ",\n", "    ")
         else -> listOf("", "", "\n", "")
@@ -82,6 +89,21 @@ fun dumpDeclarationIrSizesIfNeed(path: String?, allModules: List<IrModuleFragmen
     }
 
     out.writeText(value)
+}
+
+class SetFieldRemover(val context: JsCommonBackendContext, val usefulDeclarations: Set<IrDeclaration>) : IrElementTransformerVoid() {
+    override fun visitSetField(expression: IrSetField): IrExpression {
+        if (expression.symbol.owner !in usefulDeclarations) {
+            val effects = expression.value.computeEffectsKind(context)
+            return if (effects == EffectsKind.WRITE) {
+                super.visitSetField(expression)
+                expression.value
+            } else {
+                IrCompositeImpl(expression.startOffset, expression.endOffset, expression.type, expression.origin)
+            }
+        }
+        return super.visitSetField(expression)
+    }
 }
 
 internal fun String.removeQuotes() = replace('"'.toString(), "")

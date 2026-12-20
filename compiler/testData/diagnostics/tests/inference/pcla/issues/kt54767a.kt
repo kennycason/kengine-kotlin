@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-54767
-// FIR_IDENTICAL
 // CHECK_TYPE_WITH_EXACT
 // WITH_STDLIB
 
@@ -27,3 +27,7 @@ class Buildee<TV> {
 fun <PTV> build(instructions: Buildee<PTV>.() -> Unit): Buildee<PTV> {
     return Buildee<PTV>().apply(instructions)
 }
+
+/* GENERATED_FIR_TAGS: assignment, checkNotNullCall, classDeclaration, functionDeclaration, functionalType,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, propertyDelegate, stringLiteral, typeParameter,
+typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class C {
     operator fun getValue(x: Any?, y: Any?): String = ""
 }
@@ -8,3 +8,6 @@ object O {
 }
 
 val x: String by O
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, objectDeclaration, operator,
+propertyDeclaration, propertyDelegate, stringLiteral */

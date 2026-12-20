@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-64876
 class Controller<K>
 
@@ -10,9 +11,9 @@ fun consumeString(f: String) {}
 fun main() {
     // We don't expect to allow running PCLA with not fixed TV as receiver
     // because all the calls should be resolved inside its member scope and we can't do that properly
-    generate1 {
+    generate1 <!CANNOT_INFER_RECEIVER_PARAMETER_TYPE!>{
         consume(it)
-    }.length
+    }<!>.length
 
     generate2 {
         consume(this)
@@ -22,3 +23,6 @@ fun main() {
         consumeString(it)
     }.length
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType,
+thisExpression, typeParameter, typeWithExtension */

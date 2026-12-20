@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-64840
 class Controller<T> {
     val t: T get() = TODO()
@@ -15,6 +16,10 @@ interface B<G> : A<G>
 fun main(a: A<*>) {
     generate {
         yield(a)
-        <!USELESS_IS_CHECK!>t is <!NO_TYPE_ARGUMENTS_ON_RHS!>B<!><!>
+        t is B
     }.a
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, functionDeclaration, functionalType, getter, interfaceDeclaration,
+isExpression, lambdaLiteral, nullableType, propertyDeclaration, starProjection, suspend, typeParameter,
+typeWithExtension */

@@ -1,17 +1,15 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // TARGET_BACKEND: JVM
 // LANGUAGE: +MultiPlatformProjects
 // ISSUE: KT-64187
 
 // MODULE: common
-// TARGET_PLATFORM: Common
 // FILE: common.kt
 expect abstract class Base
 
 expect class Derived : Base
 
 // MODULE: jvm()()(common)
-// TARGET_PLATFORM: JVM
 // FILE: main.kt
 
 actual abstract class Base {
@@ -21,3 +19,5 @@ actual abstract class Base {
 actual class Derived : Base() {
     override fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, override */

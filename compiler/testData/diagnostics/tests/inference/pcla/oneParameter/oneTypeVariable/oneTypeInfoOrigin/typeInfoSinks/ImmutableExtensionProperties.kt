@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // CHECK_TYPE_WITH_EXACT
 
 /* TESTS */
@@ -27,3 +27,7 @@ fun <FT> build(
 }
 
 class UserKlass
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, functionDeclaration, functionalType, getter, lambdaLiteral,
+localFunction, localProperty, nullableType, propertyDeclaration, propertyWithExtensionReceiver, stringLiteral,
+typeParameter, typeWithExtension */

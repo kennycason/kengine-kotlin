@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ForbidUsingExtensionPropertyTypeParameterInDelegate
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_REFLECT
 
 import kotlin.reflect.KProperty
@@ -28,3 +27,7 @@ fun main() {
     a.add(a.leakingT)
     println(a) // [1, 2, 3, xx]!
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, elvisExpression, functionDeclaration, functionalType,
+integerLiteral, lambdaLiteral, localProperty, nullableType, operator, primaryConstructor, propertyDeclaration,
+propertyDelegate, propertyWithExtensionReceiver, starProjection, stringLiteral, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69040
 
 interface Controller<T> {
@@ -43,3 +43,6 @@ fun test2(a: A, b: B, w: W) {
 
     <!DEBUG_INFO_EXPRESSION_TYPE("Base")!>x<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+interfaceDeclaration, lambdaLiteral, localProperty, nullableType, out, propertyDeclaration, stringLiteral, typeParameter */

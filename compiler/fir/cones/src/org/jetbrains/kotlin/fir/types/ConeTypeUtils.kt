@@ -5,11 +5,10 @@
 
 package org.jetbrains.kotlin.fir.types
 
-import org.jetbrains.kotlin.fir.renderer.ConeIdRendererForDiagnostics
+import org.jetbrains.kotlin.fir.renderer.ConeFullyQualifiedIdRenderer
 import org.jetbrains.kotlin.fir.renderer.ConeIdShortRenderer
 import org.jetbrains.kotlin.fir.renderer.ConeTypeRendererForDebugging
 import org.jetbrains.kotlin.fir.renderer.ConeTypeRendererForReadability
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.model.TypeConstructorMarker
@@ -49,20 +48,23 @@ val ConeKotlinType.isMarkedNullable: Boolean
         is ConeIntegerLiteralType -> isMarkedNullable
         is ConeTypeVariableType -> isMarkedNullable
         is ConeDefinitelyNotNullType -> false
-        is ConeIntersectionType -> false
+        is ConeIntersectionType -> intersectedTypes.all { it.isMarkedNullable }
+        is ConeUnionType -> primaryType.isMarkedNullable
         is ConeStubType -> isMarkedNullable
     }
 
 val ConeKotlinType.hasFlexibleMarkedNullability: Boolean
     get() = this is ConeFlexibleType && lowerBound.isMarkedNullable != upperBound.isMarkedNullable
 
-val ConeKotlinType.classId: ClassId? get() = (this as? ConeClassLikeType)?.lookupTag?.classId
+val ConeKotlinType.classId: ClassId? get() = (this.lowerBoundIfFlexible() as? ConeClassLikeType)?.lookupTag?.classId
+
+val ConeClassLikeType.classId: ClassId get() = lookupTag.classId
 
 val ConeKotlinType.lookupTagIfAny: ConeClassifierLookupTag?
-    get() = (this as? ConeLookupTagBasedType)?.lookupTag
+    get() = (this.lowerBoundIfFlexible() as? ConeLookupTagBasedType)?.lookupTag
 
 val ConeKotlinType.classLikeLookupTagIfAny: ConeClassLikeLookupTag?
-    get() = (this as? ConeClassLikeType)?.lookupTag
+    get() = (this.lowerBoundIfFlexible() as? ConeClassLikeType)?.lookupTag
 
 /**
  * Recursively visits each [ConeKotlinType] inside (including itself) and performs the given action.
@@ -81,12 +83,23 @@ inline fun ConeKotlinType.forEachType(
         when (next) {
             is ConeFlexibleType -> {
                 stack.add(next.lowerBound)
-                stack.add(next.upperBound)
+                if (!next.isTrivial) {
+                    stack.add(next.upperBound)
+                }
             }
 
             is ConeDefinitelyNotNullType -> stack.add(next.original)
             is ConeIntersectionType -> stack.addAll(next.intersectedTypes)
-            else -> next.typeArguments.forEach { if (it is ConeKotlinTypeProjection) stack.add(it.type) }
+            is ConeUnionType -> {
+                stack.add(next.primaryType)
+                stack.addAll(next.richErrorTypes)
+            }
+            is ConeClassLikeType -> next.typeArguments.forEach { if (it is ConeKotlinTypeProjection) stack.add(it.type) }
+            is ConeCapturedType,
+            is ConeIntegerLiteralType,
+            is ConeTypeParameterType,
+            is ConeStubType,
+            is ConeTypeVariableType -> {}
         }
     }
 }
@@ -101,17 +114,24 @@ private fun ConeKotlinType.contains(predicate: (ConeKotlinType) -> Boolean, visi
     visited += this
 
     return when (this) {
-        is ConeFlexibleType -> lowerBound.contains(predicate, visited) || upperBound.contains(predicate, visited)
+        is ConeFlexibleType -> lowerBound.contains(predicate, visited) || !isTrivial && upperBound.contains(predicate, visited)
         is ConeDefinitelyNotNullType -> original.contains(predicate, visited)
         is ConeIntersectionType -> intersectedTypes.any { it.contains(predicate, visited) }
-        else -> typeArguments.any { it is ConeKotlinTypeProjection && it.type.contains(predicate, visited) }
+        is ConeClassLikeType -> typeArguments.any { it is ConeKotlinTypeProjection && it.type.contains(predicate, visited) }
+        is ConeUnionType -> primaryType.contains(predicate, visited) || richErrorTypes.any { it.contains(predicate, visited) }
+        is ConeCapturedType,
+        is ConeIntegerLiteralType,
+        is ConeTypeParameterType,
+        is ConeStubType,
+        is ConeTypeVariableType -> false
+
     }
 }
 
 // ----------------------------------- Transformations -----------------------------------
 
 fun ConeKotlinType.unwrapLowerBound(): ConeSimpleKotlinType {
-    return when(this) {
+    return when (this) {
         is ConeDefinitelyNotNullType -> original.unwrapLowerBound()
         is ConeFlexibleType -> lowerBound.unwrapLowerBound()
         is ConeSimpleKotlinType -> this
@@ -134,10 +154,12 @@ fun ConeKotlinType.lowerBoundIfFlexible(): ConeRigidType {
     }
 }
 
-fun ConeIntersectionType.withUpperBound(upperBound: ConeKotlinType): ConeIntersectionType {
+@OptIn(DelicateIntersectionConstructor::class)
+fun ConeIntersectionType.withUpperBound(upperBound: ConeKotlinType?): ConeIntersectionType {
     return ConeIntersectionType(intersectedTypes, upperBoundForApproximation = upperBound)
 }
 
+@OptIn(DelicateIntersectionConstructor::class)
 inline fun ConeIntersectionType.mapTypes(func: (ConeKotlinType) -> ConeKotlinType): ConeIntersectionType {
     return ConeIntersectionType(intersectedTypes.map(func), upperBoundForApproximation?.let(func))
 }
@@ -145,7 +167,6 @@ inline fun ConeIntersectionType.mapTypes(func: (ConeKotlinType) -> ConeKotlinTyp
 fun ConeClassLikeType.withArguments(typeArguments: Array<out ConeTypeProjection>): ConeClassLikeType = when (this) {
     is ConeClassLikeTypeImpl -> ConeClassLikeTypeImpl(lookupTag, typeArguments, isMarkedNullable, attributes)
     is ConeErrorType -> this
-    else -> error("Unknown cone type: ${this::class}")
 }
 
 fun ConeKotlinType.toTypeProjection(variance: Variance): ConeTypeProjection =
@@ -161,6 +182,15 @@ fun ConeKotlinType.toTypeProjection(projectionKind: ProjectionKind): ConeTypePro
         ProjectionKind.IN -> ConeKotlinTypeProjectionIn(this)
         ProjectionKind.OUT -> ConeKotlinTypeProjectionOut(this)
         ProjectionKind.STAR -> ConeStarProjection
+    }
+}
+
+fun ConeSimpleKotlinType.replaceArgumentsWithStarProjectionsOrNull(): ConeSimpleKotlinType? {
+    return when (this) {
+        is ConeClassLikeType -> this.replaceArgumentsWithStarProjections()
+        // Intersection overrides can have intersection types as dispatch receivers
+        is ConeIntersectionType -> this.mapTypes { (it as ConeClassLikeType).replaceArgumentsWithStarProjections() }
+        else -> null
     }
 }
 
@@ -182,9 +212,9 @@ fun ConeKotlinType.renderReadable(): String {
     return builder.toString()
 }
 
-fun ConeKotlinType.renderReadableWithFqNames(preRenderedConstructors: Map<TypeConstructorMarker, String>? = null): String {
+fun ConeKotlinType.renderReadableWithFqNames(preRenderedConstructors: Map<TypeConstructorMarker, String?>? = null): String {
     val builder = StringBuilder()
-    ConeTypeRendererForReadability(builder, preRenderedConstructors) { ConeIdRendererForDiagnostics() }.render(this)
+    ConeTypeRendererForReadability(builder, preRenderedConstructors) { ConeFullyQualifiedIdRenderer() }.render(this)
     return builder.toString()
 }
 
@@ -192,7 +222,7 @@ fun ConeKotlinType.hasError(): Boolean = contains { it is ConeErrorType }
 
 fun ConeKotlinType.hasCapture(): Boolean = contains { it is ConeCapturedType }
 
-fun ConeRigidType.getConstructor(): TypeConstructorMarker {
+fun ConeRigidType.getConstructor(): ConeTypeConstructorMarker {
     return when (this) {
         is ConeLookupTagBasedType -> this.lookupTag
         is ConeCapturedType -> this.constructor
@@ -201,5 +231,6 @@ fun ConeRigidType.getConstructor(): TypeConstructorMarker {
         is ConeStubType -> this.constructor
         is ConeDefinitelyNotNullType -> original.getConstructor()
         is ConeIntegerLiteralType -> this
+        is ConeUnionType -> this
     }
 }

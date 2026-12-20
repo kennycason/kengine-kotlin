@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +NoAdditionalErrorsInK1DiagnosticReporter
 
 fun foo() {
@@ -7,3 +7,5 @@ fun foo() {
         println(plus(1)[0])
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, intersectionType, lambdaLiteral, stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69870
 // LANGUAGE: +MultiPlatformProjects
 
@@ -23,3 +23,6 @@ fun test() {
         foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+interfaceDeclaration, lambdaLiteral, objectDeclaration, override, stringLiteral, typeWithExtension */

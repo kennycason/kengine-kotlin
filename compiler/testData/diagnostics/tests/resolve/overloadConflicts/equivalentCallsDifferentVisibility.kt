@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: lib
 // FILE: lib.kt
 
@@ -12,3 +12,5 @@ private val lock = "2"
 fun test() {
     lock
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, propertyDeclaration, stringLiteral */

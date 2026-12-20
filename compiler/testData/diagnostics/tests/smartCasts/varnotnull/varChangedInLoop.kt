@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 public fun foo() {
     var i: Int? = 1
     if (i != null) {
@@ -8,3 +8,6 @@ public fun foo() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, equalityExpression, functionDeclaration, ifExpression, incrementDecrementExpression,
+integerLiteral, localProperty, nullableType, propertyDeclaration, whileLoop */

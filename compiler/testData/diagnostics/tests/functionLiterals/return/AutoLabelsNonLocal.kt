@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun f() {
     foo {
         bar {
@@ -10,3 +10,5 @@ fun f() {
 
 fun foo(a: Any) {}
 fun bar(a: Any) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, lambdaLiteral */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface Inv<T>
@@ -41,3 +40,7 @@ fun main(x: Inv<Int>) {
         ::bar
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, equalityExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, ifExpression, integerLiteral, interfaceDeclaration, lambdaLiteral, nullableType, stringLiteral,
+typeParameter */

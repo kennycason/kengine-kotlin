@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,9 +7,10 @@ package org.jetbrains.kotlin.ir.backend.js.lower
 
 import org.jetbrains.kotlin.backend.common.BodyLoweringPass
 import org.jetbrains.kotlin.backend.common.compilationException
-
-import org.jetbrains.kotlin.backend.common.lower.LoweredStatementOrigins
-import org.jetbrains.kotlin.backend.common.reflectedNameAccessor
+import org.jetbrains.kotlin.backend.common.lower.LocalDeclarationsLowering
+import org.jetbrains.kotlin.backend.common.lower.LocalDelegatedPropertiesLowering
+import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
@@ -17,30 +18,51 @@ import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
 import org.jetbrains.kotlin.ir.backend.js.JsStatementOrigins
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
-import org.jetbrains.kotlin.ir.backend.js.utils.Namer
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.JsSuspendFunctionWithGeneratorsLowering
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.JsSuspendFunctionsLowering
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.shouldBeCompiledAsGenerator
+import org.jetbrains.kotlin.ir.backend.js.originalCallableReferenceClass
+import org.jetbrains.kotlin.ir.backend.js.utils.compileSuspendAsJsGenerator
+import org.jetbrains.kotlin.ir.backend.js.utils.getVoid
 import org.jetbrains.kotlin.ir.backend.js.utils.isDispatchReceiver
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
+import org.jetbrains.kotlin.ir.builders.irBlockBody
+import org.jetbrains.kotlin.ir.builders.irCall
+import org.jetbrains.kotlin.ir.builders.irReturn
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
+import org.jetbrains.kotlin.ir.functionReferenceReflectedName
 import org.jetbrains.kotlin.ir.symbols.*
-import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.types.classifierOrNull
-import org.jetbrains.kotlin.ir.types.isUnit
+import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.*
-import org.jetbrains.kotlin.js.config.JSConfigurationKeys
+import org.jetbrains.kotlin.js.config.compileLambdasAsEs6ArrowFunctions
+import org.jetbrains.kotlin.js.config.compileSuspendAsJsGenerator
+import org.jetbrains.kotlin.js.config.generateInlineAnonymousFunctions
+import org.jetbrains.kotlin.name.JsStandardClassIds
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import org.jetbrains.kotlin.utils.addToStdlib.cast
 import org.jetbrains.kotlin.utils.addToStdlib.safeAs
+import org.jetbrains.kotlin.utils.filterIsInstanceAnd
 import org.jetbrains.kotlin.utils.memoryOptimizedMap
-import org.jetbrains.kotlin.utils.memoryOptimizedMapIndexed
-import org.jetbrains.kotlin.utils.memoryOptimizedPlus
 
+// TODO: Consider merging this lowering with CallableReferenceLowering (KT-78283).
+/**
+ * Interop layer for function references and lambdas.
+ */
+@PhasePrerequisites(
+    JsSuspendFunctionsLowering::class,
+    JsSuspendFunctionWithGeneratorsLowering::class,
+    LocalDeclarationsLowering::class,
+    LocalDelegatedPropertiesLowering::class,
+    JsCallableReferenceLowering::class
+)
 class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLoweringPass {
-
-    val generateInlineAnonymousFunctions: Boolean
-        get() = context.configuration.getBoolean(JSConfigurationKeys.GENERATE_INLINE_ANONYMOUS_FUNCTIONS)
+    private val getContinuation = context.symbols.getContinuation
+    private val orPromiseFunctionSymbol = context.symbols.orPromiseFunctionSymbol
+    private val constructCallableReferenceSymbol = context.symbols.constructCallableReferenceSymbol
 
     /**
      * A factory that creates [IrFunctionExpression] for lambdas being constructed.
@@ -58,7 +80,7 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
             val lambdaType = lambdaInfo.lambdaClass.superTypes.single { it.classifierOrNull === superClass.symbol }
 
             val lambdaContextMapping = remapCapturedFields(constructor) { ctorParameter ->
-                when (val valueArgument = ctorCall.getValueArgument(ctorParameter.owner.index)!!) {
+                when (val valueArgument = ctorCall.arguments[ctorParameter.owner.indexInParameters]) {
                     is IrGetValue -> valueArgument.symbol
                     // IrTypeOperatorCall can be passed to a lambda constructor if it was generated by the inlineLambdaBody method.
                     is IrTypeOperatorCall -> valueArgument.argument.safeAs<IrGetValue>()?.symbol
@@ -67,11 +89,11 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
             }
 
             val outerReceiverMapping = remapCapturedFields(constructor) { ctorParameter ->
-                val valueArgument = ctorCall.getValueArgument(ctorParameter.owner.index)!!
+                val valueArgument = ctorCall.arguments[ctorParameter.owner.indexInParameters]
                 valueArgument.safeAs<IrGetField>()
             }
 
-            assert(lambdaContextMapping.size + outerReceiverMapping.size == ctorCall.valueArgumentsCount)
+            check(lambdaContextMapping.size + outerReceiverMapping.size == ctorCall.arguments.size)
 
             fun Iterable<IrValueSymbol>.findDispatchReceiver() = find { it.owner.isDispatchReceiver }
 
@@ -94,19 +116,17 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
             )
 
             // TODO: Do we need to set proper offsets?
-            if (capturedDispatchReceiver != null &&
-                !context.configuration.getBoolean(JSConfigurationKeys.COMPILE_LAMBDAS_AS_ES6_ARROW_FUNCTIONS)
-            ) {
+            if (capturedDispatchReceiver != null && !context.configuration.compileLambdasAsEs6ArrowFunctions) {
                 return IrCallImpl(
                     UNDEFINED_OFFSET,
                     UNDEFINED_OFFSET,
                     context.irBuiltIns.anyType,
-                    context.intrinsics.jsBind,
+                    context.symbols.jsBind,
                     typeArgumentsCount = 0,
                     origin = JsStatementOrigins.BIND_CALL,
                 ).apply {
-                    putValueArgument(0, IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, capturedDispatchReceiver))
-                    putValueArgument(1, functionExpression)
+                    arguments[0] = IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, capturedDispatchReceiver)
+                    arguments[1] = functionExpression
                 }
             }
 
@@ -130,7 +150,7 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
 
         val closureUsageAnalyser = ClosureUsageAnalyser()
 
-        if (generateInlineAnonymousFunctions)
+        if (context.configuration.generateInlineAnonymousFunctions)
             irFile.acceptChildrenVoid(closureUsageAnalyser)
 
         val callableReferenceClassTransformer = CallableReferenceClassTransformer(
@@ -172,19 +192,14 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
         factory: IrSimpleFunctionSymbol
     ): IrCall {
         val newCall = expression.run {
-            IrCallImpl(startOffset, endOffset, type, factory, typeArgumentsCount, origin)
+            IrCallImpl(startOffset, endOffset, type, factory, typeArguments.size, origin)
         }
 
-        newCall.dispatchReceiver = expression.dispatchReceiver
-        newCall.extensionReceiver = expression.extensionReceiver
-
-        for (i in 0 until expression.typeArgumentsCount) {
-            newCall.putTypeArgument(i, expression.getTypeArgument(i))
+        for (i in expression.typeArguments.indices) {
+            newCall.typeArguments[i] = expression.typeArguments[i]
         }
 
-        for (i in 0 until expression.valueArgumentsCount) {
-            newCall.putValueArgument(i, expression.getValueArgument(i))
-        }
+        newCall.arguments.assignFrom(expression.arguments)
 
         return newCall
     }
@@ -212,7 +227,7 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
      *
      * ES6 `let` statements don't have this problem.
      */
-    private class ClosureUsageAnalyser : IrElementVisitorVoid {
+    private class ClosureUsageAnalyser : IrVisitorVoid() {
 
         private val lambdaConstructorCalls: MutableMap<IrConstructorSymbol, MutableList<IrConstructorCall>> = hashMapOf()
         private val variablesDeclaredInLoops: MutableSet<IrValueDeclaration> = hashSetOf()
@@ -244,7 +259,7 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
 
         private fun IrElement.referencesVariablesDeclaredInLoops(): Boolean {
             var result = false
-            acceptVoid(object : IrElementVisitorVoid {
+            acceptVoid(object : IrVisitorVoid() {
 
                 override fun visitElement(element: IrElement) {
                     if (!result)
@@ -262,9 +277,7 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
         }
 
         private fun IrConstructorCall.referencesVariablesDeclaredInLoops(): Boolean =
-            (0 until valueArgumentsCount).any { i ->
-                getValueArgument(i)!!.referencesVariablesDeclaredInLoops()
-            }
+            arguments.any { it!!.referencesVariablesDeclaredInLoops() }
 
         fun lambdaCapturesVariablesDeclaredInLoops(lambdaClass: IrClass): Boolean {
             val primaryConstructor = lambdaClass.primaryConstructor ?: return false
@@ -305,7 +318,7 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
         }
 
         private fun IrDeclaration.asCallableReference(): IrClass? {
-            if (origin == CallableReferenceLowering.FUNCTION_REFERENCE_IMPL || origin == CallableReferenceLowering.LAMBDA_IMPL)
+            if (origin == WebCallableReferenceLowering.FUNCTION_REFERENCE_IMPL || origin == WebCallableReferenceLowering.LAMBDA_IMPL)
                 return this as? IrClass
             return null
         }
@@ -319,15 +332,15 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
         private fun replaceWithFactory(lambdaClass: IrClass): List<IrDeclaration> {
             val lambdaInfo = LambdaInfo(lambdaClass)
 
-            return if (lambdaClass.origin == CallableReferenceLowering.LAMBDA_IMPL && !lambdaInfo.isSuspendLambda) {
-                if (lambdaClass.fields.none()) {
+            return if (lambdaClass.origin == WebCallableReferenceLowering.LAMBDA_IMPL && !lambdaInfo.isSuspendLambda) {
+                if (lambdaClass.fields.none() && !lambdaInfo.invokeFun.hasAnnotation(JsStandardClassIds.Annotations.JsNoLifting)) {
                     // Optimization:
                     // If the lambda has no context, we lift it, i.e. instead of generating an anonymous function,
                     // we generate a named free function. The usage of the lambda is then replaced with a reference to the free function.
                     // This allows us to avoid allocating a new object each time the lambda is created.
                     liftLambda(ctorToFreeFunctionMap, lambdaInfo)
                 } else if (
-                    generateInlineAnonymousFunctions
+                    context.configuration.generateInlineAnonymousFunctions
                     // If the lambda constructor is called from more than one place, don't inline.
                     && closureUsageAnalyser.getLambdaConstructorCalls(lambdaClass.primaryConstructor!!.symbol).size == 1
                     // In-line anonymous functions that capture variables declared in loops are dangerous.
@@ -343,6 +356,55 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
                 buildFactoryFunction(ctorToFactoryMap, lambdaInfo)
             }.onEach { it.parent = lambdaClass.parent }
         }
+    }
+
+    /**
+     * The function is wrapping suspend callable references and lambdas with a special function `orPromise`
+     * This function is doing quite a simple thing:
+     *  - If the callable reference/lambda is called with a continuation: it just calls it as any suspend function
+     *  - If the continuation was not provided (it's expected only on the JS/TS call side) it's called via Promise
+     *    to emulate `async` function behavior
+     */
+    private fun promisifiedSuspendLambda(
+        lambdaDeclaration: IrSimpleFunction,
+        lambdaType: IrType,
+    ): IrSimpleFunction {
+        if (!context.compileSuspendAsJsGenerator || !lambdaDeclaration.isSuspend) return lambdaDeclaration
+
+        val innerLambda = context.irFactory.buildFun {
+            startOffset = lambdaDeclaration.startOffset
+            endOffset = lambdaDeclaration.endOffset
+            returnType = lambdaDeclaration.returnType
+            visibility = DescriptorVisibilities.LOCAL
+            name = Name.identifier("$")
+            isSuspend = true
+        }
+
+        innerLambda.parent = lambdaDeclaration
+        innerLambda.shouldBeCompiledAsGenerator = true
+
+
+        val lambdaBody = lambdaDeclaration.body
+            ?.patchDeclarationParents(innerLambda) ?: return lambdaDeclaration
+
+        innerLambda.body = lambdaBody
+        lambdaDeclaration.shouldBeCompiledAsGenerator = false
+
+        lambdaDeclaration.body = context.createIrBuilder(lambdaDeclaration.symbol, lambdaBody.startOffset, lambdaBody.endOffset)
+            .irBlockBody {
+                +irReturn(irCall(orPromiseFunctionSymbol).apply {
+                    arguments[0] = irCall(getContinuation)
+                    arguments[1] = IrFunctionExpressionImpl(
+                        startOffset,
+                        endOffset,
+                        lambdaType,
+                        innerLambda,
+                        JsStatementOrigins.SYNTHESIZED_STATEMENT
+                    )
+                })
+            }
+
+        return lambdaDeclaration
     }
 
     /**
@@ -380,12 +442,18 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
                 }
 
                 outerReceiverMapping[expression.symbol]?.let {
+                    val receiver = it.receiver?.deepCopyWithSymbols()?.apply {
+                        val oldReceiver = expression.receiver ?: return@apply
+                        startOffset = oldReceiver.startOffset
+                        endOffset = oldReceiver.endOffset
+                    }
+
                     return IrGetFieldImpl(
                         expression.startOffset,
                         expression.endOffset,
                         it.symbol,
                         it.type,
-                        it.receiver?.deepCopyWithSymbols()
+                        receiver
                     )
                 }
 
@@ -394,9 +462,9 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
 
             override fun visitGetValue(expression: IrGetValue): IrExpression {
                 expression.transformChildrenVoid()
-                val parameter = invokeMapping[expression.symbol] ?: return expression
-                val parameterType = invokeFun.valueParameters[parameter.owner.index].type
-                return expression.getCastedValue(parameter, parameterType)
+                val parameterOfLambdaDeclaration = invokeMapping[expression.symbol] ?: return expression
+                val parameterOfInvokeMethod = invokeFun.nonDispatchParameters[parameterOfLambdaDeclaration.owner.indexInParameters]
+                return expression.getCastedValue(parameterOfLambdaDeclaration, parameterOfInvokeMethod.type)
             }
 
             override fun visitReturn(expression: IrReturn): IrExpression {
@@ -440,11 +508,8 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
             superQualifierSymbol = null
         )
 
-        fun getValue(d: IrValueDeclaration): IrExpression = IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, d.symbol)
-
-        invokeExpression.dispatchReceiver = getValue(instance)
-        for ((i, vp) in lambdaDeclaration.valueParameters.withIndex()) {
-            invokeExpression.putValueArgument(i, getValue(vp))
+        invokeExpression.arguments.assignFrom(listOf(instance) + lambdaDeclaration.parameters) {
+            IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, it.symbol)
         }
 
         return context.irFactory.createBlockBody(
@@ -478,8 +543,8 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
             )
         return statements
             .asSequence()
+            .flatMap { if (it is IrBlock) it.statements.asSequence() else sequenceOf(it) }
             .filterIsInstance<IrSetField>()
-            .filter { it.origin == LoweredStatementOrigins.STATEMENT_ORIGIN_INITIALIZER_OF_FIELD_FOR_CAPTURED_VALUE }
             .mapNotNull { irSetField ->
                 remapVP(irSetField.value.cast<IrGetValue>().symbol.cast())?.let {
                     irSetField.symbol to it
@@ -488,25 +553,13 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
             .toMap()
     }
 
-    private fun extractReferenceReflectionName(getter: IrSimpleFunction): IrExpression {
-        val body = getter.body?.cast<IrBlockBody>()
-            ?: compilationException(
-                "Expected body",
-                getter
-            )
-        val statements = body.statements
-
-        val returnStmt = statements[0] as IrReturn
-        return returnStmt.value
-    }
-
     private class LambdaInfo(val lambdaClass: IrClass) {
         val invokeFun = lambdaClass.invokeFun!!
         val superInvokeFun = invokeFun.overriddenSymbols.first { it.owner.isSuspend == invokeFun.isSuspend }.owner
         val isSuspendLambda = invokeFun.overriddenSymbols.any { it.owner.isSuspend }
 
         fun createOldToNewInvokeParametersMapping(lambdaDeclaration: IrSimpleFunction) =
-            invokeFun.valueParameters.associateBy({ it.symbol }) { lambdaDeclaration.valueParameters[it.index].symbol }
+            invokeFun.nonDispatchParameters.withIndex().associateBy({ it.value.symbol }) { lambdaDeclaration.parameters[it.index].symbol }
 
         fun lambdaInnerClasses() =
             lambdaClass.declarations.filter { it is IrClass || (it is IrSimpleFunction && it.dispatchReceiverParameter == null) }
@@ -520,14 +573,15 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
         val superClass = lambdaInfo.superInvokeFun.parentAsClass
         val lambdaName = Name.identifier("${lambdaInfo.lambdaClass.name.asString()}\$lambda")
 
-        val lambdaDeclaration =
+        val rawLambdaDeclaration =
             createLambdaDeclaration(lambdaInfo.invokeFun, lambdaName, factoryFunction, lambdaInfo.superInvokeFun)
 
         val statements = ArrayList<IrStatement>(4)
         val constructor = lambdaInfo.lambdaClass.declarations.firstNotNullOf { it as? IrConstructor }
 
-        if (lambdaInfo.isSuspendLambda) {
-            // Due to suspend lambda is a class itself it's not easy to inline it correctly and moreover I see no reason to do so
+        // Due to suspend lambda is a class itself in non-generator mode
+        // it's not easy to inline it correctly and moreover I see no reason to do so
+        if (lambdaInfo.isSuspendLambda && !context.configuration.compileSuspendAsJsGenerator) {
             val lambdaType = lambdaInfo.lambdaClass.defaultType
             val instanceVal = JsIrBuilder.buildVar(lambdaType, factoryFunction, "i").apply {
                 val newCtorCall = IrConstructorCallImpl(
@@ -539,8 +593,8 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
                     constructor.typeParameters.size
                 )
 
-                for ((i, vp) in factoryFunction.valueParameters.withIndex()) {
-                    newCtorCall.putValueArgument(i, IrGetValueImpl(startOffset, endOffset, vp.type, vp.symbol))
+                newCtorCall.arguments.assignFrom(factoryFunction.parameters) {
+                    IrGetValueImpl(startOffset, endOffset, it.type, it.symbol)
                 }
 
                 initializer = newCtorCall
@@ -548,58 +602,83 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
 
             statements.add(instanceVal)
 
-            lambdaDeclaration.body = buildLambdaBody(instanceVal, lambdaDeclaration, lambdaInfo.invokeFun)
+            rawLambdaDeclaration.body = buildLambdaBody(instanceVal, rawLambdaDeclaration, lambdaInfo.invokeFun)
 
             newDeclarations.add(lambdaInfo.lambdaClass)
         } else {
-            val fieldToParameterMapping = remapCapturedFields(constructor) { factoryFunction.valueParameters[it.owner.index].symbol }
-            val oldToNewInvokeParametersMapping = lambdaInfo.createOldToNewInvokeParametersMapping(lambdaDeclaration)
-            lambdaDeclaration.body =
-                inlineLambdaBody(lambdaDeclaration, lambdaInfo.invokeFun, oldToNewInvokeParametersMapping, fieldToParameterMapping)
+            val fieldToParameterMapping = remapCapturedFields(constructor) { factoryFunction.parameters[it.owner.indexInParameters].symbol }
+            val oldToNewInvokeParametersMapping = lambdaInfo.createOldToNewInvokeParametersMapping(rawLambdaDeclaration)
+            rawLambdaDeclaration.body =
+                inlineLambdaBody(rawLambdaDeclaration, lambdaInfo.invokeFun, oldToNewInvokeParametersMapping, fieldToParameterMapping)
 
             // lambdas can contain another lambdas and local classes in so let's not lose them
             newDeclarations.addAll(lambdaInfo.lambdaInnerClasses())
         }
 
         val lambdaType = lambdaInfo.lambdaClass.superTypes.single { it.classifierOrNull === superClass.symbol }
+        val lambdaDeclaration = promisifiedSuspendLambda(rawLambdaDeclaration, lambdaType)
+
         val functionExpression = lambdaInfo.lambdaClass.run {
             IrFunctionExpressionImpl(startOffset, endOffset, lambdaType, lambdaDeclaration, JsStatementOrigins.CALLABLE_REFERENCE_CREATE)
         }
 
-        val nameGetter = lambdaInfo.lambdaClass.reflectedNameAccessor
+        val functionReferenceReflectedName = lambdaInfo.lambdaClass.functionReferenceReflectedName
 
-        if (nameGetter != null || lambdaDeclaration.isSuspend) {
-            val tmpVar = JsIrBuilder.buildVar(functionExpression.type, factoryFunction, "l", initializer = functionExpression)
-            statements.add(tmpVar)
+        val callableName = functionReferenceReflectedName
+            ?.let { JsIrBuilder.buildString(context.irBuiltIns.stringType, it) }
+            ?: context.getVoid()
 
-            if (nameGetter != null) {
-                statements.add(setDynamicProperty(tmpVar.symbol, Namer.KCALLABLE_NAME, extractReferenceReflectionName(nameGetter)))
+        val kFunctionImplCall = constructor.body?.statements
+            ?.filterIsInstanceAnd<IrDelegatingConstructorCallImpl> { it.symbol == context.symbols.kFunctionImplConstructorSymbol }
+            ?.firstOrNull()
+
+        val constructedCallableReference = when {
+            kFunctionImplCall != null -> {
+                val [flags, arity, id] = kFunctionImplCall.arguments
+
+                JsIrBuilder.buildCall(constructCallableReferenceSymbol)
+                    .apply {
+                        arguments[0] = functionExpression
+
+                        // Regular arity includes $continuation parameter, so it's more precises to take the lambdaDeclaration arguments size
+                        arguments[1] = if (lambdaInfo.isSuspendLambda) {
+                            JsIrBuilder.buildInt(context.irBuiltIns.intType, lambdaDeclaration.parameters.size)
+                        } else arity?.shallowCopy() ?: compilationException("'arity' is expected to be passed to a parent constructor", kFunctionImplCall)
+
+                        arguments[2] = flags?.shallowCopy()
+                            ?: compilationException("'flags' is expected to be passed to a parent constructor", kFunctionImplCall)
+
+                        arguments[3] = id?.deepCopyWithoutPatchingParents()
+                            ?: compilationException("'id' is expected to be passed to a parent constructor", kFunctionImplCall)
+
+                        arguments[4] = callableName
+                        arguments[5] = if (factoryFunction.parameters.any()) {
+                            JsIrBuilder.buildArray(
+                                factoryFunction.parameters.map { JsIrBuilder.buildGetValue(it.symbol) },
+                                context.irBuiltIns.arrayClass.typeWith(context.irBuiltIns.anyNType),
+                                context.irBuiltIns.anyNType
+                            )
+                        } else context.getVoid()
+                    }
             }
 
-            if (lambdaDeclaration.isSuspend) {
-                statements.add(
-                    setDynamicProperty(
-                        tmpVar.symbol, Namer.KCALLABLE_ARITY,
-                        IrConstImpl.int(
-                            UNDEFINED_OFFSET,
-                            UNDEFINED_OFFSET,
-                            context.irBuiltIns.intType,
-                            lambdaDeclaration.valueParameters.size
-                        )
-                    )
-                )
+            // It's required to set $arity for suspend function references
+            lambdaInfo.isSuspendLambda -> {
+                JsIrBuilder.buildCall(constructCallableReferenceSymbol)
+                    .apply {
+                        arguments[0] = functionExpression
+                        arguments[1] = JsIrBuilder.buildInt(context.irBuiltIns.intType, lambdaDeclaration.parameters.size)
+                        arguments[2] = context.getVoid()
+                        arguments[3] = context.getVoid()
+                        arguments[4] = context.getVoid()
+                        arguments[5] = context.getVoid()
+                    }
             }
 
-            statements.add(
-                JsIrBuilder.buildReturn(
-                    factoryFunction.symbol,
-                    JsIrBuilder.buildGetValue(tmpVar.symbol),
-                    context.irBuiltIns.nothingType
-                )
-            )
-        } else {
-            statements.add(JsIrBuilder.buildReturn(factoryFunction.symbol, functionExpression, context.irBuiltIns.nothingType))
+            else -> functionExpression
         }
+
+        statements.add(JsIrBuilder.buildReturn(factoryFunction.symbol, constructedCallableReference, context.irBuiltIns.nothingType))
 
         return context.irFactory.createBlockBody(UNDEFINED_OFFSET, UNDEFINED_OFFSET, statements)
     }
@@ -623,9 +702,13 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
 
         lambdaDeclaration.parent = parent
 
-        lambdaDeclaration.valueParameters = superInvokeFun.valueParameters.memoryOptimizedMapIndexed { id, vp ->
-            val originalValueParameter = invokeFun.valueParameters[id]
-            vp.copyTo(
+        if (context.configuration.compileSuspendAsJsGenerator && invokeFun.isSuspend) {
+            lambdaDeclaration.shouldBeCompiledAsGenerator = true
+        }
+
+        lambdaDeclaration.parameters = superInvokeFun.nonDispatchParameters.memoryOptimizedMap { superInvokeParameter ->
+            val originalValueParameter = invokeFun.parameters[superInvokeParameter.indexInParameters]
+            superInvokeParameter.copyTo(
                 irFunction = lambdaDeclaration,
                 origin = originalValueParameter.origin,
                 startOffset = originalValueParameter.startOffset,
@@ -649,21 +732,24 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
                 startOffset = lambdaInfo.lambdaClass.startOffset
                 endOffset = lambdaInfo.lambdaClass.endOffset
                 visibility = lambdaInfo.lambdaClass.visibility
-                returnType = lambdaInfo.lambdaClass.defaultType
                 name = lambdaInfo.lambdaClass.name
                 origin = JsStatementOrigins.FACTORY_ORIGIN
             }
         }
-
-        factoryDeclaration.valueParameters = constructor.valueParameters.memoryOptimizedMap { it.copyTo(factoryDeclaration) }
-        factoryDeclaration.typeParameters = constructor.typeParameters.memoryOptimizedMap {
-            it.copyToWithoutSuperTypes(factoryDeclaration).also { tp ->
-                // TODO: make sure it is done well
-                tp.superTypes = tp.superTypes memoryOptimizedPlus it.superTypes
-            }
+        val factoryTypeParameters = factoryDeclaration.copyTypeParametersFrom(lambdaInfo.lambdaClass)
+        val oldToNewTypeParameterMapping = lambdaInfo.lambdaClass.typeParameters.zip(factoryTypeParameters).toMap()
+        val typeRemapper = IrTypeParameterRemapper(oldToNewTypeParameterMapping)
+        factoryDeclaration.parameters = constructor.parameters.memoryOptimizedMap {
+            it.copyTo(factoryDeclaration, remapTypeMap = oldToNewTypeParameterMapping)
         }
+        factoryDeclaration.returnType = lambdaInfo.lambdaClass.typeWith(factoryTypeParameters.map { it.defaultType })
 
         factoryDeclaration.body = buildFactoryBody(factoryDeclaration, newDeclarations, lambdaInfo)
+        factoryDeclaration.originalCallableReferenceClass = lambdaInfo.lambdaClass
+
+        if (oldToNewTypeParameterMapping.isNotEmpty()) {
+            factoryDeclaration.body?.remapTypes(typeRemapper)
+        }
 
         newDeclarations.add(factoryDeclaration)
         ctorToFactoryMap[constructor.symbol] = factoryDeclaration.symbol
@@ -726,12 +812,5 @@ class InteropCallableReferenceLowering(val context: JsIrBackendContext) : BodyLo
         ctorToFreeFunctionMap[constructor.symbol] = freeFunctionDeclaration.symbol
 
         return newDeclarations
-    }
-
-    private fun setDynamicProperty(r: IrValueSymbol, property: String, value: IrExpression): IrStatement {
-        return IrDynamicOperatorExpressionImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, context.irBuiltIns.unitType, IrDynamicOperator.EQ).apply {
-            receiver = IrDynamicMemberExpressionImpl(startOffset, endOffset, context.dynamicType, property, JsIrBuilder.buildGetValue(r))
-            arguments += value
-        }
     }
 }

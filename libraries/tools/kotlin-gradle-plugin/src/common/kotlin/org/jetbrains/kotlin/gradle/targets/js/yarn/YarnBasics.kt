@@ -6,52 +6,73 @@
 package org.jetbrains.kotlin.gradle.targets.js.yarn
 
 import org.gradle.api.logging.Logger
-import org.gradle.internal.service.ServiceRegistry
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.Provider
+import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.internal.execWithProgress
-import org.jetbrains.kotlin.gradle.targets.js.npm.NpmApiExecution
+import org.jetbrains.kotlin.gradle.internal.newBuildOpLogger
 import org.jetbrains.kotlin.gradle.targets.js.npm.NodeJsEnvironment
+import org.jetbrains.kotlin.gradle.targets.js.npm.NpmApiExecution
 import java.io.File
 
-abstract class YarnBasics : NpmApiExecution<YarnEnvironment> {
+abstract class YarnBasics internal constructor(
+    private val execOps: ExecOperations,
+    private val objects: ObjectFactory,
+) : NpmApiExecution<YarnEnvironment> {
 
-    fun yarnExec(
-        services: ServiceRegistry,
+    override fun packageManagerExec(
         logger: Logger,
         nodeJs: NodeJsEnvironment,
-        yarn: YarnEnvironment,
-        dir: File,
+        environment: YarnEnvironment,
+        dir: Provider<File>,
         description: String,
-        args: List<String>
+        args: List<String>,
     ) {
-        services.execWithProgress(description) { exec ->
+        val progressLogger = objects.newBuildOpLogger()
+        execWithProgress(progressLogger, description, execOps) { exec ->
             val arguments = args
                 .plus(
                     if (logger.isDebugEnabled) "--verbose" else ""
                 )
                 .plus(
-                    if (yarn.ignoreScripts) "--ignore-scripts" else ""
-                ).filter { it.isNotEmpty() }
+                    if (environment.ignoreScripts) "--ignore-scripts" else ""
+                )
+                .plus(
+                    // It is necessary for different Yarn processes to not interfere with each other
+                    listOf(
+                        "--network-concurrency",
+                        "1",
+                        "--mutex",
+                        "network",
+                    )
+                )
+                .filter { it.isNotEmpty() }
 
             val nodeExecutable = nodeJs.nodeExecutable
-            if (!yarn.ignoreScripts) {
+            if (!environment.ignoreScripts) {
                 val nodePath = File(nodeExecutable).parent
-                exec.environment(
-                    "PATH",
-                    "$nodePath${File.pathSeparator}${System.getenv("PATH")}"
-                )
+                exec.environment("PATH", "$nodePath${File.pathSeparator}${System.getenv("PATH")}")
             }
 
-            val command = yarn.executable
-            if (yarn.standalone) {
+            val command = environment.executable
+            if (environment.standalone) {
                 exec.executable = command
-                exec.args = arguments
+                exec.setArgs(arguments)
             } else {
                 exec.executable = nodeExecutable
-                exec.args = listOf(command) + arguments
+                exec.setArgs(listOf(command) + arguments)
             }
 
-            exec.workingDir = dir
+            exec.workingDir = dir.get()
         }
+    }
 
+    override fun prepareTooling(dir: File) {
+        dir.resolve("yarn.lock")
+            .outputStream()
+            .use { out ->
+                YarnBasics::class.java.getResourceAsStream("/org/jetbrains/kotlin/gradle/targets/js/yarn/yarn.lock")
+                    ?.copyTo(out)
+            }
     }
 }

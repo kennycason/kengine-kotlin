@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: 1.kt
 package something
 
@@ -17,3 +17,5 @@ import something.TWC
 
 val test1 = T.hashCode()
 val test2 = TWC.hashCode()
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, objectDeclaration, propertyDeclaration, typeAliasDeclaration */

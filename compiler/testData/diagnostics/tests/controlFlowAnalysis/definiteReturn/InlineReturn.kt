@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 // ISSUE: KT-69964
 
@@ -35,3 +35,6 @@ class SubstitutionDerived : SubstitutionBase<Int>() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, contractCallsEffect, contracts, functionDeclaration,
+functionalType, inline, integerLiteral, lambdaLiteral, nullableType, typeParameter */

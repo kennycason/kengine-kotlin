@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-49696
 
@@ -12,10 +13,13 @@ fun smartCast(item: Any?) {
     var current = item
     if (current == null) {
         current = Any()
-        listeners.forEach { it.added(<!SMARTCAST_IMPOSSIBLE!>current<!>) }
+        listeners.forEach { it.added(current) }
     } else {
-        listeners.forEach { it.removed(<!SMARTCAST_IMPOSSIBLE!>current<!>) }
+        listeners.forEach { it.removed(current) }
         current = Any()
-        listeners.forEach { it.added(<!DEBUG_INFO_SMARTCAST!>current<!>) }
+        listeners.forEach { it.added(current) }
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, equalityExpression, functionDeclaration, ifExpression, interfaceDeclaration,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, smartcast */

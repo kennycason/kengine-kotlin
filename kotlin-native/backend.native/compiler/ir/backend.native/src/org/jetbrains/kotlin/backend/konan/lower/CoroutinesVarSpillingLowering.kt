@@ -5,35 +5,38 @@
 
 package org.jetbrains.kotlin.backend.konan.lower
 
-import org.jetbrains.kotlin.backend.common.*
+import org.jetbrains.kotlin.backend.common.BodyLoweringPass
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.irBlock
-import org.jetbrains.kotlin.backend.konan.NativeGenerationState
-import org.jetbrains.kotlin.backend.konan.ir.KonanSymbols
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
-import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.declarations.buildField
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irGetField
 import org.jetbrains.kotlin.ir.builders.irSet
 import org.jetbrains.kotlin.ir.builders.irSetField
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.*
+import org.jetbrains.kotlin.ir.expressions.IrBody
+import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrSuspensionPoint
 import org.jetbrains.kotlin.ir.symbols.IrVariableSymbol
 import org.jetbrains.kotlin.ir.util.addChild
 import org.jetbrains.kotlin.ir.util.overrides
 import org.jetbrains.kotlin.ir.util.parentAsClass
 import org.jetbrains.kotlin.ir.util.render
-import org.jetbrains.kotlin.ir.visitors.IrElementTransformer
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
-import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.ir.visitors.IrTransformer
 
 internal val DECLARATION_ORIGIN_COROUTINE_VAR_SPILLING = IrDeclarationOriginImpl("COROUTINE_VAR_SPILLING")
 
-internal class CoroutinesVarSpillingLowering(val generationState: NativeGenerationState) : BodyLoweringPass {
-    private val context = generationState.context
+/**
+ * Saves/restores coroutines variables before/after suspension.
+ */
+@PhasePrerequisites(NativeSuspendFunctionsLowering::class)
+internal class CoroutinesVarSpillingLowering(val context: NativeLoweringContext) : BodyLoweringPass {
     private val irFactory = context.irFactory
-    private val symbols = context.ir.symbols
+    private val symbols = context.symbols
     private val invokeSuspendFunction = symbols.invokeSuspendFunction
     private val saveCoroutineState = symbols.saveCoroutineState
     private val restoreCoroutineState = symbols.restoreCoroutineState
@@ -64,10 +67,10 @@ internal class CoroutinesVarSpillingLowering(val generationState: NativeGenerati
 
         // Save/restore state at suspension points.
         val irBuilder = context.createIrBuilder(container.symbol, container.startOffset, container.endOffset)
-        irBody.transformChildren(object : IrElementTransformer<List<IrVariable>> {
+        irBody.transformChildren(object : IrTransformer<List<IrVariable>>() {
             override fun visitSuspensionPoint(expression: IrSuspensionPoint, data: List<IrVariable>): IrExpression {
-                val liveVariables = generationState.liveVariablesAtSuspensionPoints[expression]
-                        ?: generationState.visibleVariablesAtSuspensionPoints[expression]
+                val liveVariables = expression.liveVariablesAtSuspensionPoint
+                        ?: expression.visibleVariablesAtSuspensionPoint
                         ?: error("No live variables for ${container.render()} at ${expression.suspensionPointIdParameter.name}")
                 expression.transformChildren(this, liveVariables)
 
@@ -98,66 +101,5 @@ internal class CoroutinesVarSpillingLowering(val generationState: NativeGenerati
                 }
             }
         }, data = emptyList())
-    }
-}
-
-internal class CoroutinesLivenessAnalysisFallback(val generationState: NativeGenerationState) : FileLoweringPass, IrElementVisitorVoid {
-    private val invokeSuspendFunction = generationState.context.ir.symbols.invokeSuspendFunction
-
-    override fun lower(irFile: IrFile) {
-        if (generationState.liveVariablesAtSuspensionPoints.isEmpty())
-            irFile.acceptChildrenVoid(this)
-    }
-
-    override fun visitElement(element: IrElement) {
-        element.acceptChildrenVoid(this)
-    }
-
-    override fun visitFunction(declaration: IrFunction) {
-        val body = declaration.body
-        if (body != null && declaration.dispatchReceiverParameter != null
-                && (declaration as? IrSimpleFunction)?.overrides(invokeSuspendFunction.owner) == true
-        ) {
-            computeVisibleVariablesAtSuspensionPoints(body)
-        }
-    }
-
-    private fun computeVisibleVariablesAtSuspensionPoints(body: IrBody) {
-        body.acceptChildrenVoid(object : IrElementVisitorVoid {
-            val scopeStack = mutableListOf<MutableSet<IrVariable>>(mutableSetOf())
-
-            override fun visitElement(element: IrElement) {
-                element.acceptChildrenVoid(this)
-            }
-
-            override fun visitContainerExpression(expression: IrContainerExpression) {
-                if (!expression.isTransparentScope)
-                    scopeStack.push(mutableSetOf())
-                super.visitContainerExpression(expression)
-                if (!expression.isTransparentScope)
-                    scopeStack.pop()
-            }
-
-            override fun visitCatch(aCatch: IrCatch) {
-                scopeStack.push(mutableSetOf())
-                super.visitCatch(aCatch)
-                scopeStack.pop()
-            }
-
-            override fun visitVariable(declaration: IrVariable) {
-                super.visitVariable(declaration)
-                scopeStack.peek()!!.add(declaration)
-            }
-
-            override fun visitSuspensionPoint(expression: IrSuspensionPoint) {
-                // Skip suspensionPointIdParameter, because we don't want to save it.
-                expression.result.acceptChildrenVoid(this)
-                expression.resumeResult.acceptChildrenVoid(this)
-
-                val visibleVariables = mutableListOf<IrVariable>()
-                scopeStack.forEach { visibleVariables += it }
-                generationState.visibleVariablesAtSuspensionPoints[expression] = visibleVariables
-            }
-        })
     }
 }

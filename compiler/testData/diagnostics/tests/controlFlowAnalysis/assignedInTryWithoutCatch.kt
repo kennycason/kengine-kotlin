@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 fun assignedInTry() {
     val a: Int
     try {
@@ -20,7 +21,7 @@ fun sideEffectBeforeAssignmentInTry(s: Any) {
 fun assignedInTryAndFinally() {
     val a: Int
     try {
-        <!UNUSED_VALUE!>a =<!> 42
+        a = 42
     } finally {
         <!VAL_REASSIGNMENT!>a<!> = 41
     }
@@ -31,9 +32,12 @@ fun sideEffectBeforeAssignmentInTryButNotFinally(s: Any) {
     val a: Int
     try {
         s as String // Potential cast exception
-        <!UNUSED_VALUE!>a =<!> 42
+        a = 42
     } finally {
         <!VAL_REASSIGNMENT!>a<!> = 41
     }
     a.hashCode()
 }
+
+/* GENERATED_FIR_TAGS: asExpression, assignment, functionDeclaration, integerLiteral, localProperty, propertyDeclaration,
+tryExpression */

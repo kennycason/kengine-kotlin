@@ -16,23 +16,29 @@ import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.fromPrimaryConstructor
 import org.jetbrains.kotlin.fir.expressions.FirAnnotationCall
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.resolve.getSuperTypes
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.parcelize.ParcelizeNames
 import org.jetbrains.kotlin.parcelize.ParcelizeNames.DEPRECATED_RUNTIME_PACKAGE
 import org.jetbrains.kotlin.parcelize.ParcelizeNames.IGNORED_ON_PARCEL_CLASS_IDS
+import org.jetbrains.kotlin.parcelize.ParcelizeNames.PARCEL_TAG_CLASS_IDS
+import org.jetbrains.kotlin.parcelize.ParcelizeNames.POLYMORPHIC_SEALED_CLASS_IDS
 import org.jetbrains.kotlin.parcelize.ParcelizeNames.RAW_VALUE_ANNOTATION_CLASS_IDS
 import org.jetbrains.kotlin.parcelize.ParcelizeNames.TYPE_PARCELER_CLASS_IDS
 import org.jetbrains.kotlin.parcelize.ParcelizeNames.WRITE_WITH_CLASS_IDS
+import org.jetbrains.kotlin.parcelize.fir.parcelizeService
 
 // TODO: extract common checker for expect interfaces
-class FirParcelizeAnnotationChecker(private val parcelizeAnnotationClassIds: List<ClassId>) :
-    FirAnnotationCallChecker(MppCheckerKind.Platform) {
-    override fun check(expression: FirAnnotationCall, context: CheckerContext, reporter: DiagnosticReporter) {
-        val annotationType = expression.annotationTypeRef.coneType.fullyExpandedType(context.session) as? ConeClassLikeType ?: return
-        val resolvedAnnotationSymbol = annotationType.lookupTag.toRegularClassSymbol(context.session) ?: return
+object FirParcelizeAnnotationChecker : FirAnnotationCallChecker(MppCheckerKind.Platform) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirAnnotationCall) {
+        val annotationType = expression.annotationTypeRef.coneType.fullyExpandedType() as? ConeClassLikeType ?: return
+        val resolvedAnnotationSymbol = annotationType.lookupTag.toRegularClassSymbol() ?: return
+        val parcelizeAnnotationClassIds = context.session.parcelizeService.parcelizeAnnotations
         when (val annotationClassId = resolvedAnnotationSymbol.classId) {
             in TYPE_PARCELER_CLASS_IDS -> {
                 if (checkDeprecatedAnnotations(expression, annotationClassId, context, reporter, isForbidden = true)) {
@@ -49,6 +55,9 @@ class FirParcelizeAnnotationChecker(private val parcelizeAnnotationClassIds: Lis
             }
             in parcelizeAnnotationClassIds, in RAW_VALUE_ANNOTATION_CLASS_IDS -> {
                 checkDeprecatedAnnotations(expression, annotationClassId, context, reporter, isForbidden = false)
+            }
+            in PARCEL_TAG_CLASS_IDS -> {
+                checkParcelTagUsage(expression, context, reporter)
             }
         }
     }
@@ -95,17 +104,17 @@ class FirParcelizeAnnotationChecker(private val parcelizeAnnotationClassIds: Lis
             val annotationType = annotationCall.toAnnotationClassLikeType(context.session) ?: return
             if (checkForRedundantTypeParceler(enclosingClass, annotationType, context)) {
                 val reportElement = annotationCall.calleeReference.source ?: annotationCall.source
-                reporter.reportOn(reportElement, KtErrorsParcelize.REDUNDANT_TYPE_PARCELER, enclosingClass.symbol, context)
+                reporter.reportOn(reportElement, KtErrorsParcelize.REDUNDANT_TYPE_PARCELER, enclosingClass, context)
             }
         }
     }
 
     private fun checkForRedundantTypeParceler(
-        enclosingClass: FirClass,
+        enclosingClass: FirClassSymbol<*>,
         annotationType: ConeClassLikeType,
         context: CheckerContext,
     ): Boolean {
-        return enclosingClass.annotations
+        return enclosingClass.resolvedAnnotationsWithArguments
             .mapNotNull { it.toAnnotationClassLikeType(context.session) }
             .filter { it.classId == annotationType.classId && it.typeArguments.size == annotationType.typeArguments.size }
             .any {
@@ -139,7 +148,9 @@ class FirParcelizeAnnotationChecker(private val parcelizeAnnotationClassIds: Lis
         val expectedType = parcelerSuperType.typeArguments.singleOrNull()?.type
             ?.withAttributes(ConeAttributes.Empty) ?: return
 
-        if (!targetType.isSubtypeOf(expectedType, context.session)) {
+        val nonNullableTargetType =
+            if (targetType.isMarkedNullable) targetType.withNullability(nullable = false, context.session.typeContext) else targetType
+        if (!nonNullableTargetType.isSubtypeOf(expectedType, context.session)) {
             val reportElement = annotationCall.typeArguments.singleOrNull()?.source ?: annotationCall.source
             reporter.reportOn(reportElement, KtErrorsParcelize.PARCELER_TYPE_INCOMPATIBLE, parcelerType, targetType, context)
         }
@@ -148,9 +159,28 @@ class FirParcelizeAnnotationChecker(private val parcelizeAnnotationClassIds: Lis
     private fun checkIfTheContainingClassIsParcelize(annotationCall: FirAnnotationCall, context: CheckerContext, reporter: DiagnosticReporter) {
         val enclosingClass = context.findClosestClassOrObject() ?: return
 
-        if (!enclosingClass.symbol.isParcelize(context.session, parcelizeAnnotationClassIds)) {
+        if (!enclosingClass.isParcelize(context.session)) {
             val reportElement = annotationCall.calleeReference.source ?: annotationCall.source
-            reporter.reportOn(reportElement, KtErrorsParcelize.CLASS_SHOULD_BE_PARCELIZE, enclosingClass.symbol, context)
+            reporter.reportOn(reportElement, KtErrorsParcelize.CLASS_SHOULD_BE_PARCELIZE, enclosingClass, context)
+        }
+    }
+
+    private fun checkParcelTagUsage(
+        annotationCall: FirAnnotationCall,
+        context: CheckerContext,
+        reporter: DiagnosticReporter
+    ) {
+        val annotationContainer = context.annotationContainers.lastOrNull() as? FirClass
+        val containingClass = annotationContainer?.getContainingClassSymbol()
+        val isContainingClassPolymorphicSealed = containingClass?.resolvedAnnotationsWithClassIds.orEmpty().any {
+            it.toAnnotationClassId(context.session) in POLYMORPHIC_SEALED_CLASS_IDS
+        }
+        val implementsContainingClass = annotationContainer?.superTypeRefs.orEmpty().any {
+            it.coneType.toRegularClassSymbol(context.session) == containingClass
+        }
+
+        if (!isContainingClassPolymorphicSealed || !implementsContainingClass) {
+            reporter.reportOn(annotationCall.source, KtErrorsParcelize.INAPPLICABLE_PARCEL_TAG, context)
         }
     }
 }

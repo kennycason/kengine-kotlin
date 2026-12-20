@@ -5,16 +5,16 @@
 
 package org.jetbrains.kotlin.objcexport
 
-import com.intellij.util.containers.addIfNotNull
+import org.jetbrains.kotlin.utils.addIfNotNull
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.backend.konan.descriptors.arrayTypes
 import org.jetbrains.kotlin.backend.konan.objcexport.*
-import org.jetbrains.kotlin.objcexport.analysisApiUtils.getSuperClassSymbolNotAny
-import org.jetbrains.kotlin.objcexport.analysisApiUtils.hasExportForCompilerAnnotation
-import org.jetbrains.kotlin.objcexport.analysisApiUtils.isCompanion
+import org.jetbrains.kotlin.analysis.api.export.utilities.getSuperClassSymbolNotAny
+import org.jetbrains.kotlin.analysis.api.export.utilities.hasExportForCompilerAnnotation
+import org.jetbrains.kotlin.analysis.api.export.utilities.isCompanion
 import org.jetbrains.kotlin.objcexport.analysisApiUtils.isVisibleInObjC
 
 fun ObjCExportContext.translateToObjCConstructors(symbol: KaClassSymbol): List<ObjCMethod> {
@@ -24,7 +24,7 @@ fun ObjCExportContext.translateToObjCConstructors(symbol: KaClassSymbol): List<O
         .constructors
         .filter { !it.hasExportForCompilerAnnotation }
         .filter { analysisSession.isVisibleInObjC(it) }
-        .sortedWith(StableCallableOrder)
+        .sortedWith(analysisSession.getStableCallableOrder())
         .flatMap { constructor ->
             val objCConstructor = buildObjCMethod(constructor)
             listOf(objCConstructor) + if (objCConstructor.name == "init") listOf(analysisSession.buildNewInitConstructor(constructor)) else emptyList()
@@ -67,6 +67,7 @@ fun ObjCExportContext.translateToObjCConstructors(symbol: KaClassSymbol): List<O
     // Hide "unimplemented" super constructors:
     with(analysisSession) { this@translateToObjCConstructors.analysisSession.getSuperClassSymbolNotAny(symbol)?.memberScope }?.constructors.orEmpty()
         .filter { analysisSession.isVisibleInObjC(it) }
+        .sortedWith(analysisSession.getStableCallableOrder())
         .forEach { superConstructor ->
             val translatedSuperConstructor = buildObjCMethod(superConstructor, unavailable = true)
             if (result.none { it.name == translatedSuperConstructor.name }) {

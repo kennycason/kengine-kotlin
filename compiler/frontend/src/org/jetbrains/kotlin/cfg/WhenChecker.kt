@@ -17,6 +17,7 @@
 package org.jetbrains.kotlin.cfg
 
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersionSettings
@@ -46,6 +47,7 @@ import org.jetbrains.kotlin.utils.addIfNotNull
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
 
+@K1Deprecation
 val List<WhenMissingCase>.hasUnknown: Boolean
     get() = firstOrNull() == WhenMissingCase.Unknown
 
@@ -64,7 +66,7 @@ private interface WhenExhaustivenessChecker {
 private object WhenOnExpectExhaustivenessChecker {
     fun getMissingCase(subjectDescriptor: ClassDescriptor?): WhenMissingCase? {
         return runIf(subjectDescriptor?.isExpect == true) {
-            when (subjectDescriptor!!.kind) {
+            when (subjectDescriptor.kind) {
                 ClassKind.CLASS -> WhenMissingCase.ConditionTypeIsExpect.SealedClass
                 ClassKind.INTERFACE -> WhenMissingCase.ConditionTypeIsExpect.SealedInterface
                 ClassKind.ENUM_CLASS -> WhenMissingCase.ConditionTypeIsExpect.Enum
@@ -272,6 +274,7 @@ internal object WhenOnSealedExhaustivenessChecker : WhenOnClassExhaustivenessChe
 }
 
 
+@K1Deprecation
 object WhenChecker {
 
     private val exhaustivenessCheckers = listOf(
@@ -279,10 +282,6 @@ object WhenChecker {
         WhenOnEnumExhaustivenessChecker,
         WhenOnSealedExhaustivenessChecker
     )
-
-    @JvmStatic
-    fun getClassIdForEnumSubject(expression: KtWhenExpression, context: BindingContext) =
-        getClassIdForTypeIfEnum(whenSubjectType(expression, context))
 
     @JvmStatic
     fun getClassIdForTypeIfEnum(type: KotlinType?) =
@@ -309,16 +308,6 @@ object WhenChecker {
         return when {
             subjectVariable != null -> context.get(VARIABLE, subjectVariable)?.type
             subjectExpression != null -> context.get(SMARTCAST, subjectExpression)?.defaultType ?: context.getType(subjectExpression)
-            else -> null
-        }
-    }
-
-    fun whenSubjectTypeWithoutSmartCasts(expression: KtWhenExpression, context: BindingContext): KotlinType? {
-        val subjectVariable = expression.subjectVariable
-        val subjectExpression = expression.subjectExpression
-        return when {
-            subjectVariable != null -> context.get(VARIABLE, subjectVariable)?.type
-            subjectExpression != null -> context.getType(subjectExpression)
             else -> null
         }
     }

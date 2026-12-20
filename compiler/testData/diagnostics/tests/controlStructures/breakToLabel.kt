@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-48116
 //WITH_STDLIB
 
@@ -8,7 +9,7 @@ fun foo() {
             if (tokenType === "XML_COMMENT_CHARACTERS") {
                 // we should terminate on first occurence of </
                 val end = tokenType
-                for (i in <!DEBUG_INFO_SMARTCAST!>tokenType<!>) {
+                for (i in tokenType) {
                     if (i == ' ') {
                         break@FindTagEnd
                     }
@@ -18,3 +19,6 @@ fun foo() {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: andExpression, assignment, break, equalityExpression, forLoop, functionDeclaration, ifExpression,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, smartcast, stringLiteral, whileLoop */

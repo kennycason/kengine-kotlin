@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface Out<out T>
@@ -14,3 +14,6 @@ fun <T : In<T>> foo(o: Out<T>): Recursive<T>? = null
 fun test(o: Out<Parent>) {
     foo(o) ?: return
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, elvisExpression, functionDeclaration, in, interfaceDeclaration, nullableType,
+out, typeConstraint, typeParameter */

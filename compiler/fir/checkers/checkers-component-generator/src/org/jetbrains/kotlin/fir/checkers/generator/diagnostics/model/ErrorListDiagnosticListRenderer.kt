@@ -5,12 +5,14 @@
 
 package org.jetbrains.kotlin.fir.checkers.generator.diagnostics.model
 
-import org.jetbrains.kotlin.fir.checkers.generator.*
-import org.jetbrains.kotlin.fir.checkers.generator.printCopyright
 import org.jetbrains.kotlin.fir.tree.generator.util.writeToFileUsingSmartPrinterIfFileContentChanged
 import org.jetbrains.kotlin.generators.tree.printer.printKDoc
+import org.jetbrains.kotlin.generators.util.printBlock
+import org.jetbrains.kotlin.generators.util.printCopyright
+import org.jetbrains.kotlin.generators.util.printImports
 import org.jetbrains.kotlin.utils.SmartPrinter
 import org.jetbrains.kotlin.utils.addToStdlib.ifNotEmpty
+import org.jetbrains.kotlin.utils.withIndent
 import java.io.File
 import kotlin.reflect.KClass
 import kotlin.reflect.KType
@@ -47,14 +49,12 @@ object ErrorListDiagnosticListRenderer : DiagnosticListRenderer() {
 
     private fun SmartPrinter.printErrorsObject(diagnosticList: DiagnosticList) {
         println("""@Suppress("IncorrectFormatting")""")
-        inBracketsWithIndent("object ${diagnosticList.objectName}") {
+        printBlock("object ${diagnosticList.objectName} : KtDiagnosticsContainer()") {
             for (group in diagnosticList.groups) {
                 printDiagnosticGroup(group.name, group.diagnostics)
                 println()
             }
-            inBracketsWithIndent("init") {
-                println("RootDiagnosticRendererFactory.registerFactory(${diagnosticList.objectName}DefaultMessages)")
-            }
+            println("override fun getRendererFactory(): BaseDiagnosticRendererFactory = ${diagnosticList.objectName}DefaultMessages")
         }
     }
 
@@ -81,7 +81,14 @@ object ErrorListDiagnosticListRenderer : DiagnosticListRenderer() {
         print("val ${diagnostic.name}: $type")
         diagnostic.parameters.map { it.type }.ifNotEmpty { printTypeArguments(this) }
         print(" = $type(")
-        printSeparatedWithComma(listOf(escapedName, severityOrFeatureForError, positioningStrategy, psiTypeClass)) { print(it) }
+        val arguments = listOf(
+            escapedName,
+            severityOrFeatureForError,
+            positioningStrategy,
+            psiTypeClass,
+            "getRendererFactory()"
+        )
+        printSeparatedWithComma(arguments) { print(it) }
         print(")")
         println()
     }
@@ -123,39 +130,35 @@ object ErrorListDiagnosticListRenderer : DiagnosticListRenderer() {
     }
 
     private fun SmartPrinter.collectAndPrintImports(diagnosticList: DiagnosticList, packageName: String, starImportsToAdd: Set<String>) {
-        val imports = collectImports(diagnosticList, packageName, starImportsToAdd)
-        printImports(imports)
-        println()
-    }
-
-    private fun collectImports(
-        diagnosticList: DiagnosticList,
-        packageName: String,
-        starImportsToAdd: Set<String>
-    ): Collection<String> = buildSet {
-        for (starImport in starImportsToAdd) {
-            if (starImport != packageName) {
-                add("$starImport.*")
+        val importableTypes = diagnosticList.allDiagnostics.flatMap {
+            buildList {
+                add(it.psiType)
+                addAll(it.parameters.map { it.type })
             }
         }
 
-        diagnosticList.allDiagnostics.forEach { diagnostic ->
-            diagnostic.psiType.collectClassNamesTo(this)
-            for (parameter in diagnostic.parameters) {
-                parameter.type.collectClassNamesTo(this)
+        val simpleImports = buildList {
+            diagnosticList.allDiagnostics.forEach { diagnostic ->
+                add("org.jetbrains.kotlin.diagnostics." + diagnostic.getProperType())
+                when (diagnostic) {
+                    is RegularDiagnosticData ->
+                        add("org.jetbrains.kotlin.diagnostics.Severity.${diagnostic.severity.name}")
+                    is DeprecationDiagnosticData ->
+                        add("org.jetbrains.kotlin.config.LanguageFeature.${diagnostic.featureForError.name}")
+                }
             }
-            add("org.jetbrains.kotlin.diagnostics." + diagnostic.getProperType())
-            when (diagnostic) {
-                is RegularDiagnosticData ->
-                    add("org.jetbrains.kotlin.diagnostics.Severity.${diagnostic.severity.name}")
-                is DeprecationDiagnosticData ->
-                    add("org.jetbrains.kotlin.config.LanguageFeature.${diagnostic.featureForError.name}")
-            }
+            add(PositioningStrategy.importToAdd)
+            add("org.jetbrains.kotlin.diagnostics.rendering.BaseDiagnosticRendererFactory")
+            add("org.jetbrains.kotlin.diagnostics.KtDiagnosticsContainer")
         }
-        add(PositioningStrategy.importToAdd)
-        add("org.jetbrains.kotlin.diagnostics.rendering.RootDiagnosticRendererFactory")
-    }
 
+        printImports(
+            packageName = packageName,
+            importableTypes,
+            simpleImports,
+            starImportsToAdd
+        )
+    }
 
     private val KType.kClass: KClass<*>
         get() = classifier as KClass<*>

@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 // FILE: A.kt
@@ -35,3 +36,6 @@ fun use(a: A, b: B, c: C) {
     B("")
     <!DEPRECATION!>C<!>("s")
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, integerLiteral, javaFunction, javaType, primaryConstructor,
+secondaryConstructor, stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-55072
 
 import java.util.concurrent.locks.ReentrantLock
@@ -27,3 +27,6 @@ class Player
 
     private fun launch(block: suspend Any.() -> Unit) {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, javaFunction, lambdaLiteral, localFunction,
+suspend, typeWithExtension */

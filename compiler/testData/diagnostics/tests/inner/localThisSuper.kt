@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface Trait {
     fun bar() = 42
 }
@@ -22,3 +22,6 @@ class Outer : Trait {
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, integerLiteral, interfaceDeclaration, localClass,
+localProperty, propertyDeclaration, superExpression, thisExpression */

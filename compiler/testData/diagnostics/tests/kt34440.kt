@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-34440
 
 class BufferUtil {
@@ -8,3 +8,6 @@ class BufferUtil {
         }
     private class BufferInfo(private val type: Class<*>)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nestedClass, primaryConstructor, propertyDeclaration,
+starProjection, whenExpression, whenWithSubject */

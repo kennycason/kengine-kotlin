@@ -7,12 +7,10 @@ package org.jetbrains.kotlinx.serialization.compiler.backend.ir
 
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.addGetter
 import org.jetbrains.kotlin.ir.builders.declarations.addProperty
@@ -32,7 +30,9 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.platform.jvm.isJvm
 import org.jetbrains.kotlin.resolve.jvm.JvmPrimitiveType
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import org.jetbrains.kotlinx.serialization.compiler.extensions.SerializationPluginContext
+import org.jetbrains.kotlinx.serialization.compiler.resolve.SerialEntityNames.KSERIALIZER_NAME_FQ
 
 
 interface IrBuilderWithPluginContext {
@@ -86,8 +86,7 @@ interface IrBuilderWithPluginContext {
         visibility: DescriptorVisibility = DescriptorVisibilities.PRIVATE,
         initializerBuilder: IrBlockBodyBuilder.() -> Unit
     ): IrProperty {
-        val lazyIrType =
-            compilerContext.lazyClass.defaultType.substitute(mapOf(compilerContext.lazyClass.typeParameters[0].symbol to targetIrType))
+        val lazyIrType = lazyType(targetIrType)
 
         val field = containingClass.factory.buildField {
             startOffset = containingClass.startOffset
@@ -100,15 +99,7 @@ interface IrBuilderWithPluginContext {
         }.also { it.parent = containingClass }
 
         containingClass.addAnonymousInit {
-            val enumElement = IrGetEnumValueImpl(
-                startOffset,
-                endOffset,
-                compilerContext.lazyModeClass.defaultType,
-                compilerContext.lazyModePublicationEnumEntry.symbol
-            )
-            val lambdaExpression = containingClass.createLambdaExpression(targetIrType, initializerBuilder)
-            val invokeLazyExpr =
-                irInvoke(null, compilerContext.lazyFunctionSymbol, listOf(targetIrType), listOf(enumElement, lambdaExpression), lazyIrType)
+            val invokeLazyExpr = createLazyDelegate(targetIrType, containingClass, initializerBuilder)
             +irSetField(irGet(containingClass.thisReceiver!!), field, invokeLazyExpr)
         }
 
@@ -135,13 +126,13 @@ interface IrBuilderWithPluginContext {
         }
 
         getter.apply {
-            dispatchReceiverParameter = containingClass.thisReceiver!!.copyTo(this, type = containingClass.defaultType)
+            parameters = listOf(containingClass.thisReceiver!!.copyTo(this, type = containingClass.defaultType))
             body = compilerContext.irBuiltIns.createIrBuilder(symbol, containingClass.startOffset, containingClass.endOffset).irBlockBody {
                 +irReturn(
                     irInvoke(
-                        irGetField(irGet(dispatchReceiverParameter!!), field),
                         compilerContext.lazyValueGetter,
-                        typeHint = targetIrType
+                        irGetField(irGet(dispatchReceiverParameter!!), field),
+                        returnTypeHint = targetIrType
                     )
                 )
             }
@@ -149,11 +140,11 @@ interface IrBuilderWithPluginContext {
         return prop
     }
 
-    fun IrElement.createAnnotationCallWithoutArgs(annotationSymbol: IrClassSymbol): IrConstructorCall {
+    fun IrElement.createAnnotationCallWithoutArgs(annotationSymbol: IrClassSymbol): IrAnnotation {
         val annotationCtor = annotationSymbol.constructors.single { it.owner.isPrimary }
         val annotationType = annotationSymbol.defaultType
 
-        return IrConstructorCallImpl.fromSymbolOwner(startOffset, endOffset, annotationType, annotationCtor)
+        return IrAnnotationImpl.fromSymbolOwner(startOffset, endOffset, annotationType, annotationCtor)
     }
 
     fun IrClass.addValPropertyWithJvmField(
@@ -203,45 +194,39 @@ interface IrBuilderWithPluginContext {
             ?: error("Last statement in property initializer builder is not an a expression")
     }
 
-    fun IrBuilderWithScope.irInvoke(
-        dispatchReceiver: IrExpression? = null,
+    context(irBuilder: IrBuilderWithScope) fun irInvoke(
         callee: IrFunctionSymbol,
-        vararg args: IrExpression,
-        typeHint: IrType? = null
-    ): IrMemberAccessExpression<*> {
-        assert(callee.isBound) { "Symbol $callee expected to be bound" }
-        val returnType = typeHint ?: callee.owner.returnType
-        val call = irCall(callee, type = returnType)
-        call.dispatchReceiver = dispatchReceiver
-        args.forEachIndexed(call::putValueArgument)
+        vararg arguments: IrExpression,
+        returnTypeHint: IrType? = null,
+    ): IrFunctionAccessExpression {
+        val call = irBuilder.irCall(callee, type = returnTypeHint ?: callee.owner.returnType)
+        call.arguments.assignFrom(arguments.toList())
         return call
     }
 
-    fun IrBuilderWithScope.irInvoke(
-        dispatchReceiver: IrExpression? = null,
+    context(irBuilder: IrBuilderWithScope) fun irInvoke(
         callee: IrFunctionSymbol,
-        typeArguments: List<IrType?>,
-        valueArguments: List<IrExpression>,
-        returnTypeHint: IrType? = null
-    ): IrMemberAccessExpression<*> =
-        irInvoke(
-            dispatchReceiver,
-            callee,
-            *valueArguments.toTypedArray(),
-            typeHint = returnTypeHint
-        ).also { call -> typeArguments.forEachIndexed(call::putTypeArgument) }
+        arguments: List<IrExpression>,
+        typeArguments: List<IrType?> = emptyList(),
+        returnTypeHint: IrType? = null,
+    ): IrFunctionAccessExpression {
+        val call = irBuilder.irCall(callee, type = returnTypeHint ?: callee.owner.returnType)
+        call.arguments.assignFrom(arguments.toList())
+        call.typeArguments.assignFrom(typeArguments)
+        return call
+    }
 
-    fun IrBuilderWithScope.createArrayOfExpression(
+    context(irBuilder: IrBuilderWithScope) fun createArrayOfExpression(
         arrayElementType: IrType,
-        arrayElements: List<IrExpression>
+        arrayElements: List<IrExpression>,
     ): IrExpression {
 
         val arrayType = compilerContext.irBuiltIns.arrayClass.typeWith(arrayElementType)
-        val arg0 = IrVarargImpl(startOffset, endOffset, arrayType, arrayElementType, arrayElements)
+        val arg0 = IrVarargImpl(irBuilder.startOffset, irBuilder.endOffset, arrayType, arrayElementType, arrayElements)
         val typeArguments = listOf(arrayElementType)
 
-        return irCall(compilerContext.irBuiltIns.arrayOf, arrayType, typeArguments = typeArguments).apply {
-            putValueArgument(0, arg0)
+        return irBuilder.irCall(compilerContext.irBuiltIns.arrayOf, arrayType, typeArguments = typeArguments).apply {
+            arguments[0] = arg0
         }
     }
 
@@ -250,7 +235,7 @@ interface IrBuilderWithPluginContext {
         val arrayType = compilerContext.intArrayOfFunctionSymbol.owner.returnType
         val arg0 = IrVarargImpl(startOffset, endOffset, arrayType, elementType, arrayElements)
         return irCall(compilerContext.intArrayOfFunctionSymbol, arrayType).apply {
-            putValueArgument(0, arg0)
+            arguments[0] = arg0
         }
     }
 
@@ -263,21 +248,22 @@ interface IrBuilderWithPluginContext {
             }
         }
 
-        anonymousInit.buildWithScope { initIrBody ->
-            initIrBody.body =
-                DeclarationIrBuilder(
-                    compilerContext,
-                    initIrBody.symbol,
-                    initIrBody.startOffset,
-                    initIrBody.endOffset
-                ).irBlockBody(body = body)
-        }
+        anonymousInit.body =
+            DeclarationIrBuilder(
+                compilerContext,
+                anonymousInit.symbol,
+                anonymousInit.startOffset,
+                anonymousInit.endOffset
+            ).irBlockBody(body = body)
     }
 
     fun IrBuilderWithScope.irBinOp(name: Name, lhs: IrExpression, rhs: IrExpression): IrExpression {
         val classFqName = (lhs.type as IrSimpleType).classOrNull!!.owner.fqNameWhenAvailable!!
-        val symbol = compilerContext.referenceFunctions(CallableId(ClassId.topLevel(classFqName), name)).single()
-        return irInvoke(lhs, symbol, rhs)
+        val symbol = compilerContext
+            .finderForSource((scope.scopeOwnerSymbol.owner as IrDeclaration).file)
+            .findFunctions(CallableId(ClassId.topLevel(classFqName), name))
+            .single()
+        return irInvoke(symbol, lhs, rhs)
     }
 
     fun IrBuilderWithScope.irGetObject(irObject: IrClass) =
@@ -287,14 +273,6 @@ interface IrBuilderWithPluginContext {
             irObject.defaultType,
             irObject.symbol
         )
-
-    fun <T : IrDeclaration> T.buildWithScope(builder: (T) -> Unit): T =
-        also { irDeclaration ->
-            @OptIn(ObsoleteDescriptorBasedAPI::class)
-            compilerContext.symbolTable.withReferenceScope(irDeclaration) {
-                builder(irDeclaration)
-            }
-        }
 
     class BranchBuilder(
         val irWhen: IrWhen,
@@ -386,8 +364,8 @@ interface IrBuilderWithPluginContext {
         }
 
         getter.apply {
-            if (dispatchReceiverParameter == null)
-                dispatchReceiverParameter = propertyParent.thisReceiver!!.copyTo(this, type = propertyParent.defaultType)
+            if (parameters.isEmpty())
+                parameters = listOf(propertyParent.thisReceiver!!.copyTo(this, type = propertyParent.defaultType))
             if (body == null)
                 body = compilerContext.irBuiltIns.createIrBuilder(symbol, propertyParent.startOffset, propertyParent.endOffset).irBlockBody {
                         +irReturn(irGetField(irGet(dispatchReceiverParameter!!), field))
@@ -406,20 +384,20 @@ interface IrBuilderWithPluginContext {
         )
     }
 
-    fun IrBuilderWithScope.classReference(classSymbol: IrClassSymbol): IrClassReference =
-        createClassReference(classSymbol.starProjectedType, startOffset, endOffset)
+    context(irBuilder: IrBuilderWithScope) fun classReference(classSymbol: IrClassSymbol): IrClassReference =
+        createClassReference(classSymbol.starProjectedType, irBuilder.startOffset, irBuilder.endOffset)
 
-    fun collectSerialInfoAnnotations(irClass: IrClass): List<IrConstructorCall> {
+    fun collectSerialInfoAnnotations(irClass: IrClass): List<IrAnnotation> {
         if (!(irClass.isInterface || irClass.hasSerializableOrMetaAnnotation())) return emptyList()
-        val annotationByFq: MutableMap<FqName, List<IrConstructorCall>> =
-            irClass.annotations.groupBy { it.symbol.owner.parentAsClass.fqNameWhenAvailable!! }.toMutableMap()
+        val annotationByFq: MutableMap<FqName, List<IrAnnotation>> =
+            irClass.annotations.groupBy { it.classSymbol.owner.fqNameWhenAvailable!! }.toMutableMap()
         for (clazz in irClass.getAllSuperclasses()) {
             val annotations = clazz.annotations
                 .mapNotNull {
-                    val parent = it.symbol.owner.parentAsClass
+                    val parent = it.classSymbol.owner
                     if (parent.isInheritableSerialInfoAnnotation) parent.fqNameWhenAvailable!! to it else null
                 }
-            annotations.forEach { (fqname, call) ->
+            annotations.forEach { [fqname, call] ->
                 if (fqname !in annotationByFq) {
                     annotationByFq[fqname] = listOf(call)
                 } else {
@@ -431,23 +409,48 @@ interface IrBuilderWithPluginContext {
         return annotationByFq.values.toList().flatten()
     }
 
-    fun IrBuilderWithScope.copyAnnotationsFrom(annotations: List<IrConstructorCall>): List<IrExpression> =
-        annotations.filter { it.symbol.owner.parentAsClass.isSerialInfoAnnotation }.map { it.deepCopyWithoutPatchingParents() }
+    fun copyAnnotationsFrom(annotations: List<IrAnnotation>): List<IrExpression> =
+        annotations.filter { it.classSymbol.owner.isSerialInfoAnnotation }.map { it.deepCopyWithoutPatchingParents() }
 
-    @OptIn(ObsoleteDescriptorBasedAPI::class)
-    fun IrBuilderWithScope.wrapperClassReference(classType: IrType): IrClassReference {
+    fun kSerializerType(serializableType: IrType): IrSimpleType {
+        val kSerializerClass = compilerContext.kSerializerClass
+            ?: error("Serializer class '$KSERIALIZER_NAME_FQ' not found. Check that the kotlinx.serialization runtime is connected correctly")
+        return kSerializerClass.typeWith(serializableType)
+    }
+
+    fun lazyType(returnType: IrType): IrType {
+        return compilerContext.lazyClass.defaultType.substitute(mapOf(compilerContext.lazyClass.typeParameters[0].symbol to returnType))
+    }
+
+    fun IrBuilderWithScope.createLazyDelegate(
+        returnType: IrType,
+        containingClass: IrClass,
+        initializerBuilder: IrBlockBodyBuilder.() -> Unit,
+    ): IrExpression {
+        val lazyIrType = lazyType(returnType)
+
+        val enumElement = IrGetEnumValueImpl(
+            startOffset,
+            endOffset,
+            compilerContext.lazyModeClass.defaultType,
+            compilerContext.lazyModePublicationEnumEntry.symbol
+        )
+        val lambdaExpression = containingClass.createLambdaExpression(returnType, initializerBuilder)
+        return irInvoke(compilerContext.lazyFunctionSymbol, listOf(enumElement, lambdaExpression), listOf(returnType), lazyIrType)
+    }
+
+    context(irBuilder: IrBuilderWithScope)
+    fun wrapperClassReference(classType: IrType): IrClassReference {
         if (compilerContext.platform.isJvm()) {
             // "Byte::class" -> "java.lang.Byte::class"
-//          TODO: get rid of descriptor
-            val wrapperFqName =
-                KotlinBuiltIns.getPrimitiveType(classType.classOrNull!!.descriptor)?.let(JvmPrimitiveType::get)?.wrapperFqName
+            val wrapperFqName = classType.getPrimitiveType()?.let(JvmPrimitiveType::get)?.wrapperFqName
             if (wrapperFqName != null) {
-                val wrapperClass = compilerContext.referenceClass(ClassId.topLevel(wrapperFqName))
+                val wrapperClass = compilerContext.finderForBuiltins().findClass(ClassId.topLevel(wrapperFqName))
                     ?: error("Primitive wrapper class for $classType not found: $wrapperFqName")
-                return createClassReference(wrapperClass.defaultType, startOffset, endOffset)
+                return createClassReference(wrapperClass.defaultType, irBuilder.startOffset, irBuilder.endOffset)
             }
         }
-        return createClassReference(classType, startOffset, endOffset)
+        return createClassReference(classType, irBuilder.startOffset, irBuilder.endOffset)
     }
 
     fun IrClass.getSuperClassOrAny(): IrClass = getSuperClassNotAny() ?: compilerContext.irBuiltIns.anyClass.owner

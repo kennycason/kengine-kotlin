@@ -1,3 +1,9 @@
+// LL_FIR_DIVERGENCE
+// Not a real LL divergence, it's just tiered runners reporting errors from `BACKEND`
+// LL_FIR_DIVERGENCE
+// RUN_PIPELINE_TILL: CODEGEN
+// DISABLE_IR_TYPE_PARAMETER_SCOPE_CHECKS: ANY
+// Reason: KT-85774, more context at line 60
 // MODULE: m1-common
 // FILE: common.kt
 annotation class Ann<T>
@@ -53,6 +59,7 @@ annotation class NestedWithSameTypeArgument<T>(
 )
 
 @NestedWithSameTypeArgument<A>(
+    // Compiler infers out-of-scope NestedWithSameTypeArgument.<T> instead of <A> for vararg of this constructor call.
     NestedWithSameTypeArgument()
 )
 expect fun explicitVsInfered()
@@ -99,3 +106,7 @@ actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>complexDiffer<!>() {}
     NestedWithSameTypeArgument<A>()
 )
 actual fun explicitVsInfered() {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, expect, functionDeclaration, inProjection,
+nestedClass, nullableType, objectDeclaration, outProjection, primaryConstructor, propertyDeclaration, starProjection,
+typeParameter, vararg */

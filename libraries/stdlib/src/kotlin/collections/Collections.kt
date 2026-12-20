@@ -53,7 +53,10 @@ internal object EmptyList : List<Nothing>, Serializable, RandomAccess {
     private fun readResolve(): Any = EmptyList
 }
 
-internal fun <T> Array<out T>.asCollection(): Collection<T> = ArrayAsCollection(this, isVarargs = false)
+@kotlin.internal.InlineOnly
+internal expect inline fun <T> Array<out T>.asArrayList(): ArrayList<T>
+
+internal fun <T> Array<out T>.asCollection(isVarargs: Boolean = false): Collection<T> = ArrayAsCollection(this, isVarargs = isVarargs)
 
 private class ArrayAsCollection<T>(val values: Array<out T>, val isVarargs: Boolean) : Collection<T> {
     override val size: Int get() = values.size
@@ -115,14 +118,14 @@ public inline fun <T> arrayListOf(): ArrayList<T> = ArrayList()
  * @sample samples.collections.Collections.Lists.mutableList
  */
 public fun <T> mutableListOf(vararg elements: T): MutableList<T> =
-    if (elements.size == 0) ArrayList() else ArrayList(ArrayAsCollection(elements, isVarargs = true))
+    if (elements.size == 0) ArrayList() else elements.asArrayList()
 
 /**
  * Returns a new [ArrayList] with the given elements.
  * @sample samples.collections.Collections.Lists.arrayList
  */
 public fun <T> arrayListOf(vararg elements: T): ArrayList<T> =
-    if (elements.size == 0) ArrayList() else ArrayList(ArrayAsCollection(elements, isVarargs = true))
+    if (elements.size == 0) ArrayList() else elements.asArrayList()
 
 /**
  * Returns a new read-only list either of single given element, if it is not null, or empty list if the element is null. The returned list is serializable (JVM).
@@ -178,10 +181,9 @@ public inline fun <T> MutableList(size: Int, init: (index: Int) -> T): MutableLi
  * @sample samples.collections.Builders.Lists.buildListSample
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
-@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
-public inline fun <E> buildList(@BuilderInference builderAction: MutableList<E>.() -> Unit): List<E> {
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND", "DEPRECATION")
+public inline fun <E> buildList(builderAction: MutableList<E>.() -> Unit): List<E> {
     contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
     return buildListInternal(builderAction)
 }
@@ -207,10 +209,9 @@ internal expect inline fun <E> buildListInternal(builderAction: MutableList<E>.(
  * @sample samples.collections.Builders.Lists.buildListSampleWithCapacity
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
-@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
-public inline fun <E> buildList(capacity: Int, @BuilderInference builderAction: MutableList<E>.() -> Unit): List<E> {
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND", "DEPRECATION")
+public inline fun <E> buildList(capacity: Int, builderAction: MutableList<E>.() -> Unit): List<E> {
     contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
     return buildListInternal(capacity, builderAction)
 }
@@ -313,18 +314,26 @@ internal fun <T> List<T>.optimizeReadOnlyList() = when (size) {
 
 /**
  * Searches this list or its range for the provided [element] using the binary search algorithm.
- * The list is expected to be sorted into ascending order according to the Comparable natural ordering of its elements,
- * otherwise the result is undefined.
+ * The list is expected to be sorted in ascending order according to the Comparable natural ordering of its elements;
+ * otherwise, the result is undefined.
  *
- * If the list contains multiple elements equal to the specified [element], there is no guarantee which one will be found.
+ * If the list contains multiple elements equal to [element], there is no guarantee which one will be found.
+ *
+ * If you need to find the first or the last occurrence of an element,
+ * refer to the [binarySearch] with a custom comparison function.
  *
  * `null` value is considered to be less than any non-null value.
  *
  * @return the index of the element, if it is contained in the list within the specified range;
- * otherwise, the inverted insertion point `(-insertion point - 1)`.
- * The insertion point is defined as the index at which the element should be inserted,
- * so that the list (or the specified subrange of list) still remains sorted.
+ * otherwise, the inverted insertion index `(-insertion index - 1)`.
+ * The insertion index is defined as the index at which the element should be inserted,
+ * so that the list (or the specified subrange of the list) still remains sorted.
+ * Thus, if the returned index is `>= 0`, then the element is present at this index;
+ * otherwise, the element could be inserted at `index.inv()` to maintain the sorted order.
+ * @sample samples.collections.Collections.Lists.binarySearchFoundNotFound
+ * @sample samples.collections.Collections.Lists.binarySearchFindOrInsert
  * @sample samples.collections.Collections.Lists.binarySearchOnComparable
+ * @sample samples.collections.Collections.Lists.binarySearchRepeatingElements
  * @sample samples.collections.Collections.Lists.binarySearchWithBoundaries
  */
 public fun <T : Comparable<T>> List<T?>.binarySearch(element: T?, fromIndex: Int = 0, toIndex: Int = size): Int {
@@ -350,17 +359,22 @@ public fun <T : Comparable<T>> List<T?>.binarySearch(element: T?, fromIndex: Int
 
 /**
  * Searches this list or its range for the provided [element] using the binary search algorithm.
- * The list is expected to be sorted into ascending order according to the specified [comparator],
- * otherwise the result is undefined.
+ * The list is expected to be sorted in ascending order according to the specified [comparator];
+ * otherwise, the result is undefined.
  *
  * If the list contains multiple elements equal to the specified [element], there is no guarantee which one will be found.
+ *
+ * If you need to find the first or the last occurrence of an element,
+ * refer to the [binarySearch] with a custom comparison function.
  *
  * `null` value is considered to be less than any non-null value.
  *
  * @return the index of the element, if it is contained in the list within the specified range;
- * otherwise, the inverted insertion point `(-insertion point - 1)`.
- * The insertion point is defined as the index at which the element should be inserted,
- * so that the list (or the specified subrange of list) still remains sorted according to the specified [comparator].
+ * otherwise, the inverted insertion index `(-insertion index - 1)`.
+ * The insertion index is defined as the index at which the element should be inserted,
+ * so that the list (or the specified subrange of the list) still remains sorted according to the specified [comparator].
+ * Thus, if the returned index is `>= 0`, then the element is present at this index;
+ * otherwise, the element could be inserted at `index.inv()` to maintain the sorted order.
  * @sample samples.collections.Collections.Lists.binarySearchWithComparator
  */
 public fun <T> List<T>.binarySearch(element: T, comparator: Comparator<in T>, fromIndex: Int = 0, toIndex: Int = size): Int {
@@ -387,17 +401,22 @@ public fun <T> List<T>.binarySearch(element: T, comparator: Comparator<in T>, fr
 /**
  * Searches this list or its range for an element having the key returned by the specified [selector] function
  * equal to the provided [key] value using the binary search algorithm.
- * The list is expected to be sorted into ascending order according to the Comparable natural ordering of keys of its elements.
- * otherwise the result is undefined.
+ * The list is expected to be sorted into ascending order according to the Comparable natural ordering of keys of its elements;
+ * otherwise, the result is undefined.
  *
  * If the list contains multiple elements with the specified [key], there is no guarantee which one will be found.
+ *
+ * If you need to find the first or the last occurrence of an element,
+ * refer to the [binarySearch] with a custom comparison function.
  *
  * `null` value is considered to be less than any non-null value.
  *
  * @return the index of the element with the specified [key], if it is contained in the list within the specified range;
- * otherwise, the inverted insertion point `(-insertion point - 1)`.
- * The insertion point is defined as the index at which the element should be inserted,
- * so that the list (or the specified subrange of list) still remains sorted.
+ * otherwise, the inverted insertion index `(-insertion index - 1)`.
+ * The insertion index is defined as the index at which the element should be inserted,
+ * so that the list (or the specified subrange of the list) still remains sorted.
+ * Thus, if the returned index is `>= 0`, then the element is present at this index;
+ * otherwise, the element could be inserted at `index.inv()` to maintain the sorted order.
  * @sample samples.collections.Collections.Lists.binarySearchByKey
  */
 public inline fun <T, K : Comparable<K>> List<T>.binarySearchBy(
@@ -422,15 +441,21 @@ public inline fun <T, K : Comparable<K>> List<T>.binarySearchBy(
  *
  * If the list contains multiple elements for which [comparison] returns zero, there is no guarantee which one will be found.
  *
+ * If you need to find the first or the last occurrence of an element,
+ * use this [binarySearch] with a custom comparison function. See sample for an example.
+ *
  * @param comparison function that returns zero when called on the list element being searched.
  * On the elements coming before the target element, the function must return negative values;
  * on the elements coming after the target element, the function must return positive values.
  *
  * @return the index of the found element, if it is contained in the list within the specified range;
- * otherwise, the inverted insertion point `(-insertion point - 1)`.
- * The insertion point is defined as the index at which the element should be inserted,
+ * otherwise, the inverted insertion index `(-insertion index - 1)`.
+ * The insertion index is defined as the index at which the element should be inserted,
  * so that the list (or the specified subrange of list) still remains sorted.
+ * Thus, if the returned index is `>= 0`, then the element is present at this index;
+ * otherwise, the element could be inserted at `index.inv()` to maintain the sorted order.
  * @sample samples.collections.Collections.Lists.binarySearchWithComparisonFunction
+ * @sample samples.collections.Collections.Lists.binarySearchWithComparisonFunctionLowerBoundUpperBound
  */
 public fun <T> List<T>.binarySearch(fromIndex: Int = 0, toIndex: Int = size, comparison: (T) -> Int): Int {
     rangeCheck(size, fromIndex, toIndex)
@@ -468,10 +493,12 @@ private fun rangeCheck(size: Int, fromIndex: Int, toIndex: Int) {
 
 @PublishedApi
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 internal expect fun checkIndexOverflow(index: Int): Int
 
 @PublishedApi
 @SinceKotlin("1.3")
+@IgnorableReturnValue
 internal expect fun checkCountOverflow(count: Int): Int
 
 

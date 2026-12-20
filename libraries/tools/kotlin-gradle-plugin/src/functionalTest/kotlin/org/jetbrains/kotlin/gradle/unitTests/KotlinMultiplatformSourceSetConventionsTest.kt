@@ -3,17 +3,15 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests
 
-import org.gradle.kotlin.dsl.provideDelegate
+import org.gradle.api.InvalidUserCodeException
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
 import org.jetbrains.kotlin.gradle.internal.dsl.KotlinMultiplatformSourceSetConventionsImpl.jvmMain
 import org.jetbrains.kotlin.gradle.internal.dsl.KotlinMultiplatformSourceSetConventionsImpl.jvmTest
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.configurationResult
-import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.util.assertContainsDependencies
 import org.jetbrains.kotlin.gradle.util.assertNoDiagnostics
 import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
@@ -132,13 +130,13 @@ class KotlinMultiplatformSourceSetConventionsTest {
                 js("nodeJs") {
                     nodejs()
                 }
-                @OptIn(ExperimentalWasmDsl::class)
                 wasmJs {
                     nodejs()
                 }
 
                 linuxX64("linux64")
                 mingwX64("mingw64")
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 macosX64("macos64")
                 macosArm64("macosArm64")
 
@@ -197,15 +195,15 @@ class KotlinMultiplatformSourceSetConventionsTest {
             mutableListOf<SourceSetDetails>().apply {
                 addAll(expectedDetailsBeforeEvaluate)
                 listOf(
-                    "commonMain", "appleMain", "macosMain", "nativeMain"
+                    "commonMain", "appleMain", "macosMain", "nativeMain", "webMain",
                 ).forEach { target ->
                     add(SourceSetDetails("metadata", target, target))
                 }
             }
 
         assertEquals(
-            compilationDetailsAfterEvaluate.sorted(),
             expectedDetailsAfterEvaluate.sorted(),
+            compilationDetailsAfterEvaluate.sorted(),
         )
     }
 
@@ -230,13 +228,13 @@ class KotlinMultiplatformSourceSetConventionsTest {
     fun `test - register new source set and access convention one from configure block - linuxMain before creation`() {
         val project = buildProjectWithMPP()
         project.multiplatformExtension.apply {
-            val error = assertFailsWith<IllegalStateException> {
+            val error = assertFailsWith<InvalidUserCodeException> {
                 sourceSets.register("fooBar") {
                     it.dependsOn(sourceSets.linuxMain.get())
                 }
             }
             assertEquals(
-                "Could not create domain object 'fooBar' (KotlinSourceSet)",
+                "Could not create domain object 'fooBar' (KotlinSourceSet) in KotlinSourceSet container",
                 error.message
             )
 
@@ -354,6 +352,7 @@ class KotlinMultiplatformSourceSetConventionsTest {
                 nodejs()
             }
             wasmWasi {
+                @Suppress("DEPRECATION")
                 nodejs()
             }
         }

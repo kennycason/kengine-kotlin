@@ -1,26 +1,25 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.konan.test.klib
 
 import com.intellij.testFramework.TestDataPath
+import org.jetbrains.kotlin.codegen.forTestCompile.ForTestCompileRuntime
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.test.blackbox.AbstractNativeSimpleTest
 import org.jetbrains.kotlin.konan.test.blackbox.compileLibrary
 import org.jetbrains.kotlin.konan.test.blackbox.support.ClassLevelProperty
 import org.jetbrains.kotlin.konan.test.blackbox.support.EnforcedProperty
-import org.jetbrains.kotlin.konan.test.blackbox.support.group.FirPipeline
 import org.jetbrains.kotlin.konan.test.blackbox.toOutput
-import org.jetbrains.kotlin.test.KotlinTestUtils
+import org.jetbrains.kotlin.test.TestDataAssertions
 import org.jetbrains.kotlin.test.TestMetadata
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstance
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInfo
-import java.io.File
 
 private const val TEST_DATA_ROOT = "native/native.tests/testData/klib/cross-compilation"
 
@@ -33,7 +32,9 @@ private const val TEST_DATA_ROOT = "native/native.tests/testData/klib/cross-comp
  */
 @Tag("klib")
 @TestDataPath("\$PROJECT_ROOT/$TEST_DATA_ROOT")
-abstract class KlibCrossCompilationOutputTest : AbstractNativeSimpleTest() {
+@EnforcedProperty(ClassLevelProperty.COMPILER_OUTPUT_INTERCEPTOR, "NONE")
+@EnforcedProperty(ClassLevelProperty.TEST_TARGET, "ios_arm64")
+class KlibCrossCompilationOutputTest : AbstractNativeSimpleTest() {
     @Test
     @TestMetadata("compiler-output")
     fun testKlibCrossCompilation(testInfo: TestInfo) {
@@ -43,14 +44,14 @@ abstract class KlibCrossCompilationOutputTest : AbstractNativeSimpleTest() {
         )
         val testName = testInfo.testMethod.get().annotations.firstIsInstance<TestMetadata>().value
 
-        val rootDir = File(TEST_DATA_ROOT, testName)
+        val rootDir = ForTestCompileRuntime.transformTestDataPath("$TEST_DATA_ROOT/$testName")
         val compilationResult = compileLibrary(testRunSettings, rootDir.resolve("hello.kt"))
         val expectedOutput = rootDir.resolve("output.txt")
 
-        KotlinTestUtils.assertEqualsToFile(expectedOutput, compilationResult.toOutput().sanitizeCrossCompilationOutput())
+        TestDataAssertions.assertEqualsToFile(expectedOutput, compilationResult.toOutput().sanitizeCrossCompilationOutput())
     }
 
-    private fun String.sanitizeCrossCompilationOutput(): String = lines().map { line ->
+    private fun String.sanitizeCrossCompilationOutput(): String = lines().joinToString(separator = "\n") { line ->
         when {
             KLIB_RESOLVER_TARGET_DOESNT_MATCH_DIAGNOSTIC_REGEX.matches(line) -> {
                 val match = KLIB_RESOLVER_TARGET_DOESNT_MATCH_DIAGNOSTIC_REGEX.matchEntire(line)!!
@@ -64,9 +65,11 @@ abstract class KlibCrossCompilationOutputTest : AbstractNativeSimpleTest() {
                 line.replace(klibRoots, KLIB_ROOTS_STUB)
             }
 
+            DEPRECATED_K1_LANGUAGE_VERSIONS_DIAGNOSTIC_REGEX.matches(line) -> ""
+
             else -> line
         }
-    }.joinToString(separator = "\n")
+    }
 
     companion object {
 
@@ -91,17 +94,11 @@ abstract class KlibCrossCompilationOutputTest : AbstractNativeSimpleTest() {
             error: KLIB resolver: Could not find "(.*)" in \[(.*)]
         """.trimIndent().toRegex()
 
+        val DEPRECATED_K1_LANGUAGE_VERSIONS_DIAGNOSTIC_REGEX = """
+            warning: language version 1.[0-9.]+ is deprecated and its support will be removed in a future version of Kotlin
+        """.trimIndent().toRegex()
+
         private const val KLIB_ROOTS_STUB = "<klib roots>"
         private const val KONAN_HOME_STUB = "\$KONAN_HOME"
     }
 }
-
-@EnforcedProperty(ClassLevelProperty.COMPILER_OUTPUT_INTERCEPTOR, "NONE")
-@EnforcedProperty(ClassLevelProperty.TEST_TARGET, "ios_arm64")
-class ClassicFEKlibCrossCompilationOutputTest : KlibCrossCompilationOutputTest()
-
-@FirPipeline
-@Tag("frontend-fir")
-@EnforcedProperty(ClassLevelProperty.COMPILER_OUTPUT_INTERCEPTOR, "NONE")
-@EnforcedProperty(ClassLevelProperty.TEST_TARGET, "ios_arm64")
-class FirKlibCrossCompilationOutputTest : KlibCrossCompilationOutputTest()

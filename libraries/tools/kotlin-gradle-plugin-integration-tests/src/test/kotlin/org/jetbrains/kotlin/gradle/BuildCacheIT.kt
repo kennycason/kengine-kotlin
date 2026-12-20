@@ -24,12 +24,12 @@ import org.jetbrains.kotlin.gradle.util.capitalize
 import org.jetbrains.kotlin.gradle.util.replaceText
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.target.presetName
+import org.jetbrains.kotlin.statistics.metrics.BooleanMetrics
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.readText
-import kotlin.io.path.relativeTo
 import kotlin.io.path.writeText
 
 @ExperimentalPathApi
@@ -177,11 +177,14 @@ class BuildCacheIT : KGPBaseTest() {
         }
     }
 
-    //doesn't work for build history files approach
     @DisplayName("Restore from build cache should not break incremental compilation")
     @GradleTest
     fun testIncrementalCompilationAfterCacheHit(gradleVersion: GradleVersion) {
-        project("incrementalMultiproject", gradleVersion, buildOptions = defaultBuildOptions.copy(useICClasspathSnapshot = true, useGradleClasspathSnapshot = false)) {
+        project(
+            "incrementalMultiproject",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG),
+        ) {
             enableLocalBuildCache(localBuildCacheDir)
             build("assemble")
             build("clean", "assemble") {
@@ -191,10 +194,12 @@ class BuildCacheIT : KGPBaseTest() {
             val bKtSourceFile = projectPath.resolve("lib/src/main/kotlin/bar/B.kt")
 
             bKtSourceFile.modify { it.replace("fun b() {}", "fun b() {}\nfun b2() {}") }
+            val affectedAppSourceFile = projectPath.resolve("app/src/main/kotlin/foo/BB.kt")
 
-            build("assemble", buildOptions = defaultBuildOptions.copy(useICClasspathSnapshot = true, useGradleClasspathSnapshot = false, logLevel = LogLevel.DEBUG)) {
-                assertIncrementalCompilation(expectedCompiledKotlinFiles = setOf(bKtSourceFile).map { it.relativeTo(projectPath)})
-                assertOutputContains("Incremental compilation with ABI snapshot enabled")
+            build("assemble") {
+                assertIncrementalCompilation(
+                    expectedCompiledKotlinFiles = relativeToProject(listOf(bKtSourceFile, affectedAppSourceFile))
+                )
             }
         }
     }
@@ -202,7 +207,11 @@ class BuildCacheIT : KGPBaseTest() {
     @DisplayName("Restore from build cache and consequent compilation error should not break incremental compilation")
     @GradleTest
     fun testIncrementalCompilationAfterCacheHitAndCompilationError(gradleVersion: GradleVersion) {
-        project("incrementalMultiproject", gradleVersion) {
+        project(
+            "incrementalMultiproject",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG),
+        ) {
             enableLocalBuildCache(localBuildCacheDir)
             build("assemble")
             build("clean", "assemble") {
@@ -213,7 +222,7 @@ class BuildCacheIT : KGPBaseTest() {
 
             bKtSourceFile.modify { it.replace("fun b() {}", "fun b() {}\nfun b2) {}") }
 
-            buildAndFail("assemble", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)) {
+            buildAndFail("assemble") {
                 assertTasksFailed(":lib:compileKotlin")
                 assertOutputDoesNotContain("On recompilation full rebuild will be performed")
                 val affectedFiles = setOf(
@@ -224,7 +233,7 @@ class BuildCacheIT : KGPBaseTest() {
 
             bKtSourceFile.modify { it.replace("fun b2) {}", "fun b2() {}") }
 
-            build("assemble", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)) {
+            build("assemble") {
                 val affectedFiles = setOf(
                     bKtSourceFile,
                     subProject("app").kotlinSourcesDir().resolve("foo/BB.kt"),
@@ -237,7 +246,11 @@ class BuildCacheIT : KGPBaseTest() {
     @DisplayName("A compilation error doesn't break kapt incremental compilation after restoring from build cache")
     @GradleTest
     fun testKaptIncrementalCompilationAfterCacheHitAndCompilationError(gradleVersion: GradleVersion) {
-        project("kapt2/kaptAvoidance", gradleVersion) {
+        project(
+            "kapt/kaptAvoidance",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG),
+        ) {
             enableLocalBuildCache(localBuildCacheDir)
             build("assemble")
             build("clean", "assemble") {
@@ -264,7 +277,7 @@ class BuildCacheIT : KGPBaseTest() {
                         """.trimIndent()
             }
 
-            buildAndFail("assemble", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)) {
+            buildAndFail("assemble") {
                 assertTasksFailed(":app:compileKotlin")
                 assertOutputDoesNotContain("On recompilation full rebuild will be performed")
                 assertCompiledKotlinSources(listOf(projectPath.relativize(fileToEdit)), output)
@@ -272,9 +285,9 @@ class BuildCacheIT : KGPBaseTest() {
 
             fileToEdit.replaceText("return", "return this")
 
-            build("assemble", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)) {
+            build("assemble") {
                 assertIncrementalCompilation(expectedCompiledKotlinFiles = listOf(projectPath.relativize(fileToEdit)))
-                assertCompiledKotlinSourcesHandleKapt3(
+                assertCompiledKotlinSourcesHandleKapt(
                     listOf(projectPath.relativize(fileToEdit)),
                     ":app"
                 )
@@ -285,7 +298,7 @@ class BuildCacheIT : KGPBaseTest() {
     @DisplayName("A compilation error doesn't break kapt incremental compilation in test sources after restoring from build cache")
     @GradleTest
     fun testKaptIncrementalCompilationInTestSourcesAfterCacheHit(gradleVersion: GradleVersion) {
-        project("kapt2/kaptAvoidance", gradleVersion) {
+        project("kapt/kaptAvoidance", gradleVersion) {
             enableLocalBuildCache(localBuildCacheDir)
             build("build")
             build("clean", "build") {
@@ -315,10 +328,42 @@ class BuildCacheIT : KGPBaseTest() {
 
             build("build", buildOptions = defaultBuildOptions.copy(logLevel = LogLevel.DEBUG)) {
 
-                assertCompiledKotlinTestSourcesAreHandledByKapt3(
+                assertCompiledKotlinTestSourcesAreHandledByKapt(
                     listOf(projectPath.relativize(testFileToEdit)),
                     ":app"
                 )
+            }
+        }
+    }
+
+    @DisplayName("GRADLE_BUILD_CACHE_USED fus metric should be reported when build cache is enabled")
+    @GradleTest
+    fun testFusMetricForBuildCache(gradleVersion: GradleVersion) {
+        project("simpleProject", gradleVersion) {
+            enableLocalBuildCache(localBuildCacheDir)
+
+            validateFusFiles("assemble") { fusFiles ->
+                assertFilesCombinedContains(fusFiles, "${BooleanMetrics.GRADLE_BUILD_CACHE_USED.name}=true")
+            }
+
+            validateFusFiles("clean", "assemble") { fusFiles ->
+                assertFilesCombinedContains(fusFiles, "${BooleanMetrics.GRADLE_BUILD_CACHE_USED.name}=true")
+            }
+        }
+    }
+
+    @DisplayName("GRADLE_BUILD_CACHE_USED fus metric should not be reported when build cache is disabled")
+    @GradleTest
+    fun testFusMetricForDisabledBuildCache(gradleVersion: GradleVersion) {
+        project("simpleProject", gradleVersion, buildOptions = defaultBuildOptions.copy(buildCacheEnabled = false)) {
+            //even when build cache is configured but not requested, the metric should not be reported
+            enableLocalBuildCache(localBuildCacheDir)
+            validateFusFiles("assemble") { fusFiles ->
+                assertFilesCombinedContains(fusFiles, "${BooleanMetrics.GRADLE_BUILD_CACHE_USED.name}=false")
+            }
+
+            validateFusFiles("clean", "assemble") { fusFiles ->
+                assertFilesCombinedContains(fusFiles, "${BooleanMetrics.GRADLE_BUILD_CACHE_USED.name}=false")
             }
         }
     }

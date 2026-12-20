@@ -15,8 +15,8 @@
  */
 package org.jetbrains.kotlin.ir.util
 
+import org.jetbrains.kotlin.ir.IrProvider
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
-import org.jetbrains.kotlin.ir.linkage.IrProvider
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
 
 class ExternalDependenciesGenerator(
@@ -36,7 +36,7 @@ class ExternalDependenciesGenerator(
             for (symbol in unbound) {
                 // Symbol could get bound as a side effect of deserializing other symbols.
                 if (!symbol.isBound) {
-                    irProviders.firstNotNullOfOrNull { provider -> provider.getDeclaration(symbol) }
+                    val _ = irProviders.firstNotNullOfOrNull { provider -> provider.getDeclaration(symbol) }
                 }
             }
             // We wait for the unbound to stabilize on fake overrides.

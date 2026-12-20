@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68724
 
 interface A {
@@ -7,3 +7,5 @@ interface A {
 
 <!REDUNDANT_MODIFIER_FOR_TARGET!>open<!> interface B : A {
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration */

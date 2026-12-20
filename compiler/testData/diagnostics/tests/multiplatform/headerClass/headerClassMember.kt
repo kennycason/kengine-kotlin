@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect class Foo {
@@ -15,10 +15,5 @@ actual class Foo {
     actual fun bar(x: Int): Int = x + 1
 }
 
-// MODULE: m3-js()()(m1-common)
-// FILE: js.kt
-actual class Foo {
-    actual val foo: String = "JS"
-
-    actual fun bar(x: Int): Int = x - 1
-}
+/* GENERATED_FIR_TAGS: actual, additiveExpression, classDeclaration, expect, functionDeclaration, integerLiteral,
+propertyDeclaration, stringLiteral */

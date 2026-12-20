@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class Klass {
@@ -11,3 +11,5 @@ fun user(f: (Int) -> Klass) {}
 fun fn() {
     user(::Klass)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, functionalType, secondaryConstructor */

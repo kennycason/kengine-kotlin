@@ -8,26 +8,36 @@ package org.jetbrains.kotlin.ir.backend.js.lower
 import org.jetbrains.kotlin.backend.common.BodyLoweringPass
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.compilationException
-import org.jetbrains.kotlin.backend.common.ir.Symbols
 import org.jetbrains.kotlin.backend.common.ir.createArrayOfExpression
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
-import org.jetbrains.kotlin.ir.backend.js.*
+import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
+import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
+import org.jetbrains.kotlin.ir.backend.js.JsStatementOrigins
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
-import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.declarations.IrDeclaration
+import org.jetbrains.kotlin.ir.declarations.IrProperty
+import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.*
-import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.utils.*
+import org.jetbrains.kotlin.ir.util.isFunction
+import org.jetbrains.kotlin.ir.util.isThrowable
+import org.jetbrains.kotlin.ir.util.isTypeOfIntrinsic
+import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.types.*
+import org.jetbrains.kotlin.types.Variance
+import org.jetbrains.kotlin.utils.findIsInstanceAnd
+import org.jetbrains.kotlin.utils.memoryOptimizedMap
 
+@PhasePrerequisites(JsClassUsageInReflectionLowering::class)
 class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowering(context) {
-    private val getClassData = context.intrinsics.jsClass
-    private val primitiveClassesObject = context.intrinsics.primitiveClassesObject
+    private val getClassData = context.symbols.jsClass
+    private val primitiveClassesObject = context.symbols.primitiveClassesObject
 
     private val primitiveClassProperties by lazy(LazyThreadSafetyMode.NONE) {
         primitiveClassesObject.owner.declarations.filterIsInstance<IrProperty>()
@@ -52,6 +62,7 @@ class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowe
             IrType::isInt to "intClass",
             IrType::isFloat to "floatClass",
             IrType::isDouble to "doubleClass",
+            IrType::isLong to "longClass",
             IrType::isArray to "arrayClass",
             IrType::isString to "stringClass",
             IrType::isBooleanArray to "booleanArrayClass",
@@ -59,9 +70,9 @@ class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowe
             IrType::isByteArray to "byteArrayClass",
             IrType::isShortArray to "shortArrayClass",
             IrType::isIntArray to "intArrayClass",
-            IrType::isLongArray to "longArrayClass",
             IrType::isFloatArray to "floatArrayClass",
-            IrType::isDoubleArray to "doubleArrayClass"
+            IrType::isDoubleArray to "doubleArrayClass",
+            IrType::isLongArray to "longArrayClass"
         ).mapValues {
             primitiveClassProperty(it.value)
         }
@@ -80,14 +91,14 @@ class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowe
 
     private fun getPrimitiveClass(target: IrSimpleFunction, returnType: IrType) =
         JsIrBuilder.buildCall(target.symbol, returnType).apply {
-            dispatchReceiver = JsIrBuilder.buildGetObjectValue(
+            arguments[0] = JsIrBuilder.buildGetObjectValue(
                 type = primitiveClassesObject.defaultType,
                 classSymbol = primitiveClassesObject
             )
         }
 
     override fun getFinalPrimitiveKClass(returnType: IrType, typeArgument: IrType): IrCall? {
-        for ((typePredicate, v) in finalPrimitiveClasses) {
+        for ([typePredicate, v] in finalPrimitiveClasses) {
             if (typePredicate(typeArgument))
                 return getPrimitiveClass(v, returnType)
         }
@@ -97,7 +108,7 @@ class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowe
 
 
     override fun getOpenPrimitiveKClass(returnType: IrType, typeArgument: IrType): IrCall? {
-        for ((typePredicate, v) in openPrimitiveClasses) {
+        for ([typePredicate, v] in openPrimitiveClasses) {
             if (typePredicate(typeArgument))
                 return getPrimitiveClass(v, returnType)
         }
@@ -106,7 +117,7 @@ class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowe
             val functionInterface = typeArgument.getClass()!!
             val arity = functionInterface.typeParameters.size - 1
             return getPrimitiveClass(primitiveClassFunctionClass, returnType).apply {
-                putValueArgument(0, JsIrBuilder.buildInt(context.irBuiltIns.intType, arity))
+                arguments[1] = JsIrBuilder.buildInt(context.irBuiltIns.intType, arity)
             }
         }
 
@@ -125,7 +136,7 @@ class JsClassReferenceLowering(context: JsIrBackendContext) : ClassReferenceLowe
 
         return JsIrBuilder.buildCall(reflectionSymbols.getKClass, returnType, listOf(typeArgument))
             .apply {
-                putValueArgument(0, callGetClassByType(typeArgument))
+                arguments[0] = callGetClassByType(typeArgument)
             }
     }
 
@@ -150,7 +161,7 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
             return JsIrBuilder.buildBlock(returnType, listOf(argument, primitiveKClass))
 
         return JsIrBuilder.buildCall(reflectionSymbols.getKClassFromExpression, returnType, listOf(typeArgument)).apply {
-            putValueArgument(0, argument)
+            arguments[0] = argument
         }
     }
 
@@ -162,7 +173,7 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
     private fun buildCall(name: IrSimpleFunctionSymbol, vararg args: IrExpression): IrExpression =
         JsIrBuilder.buildCall(name).apply {
             args.forEachIndexed { index, irExpression ->
-                putValueArgument(index, irExpression)
+                arguments[index] = irExpression
             }
         }
 
@@ -175,7 +186,7 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
     }
 
     private fun createDynamicType(): IrExpression {
-        return buildCall(reflectionSymbols.createDynamicKType!!)
+        return buildCall(reflectionSymbols.createDynamicKType)
     }
 
     private fun createSimpleKType(type: IrSimpleType, visitedTypeParams: MutableSet<IrTypeParameter>): IrExpression {
@@ -196,7 +207,7 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
 
         val isMarkedNullable = JsIrBuilder.buildBoolean(context.irBuiltIns.booleanType, type.isMarkedNullable())
         return buildCall(
-            reflectionSymbols.createKType!!,
+            reflectionSymbols.createKType,
             kClassifier,
             arguments,
             isMarkedNullable
@@ -205,13 +216,13 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
 
     private fun createKTypeProjection(tp: IrTypeArgument, visitedTypeParams: MutableSet<IrTypeParameter>): IrExpression {
         if (tp !is IrTypeProjection) {
-            return buildCall(reflectionSymbols.getStarKTypeProjection!!)
+            return buildCall(reflectionSymbols.getStarKTypeProjection)
         }
 
         val factoryName = when (tp.variance) {
-            Variance.INVARIANT -> reflectionSymbols.createInvariantKTypeProjection!!
-            Variance.IN_VARIANCE -> reflectionSymbols.createContravariantKTypeProjection!!
-            Variance.OUT_VARIANCE -> reflectionSymbols.createCovariantKTypeProjection!!
+            Variance.INVARIANT -> reflectionSymbols.createInvariantKTypeProjection
+            Variance.IN_VARIANCE -> reflectionSymbols.createContravariantKTypeProjection
+            Variance.OUT_VARIANCE -> reflectionSymbols.createCovariantKTypeProjection
         }
 
         val kType = createKType(tp.type, visitedTypeParams)
@@ -247,11 +258,12 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
         }
 
         return buildCall(
-            reflectionSymbols.createKTypeParameter!!,
+            reflectionSymbols.createKTypeParameter,
             name,
             upperBounds,
             variance,
-            typeParameter.isReified.toIrConst(context.irBuiltIns.booleanType),
+            JsIrBuilder.buildBoolean(context.irBuiltIns.booleanType, typeParameter.isReified),
+            JsIrBuilder.buildString(context.irBuiltIns.stringType, typeParameter.parent.kotlinFqName.asString()),
         ).also {
             visitedTypeParams.remove(typeParameter)
         }
@@ -273,12 +285,11 @@ abstract class ClassReferenceLowering(val context: JsCommonBackendContext) : Bod
                 )
 
             override fun visitCall(expression: IrCall): IrExpression =
-                if (Symbols.isTypeOfIntrinsic(expression.symbol)) {
-                    createKType(expression.getTypeArgument(0)!!, hashSetOf())
+                if (expression.symbol.isTypeOfIntrinsic()) {
+                    createKType(expression.typeArguments[0]!!, hashSetOf())
                 } else {
                     super.visitCall(expression)
                 }
         })
     }
 }
-

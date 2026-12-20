@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 interface A
@@ -27,3 +27,6 @@ fun foo(c: C?, d: D?, e: E?) {
         else -> e
     }
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, equalityExpression, functionDeclaration, ifExpression, integerLiteral,
+interfaceDeclaration, localProperty, nullableType, propertyDeclaration, whenExpression, whenWithSubject */

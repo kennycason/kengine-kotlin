@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // TARGET_BACKEND: JVM
 // DIAGNOSTICS: -NOTHING_TO_INLINE
 
@@ -29,3 +29,6 @@ public inline fun test(): String {
 fun box(): String {
     return test()
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, anonymousObjectExpression, flexibleType, functionDeclaration, inline,
+javaFunction, javaProperty, javaType, localProperty, propertyDeclaration */

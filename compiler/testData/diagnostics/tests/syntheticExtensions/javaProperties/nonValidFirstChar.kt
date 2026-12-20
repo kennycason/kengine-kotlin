@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: A.java
 public class A {
     public String get1() {
@@ -12,3 +11,5 @@ fun foo(a: A) {
     a.<!UNRESOLVED_REFERENCE!>`1`<!>
     a.get1()
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

@@ -23,7 +23,7 @@ fun box() {
     }
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:18 box
 // test.kt:10 builder
 // Continuation.kt:... <init>
@@ -55,5 +55,3 @@ fun box() {
 // Continuation.kt:... resumeWith
 // test.kt:13 builder
 // test.kt:24 box
-
-// EXPECTATIONS WASM

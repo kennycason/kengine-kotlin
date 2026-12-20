@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69040
 
 interface Controller<T> {
@@ -22,3 +22,6 @@ fun test(s: String) {
 
     <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.Unit")!>x<!>
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, interfaceDeclaration,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, typeConstraint, typeParameter */

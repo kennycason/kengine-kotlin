@@ -1,3 +1,7 @@
+// LATEST_LV_DIFFERENCE
+// RUN_PIPELINE_TILL: CODEGEN
+// IGNORE_FIR_DIAGNOSTICS
+
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -31,3 +35,5 @@ actual open class ExpectBase {
 actual class Baz : ExpectBase() {
     actual override fun <!ACTUAL_WITHOUT_EXPECT!>foo<!>() {}
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, override */

@@ -6,7 +6,10 @@
 package org.jetbrains.kotlinx.atomicfu.compiler.backend
 
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.util.render
 
 internal fun IrProperty.atomicfuRender(): String =
     (if (isVar) "var" else "val") + " " + name.asString() + ": " + backingField?.type?.render()
+
+internal val IrProperty.hasStaticBackingField get() = backingField?.isStatic == true

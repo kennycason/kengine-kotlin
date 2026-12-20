@@ -1,4 +1,4 @@
-// LANGUAGE: +TypeInferenceOnCallsWithSelfTypes
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: JavaBuilder.java
 public class JavaBuilder<B extends JavaBuilder<B>> {
@@ -19,7 +19,7 @@ class Builder<B : Builder<B>> {
 class Out<out T>
 
 fun testStar(builder: Builder<*>) {
-    <!DEBUG_INFO_EXPRESSION_TYPE("Builder<*>")!>builder.test()<!>
+    <!DEBUG_INFO_EXPRESSION_TYPE("CapturedType(*)")!>builder.test()<!>
 
     builder
         .test()
@@ -43,7 +43,7 @@ fun <K : Builder<K>> testTypeParam(builder: Builder<K>) {
 }
 
 fun testStarJava(builder: JavaBuilder<*>) {
-    <!DEBUG_INFO_EXPRESSION_TYPE("(JavaBuilder<*>..JavaBuilder<*>?)")!>builder.test()<!>
+    <!DEBUG_INFO_EXPRESSION_TYPE("(CapturedType(*)..CapturedType(*)?)")!>builder.test()<!>
 
     builder
         .test()
@@ -57,3 +57,6 @@ fun <K : JavaBuilder<K>> testTypeParamJava(builder: JavaBuilder<K>) {
         .test()
         .foo()
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, flexibleType, functionDeclaration, functionalType, javaType,
+lambdaLiteral, nullableType, out, starProjection, typeConstraint, typeParameter */

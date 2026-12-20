@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun takeLong(i: Long) {}
@@ -6,3 +6,5 @@ fun takeLong(i: Long) {}
 fun test() {
     takeLong(if (true) 1 else 0)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression */

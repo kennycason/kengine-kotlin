@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun interface F1 {
@@ -31,3 +31,6 @@ fun interface F6 {
     fun getFunctionDelegate(x: Any?): Function<*>? = null
     fun invoke()
 }
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, getter, interfaceDeclaration, nullableType,
+propertyDeclaration, propertyWithExtensionReceiver, starProjection */

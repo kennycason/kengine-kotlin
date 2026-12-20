@@ -7,11 +7,6 @@ repositories {
     mavenCentral()
 }
 
-// KT-45801
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile>().configureEach {
-    kotlinOptions
-}
-
 kotlin {
     sourceSets["commonMain"].apply {
         dependencies {
@@ -25,14 +20,18 @@ kotlin {
         }
     }
 
+    @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
     val macos = macosX64("macos64")
     val macosArm = macosArm64("macosArm64")
     val linux = linuxX64("linux64")
     val windows = mingwX64("mingw64")
 
     configure(listOf(macos, macosArm, linux, windows)) {
-        compilations.all { kotlinOptions.verbose = true }
-        compilations["test"].kotlinOptions.freeCompilerArgs += "-nowarn"
+        compilerOptions.verbose.set(true)
+
+        compilations["test"].compileTaskProvider.configure {
+            compilerOptions.freeCompilerArgs.add("-nowarn")
+        }
         binaries {
 
             executable()                       // Executable with default name.
@@ -50,21 +49,23 @@ kotlin {
             executable("test2") {
                 compilation = compilations["test"]
                 freeCompilerArgs += "-tr"
-                linkTask.kotlinOptions {
-                    freeCompilerArgs += "-Xtime"
+                linkTaskProvider.configure {
+                    toolOptions {
+                        freeCompilerArgs.add("-Xtime")
+                    }
                 }
             }
 
             sharedLib(listOf(RELEASE)) {
-                export(project(":exported"))
+                export(dependencies.project(":exported"))
             }
             staticLib(listOf(RELEASE)) {
-                export(project(":exported"))
+                export(dependencies.project(":exported"))
             }
         }
         // Check that we can access binaries/tasks:
         // Just by name:
-        println("Check link task: ${binaries["releaseShared"].linkTask.name}")
+        println("Check link task: ${binaries["releaseShared"].linkTaskProvider.name}")
         // Using a typed getter:
         println("Check run task: ${binaries.getExecutable("foo", RELEASE).runTask?.name}")
     }

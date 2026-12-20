@@ -1,17 +1,17 @@
 RAW_FIR:
 FILE: [ResolvedTo(RAW_FIR)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -23,8 +23,8 @@ FILE: [ResolvedTo(RAW_FIR)] enumEntryScript.kts
             public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(RAW_FIR)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(RAW_FIR)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -32,17 +32,17 @@ FILE: [ResolvedTo(RAW_FIR)] enumEntryScript.kts
 IMPORTS:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -54,8 +54,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(RAW_FIR)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(RAW_FIR)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -63,17 +63,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 COMPILER_REQUIRED_ANNOTATIONS:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -85,8 +85,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(RAW_FIR)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(RAW_FIR)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -94,17 +94,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 COMPANION_GENERATION:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -116,8 +116,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(RAW_FIR)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(RAW_FIR)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -125,17 +125,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 SUPER_TYPES:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final? [ResolvedTo(SUPER_TYPES)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final? [ResolvedTo(SUPER_TYPES)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -147,8 +147,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(RAW_FIR)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(RAW_FIR)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -156,17 +156,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 TYPES:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final? [ResolvedTo(TYPES)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final? [ResolvedTo(TYPES)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -178,8 +178,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(RAW_FIR)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(RAW_FIR)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(RAW_FIR)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -187,17 +187,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 STATUS:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -209,8 +209,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -218,17 +218,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 EXPECT_ACTUAL_MATCHING:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(RAW_FIR)] <script-enumEntryScript.kts>
-        <script receiver parameter>: kotlin.script.templates.standard.ScriptTemplateWithArgs
+        [ResolvedTo(RAW_FIR)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(RAW_FIR)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -240,8 +240,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -249,17 +249,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 CONTRACTS:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-enumEntryScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -271,8 +271,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -280,17 +280,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 IMPLICIT_TYPES_BODY_RESOLVE:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-enumEntryScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -302,8 +302,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -311,17 +311,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 CONSTANT_EVALUATION:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-enumEntryScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final? [ResolvedTo(RAW_FIR)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -333,8 +333,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -342,17 +342,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 ANNOTATION_ARGUMENTS:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-enumEntryScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public [ResolvedTo(STATUS)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -364,8 +364,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -373,17 +373,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 BODY_RESOLVE:
 FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(TYPES)] <script-enumEntryScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(TYPES)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(TYPES)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public [ResolvedTo(STATUS)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 LAZY_super<R|kotlin/Any|>
             }
 
         }
 
-        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(STATUS)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(STATUS)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 LAZY_super<R|kotlin/Enum<Foo>|>
             }
@@ -401,8 +401,8 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
             public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(STATUS)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(STATUS)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(STATUS)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(STATUS)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
 
@@ -410,17 +410,17 @@ FILE: [ResolvedTo(IMPORTS)] enumEntryScript.kts
 FILE RAW TO BODY:
 FILE: [ResolvedTo(BODY_RESOLVE)] enumEntryScript.kts
     SCRIPT: [ResolvedTo(BODY_RESOLVE)] <script-enumEntryScript.kts>
-        <script receiver parameter>: R|kotlin/script/templates/standard/ScriptTemplateWithArgs|
+        [ResolvedTo(BODY_RESOLVE)] <script receiver parameter>: R|kotlin/script/experimental/templates/ScriptWithArgs|
         [ResolvedTo(BODY_RESOLVE)] lval args: R|kotlin/Array<kotlin/String>|
 
-        public final [ResolvedTo(BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] annotation class Anno : R|kotlin/Annotation| {
+        public final [ResolvedTo(BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] annotation class Anno : R|kotlin/Annotation| {
             public [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Anno] constructor(): R|Anno| {
                 super<R|kotlin/Any|>()
             }
 
         }
 
-        public final [ResolvedTo(BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>] enum class Foo : R|kotlin/Enum<Foo>| {
+        public final [ResolvedTo(BODY_RESOLVE)] [ContainingScriptKey=FirScriptSymbol <script-enumEntryScript.kts>, ScriptTopLevelDeclaration=true] enum class Foo : R|kotlin/Enum<Foo>| {
             private [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Foo] constructor(): R|Foo| {
                 super<R|kotlin/Enum<Foo>|>()
             }
@@ -438,8 +438,7 @@ FILE: [ResolvedTo(BODY_RESOLVE)] enumEntryScript.kts
             public final static [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Foo] fun valueOf([ResolvedTo(BODY_RESOLVE)] value: R|kotlin/String|): R|Foo| {
             }
 
-            public final static [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Foo] val entries: R|kotlin/enums/EnumEntries<Foo>|
-                public [ResolvedTo(BODY_RESOLVE)] get(): R|kotlin/enums/EnumEntries<Foo>|
+            public final static [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Foo, HasBackingFieldKey=false] val entries: R|kotlin/enums/EnumEntries<Foo>|
+                public static [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Foo] get(): R|kotlin/enums/EnumEntries<Foo>|
 
         }
-

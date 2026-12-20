@@ -20,7 +20,8 @@ import org.jetbrains.kotlin.backend.common.DeclarationContainerLoweringPass
 import org.jetbrains.kotlin.backend.common.descriptors.synthesizedString
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
 import org.jetbrains.kotlin.backend.common.lower.irBlock
-import org.jetbrains.kotlin.backend.konan.KonanBackendContext
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
+import org.jetbrains.kotlin.backend.konan.NativeLoweringContext
 import org.jetbrains.kotlin.backend.konan.ir.KonanNameConventions
 import org.jetbrains.kotlin.builtins.PrimitiveType
 import org.jetbrains.kotlin.builtins.UnsignedType
@@ -39,11 +40,12 @@ import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.util.OperatorNameConventions
 
-internal class VarargInjectionLowering constructor(val context: KonanBackendContext): DeclarationContainerLoweringPass {
+@PhasePrerequisites(NativeFunctionReferenceLowering::class, NativeDefaultParameterInjector::class, InteropLowering::class)
+internal class VarargInjectionLowering(val context: NativeLoweringContext) : DeclarationContainerLoweringPass {
     override fun lower(irDeclarationContainer: IrDeclarationContainer) {
-        irDeclarationContainer.declarations.forEach{
+        irDeclarationContainer.declarations.forEach {
             when (it) {
-                is IrField    -> lower(it.symbol, it.initializer)
+                is IrField -> lower(it.symbol, it.initializer)
                 is IrFunction -> lower(it.symbol, it.body)
                 is IrProperty -> {
                     it.backingField?.let { field ->
@@ -61,7 +63,7 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
     }
 
     private fun lower(owner: IrSymbol, element: IrElement?) {
-        element?.transformChildrenVoid(object: IrElementTransformerVoid() {
+        element?.transformChildrenVoid(object : IrElementTransformerVoid() {
             override fun visitClass(declaration: IrClass): IrStatement {
                 // Skip nested.
                 return declaration
@@ -73,22 +75,20 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
                 val callee = expression.symbol.owner
                 log { "call of: ${callee.fqNameForIrSerialization}" }
                 context.createIrBuilder(owner, expression.startOffset, expression.endOffset).apply {
-                    callee.valueParameters.forEach {
-                        log { "varargElementType: ${it.varargElementType} expr: ${ir2string(expression.getValueArgument(it.index))}" }
+                    callee.parameters.forEach {
+                        log { "varargElementType: ${it.varargElementType} expr: ${ir2string(expression.arguments[it.indexInParameters])}" }
                     }
-                    callee.valueParameters
-                        .filter { it.varargElementType != null && expression.getValueArgument(it.index) == null }
-                        .forEach {
-                            expression.putValueArgument(
-                                it.index,
-                                IrVarargImpl(
-                                    startOffset = startOffset,
-                                    endOffset = endOffset,
-                                    type = it.type,
-                                    varargElementType = it.varargElementType!!
-                                )
-                            )
-                        }
+                    callee.parameters
+                            .filter { it.varargElementType != null && expression.arguments[it.indexInParameters] == null }
+                            .forEach {
+                                expression.arguments[it.indexInParameters] =
+                                        IrVarargImpl(
+                                                startOffset = startOffset,
+                                                endOffset = endOffset,
+                                                type = it.type,
+                                                varargElementType = it.varargElementType!!
+                                        )
+                            }
                 }
                 expression.transformChildrenVoid(this)
             }
@@ -112,7 +112,7 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
                     return irBuilder.irCall(
                             arrayHandle.copyOfSymbol,
                     ).apply {
-                        extensionReceiver = arrayHandle.createStatic(irBuilder, type, expression.elements.map {
+                        arguments[0] = arrayHandle.createStatic(irBuilder, type, expression.elements.map {
                             when (it) {
                                 is IrConst -> irBuilder.irConstantPrimitive(it)
                                 is IrConstantValue -> it
@@ -143,20 +143,20 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
                         val dst = vars[element]!!
                         if (element !is IrSpreadElement) {
                             +irCall(arrayHandle.setMethodSymbol).apply {
-                                dispatchReceiver = irGet(arrayTmpVariable)
-                                putValueArgument(0, if (hasSpreadElement) irGet(indexTmpVariable) else irConstInt(i))
-                                putValueArgument(1, irGet(dst))
+                                arguments[0] = irGet(arrayTmpVariable)
+                                arguments[1] = if (hasSpreadElement) irGet(indexTmpVariable) else irConstInt(i)
+                                arguments[2] = irGet(dst)
                             }
                             if (hasSpreadElement)
                                 +incrementVariable(indexTmpVariable, kIntOne)
                         } else {
                             val arraySizeVariable = irTemporary(irArraySize(arrayHandle, irGet(dst)), "length".synthesizedString)
                             +irCall(arrayHandle.copyIntoSymbol.owner).apply {
-                                extensionReceiver = irGet(dst)
-                                putValueArgument(0, irGet(arrayTmpVariable))  /* destination */
-                                putValueArgument(1, irGet(indexTmpVariable))  /* destinationOffset */
-                                putValueArgument(2, kIntZero)                 /* startIndex */
-                                putValueArgument(3, irGet(arraySizeVariable)) /* endIndex */
+                                arguments[0] = irGet(dst)
+                                arguments[1] = irGet(arrayTmpVariable)  /* destination */
+                                arguments[2] = irGet(indexTmpVariable)  /* destinationOffset */
+                                arguments[3] = kIntZero                 /* startIndex */
+                                arguments[4] = irGet(arraySizeVariable) /* endIndex */
                             }
                             +incrementVariable(indexTmpVariable, irGet(arraySizeVariable))
                             log { "element:$i:spread element> ${ir2string(element.expression)}" }
@@ -168,10 +168,9 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
         })
     }
 
-    private val symbols = context.ir.symbols
-    private val intPlusInt = symbols.getBinaryOperator(
-            OperatorNameConventions.PLUS, context.irBuiltIns.intType, context.irBuiltIns.intType
-    ).owner
+    private val symbols = context.symbols
+    private val irBuiltIns = context.irBuiltIns
+    private val intPlusInt = context.irBuiltIns.intPlusSymbol
 
     private fun arrayType(type: IrType): ArrayHandle {
         val arrayClass = type.classifierOrFail
@@ -181,25 +180,25 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
     private fun IrBuilderWithScope.intPlus() = irCall(intPlusInt)
     private fun IrBuilderWithScope.increment(expression: IrExpression, value: IrExpression): IrExpression {
         return intPlus().apply {
-            dispatchReceiver = expression
-            putValueArgument(0, value)
+            arguments[0] = expression
+            arguments[1] = value
         }
     }
 
     private fun IrBuilderWithScope.incrementVariable(variable: IrVariable, value: IrExpression): IrExpression {
         return irSet(variable.symbol, intPlus().apply {
-            dispatchReceiver = irGet(variable)
-            putValueArgument(0, value)
+            arguments[0] = irGet(variable)
+            arguments[1] = value
         })
     }
 
-    private fun calculateArraySize(arrayHandle: ArrayHandle, hasSpreadElement: Boolean, scope:Scope, expression: IrVararg, vars: Map<IrVarargElement, IrVariable>): IrExpression {
+    private fun calculateArraySize(arrayHandle: ArrayHandle, hasSpreadElement: Boolean, scope: Scope, expression: IrVararg, vars: Map<IrVarargElement, IrVariable>): IrExpression {
         context.createIrBuilder(scope.scopeOwnerSymbol, expression.startOffset, expression.endOffset).run {
             if (!hasSpreadElement)
                 return irConstInt(expression.elements.size)
-            val notSpreadElementCount = expression.elements.filter { it !is IrSpreadElement}.size
+            val notSpreadElementCount = expression.elements.filter { it !is IrSpreadElement }.size
             val initialValue = irConstInt(notSpreadElementCount) as IrExpression
-            return vars.filter{it.key is IrSpreadElement}.toList().fold( initial = initialValue) { result, it ->
+            return vars.filter { it.key is IrSpreadElement }.toList().fold(initial = initialValue) { result, it ->
                 val arraySize = irArraySize(arrayHandle, irGet(it.second))
                 increment(result, arraySize)
             }
@@ -214,9 +213,9 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
     }
 
 
-    private fun hasSpreadElement(expression: IrVararg?) = expression?.elements?.any { it is IrSpreadElement }?:false
+    private fun hasSpreadElement(expression: IrVararg?) = expression?.elements?.any { it is IrSpreadElement } ?: false
 
-    private fun log(msg:() -> String) {
+    private fun log(msg: () -> String) {
         context.log { "VARARG-INJECTOR:    ${msg()}" }
     }
 
@@ -229,7 +228,7 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
         val copyIntoSymbol = symbols.copyInto[arraySymbol]!!
         val copyOfSymbol = symbols.copyOf[arraySymbol]!!
         protected val singleParameterConstructor =
-                arraySymbol.owner.constructors.find { it.valueParameters.size == 1 }!!
+                arraySymbol.owner.constructors.find { it.parameters.size == 1 }!!
 
         abstract fun createArray(builder: IrBuilderWithScope, elementType: IrType, size: IrExpression): IrExpression
         abstract fun createStatic(
@@ -238,11 +237,11 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
                 values: List<IrConstantValue>): IrConstantValue
     }
 
-    inner class ReferenceArrayHandle : ArrayHandle(symbols.array) {
+    inner class ReferenceArrayHandle : ArrayHandle(irBuiltIns.arrayClass) {
         override fun createArray(builder: IrBuilderWithScope, elementType: IrType, size: IrExpression): IrExpression {
             return builder.irCall(singleParameterConstructor).apply {
-                putTypeArgument(0, elementType)
-                putValueArgument(0, size)
+                typeArguments[0] = elementType
+                arguments[0] = size
             }
         }
 
@@ -258,11 +257,11 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
     }
 
     inner class PrimitiveArrayHandle(primitiveType: PrimitiveType)
-        : ArrayHandle(symbols.irBuiltIns.primitiveTypesToPrimitiveArrays[primitiveType]!!) {
+        : ArrayHandle(context.irBuiltIns.primitiveTypesToPrimitiveArrays[primitiveType]!!) {
 
         override fun createArray(builder: IrBuilderWithScope, elementType: IrType, size: IrExpression): IrExpression {
             return builder.irCall(singleParameterConstructor).apply {
-                putValueArgument(0, size)
+                arguments[0] = size
             }
         }
 
@@ -282,7 +281,7 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
         override fun createArray(builder: IrBuilderWithScope, elementType: IrType, size: IrExpression): IrExpression {
             val wrappedArray = wrappedArrayHandle.createArray(builder, elementType, size)
             return builder.irCall(singleParameterConstructor).apply {
-                putValueArgument(0, wrappedArray)
+                arguments[0] = wrappedArray
             }
         }
 
@@ -292,10 +291,10 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
                 when (it) {
                     is IrConstantPrimitive -> {
                         val castedConst = when (it.value.kind) {
-                            IrConstKind.Byte -> IrConstImpl.byte(it.startOffset, it.endOffset, symbols.byte.defaultType, it.value.value as Byte)
-                            IrConstKind.Short -> IrConstImpl.short(it.startOffset, it.endOffset, symbols.short.defaultType, it.value.value as Short)
-                            IrConstKind.Int -> IrConstImpl.int(it.startOffset, it.endOffset, symbols.int.defaultType, it.value.value as Int)
-                            IrConstKind.Long -> IrConstImpl.long(it.startOffset, it.endOffset, symbols.long.defaultType, it.value.value as Long)
+                            IrConstKind.Byte -> IrConstImpl.byte(it.startOffset, it.endOffset, irBuiltIns.byteType, it.value.value as Byte)
+                            IrConstKind.Short -> IrConstImpl.short(it.startOffset, it.endOffset, irBuiltIns.shortType, it.value.value as Short)
+                            IrConstKind.Int -> IrConstImpl.int(it.startOffset, it.endOffset, irBuiltIns.intType, it.value.value as Int)
+                            IrConstKind.Long -> IrConstImpl.long(it.startOffset, it.endOffset, irBuiltIns.longType, it.value.value as Long)
                             else -> error("Unsupported unsigned constant")
                         }
                         builder.irConstantPrimitive(castedConst)
@@ -319,7 +318,7 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
     private val primitiveArrayHandles = PrimitiveType.values().associate { it to PrimitiveArrayHandle(it) }
 
     private val unsignedArrayHandles = UnsignedType.values().mapNotNull { unsignedType ->
-        symbols.unsignedTypesToUnsignedArrays[unsignedType]?.let {
+        irBuiltIns.unsignedTypesToUnsignedArrays[unsignedType]?.let {
             val primitiveType = when (unsignedType) {
                 UnsignedType.UBYTE -> PrimitiveType.BYTE
                 UnsignedType.USHORT -> PrimitiveType.SHORT
@@ -332,11 +331,12 @@ internal class VarargInjectionLowering constructor(val context: KonanBackendCont
 
 
     val arrayToHandle =
-        (primitiveArrayHandles.values + unsignedArrayHandles + ReferenceArrayHandle()).associateBy { it.arraySymbol }
+            (primitiveArrayHandles.values + unsignedArrayHandles + ReferenceArrayHandle()).associateBy { it.arraySymbol }
 
 }
 
 private fun IrBuilderWithScope.irConstInt(value: Int): IrConst =
-    IrConstImpl.int(startOffset, endOffset, context.irBuiltIns.intType, value)
+        IrConstImpl.int(startOffset, endOffset, context.irBuiltIns.intType, value)
+
 private val IrBuilderWithScope.kIntZero get() = irConstInt(0)
 private val IrBuilderWithScope.kIntOne get() = irConstInt(1)

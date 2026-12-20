@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// RUN_PIPELINE_TILL: BACKEND
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-73043
 
 class Foo {
@@ -19,3 +18,6 @@ fun test() {
     aliasedNested()
     aliasedInner(foo)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration, inner, localProperty, nestedClass,
+propertyDeclaration, typeAliasDeclaration */

@@ -1,36 +1,43 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.library")
     kotlin("multiplatform")
 }
 
 java {
-    toolchain.languageVersion.set(JavaLanguageVersion.of(8))
+    toolchain.languageVersion.set(JavaLanguageVersion.of(17))
 }
 
 android {
-    compileSdkVersion(28)
+    compileSdk = 34
     namespace = "io.sellmair.mpp"
     defaultConfig {
-        minSdkVersion(21)
-        targetSdkVersion(28)
+        minSdk = 22
+        targetSdk = 34
         testInstrumentationRunner = "android.support.test.runner.AndroidJUnitRunner"
     }
 
-    flavorDimensions("pricing", "releaseType")
+    flavorDimensions += listOf("pricing", "releaseType")
 
     productFlavors {
         create("beta") {
-            setDimension("releaseType")
+            dimension = "releaseType"
         }
         create("production") {
-            setDimension("releaseType")
+            dimension = "releaseType"
         }
         create("free") {
-            setDimension("pricing")
+            dimension = "pricing"
         }
         create("paid") {
-            setDimension("pricing")
+            dimension = "pricing"
         }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
     }
 
     sourceSets {
@@ -59,8 +66,11 @@ android {
 }
 
 kotlin {
-    androidTarget()
-    macosX64("macos")
+    androidTarget {
+        compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8)
+    }
+    @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
+    macosX64()
 
     sourceSets {
         getByName("commonMain").dependencies {

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -8,6 +8,7 @@ package org.jetbrains.kotlin.ir.backend.js.transformers.irToJs
 import org.jetbrains.kotlin.backend.common.compilationException
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.ir.backend.js.JsStatementOrigins
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.shouldBeCompiledAsGenerator
 import org.jetbrains.kotlin.ir.backend.js.utils.*
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
@@ -18,13 +19,13 @@ import org.jetbrains.kotlin.js.backend.ast.*
 import org.jetbrains.kotlin.js.backend.ast.metadata.SideEffectKind
 import org.jetbrains.kotlin.js.backend.ast.metadata.sideEffects
 import org.jetbrains.kotlin.js.backend.ast.metadata.synthetic
-import org.jetbrains.kotlin.js.config.JSConfigurationKeys
+import org.jetbrains.kotlin.js.config.compileLambdasAsEs6ArrowFunctions
 import org.jetbrains.kotlin.utils.memoryOptimizedMap
 import org.jetbrains.kotlin.utils.memoryOptimizedPlus
 import org.jetbrains.kotlin.utils.toSmartList
 
 @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
-class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsExpression, JsGenerationContext> {
+class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsExpression, JsGenerationContext>() {
 
     private fun JsGenerationContext.isClassInlineLike(irClass: IrClass) =
         staticContext.backendContext.inlineClassesUtils.isClassInlineLike(irClass)
@@ -35,17 +36,13 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
         }
     }
 
-    override fun visitComposite(expression: IrComposite, data: JsGenerationContext): JsExpression {
-        val size = expression.statements.size
-        if (size == 0) TODO("Empty IrComposite is not supported")
-
-        val first = expression.statements[0].accept(this, data)
-        if (size == 1) return first
-
-        return expression.statements.fold(first) { left, right ->
-            JsBinaryOperation(JsBinaryOperator.COMMA, left, right.accept(this, data))
-        }
-    }
+    override fun visitComposite(expression: IrComposite, data: JsGenerationContext) =
+        expression.statements
+            .asSequence()
+            .map { it.accept(this, data) }
+            .reduceOrNull { left, right ->
+                JsBinaryOperation(JsBinaryOperator.COMMA, left, right)
+            } ?: TODO("Empty IrComposite is not supported")
 
     override fun visitVararg(expression: IrVararg, context: JsGenerationContext): JsExpression {
         assert(expression.elements.none { it is IrSpreadElement })
@@ -59,8 +56,8 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
         val irFunction = expression.function
         return irFunction.accept(IrFunctionToJsTransformer(), context).apply {
             name = null
-            if (context.staticContext.backendContext.configuration.getBoolean(JSConfigurationKeys.COMPILE_LAMBDAS_AS_ES6_ARROW_FUNCTIONS)) {
-                isEs6Arrow = true
+            if (context.staticContext.backendContext.configuration.compileLambdasAsEs6ArrowFunctions) {
+                isEs6Arrow = !irFunction.shouldBeCompiledAsGenerator
             }
         }
     }
@@ -74,10 +71,7 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
             is IrConstKind.Byte -> JsIntLiteral((expression.value as Byte).toInt())
             is IrConstKind.Short -> JsIntLiteral((expression.value as Short).toInt())
             is IrConstKind.Int -> JsIntLiteral(expression.value as Int)
-            is IrConstKind.Long -> compilationException(
-                "Long const should have been lowered at this point",
-                expression
-            )
+            is IrConstKind.Long -> JsBigIntLiteral(expression.value as Long)
             is IrConstKind.Char -> compilationException(
                 "Char const should have been lowered at this point",
                 expression
@@ -93,7 +87,7 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
         // TODO revisit
 
         val firstArgument = expression.arguments.firstOrNull()
-        val (head, tail) = if (firstArgument?.type?.isString() == true) {
+        val [head, tail] = if (firstArgument?.type?.isString() == true) {
             Pair(firstArgument.accept(this, context), expression.arguments.asSequence().drop(1))
         } else {
             Pair(JsStringLiteral(""), expression.arguments.asSequence())
@@ -171,7 +165,7 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
         val field = expression.symbol.owner
         val ref = JsNameRef(context.getNameForValueDeclaration(field))
         val value = expression.value.accept(this, context)
-        return JsBinaryOperation(JsBinaryOperator.ASG, ref, value).withSource(expression, context)
+        return JsAssignmentOperation.Simple(ref, value).withSource(expression, context)
     }
 
     override fun visitDelegatingConstructorCall(expression: IrDelegatingConstructorCall, context: JsGenerationContext): JsExpression {
@@ -179,15 +173,15 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
         val callFuncRef = JsNameRef(Namer.CALL_FUNCTION, classNameRef)
         val fromPrimary = context.currentFunction is IrConstructor
         val thisRef =
-            if (fromPrimary) JsThisRef() else context.getNameForValueDeclaration(context.currentFunction!!.valueParameters.last()).makeRef()
-        val arguments = translateCallArguments(expression, context, this)
+            if (fromPrimary) JsThisRef() else context.getNameForValueDeclaration(context.currentFunction!!.parameters.last()).makeRef()
+        val arguments = translateNonDispatchCallArguments(expression, context, this).map { it.jsArgument }
 
         val constructor = expression.symbol.owner
         if (context.isClassInlineLike(constructor.parentAsClass)) {
             assert(constructor.isPrimary) {
                 "Delegation to secondary inline constructors must be lowered into simple function calls"
             }
-            return JsBinaryOperation(JsBinaryOperator.ASG, thisRef, arguments.single()).withSource(expression, context)
+            return JsAssignmentOperation.Simple(thisRef, arguments.single()).withSource(expression, context)
         }
 
         return if (context.staticContext.backendContext.es6mode) {
@@ -198,8 +192,11 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
     }
 
     override fun visitConstructorCall(expression: IrConstructorCall, context: JsGenerationContext): JsExpression {
+        context.staticContext.intrinsics[expression.symbol]?.let {
+            return it(expression, context)
+        }
         val function = expression.symbol.owner
-        val arguments = translateCallArguments(expression, context, this)
+        val arguments = translateNonDispatchCallArguments(expression, context, this)
         val klass = function.parentAsClass
 
         require(!context.isClassInlineLike(klass)) {
@@ -209,17 +206,11 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
         return when {
             klass.isEffectivelyExternal() -> {
                 val refForExternalClass = klass.getClassRef(context.staticContext)
-                val varargParameterIndex = expression.symbol.owner.varargParameterIndex()
-                if (varargParameterIndex == -1) {
-                    JsNew(refForExternalClass, arguments)
+                if (expression.symbol.owner.parameters.none { it.isVararg }) {
+                    JsNew(refForExternalClass, arguments.memoryOptimizedMap { it.jsArgument })
                 } else {
-                    val argumentsAsSingleArray = argumentsWithVarargAsSingleArray(
-                        expression,
-                        context,
-                        JsNullLiteral(),
-                        arguments,
-                        varargParameterIndex
-                    )
+                    val dummyThisArg = TranslatedCallArgument(klass.thisReceiver!!, null, JsNullLiteral())
+                    val argumentsAsSingleArray = argumentsWithVarargAsSingleArray(listOf(dummyThisArg) + arguments, context)
                     JsNew(
                         JsInvocation(
                             JsNameRef("apply", JsNameRef("bind", JsNameRef("Function"))),
@@ -231,7 +222,7 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
                 }
             }
             else -> {
-                JsNew(klass.getClassRef(context.staticContext), arguments)
+                JsNew(klass.getClassRef(context.staticContext), arguments.memoryOptimizedMap { it.jsArgument })
             }
         }.withSource(expression, context)
     }
@@ -316,7 +307,10 @@ class IrElementToJsExpressionTransformer : BaseIrElementToJsNodeTransformer<JsEx
             IrDynamicOperator.ANDAND -> binaryOperation(JsBinaryOperator.AND, expression, data)
             IrDynamicOperator.OROR -> binaryOperation(JsBinaryOperator.OR, expression, data)
 
-            IrDynamicOperator.EQ -> binaryOperation(JsBinaryOperator.ASG, expression, data)
+            IrDynamicOperator.EQ -> JsAssignmentOperation.Simple(
+                expression.left.accept(this, data) as JsAssignableExpression,
+                expression.right.accept(this, data)
+            )
             IrDynamicOperator.PLUSEQ -> binaryOperation(JsBinaryOperator.ASG_ADD, expression, data)
             IrDynamicOperator.MINUSEQ -> binaryOperation(JsBinaryOperator.ASG_SUB, expression, data)
             IrDynamicOperator.MULEQ -> binaryOperation(JsBinaryOperator.ASG_MUL, expression, data)

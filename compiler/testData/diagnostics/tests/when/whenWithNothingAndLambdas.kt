@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// NI_EXPECTED_FILE
+// RUN_PIPELINE_TILL: CODEGEN
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -49,3 +48,5 @@ val test3a: () -> Boolean = when {
     true -> { { true } }
     else -> TODO()
 }
+
+/* GENERATED_FIR_TAGS: functionalType, lambdaLiteral, propertyDeclaration, whenExpression */

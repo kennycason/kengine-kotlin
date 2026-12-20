@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 
 import org.jetbrains.annotations.NotNull;
@@ -18,3 +17,5 @@ fun main(a: A) {
     a.foo("1")
     a.foo("2", "3")
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, javaFunction, javaType, stringLiteral, vararg */

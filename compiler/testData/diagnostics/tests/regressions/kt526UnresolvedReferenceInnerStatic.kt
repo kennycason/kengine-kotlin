@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // http://youtrack.jetbrains.net/issue/KT-526
 // KT-526 Unresolved reference for inner static class
 
@@ -14,3 +14,6 @@ class User {
         var boo : Foo.Companion.Bar? /* <-- this reference is red */ = Foo.Companion.Bar()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, localProperty, nestedClass, nullableType,
+objectDeclaration, primaryConstructor, propertyDeclaration */

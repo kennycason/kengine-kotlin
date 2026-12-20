@@ -1,9 +1,12 @@
-// RENDER_DIAGNOSTICS_FULL_TEXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 
 fun bar() {
     buildList {
         add("Boom")
-        println(<!TYPE_MISMATCH!>this<!>.plus(1)[0])
+        println(this.plus(1)[0])
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, intersectionType, lambdaLiteral, stringLiteral,
+thisExpression */

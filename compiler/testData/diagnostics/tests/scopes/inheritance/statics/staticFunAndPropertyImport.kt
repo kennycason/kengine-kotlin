@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: A.java
 public class A {
@@ -43,3 +43,5 @@ import B.baz
 
 // class cannot be imported by subclass
 import B.<!CANNOT_BE_IMPORTED!>quux2<!>
+
+/* GENERATED_FIR_TAGS:  */

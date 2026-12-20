@@ -1,5 +1,3 @@
-// IDENTICAL_KLIB_SYNTHETIC_ACCESSOR_DUMPS
-
 class A {
     public inline fun publicInlineMethod(crossinline f: () -> String) = object {
         private fun privateMethod() = "O"

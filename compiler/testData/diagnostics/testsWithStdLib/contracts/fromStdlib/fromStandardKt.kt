@@ -1,4 +1,4 @@
-// LANGUAGE: +ReadDeserializedContracts +UseCallsInPlaceEffect
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -INVISIBLE_REFERENCE -INVISIBLE_MEMBER
 
 fun testRunWithUnitReturn() {
@@ -18,7 +18,7 @@ fun testRunWithReturnValue() {
 }
 
 fun testRunWithCoercionToUnit() {
-    val <!ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE!>x<!>: Int
+    val x: Int
     run {
         x = 42
         "hello"
@@ -108,3 +108,6 @@ fun testRepeatOnInitializedVar(x: Int) {
     }
     println(y)
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, equalityExpression, functionDeclaration, integerLiteral,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, stringLiteral, thisExpression */

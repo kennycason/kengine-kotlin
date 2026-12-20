@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Test.java
 public class Test {
     interface MyRunnable extends Runnable {}
@@ -11,3 +11,5 @@ public class Test {
 fun main(args: Array<String>) {
     Test.foo {  }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, lambdaLiteral, samConversion */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 // ISSUE: KT-57873
 
@@ -9,3 +9,6 @@ fun <S> getWithFallback(fallback: (ThemeKey<S>) -> S) {}
 fun main() {
     getWithFallback { "" }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType, stringLiteral,
+typeParameter */

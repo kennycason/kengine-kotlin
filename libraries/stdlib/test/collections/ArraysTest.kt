@@ -142,14 +142,14 @@ class ArraysTest {
     }
 
     @Test fun intArrayInit() {
-        val arr = IntArray(2) { it.toInt() }
+        val arr = IntArray(2) { it }
 
         assertEquals(2, arr.size)
-        assertEquals(0.toInt(), arr[0])
-        assertEquals(1.toInt(), arr[1])
+        assertEquals(0, arr[0])
+        assertEquals(1, arr[1])
 
         testExceptOn(TestPlatform.Js) {
-            assertFailsWith<RuntimeException> { IntArray(-1) { it.toInt() } }
+            assertFailsWith<RuntimeException> { IntArray(-1) { it } }
         }
     }
 
@@ -361,9 +361,9 @@ class ArraysTest {
         val a = arrayOf(b)
         b[0] = a
         b[1] = b
-        a.toString()
+        val _ = a.toString()
         assertTrue(true, "toString does not cycle")
-        a.contentToString()
+        val _ = a.contentToString()
         assertTrue(true, "contentToString does not cycle")
         val result = a.contentDeepToString()
         assertEquals("[[[...], [...]]]", result)
@@ -992,7 +992,7 @@ class ArraysTest {
             assertArrayNotSameButEquals(longArrayOf(), LongArray(3) { it.toLong() }.copyOfRange(pos, pos))
         }
 
-        for ((start, end) in listOf(-1 to 0, 0 to 2, 2 to 2, 1 to 0)) {
+        for ([start, end] in listOf(-1 to 0, 0 to 2, 2 to 2, 1 to 0)) {
             val bounds = "start: $start, end: $end"
             val exClass = if (start > end) IllegalArgumentException::class else IndexOutOfBoundsException::class
             assertFailsWith(exClass, bounds) { arrayOf("x").copyOfRange(start, end) }
@@ -1005,7 +1005,7 @@ class ArraysTest {
 
     @Test fun copyRangeInto() {
         fun <T> doTest(
-            copyInto: T.(T, Int, Int, Int) -> T,
+            copyInto: T.(T, Int, Int, Int) -> Unit,
             assertTEquals: (T, T, String) -> Unit,
             toStringT: T.() -> String,
             dest: T, newValues: T,
@@ -1021,7 +1021,7 @@ class ArraysTest {
             dest.copyInto(dest, 1, 0, 2)
             assertTEquals(result3, dest, "Overlapping forward copy: ${result2.toStringT()}, ${dest.toStringT()}")
 
-            for ((start, end) in listOf(-1 to 0, 0 to 4, 4 to 4, 1 to 0, 0 to -1)) {
+            for ([start, end] in listOf(-1 to 0, 0 to 4, 4 to 4, 1 to 0, 0 to -1)) {
                 val bounds = "start: $start, end: $end"
                 val ex = assertFails(bounds) { newValues.copyInto(dest, 0, start, end) }
                 assertTrue(ex is IllegalArgumentException || ex is IndexOutOfBoundsException, "Unexpected exception type: $ex")
@@ -1096,6 +1096,65 @@ class ArraysTest {
         assertStaticTypeIs<Array<in Number>>(c3)
     }
 
+    @Test fun copyOfWithInitializer() {
+        assertArrayNotSameButEquals(booleanArrayOf(), booleanArrayOf(false, false, false).copyOf(0) { true })
+        assertArrayNotSameButEquals(booleanArrayOf(false, false, false), booleanArrayOf(false, false, false).copyOf(3) { true })
+        assertArrayNotSameButEquals(booleanArrayOf(false, false, false, true, true), booleanArrayOf(false, false, false).copyOf(5) { true })
+        assertArrayNotSameButEquals(booleanArrayOf(true, false, true), booleanArrayOf().copyOf(3) { it % 2 == 0 })
+        assertFailsWith<IllegalArgumentException> { booleanArrayOf(false).copyOf(-1) { true } }
+
+        assertArrayNotSameButEquals(intArrayOf(), intArrayOf(1, 2, 3).copyOf(0) { -1 })
+        assertArrayNotSameButEquals(intArrayOf(1, 2, 3), intArrayOf(1, 2, 3).copyOf(3) { -1 })
+        assertArrayNotSameButEquals(intArrayOf(1, 2, 3, -1, -1), intArrayOf(1, 2, 3).copyOf(5) { -1 })
+        assertArrayNotSameButEquals(intArrayOf(0, 1, 2), intArrayOf().copyOf(3) { it })
+        assertFailsWith<IllegalArgumentException> { intArrayOf(1, 2, 3).copyOf(-1) { 0 } }
+
+        assertArrayNotSameButEquals(longArrayOf(), longArrayOf(1, 2, 3).copyOf(0) { -1L })
+        assertArrayNotSameButEquals(longArrayOf(1, 2, 3), longArrayOf(1, 2, 3).copyOf(3) { -1L })
+        assertArrayNotSameButEquals(longArrayOf(1, 2, 3, -1, -1), longArrayOf(1, 2, 3).copyOf(5) { -1L })
+        assertArrayNotSameButEquals(longArrayOf(0, 1, 2), longArrayOf().copyOf(3) { it.toLong() })
+        assertFailsWith<IllegalArgumentException> { longArrayOf(1, 2, 3).copyOf(-1) { 0L } }
+
+        assertArrayNotSameButEquals(shortArrayOf(), shortArrayOf(1, 2, 3).copyOf(0) { -1 })
+        assertArrayNotSameButEquals(shortArrayOf(1, 2, 3), shortArrayOf(1, 2, 3).copyOf(3) { -1 })
+        assertArrayNotSameButEquals(shortArrayOf(1, 2, 3, -1, -1), shortArrayOf(1, 2, 3).copyOf(5) { -1 })
+        assertArrayNotSameButEquals(shortArrayOf(0, 1, 2), shortArrayOf().copyOf(3) { it.toShort() })
+        assertFailsWith<IllegalArgumentException> { shortArrayOf(1, 2, 3).copyOf(-1) { 0 } }
+
+        assertArrayNotSameButEquals(byteArrayOf(), byteArrayOf(1, 2, 3).copyOf(0) { -1 })
+        assertArrayNotSameButEquals(byteArrayOf(1, 2, 3), byteArrayOf(1, 2, 3).copyOf(3) { -1 })
+        assertArrayNotSameButEquals(byteArrayOf(1, 2, 3, -1, -1), byteArrayOf(1, 2, 3).copyOf(5) { -1 })
+        assertArrayNotSameButEquals(byteArrayOf(0, 1, 2), byteArrayOf().copyOf(3) { it.toByte() })
+        assertFailsWith<IllegalArgumentException> { byteArrayOf(1, 2, 3).copyOf(-1) { 0 } }
+
+        assertArrayNotSameButEquals(charArrayOf(), charArrayOf('a', 'b', 'c').copyOf(0) { '-' })
+        assertArrayNotSameButEquals(charArrayOf('a', 'b', 'c'), charArrayOf('a', 'b', 'c').copyOf(3) { '-' })
+        assertArrayNotSameButEquals(charArrayOf('a', 'b', 'c', '-', '-'), charArrayOf('a', 'b', 'c').copyOf(5) { '-' })
+        assertArrayNotSameButEquals(charArrayOf('A', 'B', 'C'), charArrayOf().copyOf(3) { ('A'.code + it).toChar() })
+        assertFailsWith<IllegalArgumentException> { charArrayOf('a', 'b', 'c').copyOf(-1) { '-' } }
+
+        assertArrayNotSameButEquals(floatArrayOf(), floatArrayOf(1.0f, 2.0f, 3.0f).copyOf(0) { Float.NaN })
+        assertArrayNotSameButEquals(floatArrayOf(1.0f, 2.0f, 3.0f), floatArrayOf(1.0f, 2.0f, 3.0f).copyOf(3) { Float.NaN })
+        assertArrayNotSameButEquals(floatArrayOf(1.0f, 2.0f, 3.0f, -0.0f), floatArrayOf(1.0f, 2.0f, 3.0f).copyOf(4) { -0.0f })
+        assertArrayNotSameButEquals(floatArrayOf(0.0f, 1.0f, 2.0f), floatArrayOf().copyOf(3) { it.toFloat() })
+        assertFailsWith<IllegalArgumentException> { floatArrayOf(1.0f, 2.0f, 3.0f).copyOf(-1) { 0.0f } }
+
+        assertArrayNotSameButEquals(doubleArrayOf(), doubleArrayOf(1.0, 2.0, 3.0).copyOf(0) { Double.NaN })
+        assertArrayNotSameButEquals(doubleArrayOf(1.0, 2.0, 3.0), doubleArrayOf(1.0, 2.0, 3.0).copyOf(3) { Double.NaN })
+        assertArrayNotSameButEquals(doubleArrayOf(1.0, 2.0, 3.0, -0.0), doubleArrayOf(1.0, 2.0, 3.0).copyOf(4) { -0.0 })
+        assertArrayNotSameButEquals(doubleArrayOf(0.0, 1.0, 2.0), doubleArrayOf().copyOf(3) { it.toDouble() })
+        assertFailsWith<IllegalArgumentException> { doubleArrayOf(1.0, 2.0, 3.0).copyOf(-1) { 0.0 } }
+
+        assertArrayNotSameButEquals(arrayOf(), arrayOf("a", "b", "c").copyOf(0) { "" })
+        assertArrayNotSameButEquals(arrayOf("a", "b", "c"), arrayOf("a", "b", "c").copyOf(3) { "" })
+        assertArrayNotSameButEquals(arrayOf("a", "b", "c", "", ""), arrayOf("a", "b", "c").copyOf(5) { "" })
+        assertArrayNotSameButEquals(arrayOf("0", "1", "2"), arrayOf<String>().copyOf(3) { it.toString() })
+        assertFailsWith<IllegalArgumentException> { arrayOf("zzz").copyOf(-1) { "" } }
+
+        assertArrayNotSameButEquals(arrayOf("a", "b", "c", null), arrayOf<String?>("a", "b", "c").copyOf(4) { null })
+
+    }
+
     @Test fun reduceIndexed() {
         expect(-1) { intArrayOf(1, 2, 3).reduceIndexed { index, a, b -> index + a - b } }
         expect(-1.toLong()) { longArrayOf(1, 2, 3).reduceIndexed { index, a, b -> index + a - b } }
@@ -1104,8 +1163,8 @@ class ArraysTest {
         expect('2') { charArrayOf('1', '3', '2').reduceIndexed { index, a, b -> if (a > b && index == 1) a else b } }
         expect(true) { booleanArrayOf(true, true, false).reduceIndexed { index, a, b -> a && b || index == 2 } }
         expect(false) { booleanArrayOf(true, true).reduceIndexed { index, a, b -> a && b && index != 1 } }
-        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceIndexed { index, a, b -> if (index != 2) (a - b).toByte() else a.toByte() } }
-        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceIndexed { index, a, b -> if (index != 2) (a - b).toShort() else a.toShort() } }
+        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceIndexed { index, a, b -> if (index != 2) (a - b).toByte() else a } }
+        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceIndexed { index, a, b -> if (index != 2) (a - b).toShort() else a } }
 
         assertFailsWith<UnsupportedOperationException> {
             intArrayOf().reduceIndexed { index, a, b -> index + a + b }
@@ -1120,8 +1179,8 @@ class ArraysTest {
         expect('2') { charArrayOf('1', '3', '2').reduceIndexedOrNull { index, a, b -> if (a > b && index == 1) a else b } }
         expect(true) { booleanArrayOf(true, true, false).reduceIndexedOrNull { index, a, b -> a && b || index == 2 } }
         expect(false) { booleanArrayOf(true, true).reduceIndexedOrNull { index, a, b -> a && b && index != 1 } }
-        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceIndexedOrNull { index, a, b -> if (index != 2) (a - b).toByte() else a.toByte() } }
-        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceIndexedOrNull { index, a, b -> if (index != 2) (a - b).toShort() else a.toShort() } }
+        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceIndexedOrNull { index, a, b -> if (index != 2) (a - b).toByte() else a } }
+        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceIndexedOrNull { index, a, b -> if (index != 2) (a - b).toShort() else a } }
 
         expect(null, { intArrayOf().reduceIndexedOrNull { index, a, b -> index + a + b } })
     }
@@ -1134,8 +1193,8 @@ class ArraysTest {
         expect('2') { charArrayOf('1', '3', '2').reduceRightIndexed { index, a, b -> if (a > b && index == 0) a else b } }
         expect(true) { booleanArrayOf(true, true, false).reduceRightIndexed { index, a, b -> a && b || index == 1 } }
         expect(false) { booleanArrayOf(true, true).reduceRightIndexed { index, a, b -> a && b && index != 0 } }
-        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceRightIndexed { index, a, b -> if (index != 1) (a - b).toByte() else a.toByte() } }
-        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceRightIndexed { index, a, b -> if (index != 1) (a - b).toShort() else a.toShort() } }
+        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceRightIndexed { index, a, b -> if (index != 1) (a - b).toByte() else a } }
+        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceRightIndexed { index, a, b -> if (index != 1) (a - b).toShort() else a } }
 
         assertFailsWith<UnsupportedOperationException> {
             intArrayOf().reduceRightIndexed { index, a, b -> index + a + b }
@@ -1150,8 +1209,8 @@ class ArraysTest {
         expect('2') { charArrayOf('1', '3', '2').reduceRightIndexedOrNull { index, a, b -> if (a > b && index == 0) a else b } }
         expect(true) { booleanArrayOf(true, true, false).reduceRightIndexedOrNull { index, a, b -> a && b || index == 1 } }
         expect(false) { booleanArrayOf(true, true).reduceRightIndexedOrNull { index, a, b -> a && b && index != 0 } }
-        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceRightIndexedOrNull { index, a, b -> if (index != 1) (a - b).toByte() else a.toByte() } }
-        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceRightIndexedOrNull { index, a, b -> if (index != 1) (a - b).toShort() else a.toShort() } }
+        expect(1.toByte()) { byteArrayOf(3, 2, 1).reduceRightIndexedOrNull { index, a, b -> if (index != 1) (a - b).toByte() else a } }
+        expect(1.toShort()) { shortArrayOf(3, 2, 1).reduceRightIndexedOrNull { index, a, b -> if (index != 1) (a - b).toShort() else a } }
 
         expect(null, { intArrayOf().reduceRightIndexedOrNull { index, a, b -> index + a + b } })
     }
@@ -1302,7 +1361,7 @@ class ArraysTest {
             )
         }
     }
-    
+
     @Test
     fun runningFoldIndexed() {
         for (size in 0 until 4) {
@@ -1562,7 +1621,7 @@ class ArraysTest {
             snapshot: TArray.() -> List<T>
         ) {
             val arrays = (0..7).map { n -> n to (0 until n).build() }
-            for ((size, array) in arrays) {
+            for ([size, array] in arrays) {
                 for (fromIndex in 0 until size) {
                     for (toIndex in fromIndex..size) {
                         val original = array.snapshot().toMutableList()
@@ -1622,6 +1681,7 @@ class ArraysTest {
         assertArrayNotSameButEquals(arrayOf("3", "2", "1"), (arrayOf("1", "2", "3") as Array<out String>).reversedArray())
     }
 
+    @Suppress("RETURN_VALUE_NOT_USED_COERCION")
     @Test fun onEach() {
         var count = 0
         val data = intArrayOf(1, 2, 3)
@@ -1647,6 +1707,7 @@ class ArraysTest {
         assertEquals(listOf('1', '2', '3'), mutableListOf<Char>().apply { charArrayOf('1', '2', '3').onEach { add(it) } })
     }
 
+    @Suppress("RETURN_VALUE_NOT_USED_COERCION")
     @Test fun onEachIndexed() {
         assertEquals(listOf(1, 3, 5), mutableListOf<Int>().apply { intArrayOf(1, 2, 3).onEachIndexed { i, e -> add(i + e) } })
         assertEquals(listOf(1, 3, 5), mutableListOf<Int>().apply { byteArrayOf(1, 2, 3).onEachIndexed { i, e -> add(i + e) } })
@@ -1810,7 +1871,7 @@ class ArraysTest {
         expect(listOf(), { intArrayOf().filterIndexed { i, v -> i > v } })
         expect(listOf(2, 5, 8), { intArrayOf(2, 4, 3, 5, 8).filterIndexed { index, value -> index % 2 == value % 2 } })
         expect(listOf<Long>(2, 5, 8), { longArrayOf(2, 4, 3, 5, 8).filterIndexed { index, value -> index % 2 == (value % 2).toInt() } })
-        expect(listOf<Byte>(2, 5, 8), { byteArrayOf(2, 4, 3, 5, 8).filterIndexed { index, value -> index % 2 == (value % 2).toInt() } })
+        expect(listOf<Byte>(2, 5, 8), { byteArrayOf(2, 4, 3, 5, 8).filterIndexed { index, value -> index % 2 == value % 2 } })
         expect(listOf('9', 'e', 'a'), { charArrayOf('9', 'e', 'd', 'a').filterIndexed { index, c -> c == 'a' || index < 2 }})
         expect(listOf("a", "c", "d"), { arrayOf("a", "b", "c", "d").filterIndexed { index, s -> s == "a" || index >= 2 } })
     }
@@ -1907,8 +1968,8 @@ class ArraysTest {
         expect(2) { iter.nextIndex() }
         expect(1) { iter.previousIndex() }
         expect(3) {
-            iter.next()
-            iter.previous()
+            val _ = iter.next()
+            val _ = iter.previous()
             iter.next()
         }
 
@@ -1940,8 +2001,8 @@ class ArraysTest {
         expect(2) { iter.nextIndex() }
         expect(1) { iter.previousIndex() }
         expect("c") {
-            iter.next()
-            iter.previous()
+            val _ = iter.next()
+            val _ = iter.previous()
             iter.next()
         }
 
@@ -2037,7 +2098,7 @@ class ArraysTest {
             snapshot: TArray.() -> List<T>
         ) {
             val arrays = (0..7).map { n -> n to (-2 until n - 2).shuffled().build() }
-            for ((size, array) in arrays) {
+            for ([size, array] in arrays) {
                 for (fromIndex in 0 until size) {
                     for (toIndex in fromIndex..size) {
                         val original = array.snapshot().toMutableList()
@@ -2081,7 +2142,7 @@ class ArraysTest {
             snapshot: TArray.() -> List<T>
         ) {
             val arrays = (0..7).map { n -> n to (-2 until n - 2).build() }
-            for ((size, array) in arrays) {
+            for ([size, array] in arrays) {
                 for (fromIndex in 0 until size) {
                     for (toIndex in fromIndex..size) {
                         val original = array.snapshot().toMutableList()

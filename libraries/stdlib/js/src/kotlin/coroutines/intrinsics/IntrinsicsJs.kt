@@ -10,14 +10,17 @@ package kotlin.coroutines.intrinsics
 import kotlin.coroutines.*
 import kotlin.coroutines.CoroutineImpl
 import kotlin.internal.InlineOnly
+import kotlin.internal.UsedFromCompilerGeneratedCode
+import kotlin.js.Promise
 
 /**
  * Invoke 'invoke' method of suspend super type
  * Because callable references translated with local classes,
  * necessary to call it in special way, not in synamic way
  */
-@Suppress("UNUSED_PARAMETER", "unused")
+@Suppress("UNUSED_PARAMETER")
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <T> (suspend () -> T).invokeSuspendSuperType(
     completion: Continuation<T>
 ): Any? {
@@ -29,8 +32,9 @@ internal fun <T> (suspend () -> T).invokeSuspendSuperType(
  * Because callable references translated with local classes,
  * necessary to call it in special way, not in synamic way
  */
-@Suppress("UNUSED_PARAMETER", "unused")
+@Suppress("UNUSED_PARAMETER")
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <R, T> (suspend R.() -> T).invokeSuspendSuperTypeWithReceiver(
     receiver: R,
     completion: Continuation<T>
@@ -43,8 +47,9 @@ internal fun <R, T> (suspend R.() -> T).invokeSuspendSuperTypeWithReceiver(
  * Because callable references translated with local classes,
  * necessary to call it in special way, not in synamic way
  */
-@Suppress("UNUSED_PARAMETER", "unused")
+@Suppress("UNUSED_PARAMETER")
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <R, P, T> (suspend R.(P) -> T).invokeSuspendSuperTypeWithReceiverAndParam(
     receiver: R,
     param: P,
@@ -72,6 +77,7 @@ public actual inline fun <T> (suspend () -> T).startCoroutineUninterceptedOrRetu
 ): Any? = startCoroutineUninterceptedOrReturnNonGeneratorVersion(completion)
 
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <T> (suspend () -> T).startCoroutineUninterceptedOrReturnNonGeneratorVersion(
     completion: Continuation<T>
 ): Any? {
@@ -105,6 +111,7 @@ public actual inline fun <R, T> (suspend R.() -> T).startCoroutineUninterceptedO
 ): Any? = startCoroutineUninterceptedOrReturnNonGeneratorVersion(receiver, completion)
 
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <R, T> (suspend R.() -> T).startCoroutineUninterceptedOrReturnNonGeneratorVersion(
     receiver: R,
     completion: Continuation<T>
@@ -127,6 +134,7 @@ internal actual inline fun <R, P, T> (suspend R.(P) -> T).startCoroutineUninterc
 ): Any? = startCoroutineUninterceptedOrReturnNonGeneratorVersion(receiver, param, completion)
 
 @PublishedApi
+@UsedFromCompilerGeneratedCode
 internal fun <R, P, T> (suspend R.(P) -> T).startCoroutineUninterceptedOrReturnNonGeneratorVersion(
     receiver: R,
     param: P,
@@ -232,7 +240,7 @@ internal inline fun <T> createCoroutineFromGeneratorFunction(
     crossinline generatorFunction: (Continuation<T>) -> dynamic,
 ): Continuation<Any?> {
     val continuation = GeneratorCoroutineImpl(completion.unsafeCast<Continuation<Any?>>())
-    continuation.addNewIterator(dummyGenerator(COROUTINE_SUSPENDED) { generatorFunction(continuation) })
+    continuation.generator = generatorFunction(continuation)
     return continuation
 }
 
@@ -242,13 +250,12 @@ internal inline fun <T> startCoroutineFromGeneratorFunction(
     crossinline generatorFunction: (Continuation<T>) -> dynamic,
 ): Any? {
     val continuation = GeneratorCoroutineImpl(completion.unsafeCast<Continuation<Any?>>())
-    continuation.isRunning = true
-    val result = generatorFunction(continuation)
-    continuation.isRunning = false
-    if (continuation.shouldResumeImmediately()) continuation.resume(result)
-    return result
+    val generator = generatorFunction(continuation)
+    continuation.generator = generator
+    return continuation.runGenerator()
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun <T> (suspend () -> T).startCoroutineUninterceptedOrReturnGeneratorVersion(
     completion: Continuation<T>
 ): Any? = startCoroutineFromGeneratorFunction(completion) {
@@ -257,6 +264,7 @@ internal fun <T> (suspend () -> T).startCoroutineUninterceptedOrReturnGeneratorV
     else invokeSuspendSuperType(it)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun <R, T> (suspend R.() -> T).startCoroutineUninterceptedOrReturnGeneratorVersion(
     receiver: R,
     completion: Continuation<T>
@@ -266,6 +274,7 @@ internal fun <R, T> (suspend R.() -> T).startCoroutineUninterceptedOrReturnGener
     else invokeSuspendSuperTypeWithReceiver(receiver, it)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun <R, P, T> (suspend R.(P) -> T).startCoroutineUninterceptedOrReturnGeneratorVersion(
     receiver: R,
     param: P,
@@ -276,6 +285,7 @@ internal fun <R, P, T> (suspend R.(P) -> T).startCoroutineUninterceptedOrReturnG
     else invokeSuspendSuperTypeWithReceiverAndParam(receiver, param, it)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun <T> (suspend () -> T).createCoroutineUninterceptedGeneratorVersion(
     completion: Continuation<T>
 ): Continuation<Any?> =
@@ -285,6 +295,7 @@ internal fun <T> (suspend () -> T).createCoroutineUninterceptedGeneratorVersion(
         else invokeSuspendSuperType(it)
     }
 
+@UsedFromCompilerGeneratedCode
 internal fun <R, T> (suspend R.() -> T).createCoroutineUninterceptedGeneratorVersion(
     receiver: R,
     completion: Continuation<T>
@@ -296,6 +307,7 @@ internal fun <R, T> (suspend R.() -> T).createCoroutineUninterceptedGeneratorVer
     }
 
 
+@UsedFromCompilerGeneratedCode
 internal fun <R, T, P> (suspend R.(P) -> T).createCoroutineUninterceptedGeneratorVersion(
     receiver: R,
     param: P,
@@ -307,27 +319,25 @@ internal fun <R, T, P> (suspend R.(P) -> T).createCoroutineUninterceptedGenerato
         else invokeSuspendSuperTypeWithReceiverAndParam(receiver, param, it)
     }
 
+@UsedFromCompilerGeneratedCode
+internal fun <T> promisify(fn: suspend () -> T): Promise<T> =
+    Promise { resolve, reject ->
+        val completion = Continuation(EmptyCoroutineContext) {
+            it.onSuccess(resolve).onFailure(reject)
+        }
+        fn.startCoroutine(completion)
+    }
 
+@UsedFromCompilerGeneratedCode
+internal suspend fun <T> await(promise: Promise<T>): T = suspendCoroutine { continuation ->
+    val _ = promise.then(
+        onFulfilled = { result -> continuation.resume(result) },
+        onRejected = { error -> continuation.resumeWithException(error) }
+    )
+}
+
+// TODO: remove after bootstrapping
+@UsedFromCompilerGeneratedCode
 internal fun suspendOrReturn(generator: (continuation: Continuation<Any?>) -> dynamic, continuation: Continuation<Any?>): Any? {
-    val generatorCoroutineImpl = if (continuation.asDynamic().constructor === GeneratorCoroutineImpl::class.js) {
-        continuation.unsafeCast<GeneratorCoroutineImpl>()
-    } else {
-        GeneratorCoroutineImpl(continuation)
-    }
-
-    val value = generator(generatorCoroutineImpl)
-
-    if (!isGeneratorSuspendStep(value)) return value
-
-    val iterator = value.unsafeCast<JsIterator<Any?>>()
-
-    generatorCoroutineImpl.addNewIterator(iterator)
-    try {
-        val iteratorStep = iterator.next()
-        if (iteratorStep.done) generatorCoroutineImpl.dropLastIterator()
-        return iteratorStep.value
-    } catch (e: Throwable) {
-        generatorCoroutineImpl.dropLastIterator()
-        throw e
-    }
+    TODO("SHOULD NOT BE USED")
 }

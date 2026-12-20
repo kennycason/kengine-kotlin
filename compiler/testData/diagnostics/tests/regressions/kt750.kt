@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-750 Type inference failed: Constraint violation
 fun main() {
   var i : Int? = Integer.valueOf(100)
@@ -9,3 +9,7 @@ fun main() {
 }
 
 fun <T : Any> T?.sure() : T = this!!
+
+/* GENERATED_FIR_TAGS: additiveExpression, checkNotNullCall, flexibleType, funWithExtensionReceiver, functionDeclaration,
+integerLiteral, javaFunction, javaProperty, localProperty, nullableType, propertyDeclaration, thisExpression,
+typeConstraint, typeParameter */

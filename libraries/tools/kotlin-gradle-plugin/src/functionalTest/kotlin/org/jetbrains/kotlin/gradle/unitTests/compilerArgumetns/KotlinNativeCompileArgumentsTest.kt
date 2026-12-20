@@ -3,19 +3,13 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests.compilerArgumetns
 
 import org.gradle.api.file.FileCollection
-import org.jetbrains.kotlin.cli.common.arguments.K2NativeCompilerArguments
-import org.jetbrains.kotlin.compilerRunner.ArgumentUtils
+import org.jetbrains.kotlin.gradle.dependencyResolutionTests.kotlinBuildDeps
 import org.jetbrains.kotlin.gradle.dependencyResolutionTests.mavenCentralCacheRedirector
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
-import org.jetbrains.kotlin.gradle.plugin.CreateCompilerArgumentsContext
-import org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer.ArgumentType.PluginClasspath
-import org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer.ArgumentType.Primitive
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer.CreateCompilerArgumentsContext.Companion.default
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer.CreateCompilerArgumentsContext.Companion.lenient
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
@@ -23,57 +17,10 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinNativeLink
 import org.jetbrains.kotlin.gradle.util.buildProjectWithMPP
 import org.jetbrains.kotlin.gradle.util.main
 import org.jetbrains.kotlin.gradle.util.mockXcodeVersion
-import org.jetbrains.kotlin.gradle.utils.getFile
 import java.io.File
 import kotlin.test.*
 
 class KotlinNativeCompileArgumentsTest {
-    @Test
-    fun `test - simple project - old buildCompilerArgs and new CompilerArgumentsProducer - return same arguments`() {
-        val project = buildProjectWithMPP()
-        project.repositories.mavenLocal()
-
-        val kotlin = project.multiplatformExtension
-
-        kotlin.linuxArm64()
-        val linuxX64Target = kotlin.linuxX64()
-
-        project.evaluate()
-
-        /* Check linuxX64 main compilation as 'native platform compilation' */
-        run {
-            val linuxX64MainCompilation = linuxX64Target.compilations.main
-            val linuxX64MainCompileTask = linuxX64MainCompilation.compileTaskProvider.get()
-            `assert setupCompilerArgs and createCompilerArguments are equal`(linuxX64MainCompileTask)
-        }
-
-        /* Check commonMain compilation as 'shared native compilation' */
-        run {
-            val commonMainCompilation = kotlin.metadata().compilations.getByName("commonMain")
-            val commonMainCompileTask = commonMainCompilation.compileTaskProvider.get() as KotlinNativeCompile
-            `assert setupCompilerArgs and createCompilerArguments are equal`(commonMainCompileTask)
-        }
-    }
-
-
-    private fun `assert setupCompilerArgs and createCompilerArguments are equal`(compile: KotlinNativeCompile) {
-        val argumentsFromCompilerArgumentsProducer = compile.createCompilerArguments(
-            CreateCompilerArgumentsContext(
-                includeArgumentTypes = setOf(Primitive, PluginClasspath),
-                isLenient = true
-            )
-        )
-        val argumentsFromBuildCompilerArgs = K2NativeCompilerArguments().apply {
-            @Suppress("DEPRECATION_ERROR")
-            compile.setupCompilerArgs(this, false, true)
-        }
-
-        assertEquals(
-            ArgumentUtils.convertArgumentsToStringList(argumentsFromBuildCompilerArgs),
-            ArgumentUtils.convertArgumentsToStringList(argumentsFromCompilerArgumentsProducer)
-        )
-    }
-
     @Test
     fun `test - simple project - failing dependency - lenient`() {
         val project = buildProjectWithMPP()
@@ -83,7 +30,7 @@ class KotlinNativeCompileArgumentsTest {
         project.evaluate()
 
         val commonMainCompileTask = linuxX64Target.compilations.main.compileTaskProvider.get()
-        assertNull(commonMainCompileTask.createCompilerArguments(lenient).libraries)
+        assertEmpty(commonMainCompileTask.createCompilerArguments(lenient).libraries, "-library expected to be empty")
         assertFails { commonMainCompileTask.createCompilerArguments(default) }
     }
 
@@ -104,7 +51,7 @@ class KotlinNativeCompileArgumentsTest {
 
         val arguments = linuxX64Target.compilations.main.compileTaskProvider.get().createCompilerArguments(lenient)
         assertEquals(
-            listOf("my.OptIn", "my.other.OptIn"), arguments.optIn?.toList()
+            listOf("my.OptIn", "my.other.OptIn"), arguments.optIn.toList()
         )
     }
 
@@ -132,23 +79,23 @@ class KotlinNativeCompileArgumentsTest {
         val sharedNativeCompileTask = sharedNativeCompilation.compileTaskProvider.get() as KotlinNativeCompile
         val arguments = sharedNativeCompileTask.createCompilerArguments(lenient)
 
-        assertNull(
-            arguments.fragments?.toList(),
+        assertEmpty(
+            arguments.fragments,
             "Expected 'fragments' to *not* be set: Metadata compilations shall use -Xcommon-sources and provide klib dependencies"
         )
 
-        assertNull(
-            arguments.fragmentSources?.toList(),
+        assertEmpty(
+            arguments.fragmentSources,
             "Expected 'fragmentSources' to *not* be set: Metadata compilations shall use -Xcommon-sources and provide klib dependencies"
         )
 
-        assertNull(
-            arguments.fragmentRefines?.toList(),
+        assertEmpty(
+            arguments.fragmentRefines,
             "Expected 'fragmentRefines' to *not* be set: Metadata compilations shall use -Xcommon-sources and provide klib dependencies"
         )
 
         assertEquals(
-            listOf(commonMainSourceFile), arguments.commonSources?.toList().orEmpty().map(::File)
+            listOf(commonMainSourceFile), arguments.commonSources.toList().map(::File)
         )
 
         assertTrue(
@@ -181,28 +128,28 @@ class KotlinNativeCompileArgumentsTest {
         project.evaluate()
 
         val nativeCompilation = kotlin.linuxX64().compilations.main
-        val sharedNativeCompileTask = nativeCompilation.compileTaskProvider.get() as KotlinNativeCompile
+        val sharedNativeCompileTask = nativeCompilation.compileTaskProvider.get()
         val arguments = sharedNativeCompileTask.createCompilerArguments(lenient)
 
-        assertNull(
-            arguments.commonSources?.toList(),
+        assertEmpty(
+            arguments.commonSources,
             "Expected 'commonSources' to not be set: Native Platform compilations shall use -Xfragment{x} arguments"
         )
 
         assertEquals(
             setOf("commonMain", "linuxX64Main"),
-            arguments.fragments?.toSet(),
+            arguments.fragments.toSet(),
             "Expected 'fragments' to *not* be set: Metadata compilations shall use -Xcommon-sources and provide klib dependencies"
         )
 
         assertEquals(
             listOf("linuxX64Main:${linuxX64SourceFile.absolutePath}"),
-            arguments.fragmentSources?.toList(),
+            arguments.fragmentSources.toList(),
         )
 
         assertEquals(
             listOf("linuxX64Main:commonMain"),
-            arguments.fragmentRefines?.toList(),
+            arguments.fragmentRefines.toList(),
         )
 
 
@@ -215,7 +162,7 @@ class KotlinNativeCompileArgumentsTest {
     @Test
     fun `native compilation dependency files should contain native platform dependencies and stdlib`() {
         val project = buildProjectWithMPP()
-        project.repositories.mavenLocal()
+        project.repositories.kotlinBuildDeps()
         project.repositories.mavenCentralCacheRedirector()
         val kotlin = project.multiplatformExtension
 
@@ -224,11 +171,7 @@ class KotlinNativeCompileArgumentsTest {
         project.evaluate()
         val nativeCompilation = kotlin.linuxX64().compilations.main
 
-        val expectedPlatformDependencies = listOf("iconv", "posix", "zlib", "linux", "builtin").map {
-            "org.jetbrains.kotlin.native.platform.$it"
-        }.toSet()
-
-        val expectedDependencies = expectedPlatformDependencies + listOf("stdlib")
+        val expectedDependencies = setOf("stdlib", "nativeDependencies")
 
         val actualDependencies = nativeCompilation.compileDependencyFiles
             .map { it.name }
@@ -242,7 +185,7 @@ class KotlinNativeCompileArgumentsTest {
         val project = buildProjectWithMPP()
 
         project.mockXcodeVersion()
-        project.repositories.mavenLocal()
+        project.repositories.kotlinBuildDeps()
         project.repositories.mavenCentralCacheRedirector()
         val kotlin = project.multiplatformExtension
 
@@ -264,14 +207,14 @@ class KotlinNativeCompileArgumentsTest {
                 if (!file.path.contains("platform${File.separator}$target")) fail("File $file is expected to be a platform dependency of $target")
             }
         }
-        compileLinuxX64.excludeOriginalPlatformLibraries.assertIsPlatformDependencies("linux_x64")
-        compileLinuxArm64.excludeOriginalPlatformLibraries.assertIsPlatformDependencies("linux_arm64")
-        if (compileLinuxMainMetadata.excludeOriginalPlatformLibraries != null) fail(
+        compileLinuxX64.originalPlatformLibraries().assertIsPlatformDependencies("linux_x64")
+        compileLinuxArm64.originalPlatformLibraries().assertIsPlatformDependencies("linux_arm64")
+        if (compileLinuxMainMetadata.originalPlatformLibraries() != null) fail(
             "Native metadata compilation should not exclude platform libraries because they are coming from commonizer. " +
                     "And is not included by default by Kotlin/Native compiler like default platform libraries."
         )
-        linkLinuxX64.excludeOriginalPlatformLibraries.assertIsPlatformDependencies("linux_x64")
-        linkLinuxArm64.excludeOriginalPlatformLibraries.assertIsPlatformDependencies("linux_arm64")
+        linkLinuxX64.excludeDependencies.assertIsPlatformDependencies("linux_x64")
+        linkLinuxArm64.excludeDependencies.assertIsPlatformDependencies("linux_arm64")
 
         fun Array<String>?.assertFilePathsDontContain(pathSubString: String) {
             if (this == null) return
@@ -281,8 +224,16 @@ class KotlinNativeCompileArgumentsTest {
         }
 
         compileLinuxX64.createCompilerArguments(default).libraries.assertFilePathsDontContain("linux_x64")
+        compileLinuxX64.createCompilerArguments(default).libraries.assertFilePathsDontContain("nativeDependencies")
         compileLinuxArm64.createCompilerArguments(default).libraries.assertFilePathsDontContain("linux_arm64")
+        compileLinuxArm64.createCompilerArguments(default).libraries.assertFilePathsDontContain("nativeDependencies")
         linkLinuxX64.createCompilerArguments(default).libraries.assertFilePathsDontContain("linux_x64")
+        linkLinuxX64.createCompilerArguments(default).libraries.assertFilePathsDontContain("nativeDependencies")
         linkLinuxArm64.createCompilerArguments(default).libraries.assertFilePathsDontContain("linux_arm64")
+        linkLinuxArm64.createCompilerArguments(default).libraries.assertFilePathsDontContain("nativeDependencies")
     }
+}
+
+private fun assertEmpty(array: Array<String>, message: String) {
+    assert(array.isEmpty()) { message }
 }

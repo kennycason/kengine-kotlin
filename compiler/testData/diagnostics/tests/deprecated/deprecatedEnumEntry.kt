@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: A.kt
 enum class A {
@@ -12,3 +12,5 @@ fun use() {
     A.<!DEPRECATION!>DeprecatedEntry<!>
     A.RegularEntry
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, functionDeclaration, stringLiteral */

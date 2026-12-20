@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 private val PRIMITIVE_CLASSES = listOf(Boolean::class, Byte::class, Char::class, Double::class, Float::class, Int::class, Long::class, Short::class)
@@ -12,3 +12,6 @@ val Class<*>.primitiveByWrapper: Class<*>?
 
 val Class<*>.wrapperByPrimitive: Class<*>?
     get() = PRIMITIVE_TO_WRAPPER[this]
+
+/* GENERATED_FIR_TAGS: capturedType, classReference, getter, intersectionType, lambdaLiteral, nullableType,
+outProjection, propertyDeclaration, propertyWithExtensionReceiver, starProjection, thisExpression */

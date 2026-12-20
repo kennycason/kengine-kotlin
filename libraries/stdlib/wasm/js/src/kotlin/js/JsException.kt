@@ -7,7 +7,8 @@ package kotlin.js
 
 import kotlin.wasm.internal.ExternalInterfaceType
 
-private val stackPlaceHolder: ExternalInterfaceType = js("''")
+@OptIn(ExperimentalWasmJsInterop::class)
+private val stackPlaceHolder: JsString = js("''")
 
 /**
  * A wrapper for an exception thrown by a JavaScript code.
@@ -15,9 +16,10 @@ private val stackPlaceHolder: ExternalInterfaceType = js("''")
  *
  * @property thrownValue value thrown by JavaScript; commonly it's an instance of an `Error` or its subclass, but it can be any JavaScript value
  * */
-public class JsException internal constructor(public val thrownValue: JsAny?) : Throwable(null, null, stackPlaceHolder) {
+@ExperimentalWasmJsInterop
+public actual class JsException internal constructor(public val thrownValue: JsAny?) : Throwable(null, null, null) {
     private var _message: String? = null
-    override val message: String
+    override val message: String?
         get() {
             var value = _message
             if (value == null) {
@@ -27,8 +29,8 @@ public class JsException internal constructor(public val thrownValue: JsAny?) : 
             return value
         }
 
-    private var _jsStack: ExternalInterfaceType? = null
-    internal override val jsStack: ExternalInterfaceType
+    private var _jsStack: JsString? = null
+    override val jsStack: JsString
         get() {
             var value = _jsStack
             if (value == null) {
@@ -39,8 +41,15 @@ public class JsException internal constructor(public val thrownValue: JsAny?) : 
         }
 }
 
+@ExperimentalWasmJsInterop
+public actual val JsException.thrownValue: JsAny? get() = this.thrownValue
+
+@OptIn(ExperimentalWasmJsInterop::class)
 @JsName("Error")
-private external class JsError : JsAny {
+internal external class JsError : JsAny {
     val message: String
-    val stack: ExternalInterfaceType
+    var name: String
+    val stack: JsString
+    val cause: JsError?
+    var kotlinException: JsReference<Throwable>?
 }

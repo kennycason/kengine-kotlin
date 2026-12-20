@@ -7,26 +7,32 @@ KaFlexibleType:
     abbreviation: null
     annotations: []
     classId: kotlin/String
-    nullability: NON_NULLABLE
     qualifiers: [
-      qualifier:
+      KaResolvedClassTypeQualifier:
         name: String
         symbol: KaNamedClassSymbol(kotlin/String)
         typeArguments: []
     ]
     symbol: KaNamedClassSymbol(kotlin/String)
     typeArguments: []
-  nullability: UNKNOWN
+    isMarkedNullable: false
+    isNullable: false
+    hasFlexibleNullability: false
   upperBound: KaUsualClassType:
     abbreviation: null
     annotations: []
     classId: kotlin/String
-    nullability: NULLABLE
     qualifiers: [
-      qualifier:
+      KaResolvedClassTypeQualifier:
         name: String
         symbol: KaNamedClassSymbol(kotlin/String)
         typeArguments: []
     ]
     symbol: KaNamedClassSymbol(kotlin/String)
     typeArguments: []
+    isMarkedNullable: true
+    isNullable: true
+    hasFlexibleNullability: false
+  isMarkedNullable: false
+  isNullable: true
+  hasFlexibleNullability: true

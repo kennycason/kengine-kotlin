@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +BreakContinueInInlineLambdas
 // ISSUE: KT-1436
 
@@ -12,3 +12,6 @@ inline fun test(
         block()
     }
 }
+
+/* GENERATED_FIR_TAGS: break, continue, forLoop, functionDeclaration, functionalType, ifExpression, inline,
+integerLiteral, lambdaLiteral, localProperty, propertyDeclaration, rangeExpression */

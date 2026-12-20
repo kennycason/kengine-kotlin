@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER, -UNUSED_VARIABLE
 
 fun baz(i: Int) = i
@@ -22,3 +22,7 @@ fun test() {
 
     (if (true) ::baz else ::baz)(1)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, checkNotNullCall, elvisExpression, equalityExpression, functionDeclaration,
+functionalType, ifExpression, integerLiteral, localProperty, nullableType, propertyDeclaration, typeParameter,
+whenExpression, whenWithSubject */

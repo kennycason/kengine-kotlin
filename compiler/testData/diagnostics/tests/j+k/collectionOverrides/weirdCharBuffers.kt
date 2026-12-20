@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // SCOPE_DUMP: CharBuffer:get;charAt, CharBufferX:get;charAt, NonCharSequenceBuffer:get;charAt, NonCharBuffer:get;charAt, CharBufferXAllInherited:get;charAt, CharBufferXYAllInherited:get;charAt, CharBufferXYCharAt:get;charAt
 
 // FILE: X.java
@@ -103,3 +104,5 @@ fun test(
     (charBufferXYCharAt as CharSequence).get(0)
     (charBufferXYCharAt as CharAt).charAt(0)
 }
+
+/* GENERATED_FIR_TAGS: asExpression, functionDeclaration, integerLiteral, javaFunction, javaType */

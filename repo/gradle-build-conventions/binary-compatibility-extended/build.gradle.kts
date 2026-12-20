@@ -1,3 +1,6 @@
+import org.jetbrains.kotlin.buildtools.api.ExperimentalBuildToolsApi
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+
 plugins {
     `kotlin-dsl`
     id("org.jetbrains.kotlin.jvm")
@@ -5,13 +8,13 @@ plugins {
 
 description = "Binary Compatibility Validator compat - track ABI changes"
 
-repositories {
-    mavenCentral()
-    gradlePluginPortal()
-}
-
 kotlin {
-    jvmToolchain(8)
+    @OptIn(ExperimentalKotlinGradlePluginApi::class, ExperimentalBuildToolsApi::class)
+    compilerVersion = embeddedKotlinVersion
+    coreLibrariesVersion = embeddedKotlinVersion
+    jvmToolchain(17)
+
+    compilerOptions.allWarningsAsErrors = true
 }
 
 dependencies {
@@ -20,7 +23,7 @@ dependencies {
     compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin:${project.bootstrapKotlinVersion}")
 }
 
-val generateBcvProperties by tasks.registering {
+val generateBcvProperties = tasks.register("generateBcvProperties") {
     val generatedSrcDir = layout.buildDirectory.dir("src/generated/kotlin")
     outputs.dir(generatedSrcDir).withPropertyName("generatedSrcDir")
     outputs.cacheIf { true }
@@ -61,4 +64,17 @@ tasks.withType<AbstractArchiveTask>().configureEach {
     // reproducible builds https://docs.gradle.org/8.8/userguide/working_with_files.html#sec:reproducible_archives
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
+}
+
+listOf(
+    org.jetbrains.kotlin.gradle.plugin.PLUGIN_CLASSPATH_CONFIGURATION_NAME + "Main",
+    "compilePluginsBlocksPluginClasspathElements",
+).forEach { confName ->
+    project.configurations.named(confName) {
+        resolutionStrategy {
+            eachDependency {
+                if (this.requested.group == "org.jetbrains.kotlin") useVersion(embeddedKotlinVersion)
+            }
+        }
+    }
 }

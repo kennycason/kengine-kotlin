@@ -8,6 +8,15 @@ package kotlin
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
 
+/**
+ * Represents an object that may hold resources, like open files or network connections, until [close] is called.
+ *
+ * Instances should normally be managed with [use], which closes the object after the operation completes, including when the operation
+ * throws an exception.
+ *
+ * @sample samples.misc.AutoCloseables.naive
+ * @sample samples.misc.AutoCloseables.idempotent
+ */
 @SinceKotlin("2.0")
 @WasExperimental(ExperimentalStdlibApi::class)
 public actual interface AutoCloseable {
@@ -23,6 +32,7 @@ public actual inline fun AutoCloseable(crossinline closeAction: () -> Unit): Aut
 @SinceKotlin("2.0")
 @WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
+@IgnorableReturnValue
 public actual inline fun <T : AutoCloseable?, R> T.use(block: (T) -> R): R {
     contract {
         callsInPlace(block, InvocationKind.EXACTLY_ONCE)

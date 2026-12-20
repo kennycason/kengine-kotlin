@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // RENDER_DIAGNOSTICS_FULL_TEXT
 // DIAGNOSTICS: -UNUSED_PARAMETER
 @Deprecated("alas", level = DeprecationLevel.ERROR)
@@ -19,3 +19,6 @@ fun test(c: <!DEPRECATION_ERROR!>C<!>) {
 
 @Target(AnnotationTarget.TYPE, AnnotationTarget.FIELD)
 annotation class Foo
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetField, classDeclaration, functionDeclaration,
+integerLiteral, propertyDeclaration, stringLiteral */

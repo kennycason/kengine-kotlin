@@ -7,7 +7,6 @@ package org.jetbrains.kotlin.js.backend.ast;
 import com.intellij.util.SmartList;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.kotlin.js.common.Symbol;
 import org.jetbrains.kotlin.js.util.AstUtil;
 
 import java.util.EnumSet;
@@ -23,6 +22,8 @@ public final class JsFunction extends JsLiteral implements HasName {
     @NotNull
     private final JsFunctionScope scope;
     private JsName name;
+    @Nullable
+    private JsExpression computedName;
     private Set<Modifier> modifiers;
     private boolean isEs6Arrow;
 
@@ -54,9 +55,8 @@ public final class JsFunction extends JsLiteral implements HasName {
         return name;
     }
 
-    @Override
-    public Symbol getSymbol() {
-        return name;
+    public JsExpression getComputedName() {
+        return computedName;
     }
 
     @NotNull
@@ -116,6 +116,10 @@ public final class JsFunction extends JsLiteral implements HasName {
         this.name = name;
     }
 
+    public void setComputedName(@Nullable JsExpression computedName) {
+        this.computedName = computedName;
+    }
+
     @Override
     public void accept(JsVisitor v) {
         v.visitFunction(this);
@@ -146,6 +150,6 @@ public final class JsFunction extends JsLiteral implements HasName {
         functionCopy.modifiers = modifiers == null ? null : EnumSet.copyOf(modifiers);
         functionCopy.isEs6Arrow = isEs6Arrow;
 
-        return functionCopy.withMetadataFrom(this);
+        return AbstractNodeKt.withMetadataFrom(functionCopy, this);
     }
 }

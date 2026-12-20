@@ -1,9 +1,4 @@
 // WITH_STDLIB
-// FIR_IDENTICAL
-
-// DISABLE_IR_VISIBILITY_CHECKS: ANY
-// ^ Some functions, calls to which are emitted by the serialization plugin into user code, have internal visibility.
-//   See https://github.com/Kotlin/kotlinx.serialization/issues/2703
 
 // FILE: annotation.kt
 package kotlinx.serialization
@@ -27,6 +22,7 @@ import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.descriptors.*
+import kotlinx.serialization.builtins.serializer
 
 // == value class
 @Serializable(with = ValueSerializer::class)
@@ -203,6 +199,31 @@ data class SealedChild(
     internal object CustomSerializer : KSerializer<SealedChild> by generatedSerializer()
 }
 
+@Serializable
+public sealed interface Schema
+
+@KeepGeneratedSerializer
+@Serializable(with = Container.CustomSerializer::class)
+public data class Container(
+    val properties: List<Schema>
+) : Schema {
+    internal object CustomSerializer : KSerializer<Container> by generatedSerializer()
+}
+
+@Serializable
+public sealed interface ParametrizedSchema<T> {
+    val x: T
+}
+
+@KeepGeneratedSerializer
+@Serializable(with = ParametrizedContainer.CustomSerializer::class)
+public data class ParametrizedContainer<T>(
+    val properties: List<ParametrizedSchema<T>>,
+    override val x: T
+) : ParametrizedSchema<T> {
+    internal object CustomSerializer : KSerializer<ParametrizedContainer<Int>> by Companion.generatedSerializer(Int.serializer())
+}
+
 fun box(): String = boxWrapper {
     val value = Value(42)
     val data = Data(42)
@@ -228,6 +249,19 @@ fun box(): String = boxWrapper {
     assertSame(Object.generatedSerializer(), Object.generatedSerializer(), "Object.generatedSerializer() instance differs")
 
     assertEquals("SealedInterface", SealedInterface.serializer().descriptor.serialName, "SealedInterface.serializer() illegal")
+
+    assertEquals("Container", Container.serializer().descriptor.serialName, "Container.serializer() illegal")
+    assertEquals("""{"properties":[{"type":"Container","properties":[]}]}""", Json.encodeToString(Container.serializer(), Container(listOf(Container(emptyList())))))
+    assertEquals("""{"properties":[{"type":"Container","properties":[]}]}""", Json.encodeToString(Container.CustomSerializer, Container(listOf(Container(emptyList())))))
+
+    assertEquals("ParametrizedContainer", ParametrizedContainer.serializer(Int.serializer()).descriptor.serialName, "Container.serializer() illegal")
+    assertEquals("""{"properties":[{"type":"ParametrizedContainer","properties":[],"x":1}],"x":2}""", Json.encodeToString(ParametrizedContainer.serializer(Int.serializer()), ParametrizedContainer(listOf(ParametrizedContainer(emptyList(), 1)), 2)))
+    assertEquals("""{"properties":[{"type":"ParametrizedContainer","properties":[],"x":1}],"x":2}""", Json.encodeToString(ParametrizedContainer.CustomSerializer, ParametrizedContainer(listOf(ParametrizedContainer(emptyList(), 1)), 2)))
+
+    assertFailsWith<MissingFieldException> {
+        // test for fix of https://github.com/Kotlin/kotlinx.serialization/issues/2974
+        Json.decodeFromString(ParametrizedData.generatedSerializer(Data.serializer()), "{}")
+    }
 }
 
 inline fun <reified T : Any> test(

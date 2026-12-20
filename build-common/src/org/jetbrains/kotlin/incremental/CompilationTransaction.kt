@@ -7,12 +7,10 @@ package org.jetbrains.kotlin.incremental
 
 import org.jetbrains.kotlin.build.report.BuildReporter
 import org.jetbrains.kotlin.build.report.debug
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.build.report.metrics.*
 import org.jetbrains.kotlin.build.report.metrics.measure
 import org.jetbrains.kotlin.compilerRunner.OutputItemsCollector
 import org.jetbrains.kotlin.incremental.storage.InMemoryStorageInterface
-import org.jetbrains.kotlin.konan.file.use
 import java.io.Closeable
 import java.io.File
 import java.nio.file.Files
@@ -164,7 +162,7 @@ class NonRecoverableCompilationTransaction : CompilationTransaction, BaseCompila
  * In the case of an unsuccessful compilation [stashDir] is also removed, but the backed-up files restored to their origin location.
  */
 class RecoverableCompilationTransaction(
-    private val reporter: BuildReporter<GradleBuildTime, GradleBuildPerformanceMetric>,
+    private val reporter: BuildReporter<BuildTimeMetric, BuildPerformanceMetric>,
     private val stashDir: Path,
 ) : CompilationTransaction, BaseCompilationTransaction() {
     private val fileRelocationRegistry = hashMapOf<Path, Path?>()
@@ -176,7 +174,7 @@ class RecoverableCompilationTransaction(
      */
     override fun registerAddedOrChangedFile(outputFile: Path) {
         if (isFileRelocationIsAlreadyRegisteredFor(outputFile)) return
-        reporter.measure(GradleBuildTime.PRECISE_BACKUP_OUTPUT) {
+        reporter.measure(PRECISE_BACKUP_OUTPUT) {
             if (Files.exists(outputFile)) {
                 stashFile(outputFile)
             } else {
@@ -198,7 +196,7 @@ class RecoverableCompilationTransaction(
             Files.delete(outputFile)
             return
         }
-        reporter.measure(GradleBuildTime.PRECISE_BACKUP_OUTPUT) {
+        reporter.measure(PRECISE_BACKUP_OUTPUT) {
             stashFile(outputFile)
         }
     }
@@ -220,8 +218,8 @@ class RecoverableCompilationTransaction(
      */
     private fun revertChanges() {
         reporter.debug { "Reverting changes" }
-        reporter.measure(GradleBuildTime.RESTORE_OUTPUT_FROM_BACKUP) {
-            for ((originPath, relocatedPath) in fileRelocationRegistry) {
+        reporter.measure(RESTORE_OUTPUT_FROM_BACKUP) {
+            for ([originPath, relocatedPath] in fileRelocationRegistry) {
                 if (relocatedPath == null) {
                     if (Files.exists(originPath)) {
                         Files.delete(originPath)
@@ -238,7 +236,7 @@ class RecoverableCompilationTransaction(
      */
     private fun cleanupStash() {
         reporter.debug { "Cleaning up stash" }
-        reporter.measure(GradleBuildTime.CLEAN_BACKUP_STASH) {
+        reporter.measure(CLEAN_BACKUP_STASH) {
             Files.walk(stashDir).use {
                 it.sorted(Comparator.reverseOrder())
                     .forEach(Files::delete)
@@ -278,5 +276,18 @@ class TransactionOutputsRegistrar(
     override fun add(sourceFiles: Collection<File>, outputFile: File) {
         transaction.registerAddedOrChangedFile(outputFile.toPath())
         origin.add(sourceFiles, outputFile)
+    }
+
+    override fun addSourceReferencedByCompilerPlugin(sourceFile: File) {
+        origin.addSourceReferencedByCompilerPlugin(sourceFile)
+    }
+
+    override fun addOutputFileGeneratedForPlugin(outputFile: File) {
+        transaction.registerAddedOrChangedFile(outputFile.toPath())
+        origin.addOutputFileGeneratedForPlugin(outputFile)
+    }
+
+    override fun addSourceFileGeneratedForPlugin(sourceFile: File) {
+        origin.addSourceFileGeneratedForPlugin(sourceFile)
     }
 }

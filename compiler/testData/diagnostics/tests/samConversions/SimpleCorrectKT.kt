@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SamConversionForKotlinFunctions +SamConversionPerArgument
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Runnable.java
 public interface Runnable {
     void run();
@@ -30,3 +29,5 @@ fun test(k: K, r: Runnable) {
     k.foo3({}, {}, r)
     k.foo3({}, {}, {})
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, javaType, lambdaLiteral, samConversion */

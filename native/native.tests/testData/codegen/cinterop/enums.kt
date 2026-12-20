@@ -3,6 +3,7 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 // TARGET_BACKEND: NATIVE
+// LANGUAGE: +EnumEntries
 // MODULE: cinterop
 // FILE: cenums.def
 ---
@@ -13,7 +14,6 @@ enum E {
 // MODULE: main(cinterop)
 // FILE: main.kt
 
-// LANGUAGE: +EnumEntries
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 import cenums.*
@@ -35,10 +35,9 @@ fun box(): String {
     assertEquals(values[0], E.A)
     assertEquals(values[1], E.B)
     assertEquals(values[2], E.C)
-// TODO: temporariry commented. Task for investigation is KT-56107
-//    val entries = E.entries
-//    assertEquals(entries[0], E.A)
-//    assertEquals(entries[1], E.B)
-//    assertEquals(entries[2], E.C)
+    val entries = E.entries
+    assertEquals(entries[0], E.A)
+    assertEquals(entries[1], E.B)
+    assertEquals(entries[2], E.C)
     return "OK"
 }

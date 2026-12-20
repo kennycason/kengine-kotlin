@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 // FILE: samConversionToGeneric.kt
 
@@ -9,12 +10,12 @@ fun test3() = H.bar { x: String  -> x }
 
 fun test4(a: Any) {
     a <!UNCHECKED_CAST!>as J<String><!>
-    H.bar(<!DEBUG_INFO_SMARTCAST!>a<!>)
+    H.bar(a)
 }
 
 fun test5(a: Any) {
     a <!UNCHECKED_CAST!>as (String) -> String<!>
-    H.bar(<!DEBUG_INFO_SMARTCAST!>a<!>)
+    H.bar(a)
 }
 
 fun <T> test6(a: (T) -> T) {
@@ -23,7 +24,7 @@ fun <T> test6(a: (T) -> T) {
 
 fun <T> test7(a: Any) {
     a <!UNCHECKED_CAST!>as (T) -> T<!>
-    H.bar(<!DEBUG_INFO_SMARTCAST!>a<!>)
+    H.bar(a)
 }
 
 fun test8(efn: String.() -> String) = J(efn)
@@ -55,3 +56,6 @@ public class H {
     public static <X> void bar(J<X> j) {}
     public static <Y> void bar2x(J2X<Y> j2x) {}
 }
+
+/* GENERATED_FIR_TAGS: asExpression, flexibleType, functionDeclaration, functionalType, javaFunction, javaType,
+lambdaLiteral, nullableType, samConversion, smartcast, typeParameter, typeWithExtension */

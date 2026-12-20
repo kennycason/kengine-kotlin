@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isInt
 import org.jetbrains.kotlin.ir.types.isLong
 import org.jetbrains.kotlin.ir.util.defaultType
+import org.jetbrains.kotlin.ir.util.hasShape
 import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.shallowCopy
 import org.jetbrains.kotlin.name.FqName
@@ -31,15 +32,16 @@ internal class StepHandler(
 ) : HeaderInfoHandler<IrCall, ProgressionType> {
     override fun matchIterable(expression: IrCall): Boolean {
         val callee = expression.symbol.owner
-        return callee.valueParameters.singleOrNull()?.type?.let { it.isInt() || it.isLong() } == true &&
-                callee.extensionReceiverParameter?.type?.classOrNull in context.ir.symbols.progressionClasses &&
+        return callee.hasShape(extensionReceiver = true, regularParameters = 1) &&
+                callee.parameters[0].type.classOrNull in context.symbols.progressionClasses &&
+                callee.parameters[1].type.let { it.isInt() || it.isLong() } &&
                 callee.kotlinFqName == FqName("kotlin.ranges.step")
     }
 
     override fun build(expression: IrCall, data: ProgressionType, scopeOwner: IrSymbol): HeaderInfo? =
         with(context.createIrBuilder(scopeOwner, expression.startOffset, expression.endOffset)) {
             // Retrieve the HeaderInfo from the underlying progression (if any).
-            var nestedInfo = expression.extensionReceiver!!.accept(visitor, null) as? ProgressionHeaderInfo
+            var nestedInfo = expression.arguments[0]!!.accept(visitor, null) as? ProgressionHeaderInfo
                 ?: return null
 
             if (!nestedInfo.isLastInclusive) {
@@ -51,7 +53,7 @@ internal class StepHandler(
                     ?: return null
             }
 
-            val stepArg = expression.getValueArgument(0)!!
+            val stepArg = expression.arguments[1]!!
             // We can return the nested info if its step is constant and its absolute value is the same as the step argument. Examples:
             //
             //   1..10 step 1               // Nested step is 1, argument is 1. Equivalent to `1..10`.
@@ -63,7 +65,7 @@ internal class StepHandler(
 
             // To reduce local variable usage, we create and use temporary variables only if necessary.
             // This temporary variable for step needs to be mutable for certain cases (see below).
-            val (stepArgVar, stepArgExpression) = createLoopTemporaryVariableIfNecessary(stepArg, "stepArg", isMutable = true)
+            val [stepArgVar, stepArgExpression] = createLoopTemporaryVariableIfNecessary(stepArg, "stepArg", isMutable = true)
 
             // The `step` standard library function only accepts positive values, and performs the following check:
             //
@@ -78,7 +80,7 @@ internal class StepHandler(
                     exceptionMessage.addArgument(irString("Step must be positive, was: "))
                     exceptionMessage.addArgument(stepArgExpression.shallowCopy())
                     exceptionMessage.addArgument(irString("."))
-                    putValueArgument(0, exceptionMessage)
+                    arguments[0] = exceptionMessage
                 }
             }
             val stepArgValueAsLong = stepArgExpression.constLongValue
@@ -86,8 +88,8 @@ internal class StepHandler(
                 stepArgValueAsLong == null -> {
                     // Step argument is not a constant. In this case, we check if step <= 0.
                     val stepNonPositiveCheck = irCall(stepCompFun).apply {
-                        putValueArgument(0, stepArgExpression.shallowCopy())
-                        putValueArgument(1, data.run { zeroStepExpression() })
+                        arguments[0] = stepArgExpression.shallowCopy()
+                        arguments[1] = data.run { zeroStepExpression() }
                     }
                     irIfThen(
                         context.irBuiltIns.unitType,
@@ -115,7 +117,8 @@ internal class StepHandler(
                 ProgressionDirection.INCREASING -> stepArgExpression
                 ProgressionDirection.DECREASING -> {
                     if (stepArgVar == null) {
-                        stepNegation = scope.createTmpVariable(stepArgExpression.shallowCopy().negate())
+                        stepNegation =
+                            scope.createTemporaryVariable(stepArgExpression.shallowCopy().negate(), inventUniqueName = false)
                         irGet(stepNegation)
                     } else {
                         // Step is already stored in a variable, just negate it.
@@ -127,22 +130,23 @@ internal class StepHandler(
                     // Check value of nested step and negate step arg if needed: `if (nestedStep <= 0) -step else step`
                     // A temporary variable is created only if necessary, so we can preserve the evaluation order.
                     val nestedStep = nestedInfo.step
-                    val (tmpNestedStepVar, nestedStepExpression) = createLoopTemporaryVariableIfNecessary(nestedStep, "nestedStep")
+                    val [tmpNestedStepVar, nestedStepExpression] = createLoopTemporaryVariableIfNecessary(nestedStep, "nestedStep")
                     nestedStepVar = tmpNestedStepVar
                     val nestedStepNonPositiveCheck = irCall(stepCompFun).apply {
-                        putValueArgument(0, nestedStepExpression.shallowCopy())
-                        putValueArgument(1, data.run { zeroStepExpression() })
+                        arguments[0] = nestedStepExpression.shallowCopy()
+                        arguments[1] = data.run { zeroStepExpression() }
                     }
                     if (stepArgVar == null) {
                         // Create a temporary variable for the possibly-negated step, so we don't have to re-check every time step is used.
-                        stepNegation = scope.createTmpVariable(
+                        stepNegation = scope.createTemporaryVariable(
                             irIfThenElse(
                                 stepType,
                                 nestedStepNonPositiveCheck,
                                 stepArgExpression.shallowCopy().negate(),
                                 stepArgExpression.shallowCopy()
                             ),
-                            nameHint = "maybeNegatedStep"
+                            nameHint = "maybeNegatedStep",
+                            inventUniqueName = false,
                         )
                         irGet(stepNegation)
                     } else {
@@ -159,8 +163,8 @@ internal class StepHandler(
 
             // Store the nested "first" and "last" and final "step" in temporary variables only if necessary, so we can preserve the
             // evaluation order.
-            val (nestedFirstVar, nestedFirstExpression) = createLoopTemporaryVariableIfNecessary(nestedInfo.first, "nestedFirst")
-            val (nestedLastVar, nestedLastExpression) = createLoopTemporaryVariableIfNecessary(nestedInfo.last, "nestedLast")
+            val [nestedFirstVar, nestedFirstExpression] = createLoopTemporaryVariableIfNecessary(nestedInfo.first, "nestedFirst")
+            val [nestedLastVar, nestedLastExpression] = createLoopTemporaryVariableIfNecessary(nestedInfo.last, "nestedLast")
 
             // Creating a progression with a step value != 1 may result in a "last" value that is smaller than the given "last". The new
             // "last" value is such that iterating over the progression (by incrementing by "step") does not go over the "last" value.
@@ -301,17 +305,17 @@ internal class StepHandler(
                 // Bounds are signed for unsigned progressions but `getProgressionLastElement` expects unsigned.
                 // The return value is finally converted back to signed since it will be assigned back to `last`.
                 irCall(getProgressionLastElementFun).apply {
-                    putValueArgument(0, first.shallowCopy().asElementType().asUnsigned())
-                    putValueArgument(1, last.shallowCopy().asElementType().asUnsigned())
-                    putValueArgument(2, step.shallowCopy().asStepType())
+                    arguments[0] = first.shallowCopy().asElementType().asUnsigned()
+                    arguments[1] = last.shallowCopy().asElementType().asUnsigned()
+                    arguments[2] = step.shallowCopy().asStepType()
                 }.asSigned()
             } else {
                 irCall(getProgressionLastElementFun).apply {
                     // Step type is used for casting because it works for all signed progressions. In particular,
                     // getProgressionLastElement(Int, Int, Int) is called for CharProgression, which uses an Int step.
-                    putValueArgument(0, first.shallowCopy().asStepType())
-                    putValueArgument(1, last.shallowCopy().asStepType())
-                    putValueArgument(2, step.shallowCopy().asStepType())
+                    arguments[0] = first.shallowCopy().asStepType()
+                    arguments[1] = last.shallowCopy().asStepType()
+                    arguments[2] = step.shallowCopy().asStepType()
                 }
             }
         }

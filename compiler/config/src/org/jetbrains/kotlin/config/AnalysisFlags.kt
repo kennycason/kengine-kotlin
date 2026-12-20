@@ -32,13 +32,13 @@ object AnalysisFlags {
     val skipPrereleaseCheck by AnalysisFlag.Delegates.Boolean
 
     @JvmStatic
-    val multiPlatformDoNotCheckActual by AnalysisFlag.Delegates.Boolean
-
-    @JvmStatic
     val skipExpectedActualDeclarationChecker by AnalysisFlag.Delegates.Boolean
 
     @JvmStatic
     val optIn by AnalysisFlag.Delegates.ListOfStrings
+
+    @JvmStatic
+    val escapingFunctionsList by AnalysisFlag.Delegates.ListOfStrings
 
     @JvmStatic
     val explicitApiVersion by AnalysisFlag.Delegates.Boolean
@@ -60,9 +60,6 @@ object AnalysisFlags {
 
     @JvmStatic
     val libraryToSourceAnalysis by AnalysisFlag.Delegates.Boolean
-
-    @JvmStatic
-    val extendedCompilerChecks by AnalysisFlag.Delegates.Boolean
 
     @JvmStatic
     val allowKotlinPackage by AnalysisFlag.Delegates.Boolean
@@ -90,13 +87,22 @@ object AnalysisFlags {
     @JvmStatic
     val expandTypeAliasesInTypeResolution by AnalysisFlag.Delegates.Boolean(defaultValue = true)
 
-    val globallySuppressedDiagnostics by AnalysisFlag.Delegates.ListOfStrings
+    val warningLevels by AnalysisFlag.Delegates.WarningLevelMap
+
+    @JvmStatic
+    val returnValueCheckerMode by AnalysisFlag.Delegates.ReturnValueCheckerDisabledByDefault
+
+    val lenientMode by AnalysisFlag.Delegates.Boolean
+
+    val hierarchicalMultiplatformCompilation by AnalysisFlag.Delegates.Boolean(defaultValue = false)
+    val kmpJvmIncrementalCompilationEnabled by AnalysisFlag.Delegates.Boolean(defaultValue = false)
+
+    val headerMode by AnalysisFlag.Delegates.Boolean
+
+    val headerModeType by AnalysisFlag.Delegates.HeaderModeTypeAnyByDefault
+
+    val firAggressivePruning by AnalysisFlag.Delegates.Boolean
 }
 
-@Deprecated(
-    message = "Deprecated. Not needed",
-    replaceWith = ReplaceWith("supportsFeature(LanguageFeature.DataClassCopyRespectsConstructorVisibility)")
-)
-fun LanguageVersionSettings.doesDataClassCopyRespectConstructorVisibility(): Boolean { // Used in IDE
-    return supportsFeature(LanguageFeature.DataClassCopyRespectsConstructorVisibility)
-}
+val LanguageVersionSettings.hmppProvidersEnabled: Boolean
+    get() = getFlag(AnalysisFlags.hierarchicalMultiplatformCompilation) || getFlag(AnalysisFlags.kmpJvmIncrementalCompilationEnabled)

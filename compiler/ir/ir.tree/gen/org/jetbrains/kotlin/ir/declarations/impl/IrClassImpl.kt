@@ -11,10 +11,11 @@
 package org.jetbrains.kotlin.ir.declarations.impl
 
 import org.jetbrains.kotlin.descriptors.*
+import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrImplementationDetail
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.IrSimpleType
@@ -22,8 +23,8 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.name.Name
 
 class IrClassImpl @IrImplementationDetail constructor(
-    override val startOffset: Int,
-    override val endOffset: Int,
+    override var startOffset: Int,
+    override var endOffset: Int,
     override var origin: IrDeclarationOrigin,
     override val factory: IrFactory,
     override var name: Name,
@@ -33,7 +34,9 @@ class IrClassImpl @IrImplementationDetail constructor(
     override var modality: Modality,
     override val source: SourceElement,
 ) : IrClass() {
-    override var annotations: List<IrConstructorCall> = emptyList()
+    override var attributeOwnerId: IrElement = this
+
+    override var annotations: List<IrAnnotation> = emptyList()
 
     override var isExternal: Boolean = false
 
@@ -41,10 +44,6 @@ class IrClassImpl @IrImplementationDetail constructor(
 
     @UnsafeDuringIrConstructionAPI
     override val declarations: MutableList<IrDeclaration> = ArrayList()
-
-    override var attributeOwnerId: IrAttributeContainer = this
-
-    override var originalBeforeInline: IrAttributeContainer? = null
 
     override var metadata: MetadataSource? = null
 
@@ -69,6 +68,10 @@ class IrClassImpl @IrImplementationDetail constructor(
     override var superTypes: List<IrType> = emptyList()
 
     override var thisReceiver: IrValueParameter? = null
+        set(value) {
+            field = value
+            value?.kind = IrParameterKind.DispatchReceiver
+        }
 
     override var valueClassRepresentation: ValueClassRepresentation<IrSimpleType>? = null
 

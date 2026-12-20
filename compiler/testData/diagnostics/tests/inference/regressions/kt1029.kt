@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 //KT-1029 Wrong type inference
@@ -18,3 +18,7 @@ fun a() {
 
     checkSubtype<Iterable<Int>>(odd)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, integerLiteral, lambdaLiteral, localProperty, multiplicativeExpression, nullableType,
+propertyDeclaration, rangeExpression, typeParameter, typeWithExtension */

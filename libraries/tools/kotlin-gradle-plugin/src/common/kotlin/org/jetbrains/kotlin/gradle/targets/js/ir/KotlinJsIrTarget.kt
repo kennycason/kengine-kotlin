@@ -7,70 +7,98 @@ package org.jetbrains.kotlin.gradle.targets.js.ir
 
 import org.gradle.api.NamedDomainObjectContainer
 import org.gradle.api.Project
-import org.gradle.api.Task
+import org.gradle.api.file.Directory
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
-import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+import org.gradle.api.file.FileCollection
+import org.jetbrains.kotlin.gradle.InternalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.*
-import org.jetbrains.kotlin.gradle.plugin.AbstractKotlinTargetConfigurator.Companion.runTaskNameSuffix
-import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
+import org.jetbrains.kotlin.gradle.plugin.*
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation.Companion.MAIN_COMPILATION_NAME
-import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
-import org.jetbrains.kotlin.gradle.plugin.KotlinTargetComponent
-import org.jetbrains.kotlin.gradle.plugin.KotlinTargetWithTests
-import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider
 import org.jetbrains.kotlin.gradle.plugin.mpp.*
+import org.jetbrains.kotlin.gradle.plugin.mpp.archive.KotlinTargetWithKotlinArchiveSupport
 import org.jetbrains.kotlin.gradle.plugin.mpp.resources.publication.setUpResourcesVariant
-import org.jetbrains.kotlin.gradle.targets.js.JsAggregatingExecutionSource
-import org.jetbrains.kotlin.gradle.targets.js.KotlinJsReportAggregatingTestRun
-import org.jetbrains.kotlin.gradle.targets.js.KotlinJsTestRunFactory
-import org.jetbrains.kotlin.gradle.targets.js.KotlinWasmTargetType
-import org.jetbrains.kotlin.gradle.targets.js.binaryen.BinaryenExec
+import org.jetbrains.kotlin.gradle.targets.js.*
 import org.jetbrains.kotlin.gradle.targets.js.dsl.*
+import org.jetbrains.kotlin.gradle.targets.js.internal.jsToolingProject
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrTargetConfigurator.Companion.configureJsDefaultOptions
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsPlugin
-import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin
+import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
 import org.jetbrains.kotlin.gradle.targets.js.npm.NpmResolverPlugin
+import org.jetbrains.kotlin.gradle.targets.js.typescript.KotlinJsDtsGenerationTask
 import org.jetbrains.kotlin.gradle.targets.js.typescript.TypeScriptValidationTask
-import org.jetbrains.kotlin.gradle.tasks.*
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenExec
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin
+import org.jetbrains.kotlin.gradle.targets.wasm.npm.WasmNpmResolverPlugin
+import org.jetbrains.kotlin.gradle.tasks.locateOrRegisterTask
+import org.jetbrains.kotlin.gradle.tasks.registerTask
 import org.jetbrains.kotlin.gradle.utils.*
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.capitalizeAsciiOnly
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 import org.jetbrains.kotlin.utils.addIfNotNull
 import javax.inject.Inject
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin.Companion.kotlinNodeJsRootExtension as wasmKotlinNodeJsRootExtension
+
+internal fun ObjectFactory.KotlinJsIrTarget(
+    project: Project,
+    platformType: KotlinPlatformType,
+): KotlinJsIrTarget = newInstance(project, platformType)
 
 abstract class KotlinJsIrTarget
 @Inject
-constructor(
+internal constructor(
     project: Project,
     platformType: KotlinPlatformType,
 ) :
     KotlinTargetWithBinaries<KotlinJsIrCompilation, KotlinJsBinaryContainer>(project, platformType),
     KotlinTargetWithTests<JsAggregatingExecutionSource, KotlinJsReportAggregatingTestRun>,
     KotlinJsTargetDsl,
-    KotlinWasmJsTargetDsl,
-    KotlinWasmWasiTargetDsl,
+    KotlinWasmTargetDsl,
     KotlinJsSubTargetContainerDsl,
-    KotlinWasmSubTargetContainerDsl {
+    KotlinTargetWithKotlinArchiveSupport {
+
+    @InternalKotlinGradlePluginApi
+    override val isStoredInKotlinArchive: Provider<Boolean> =
+        project.multiplatformExtension.publishing.publicationFormat.map { it == KotlinPublicationFormat.KOTLIN_ARCHIVE }
+
+    @InternalKotlinGradlePluginApi
+    override val platformNameInKotlinArchive: String
+        get() = targetPreset?.name ?: error("Name in kotlin archive in unknown for $targetName")
+
+    @InternalKotlinGradlePluginApi
+    override val platformKlibFiles: FileCollection
+        get() = project.files(project.tasks.named(artifactsTaskName))
+
+    @InternalKotlinGradlePluginApi
+    override val doesPlatformKlibRequireUnpacking: Boolean
+        get() = true
+
+    @Deprecated(
+        "Creating new KotlinJsIrTarget instances outside of Kotlin Gradle plugin is deprecated. Scheduled for removal in Kotlin 2.7.",
+        level = DeprecationLevel.ERROR,
+    )
+    constructor(
+        project: Project,
+        platformType: KotlinPlatformType,
+        @Suppress("UNUSED_PARAMETER")
+        isMpp: Boolean,
+    ) : this(project, platformType)
 
     private val propertiesProvider = PropertiesProvider(project)
+    internal val shouldGenerateTypeScriptDefinitions: Property<Boolean> = project.objects.property<Boolean>(false)
+
+    override val subTargets: NamedDomainObjectContainer<KotlinJsIrSubTargetWithBinary> = project.objects.domainObjectContainer(
+        KotlinJsIrSubTargetWithBinary::class.java
+    )
 
     override val testRuns: NamedDomainObjectContainer<KotlinJsReportAggregatingTestRun> by lazy {
-        project.container(KotlinJsReportAggregatingTestRun::class.java, KotlinJsTestRunFactory(this))
+        project.objects.domainObjectContainer(KotlinJsReportAggregatingTestRun::class.java, KotlinJsTestRunFactory(this))
     }
-
-    open var isMpp: Boolean? = null
-        internal set
 
     override var wasmTargetType: KotlinWasmTargetType? = null
         internal set
-
-    override var moduleName: String? = null
-        set(value) {
-            check(!isBrowserConfigured && !isNodejsConfigured) {
-                "Please set moduleName before initialize browser() or nodejs()"
-            }
-            field = value
-        }
 
     override val kotlinComponents: Set<KotlinTargetComponent> by lazy {
         val mainCompilation = compilations.getByName(MAIN_COMPILATION_NAME)
@@ -110,39 +138,13 @@ constructor(
         }
     }
 
-    override fun createUsageContexts(producingCompilation: KotlinCompilation<*>): Set<DefaultKotlinUsageContext> {
-        val usageContexts = super.createUsageContexts(producingCompilation)
-
-        if (isMpp!!) return usageContexts
-
-        return usageContexts +
-                DefaultKotlinUsageContext(
-                    compilation = compilations.getByName(MAIN_COMPILATION_NAME),
-                    mavenScope = KotlinUsageContext.MavenScope.COMPILE,
-                    dependencyConfigurationName = commonFakeApiElementsConfigurationName,
-                    overrideConfigurationArtifacts = project.setProperty { emptyList() }
-                )
-    }
-
-    internal val commonFakeApiElementsConfigurationName: String
-        get() = lowerCamelCaseName(
-            disambiguationClassifier,
-            "commonFakeApiElements"
-        )
-
     override val binaries: KotlinJsBinaryContainer
         get() = compilations.withType(KotlinJsIrCompilation::class.java)
             .named(MAIN_COMPILATION_NAME)
             .map { it.binaries }
             .get()
 
-    private val runTaskName get() = lowerCamelCaseName(disambiguationClassifier, runTaskNameSuffix)
-    val runTask: TaskProvider<Task>
-        get() = project.locateOrRegisterTask(runTaskName) {
-            it.description = "Run js on all configured platforms"
-        }
-
-    private val configureTestSideEffect: Unit by lazy {
+    internal val configureTestSideEffect: Unit by lazy {
         val mainCompilation = compilations.matching { it.isMain() }
 
         compilations.matching { it.isTest() }
@@ -161,22 +163,26 @@ constructor(
             }
     }
 
+    internal fun <T : KotlinJsIrSubTargetWithBinary> addSubTarget(type: Class<T>, configure: T.() -> Unit): T {
+        val subTarget = project.objects.newInstance(type, this).also(configure)
+        subTargets.add(subTarget)
+        return subTarget
+    }
+
     private val commonLazyDelegate = lazy {
-        NpmResolverPlugin.apply(project)
+        webTargetVariant(
+            { NpmResolverPlugin.apply(project) },
+            { WasmNpmResolverPlugin.apply(project) },
+        )
         compilations.all { compilation ->
             compilation.binaries
                 .withType(JsIrBinary::class.java)
+                .matching { it.target.wasmTargetType == null }
                 .all { binary ->
                     val syncTask = binary.linkSyncTask
-                    val tsValidationTask = registerTypeScriptCheckTask(binary)
 
                     binary.linkTask.configure {
-
                         it.finalizedBy(syncTask)
-
-                        if (binary.generateTs) {
-                            it.finalizedBy(tsValidationTask)
-                        }
                     }
                 }
         }
@@ -184,11 +190,19 @@ constructor(
 
     private val commonLazy by commonLazyDelegate
 
-    private fun registerTypeScriptCheckTask(binary: JsIrBinary): TaskProvider<TypeScriptValidationTask> {
-        val linkTask = binary.linkTask
+    private fun registerTypeScriptCheckTask(
+        binary: JsIrBinary,
+        inputDirectory: Provider<Directory>,
+    ): TaskProvider<TypeScriptValidationTask> {
         val compilation = binary.compilation
         return project.registerTask(binary.validateGeneratedTsTaskName, listOf(compilation)) {
-            it.inputDir.set(linkTask.flatMap { it.destinationDirectory })
+            it.versions.value(
+                compilation.webTargetVariant(
+                    { project.jsToolingProject().kotlinNodeJsRootExtension.versions },
+                    { project.jsToolingProject().wasmKotlinNodeJsRootExtension.versions },
+                )
+            ).disallowChanges()
+            it.inputDir.set(inputDirectory)
             it.validationStrategy.set(
                 when (binary.mode) {
                     KotlinJsBinaryMode.DEVELOPMENT -> propertiesProvider.jsIrGeneratedTypeScriptValidationDevStrategy
@@ -198,114 +212,54 @@ constructor(
         }
     }
 
-    @Deprecated("Binaryen is enabled by default. This call is redundant.")
-    override fun applyBinaryen(body: BinaryenExec.() -> Unit) {
+    internal open fun KotlinBrowserJsIr.bundleConfigurator() {
+        subTargetConfigurators.add(WebpackConfigurator(this))
     }
 
-    //Browser
+    //region Browser
     private val browserLazyDelegate = lazy {
         commonLazy
-        project.objects.newInstance(KotlinBrowserJsIr::class.java, this).also {
-            it.configureSubTarget()
-            browserConfiguredHandlers.forEach { handler ->
-                handler(it)
-            }
-            browserConfiguredHandlers.clear()
+        addSubTarget(KotlinBrowserJsIr::class.java) {
+            configureSubTarget()
+            subTargetConfigurators.add(SwcConfigurator(this))
+            subTargetConfigurators.add(LibraryConfigurator(this))
+            bundleConfigurator()
         }
     }
 
-    private val browserConfiguredHandlers = mutableListOf<KotlinJsBrowserDsl.() -> Unit>()
-
-    override val browser by browserLazyDelegate
-
-    override val isBrowserConfigured: Boolean
-        get() = browserLazyDelegate.isInitialized()
+    override val browser: KotlinJsBrowserDsl by browserLazyDelegate
 
     override fun browser(body: KotlinJsBrowserDsl.() -> Unit) {
         body(browser)
     }
+    //endregion
 
-    //node.js
+    //region node.js
     private val nodejsLazyDelegate = lazy {
         if (wasmTargetType != KotlinWasmTargetType.WASI) {
             commonLazy
         } else {
-            NodeJsPlugin.apply(project)
-            NodeJsRootPlugin.apply(project.rootProject)
+            WasmNodeJsPlugin.apply(project)
+            WasmNodeJsRootPlugin.apply(project.jsToolingProject())
         }
 
-        project.objects.newInstance(KotlinNodeJsIr::class.java, this).also {
-            it.configureSubTarget()
-            nodejsConfiguredHandlers.forEach { handler ->
-                handler(it)
-            }
-
-            nodejsConfiguredHandlers.clear()
+        addSubTarget(KotlinNodeJsIr::class.java) {
+            configureSubTarget()
+            subTargetConfigurators.add(SwcConfigurator(this))
+            subTargetConfigurators.add(LibraryConfigurator(this))
+            subTargetConfigurators.add(NodeJsEnvironmentConfigurator(this))
         }
     }
 
-    private val nodejsConfiguredHandlers = mutableListOf<KotlinJsNodeDsl.() -> Unit>()
-
-    override val nodejs by nodejsLazyDelegate
-
-    override val isNodejsConfigured: Boolean
-        get() = nodejsLazyDelegate.isInitialized()
+    override val nodejs: KotlinJsNodeDsl by nodejsLazyDelegate
 
     override fun nodejs(body: KotlinJsNodeDsl.() -> Unit) {
         body(nodejs)
     }
+    //endregion
 
-    //d8
-    private val d8LazyDelegate = lazy {
-        commonLazy
-        project.objects.newInstance(KotlinD8Ir::class.java, this).also {
-            it.configureSubTarget()
-            d8ConfiguredHandlers.forEach { handler ->
-                handler(it)
-            }
-
-            d8ConfiguredHandlers.clear()
-        }
-    }
-
-    private val d8ConfiguredHandlers = mutableListOf<KotlinWasmD8Dsl.() -> Unit>()
-
-    override val d8 by d8LazyDelegate
-
-    override val isD8Configured: Boolean
-        get() = d8LazyDelegate.isInitialized()
-
-    private fun KotlinJsIrSubTarget.configureSubTarget() {
-        configureTestSideEffect
+    internal fun KotlinJsIrSubTarget.configureSubTarget() {
         configure()
-    }
-
-    override fun d8(body: KotlinWasmD8Dsl.() -> Unit) {
-        body(d8)
-    }
-
-    override fun whenBrowserConfigured(body: KotlinJsBrowserDsl.() -> Unit) {
-        if (browserLazyDelegate.isInitialized()) {
-            browser(body)
-        } else {
-            browserConfiguredHandlers += body
-        }
-    }
-
-    override fun whenNodejsConfigured(body: KotlinJsNodeDsl.() -> Unit) {
-        if (nodejsLazyDelegate.isInitialized()) {
-            nodejs(body)
-        } else {
-            nodejsConfiguredHandlers += body
-        }
-    }
-
-    override fun whenD8Configured(body: KotlinWasmD8Dsl.() -> Unit) {
-        if (d8LazyDelegate.isInitialized()) {
-            d8(body)
-        } else {
-            d8ConfiguredHandlers += body
-        }
     }
 
     override fun useCommonJs() {
@@ -369,17 +323,52 @@ constructor(
     }
 
     override fun generateTypeScriptDefinitions() {
+        shouldGenerateTypeScriptDefinitions.set(true)
         compilations
-            .all {
-                it.binaries
+            .all { compilation ->
+                compilation.binaries
                     .withType(JsIrBinary::class.java)
-                    .all {
-                        it.generateTs = true
-                        it.linkTask.configure { linkTask ->
-                            linkTask.compilerOptions.freeCompilerArgs.add(GENERATE_D_TS)
+                    .all { binary ->
+                        if (binary.target.wasmTargetType == null && propertiesProvider.jsGenerateRichTypeScriptDeclarations) {
+                            val dtsTask = registerDtsGenerationTask(binary)
+
+                            val tsValidationTask = registerTypeScriptCheckTask(
+                                binary,
+                                dtsTask.flatMap { it.outputDirectory },
+                            )
+                            dtsTask.configure { it.finalizedBy(tsValidationTask) }
+                            binary.linkSyncTask.configure { it.from.from(dtsTask) }
+                        } else {
+                            val tsValidationTask = registerTypeScriptCheckTask(
+                                binary,
+                                binary.linkTask.flatMap { it.destinationDirectory },
+                            )
+                            binary.linkTask.configure { linkTask ->
+                                linkTask.compilerOptions.freeCompilerArgs.add(GENERATE_D_TS)
+                                linkTask.finalizedBy(tsValidationTask)
+                            }
                         }
                     }
             }
+    }
+
+    private fun registerDtsGenerationTask(binary: JsIrBinary): TaskProvider<KotlinJsDtsGenerationTask> {
+        val linkTask = binary.linkTask
+        val configurations = project.configurations
+
+        return project.locateOrRegisterTask<KotlinJsDtsGenerationTask>(binary.dtsGenerationTaskName) { task ->
+            KotlinJsCompilerOptionsHelper.syncOptionsAsConvention(
+                linkTask.get().compilerOptions,
+                task.linkCompilerOptions,
+            )
+            task.klibs.from(linkTask.map { it.libraries })
+            task.linkFreeCompilerArgs.set(linkTask.flatMap { it.enhancedFreeCompilerArgs })
+            task.entryModule.set(linkTask.flatMap { it.entryModule })
+            task.granularity.set(linkTask.map { it.outputGranularity })
+            task.kotlinBuildToolsApiClasspath.from(configurations.named(BUILD_TOOLS_API_CLASSPATH_CONFIGURATION_NAME))
+
+            task.outputDirectory.set(binary.outputDirBase.map { it.dir(KotlinJsDtsGenerationTask.OUTPUT_DIRECTORY_NAME) })
+        }
     }
 
     override val compilerOptions: KotlinJsCompilerOptions = project.objects
@@ -387,6 +376,38 @@ constructor(
         .apply {
             configureJsDefaultOptions()
         }
+
+    internal companion object {
+        private val DECAMELIZE_REGEX = "([A-Z])".toRegex()
+
+        internal fun buildNpmProjectName(
+            project: Project,
+            targetName: String,
+            defaultTargetName: String,
+        ): String {
+            return buildString {
+                if (project.isRootProject()) {
+                    append(project.rootProjectName())
+                } else {
+                    append(project.rootProjectName().replace(":", "-"))
+                    append(project.path.replace(":", "-"))
+                }
+
+                if (targetName.isNotEmpty() && targetName != defaultTargetName) {
+                    append("-")
+                    append(
+                        targetName
+                            .replace(DECAMELIZE_REGEX) {
+                                it.groupValues
+                                    .drop(1)
+                                    .joinToString(prefix = "-", separator = "-")
+                            }
+                            .toLowerCaseAsciiOnly()
+                    )
+                }
+            }
+        }
+    }
 }
 
 fun KotlinJsIrTarget.wasmDecamelizedDefaultNameOrNull(): String? = if (platformType == KotlinPlatformType.wasm) {

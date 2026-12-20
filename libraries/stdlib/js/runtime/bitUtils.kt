@@ -1,9 +1,12 @@
 /*
- * Copyright 2010-2020 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package kotlin.js
+
+import kotlin.internal.UsedFromCompilerGeneratedCode
+import kotlin.js.internal.boxedLong.BoxedLongApi
 
 // TODO use declarations from stdlib
 private external class ArrayBuffer(size: Int)
@@ -23,12 +26,14 @@ private val lowIndex = run {
 }
 private val highIndex = 1 - lowIndex
 
+@OptIn(BoxedLongApi::class) // Long constructor is intrinsified when BigInt-backed Longs are enabled.
 internal fun doubleToRawBits(value: Double): Long {
     bufFloat64[0] = value
     return Long(bufInt32[lowIndex], bufInt32[highIndex])
 }
 
 @PublishedApi
+@OptIn(BoxedLongApi::class) // Long `high` and `low` properties are intrinsified when BigInt-backed Longs are enabled.
 internal fun doubleFromBits(value: Long): Double {
     bufInt32[lowIndex] = value.low
     bufInt32[highIndex] = value.high
@@ -52,12 +57,20 @@ internal fun doubleSignBit(value: Double): Int {
     return bufInt32[highIndex] and Int.MIN_VALUE
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun getNumberHashCode(obj: Double): Int {
+    // JS VMs don't canonicalize NaN values, so their raw bytes may differ
+    // (spec: https://tc39.es/ecma262/multipage/structured-data.html#sec-numerictorawbytes).
+    // Without user-land canonicalization, the values of the [bufInt32] elements
+    // could differ for different NaN representations (KT-86954).
+    // However, NaN hash codes should be consistent with equality semantics.
+    // To ensure this, we canonicalize NaN values in place before computing the hash code.
+    val value = if (obj.isNaN()) Double.NaN else obj
     @Suppress("DEPRECATED_IDENTITY_EQUALS")
-    if (jsBitwiseOr(obj, 0).unsafeCast<Double>() === obj) {
-        return obj.toInt()
+    if (jsBitwiseOr(value, 0).unsafeCast<Double>() === value) {
+        return value.toInt()
     }
 
-    bufFloat64[0] = obj
+    bufFloat64[0] = value
     return bufInt32[highIndex] * 31 + bufInt32[lowIndex]
 }

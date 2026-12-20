@@ -1,33 +1,31 @@
-import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
-
 description = "Kotlin Mock Runtime for Tests"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("multiplatform")
     `maven-publish`
 }
 
-project.configureJvmToolchain(JdkMajorVersion.JDK_1_8)
-
-val builtins by configurations.creating {
-    isCanBeResolved = true
-    isCanBeConsumed = false
-    attributes {
-        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
-    }
+jvmToolchains {
+    targetBytecodeVersion = JdkMajorVersion.JDK_1_8
 }
 
-dependencies {
-    builtins(project(":core:builtins"))
-}
 val stdlibProjectDir = file("$rootDir/libraries/stdlib")
 
-val copyCommonSources by task<Sync> {
+val builtinsMetadata = configurations.create("builtinsMetadata")
+
+dependencies {
+    builtinsMetadata(project(":kotlin-stdlib"))
+}
+
+val copyCommonSources = tasks.register<Sync>("copyCommonSources") {
     from(stdlibProjectDir.resolve("src"))
         .include(
             "kotlin/Annotation.kt",
             "kotlin/Any.kt",
             "kotlin/Array.kt",
+            "kotlin/ArrayIntrinsics.kt",
             "kotlin/Arrays.kt",
             "kotlin/Boolean.kt",
             "kotlin/Char.kt",
@@ -47,8 +45,14 @@ val copyCommonSources by task<Sync> {
             "kotlin/util/Standard.kt",
             "kotlin/annotations/Multiplatform.kt",
             "kotlin/annotations/WasExperimental.kt",
+            "kotlin/annotations/ReturnValue.kt",
             "kotlin/internal/Annotations.kt",
+            "kotlin/internal/throwNoWhenBranchMatchedException.kt",
             "kotlin/internal/AnnotationsBuiltin.kt",
+            "kotlin/concurrent/atomics/AtomicArrays.common.kt",
+            "kotlin/concurrent/atomics/Atomics.common.kt",
+            "kotlin/contextParameters/Context.kt",
+            "kotlin/contextParameters/ContextOf.kt",
             "kotlin/contracts/ContractBuilder.kt",
             "kotlin/contracts/Effect.kt",
         )
@@ -60,7 +64,7 @@ val copyCommonSources by task<Sync> {
     into(layout.buildDirectory.dir("src/common"))
 }
 
-val copySources by task<Sync> {
+val copySources = tasks.register<Sync>("copySources") {
     from(stdlibProjectDir.resolve("jvm/runtime"))
         .include(
             "kotlin/NoWhenBranchMatchedException.kt",
@@ -70,11 +74,16 @@ val copySources by task<Sync> {
         )
     from(stdlibProjectDir.resolve("jvm/src"))
         .include(
+            "kotlin/ArrayIntrinsics.kt",
             "kotlin/Unit.kt",
             "kotlin/collections/TypeAliases.kt",
             "kotlin/enums/EnumEntriesJVM.kt",
             "kotlin/io/Serializable.kt",
+            "kotlin/internal/throwNoWhenBranchMatchedException.kt",
         )
+
+    from(stdlibProjectDir.resolve("jvm/builtins"))
+        .include("*.kt")
 
     into(layout.buildDirectory.dir("src/jvm"))
 }
@@ -82,12 +91,14 @@ val copySources by task<Sync> {
 kotlin {
     jvm {
         compilations {
-            val main by getting {
+            val main = getByName("main") {
                 compileTaskProvider.configure {
                     compilerOptions {
                         moduleName = "kotlin-stdlib"
-                        languageVersion = KotlinVersion.KOTLIN_2_0
-                        apiVersion = KotlinVersion.KOTLIN_2_0
+                        // Use this to override language and API versions for stdlib compared to the version used to build the whole Kotlin
+                        // languageVersion = KotlinVersion.KOTLIN_...
+                        // apiVersion = KotlinVersion.KOTLIN_...
+
                         // providing exhaustive list of args here
                         freeCompilerArgs.set(
                             listOfNotNull(
@@ -100,6 +111,10 @@ kotlin {
                                 "-Xdont-warn-on-error-suppression",
                                 "-opt-in=kotlin.contracts.ExperimentalContracts",
                                 "-opt-in=kotlin.ExperimentalMultiplatform",
+                                *dogfoodedExperimentalFeatures.toTypedArray(),
+                                redundantCliArgWarningSuppression,
+                                "-Xreturn-value-checker=full",
+                                "-Xcompanion-blocks",
                             )
                         )
                     }
@@ -117,7 +132,7 @@ kotlin {
                 compileOnly(project(":kotlin-stdlib"))
             }
         }
-        val jvmMain by getting {
+        val jvmMain = getByName("jvmMain") {
             kotlin {
                 srcDir("jvm-src")
                 srcDir(copySources)
@@ -126,10 +141,15 @@ kotlin {
     }
 }
 
-val jvmJar by tasks.existing(Jar::class) {
-    dependsOn(builtins)
+val jvmJar = tasks.named("jvmJar", Jar::class) {
     archiveAppendix = null
-    from(provider { zipTree(builtins.singleFile) }) { include("kotlin/**") }
+    dependsOn(builtinsMetadata)
+    from {
+        includeEmptyDirs = false
+        builtinsMetadata.files.map {
+            zipTree(it).matching { include("**/*.kotlin_builtins") }
+        }
+    }
 }
 
 publishing {
@@ -140,6 +160,6 @@ publishing {
     }
 
     repositories {
-        maven(rootProject.layout.buildDirectory.dir("internal/repo"))
+        maven(rootProject.isolated.projectDirectory.dir("build/internal/repo"))
     }
 }

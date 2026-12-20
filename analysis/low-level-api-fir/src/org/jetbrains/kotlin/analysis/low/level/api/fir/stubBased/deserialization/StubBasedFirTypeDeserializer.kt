@@ -1,7 +1,8 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
+@file:OptIn(KtImplementationDetail::class)
 
 package org.jetbrains.kotlin.analysis.low.level.api.fir.stubBased.deserialization
 
@@ -19,25 +20,26 @@ import org.jetbrains.kotlin.fir.diagnostics.DiagnosticKind
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationArgumentMapping
 import org.jetbrains.kotlin.fir.expressions.builder.buildLiteralExpression
-import org.jetbrains.kotlin.fir.symbols.*
+import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
 import org.jetbrains.kotlin.fir.utils.exceptions.withConeTypeEntry
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.*
+import org.jetbrains.kotlin.psi.KtImplementationDetail
 import org.jetbrains.kotlin.psi.psiUtil.hasSuspendModifier
 import org.jetbrains.kotlin.psi.psiUtil.unwrapNullability
-import org.jetbrains.kotlin.psi.stubs.elements.KtStubElementTypes
 import org.jetbrains.kotlin.psi.stubs.impl.*
 import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.types.Variance
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
+import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 
 internal class StubBasedFirTypeDeserializer(
@@ -78,11 +80,14 @@ internal class StubBasedFirTypeDeserializer(
 
                     variance = typeParameter.variance
                     isReified = typeParameter.hasModifier(KtTokens.REIFIED_KEYWORD)
-                    annotations += annotationDeserializer.loadAnnotations(typeParameter)
+                    annotations += annotationDeserializer.loadAnnotations(
+                        ktAnnotated = typeParameter,
+                        useSiteTargetFilter = StubBasedAnnotationDeserializer.TYPE_ANNOTATIONS_FILTER,
+                    )
                 }
             }
 
-            for ((index, typeParameter) in typeParameters.withIndex()) {
+            for ([index, typeParameter] in typeParameters.withIndex()) {
                 val builder = builders[index]
                 builder.apply {
                     typeParameter.extendsBound?.let { bounds.add(typeRef(it)) }
@@ -97,23 +102,25 @@ internal class StubBasedFirTypeDeserializer(
         }
     }
 
-    private fun computeClassifier(classId: ClassId?): ConeClassLikeLookupTag? {
-        return classId?.toLookupTag()
-    }
+    fun typeRef(typeReference: KtTypeReference): FirTypeRef = buildResolvedTypeRef {
+        source = KtRealPsiSourceElement(typeReference)
+        annotations += annotationDeserializer.loadAnnotations(
+            ktAnnotated = typeReference,
+            useSiteTargetFilter = StubBasedAnnotationDeserializer.TYPE_ANNOTATIONS_FILTER,
+        )
 
-    fun typeRef(typeReference: KtTypeReference): FirTypeRef {
-        return buildResolvedTypeRef {
-            source = KtRealPsiSourceElement(typeReference)
-            annotations += annotationDeserializer.loadAnnotations(typeReference)
-            coneType = type(typeReference, annotations.computeTypeAttributes(moduleData.session, shouldExpandTypeAliases = false))
-        }
+        coneType = type(typeReference, annotations.computeTypeAttributes(moduleData.session, shouldExpandTypeAliases = false))
     }
 
     fun type(typeReference: KtTypeReference): ConeKotlinType {
-        val annotations = annotationDeserializer.loadAnnotations(typeReference).toMutableList()
-        val parent = (typeReference.stub ?: loadStubByElement(typeReference))?.parentStub
-        if (parent is KotlinParameterStubImpl) {
-            parent.functionTypeParameterName?.let { paramName ->
+        val annotations = annotationDeserializer.loadAnnotations(
+            ktAnnotated = typeReference,
+            useSiteTargetFilter = StubBasedAnnotationDeserializer.TYPE_ANNOTATIONS_FILTER,
+        ).toMutableList()
+
+        val parentStub = typeReference.compiledStub.parentStub
+        if (parentStub is KotlinParameterStubImpl) {
+            parentStub.functionTypeParameterName?.let { paramName ->
                 annotations += buildAnnotation {
                     annotationTypeRef = buildResolvedTypeRef {
                         coneType = StandardNames.FqNames.parameterNameClassId.toLookupTag()
@@ -135,7 +142,7 @@ internal class StubBasedFirTypeDeserializer(
                 val lookupTag =
                     typeParametersByName[type.typeParameterName]?.toLookupTag() ?: parent?.typeParameterSymbol(type.typeParameterName)
                     ?: return null
-                return ConeTypeParameterTypeImpl(lookupTag, isMarkedNullable = type.nullable).let {
+                return ConeTypeParameterType(lookupTag, isMarkedNullable = type.nullable).let {
                     if (type.definitelyNotNull)
                         ConeDefinitelyNotNullType.create(it, moduleData.session.typeContext, avoidComprehensiveCheck = true) ?: it
                     else
@@ -146,21 +153,20 @@ internal class StubBasedFirTypeDeserializer(
                 return deserializeClassType(type)
             }
             is KotlinFlexibleTypeBean -> {
-                val lowerBound = type(type.lowerBound)
-                val upperBound = type(type.upperBound)
-                return ConeFlexibleType(
-                    lowerBound as? ConeSimpleKotlinType
-                        ?: errorWithAttachment("Unexpected lower bound ${lowerBound?.let { it::class }}") {
-                            withConeTypeEntry("lowerBound", lowerBound)
-                        },
-                    upperBound as? ConeSimpleKotlinType
-                        ?: errorWithAttachment("Unexpected lower bound ${upperBound?.let { it::class }}") {
-                            withConeTypeEntry("upperBound", upperBound)
-                        },
-                )
+                val lowerBound = type(type.lowerBound).asRigidType
+                val upperBound = type(type.upperBound).asRigidType
+                return ConeFlexibleType(lowerBound, upperBound, isTrivial = false)
             }
         }
     }
+
+    private val ConeKotlinType?.asRigidType: ConeRigidType
+        get() = when (this) {
+            is ConeRigidType -> this
+            null, is ConeFlexibleType -> errorWithAttachment("Unexpected cone type ${this?.let { it::class.simpleName }}") {
+                withConeTypeEntry("bound", this@asRigidType)
+            }
+        }
 
     private fun deserializeClassType(typeBean: KotlinClassTypeBean): ConeClassLikeType {
         val projections = typeBean.arguments.map { typeArgumentBean ->
@@ -201,21 +207,21 @@ internal class StubBasedFirTypeDeserializer(
     }
 
     private fun deserializeFunctionType(typeReference: KtTypeReference, type: KtFunctionType, attributes: ConeAttributes): ConeKotlinType {
-        val stub = (type.stub ?: loadStubByElement(type)) as? KotlinFunctionTypeStubImpl
-        return simpleTypeOrError(typeReference, attributes.withAbbreviation(stub?.abbreviatedType))
+        val functionTypeStub: KotlinFunctionTypeStubImpl = type.compiledStub
+        return simpleTypeOrError(typeReference, attributes.withAbbreviation(functionTypeStub.abbreviatedType))
     }
 
     private fun deserializeUserType(typeReference: KtTypeReference, type: KtUserType, attributes: ConeAttributes): ConeKotlinType {
-        val stub = (type.stub ?: loadStubByElement(type)) as? KotlinUserTypeStubImpl
-        val coneType = simpleTypeOrError(typeReference, attributes.withAbbreviation(stub?.abbreviatedType))
+        val userTypeStub: KotlinUserTypeStubImpl = type.compiledStub
+        val coneType = simpleTypeOrError(typeReference, attributes.withAbbreviation(userTypeStub.abbreviatedType))
 
-        val upperBoundTypeBean = stub?.upperBound
+        val upperBoundTypeBean = userTypeStub.upperBound
         return if (upperBoundTypeBean != null) {
             val upperBoundType = type(upperBoundTypeBean)
 
             // If an upper bound is specified, `typeReference` represents a flexible type. The cone type deserialized from `typeReference`
             // is defined as the lower bound of this flexible type.
-            ConeFlexibleType(coneType, upperBoundType as ConeSimpleKotlinType)
+            ConeFlexibleType(coneType, upperBoundType as ConeSimpleKotlinType, isTrivial = false)
         } else {
             coneType
         }
@@ -236,7 +242,7 @@ internal class StubBasedFirTypeDeserializer(
         val constructor = typeSymbol(typeReference) ?: return null
         val isNullable = typeReference.typeElement is KtNullableType
         if (constructor is ConeTypeParameterLookupTag) {
-            return ConeTypeParameterTypeImpl(constructor, isMarkedNullable = isNullable, attributes).let {
+            return ConeTypeParameterType(constructor, isMarkedNullable = isNullable, attributes).let {
                 if (typeReference.typeElement?.unwrapNullability() is KtIntersectionType) {
                     ConeDefinitelyNotNullType.create(it, moduleData.session.typeContext, avoidComprehensiveCheck = true) ?: it
                 } else it
@@ -255,8 +261,9 @@ internal class StubBasedFirTypeDeserializer(
                 }
             }.toTypedArray()
             is KtFunctionType -> buildList {
+                typeElement.contextReceiversTypeReferences.mapTo(this) { type(it).toTypeProjection(Variance.INVARIANT) }
                 typeElement.receiver?.let { add(type(it.typeReference).toTypeProjection(Variance.INVARIANT)) }
-                addAll(typeElement.parameters.map { type(it.typeReference!!).toTypeProjection(Variance.INVARIANT) })
+                typeElement.parameters.mapTo(this) { type(it.typeReference!!).toTypeProjection(Variance.INVARIANT) }
                 add(type(typeElement.returnTypeReference!!).toTypeProjection(Variance.INVARIANT))
             }.toTypedArray()
             else -> errorWithAttachment("not supported ${typeElement?.let { it::class }}") {
@@ -268,27 +275,64 @@ internal class StubBasedFirTypeDeserializer(
             constructor,
             arguments,
             isMarkedNullable = isNullable,
-            if (typeElement is KtFunctionType && typeElement.receiver != null) {
-                ConeAttributes.WithExtensionFunctionType.add(attributes)
-            } else {
-                attributes
-            }
+            attributes.withExtensionFunctionTypeIfNeeded(typeElement).withContextParametersFunctionTypeIfNeeded(typeElement),
         )
+    }
+
+    private fun ConeAttributes.withExtensionFunctionTypeIfNeeded(typeElement: KtTypeElement): ConeAttributes {
+        if (typeElement !is KtFunctionType) return this
+        if (typeElement.receiver == null) return this
+        return add(ConeAttributes.WithExtensionFunctionType)
+    }
+
+    private fun ConeAttributes.withContextParametersFunctionTypeIfNeeded(typeElement: KtTypeElement): ConeAttributes {
+        if (typeElement !is KtFunctionType) return this
+        val contextParametersCount = typeElement.contextParameterList?.contextReceivers()?.size ?: 0
+        if (contextParametersCount <= 0) return this
+
+        return add(CompilerConeAttributes.ContextFunctionTypeParams(contextParametersCount))
     }
 
     private fun simpleTypeOrError(typeReference: KtTypeReference, attributes: ConeAttributes): ConeRigidType =
         simpleType(typeReference, attributes) ?: ConeErrorType(ConeSimpleDiagnostic("?!id:0", DiagnosticKind.DeserializationError))
 
-    private fun KtElementImplStub<*>.getAllModifierLists(): Array<out KtDeclarationModifierList> =
-        getStubOrPsiChildren(KtStubElementTypes.MODIFIER_LIST, KtStubElementTypes.MODIFIER_LIST.arrayFactory)
+    private fun KtFunctionType.isSuspend(): Boolean {
+        // `suspend` may sit on the enclosing type reference or on any nullable type in between, and each of them may
+        // carry more than one modifier list, so all of them have to be examined.
+        val parent = parent
+        requireWithAttachment(
+            condition = parent is KtModifierListOwnerStub<*>,
+            message = { "Expected parent of ${KtTypeElement::class.simpleName} to have type ${KtModifierListOwnerStub::class.simpleName}, but actual ${parent?.let { it::class.simpleName }}" }
+        ) {
+            withPsiEntry("parent", parent)
+        }
+
+        return parent.allModifierLists.any { it.hasSuspendModifier() }
+    }
 
     private fun typeSymbol(typeReference: KtTypeReference): ConeClassifierLookupTag? {
         val typeElement = typeReference.typeElement?.unwrapNullability()
         if (typeElement is KtFunctionType) {
-            val arity = (if (typeElement.receiver != null) 1 else 0) + typeElement.parameters.size
-            val isSuspend = typeReference.getAllModifierLists().any { it.hasSuspendModifier() }
-            val functionClassId = if (isSuspend) StandardNames.getSuspendFunctionClassId(arity) else StandardNames.getFunctionClassId(arity)
-            return computeClassifier(functionClassId)
+            val arity = typeElement.totalParameterCount
+            val isSuspend = typeElement.isSuspend()
+            val functionClassId = when {
+                isSuspend -> StandardNames.getSuspendFunctionClassId(arity)
+
+                /*
+                 * Since 2.1 any `@Composable FunctionN` type is serialized to metadata as `ComposableFunctionN`, which is consistent with
+                 * how composable functions are treated in sources (with compose plugin enabled). But there are old libraries compiled
+                 * with 2.0 or less, which still have `@Composable FunctionN` types. To handle such libraries in the CLI compiler plugins
+                 * are passed to the library session so they could be applied to deserialized classes.
+                 * But it's impossible to do the same in the IDE, because there libraries don't know anything about source modules they
+                 * will be used in. So to work around this issue this conversion for Composable functions is hardcoded
+                 */
+                typeReference.annotationEntries.any {
+                    StubBasedAnnotationDeserializer.getAnnotationClassId(it) == composableClassId
+                } -> getComposableFunctionClassId(arity)
+
+                else -> StandardNames.getFunctionClassId(arity)
+            }
+            return functionClassId.toLookupTag()
         }
         if (typeElement is KtIntersectionType) {
             val leftTypeRef = typeElement.getLeftTypeRef() ?: return null
@@ -297,7 +341,15 @@ internal class StubBasedFirTypeDeserializer(
         }
         val type = typeElement as KtUserType
         val referencedName = type.referencedName
-        return typeParameterSymbol(referencedName!!) ?: computeClassifier(type.classId())
+        return runIf(type.qualifier == null) {
+            // Things like Foo.T can never be resolved to type parameter T
+            typeParameterSymbol(referencedName!!)
+        } ?: type.classId().toLookupTag()
+    }
+
+    private fun getComposableFunctionClassId(arity: Int): ClassId {
+        val name = Name.identifier("$composableFunctionPrefix$arity")
+        return ClassId(internalComposePackageFqName, name)
     }
 
 
@@ -322,6 +374,15 @@ internal class StubBasedFirTypeDeserializer(
         }
         return type.toTypeProjection(variance)
     }
+
+    companion object {
+        private val internalComposePackageFqName = FqName("androidx.compose.runtime.internal")
+        private val composableClassId = ClassId(
+            FqName("androidx.compose.runtime"),
+            Name.identifier("Composable"),
+        )
+        private val composableFunctionPrefix = "ComposableFunction"
+    }
 }
 
 /**
@@ -335,15 +396,13 @@ internal fun KtUserType.classId(): ClassId {
     val classFragments = mutableListOf<String>()
 
     fun collectFragments(type: KtUserType) {
-        val userType = type.getStubOrPsiChild(KtStubElementTypes.USER_TYPE)
-        if (userType != null) {
-            collectFragments(userType)
-        }
+        type.qualifier?.let(::collectFragments)
+
         val referenceExpression = type.referenceExpression as? KtNameReferenceExpression
         if (referenceExpression != null) {
             val referencedName = referenceExpression.getReferencedName()
-            val stub = referenceExpression.stub ?: loadStubByElement(referenceExpression)
-            if (stub is KotlinNameReferenceExpressionStubImpl && stub.isClassRef) {
+            val referenceExpressionStub: KotlinNameReferenceExpressionStubImpl = referenceExpression.compiledStub
+            if (referenceExpressionStub.isClassRef) {
                 classFragments.add(referencedName)
             } else {
                 packageFragments.add(referencedName)

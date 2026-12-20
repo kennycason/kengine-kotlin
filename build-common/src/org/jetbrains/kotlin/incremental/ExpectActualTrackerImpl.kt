@@ -9,12 +9,17 @@ import org.jetbrains.kotlin.incremental.components.ExpectActualTracker
 import java.io.File
 
 class ExpectActualTrackerImpl : ExpectActualTracker {
-    private val expectToActual = hashMapOf<File, MutableSet<File>>()
-
     val expectToActualMap: Map<File, Set<File>>
-        get() = expectToActual
+        field = hashMapOf<File, MutableSet<File>>()
+
+    val expectsOfLenientStubsSet: Set<File>
+        field = hashSetOf<File>()
 
     override fun report(expectedFile: File, actualFile: File) {
-        expectToActual.getOrPut(expectedFile) { hashSetOf() }.add(actualFile)
+        expectToActualMap.getOrPut(expectedFile) { hashSetOf() }.add(actualFile)
+    }
+
+    override fun reportExpectOfLenientStub(expectedFile: File) {
+        expectsOfLenientStubsSet.add(expectedFile)
     }
 }

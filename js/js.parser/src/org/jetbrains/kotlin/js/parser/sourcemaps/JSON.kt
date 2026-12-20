@@ -51,7 +51,7 @@ data class JsonObject(val properties: MutableMap<String, JsonNode>) : JsonNode()
     override fun write(writer: Writer) {
         writer.append('{')
         var first = true
-        for ((key, value) in properties) {
+        for ([key, value] in properties) {
             if (!first) {
                 writer.append(',')
             }
@@ -127,8 +127,6 @@ data class JsonNumber(val value: Double) : JsonNode() {
 
 class JsonSyntaxException(val offset: Int, val line: Int, val column: Int, val text: String) :
     RuntimeException("JSON syntax error at ${line + 1}, ${column + 1}: $text")
-
-fun parseJson(file: File): JsonNode = parseJson(file.readText(Charsets.UTF_8))
 
 fun parseJson(text: String): JsonNode = JsonParser(text).parse()
 

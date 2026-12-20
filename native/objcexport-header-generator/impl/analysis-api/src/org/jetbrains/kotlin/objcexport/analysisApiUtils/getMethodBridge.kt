@@ -1,14 +1,17 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.objcexport.analysisApiUtils
 
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.export.utilities.isHashCode
+import org.jetbrains.kotlin.analysis.api.export.utilities.isSuspend
 import org.jetbrains.kotlin.analysis.api.symbols.*
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.classId
 import org.jetbrains.kotlin.backend.konan.KonanPrimitiveType
 import org.jetbrains.kotlin.backend.konan.objcexport.*
 import org.jetbrains.kotlin.objcexport.*
@@ -39,7 +42,7 @@ internal fun ObjCExportContext.getFunctionMethodBridge(symbol: KaFunctionSymbol)
     }
 
     if (symbol.isSuspend) {
-        valueParameters += MethodBridgeValueParameter.SuspendCompletion(true)
+        valueParameters += MethodBridgeValueParameter.SuspendCompletion(with(analysisSession) { symbol.returnType.isUnitType })
     } else if (symbol.hasThrowsAnnotation) {
         // Add error out parameter before tail block parameters. The convention allows this.
         // Placing it after would trigger https://bugs.swift.org/browse/SR-12201
@@ -49,20 +52,36 @@ internal fun ObjCExportContext.getFunctionMethodBridge(symbol: KaFunctionSymbol)
     }
 
     return MethodBridge(
-        bridgeReturnType(symbol),
-        analysisSession.getBridgeReceiverType(symbol),
-        valueParameters
+        returnBridge = bridgeReturnType(symbol),
+        receiver = analysisSession.getBridgeReceiverType(symbol),
+        valueParameters = valueParameters
     )
 }
 
 internal fun KaSession.getBridgeReceiverType(symbol: KaCallableSymbol): MethodBridgeReceiver {
     return if (isArrayConstructor(symbol)) {
         MethodBridgeReceiver.Factory
-    } else if (!symbol.isConstructor && isTopLevel(symbol)) {
+    } else if (!symbol.isConstructor && isTopLevelCallable(symbol)) {
         MethodBridgeReceiver.Static
     } else {
         MethodBridgeReceiver.Instance
     }
+}
+
+/**
+ * We can't use [KaSymbol.isTopLevel] directly since top level callables in Objective-C handled differently
+ * So we use [isTopLevel] for most cases.
+ * But there is one edge case is when extension receiver is containing class itself, hence property isn't top level:
+ * ```kotlin
+ * class Foo {
+ *   val Foo.bar: Int get() = 42
+ * }
+ * ```
+ */
+private fun KaSession.isTopLevelCallable(symbol: KaCallableSymbol): Boolean {
+    return if (symbol.containingSymbol is KaPropertySymbol) {
+        return (symbol.containingSymbol as KaPropertySymbol).isTopLevel
+    } else isTopLevel(symbol)
 }
 
 /**
@@ -91,14 +110,20 @@ private fun KaSession.bridgeType(
         type.isUShortType -> ObjCValueType.UNSIGNED_SHORT
         type.isUIntType -> ObjCValueType.UNSIGNED_INT
         type.isULongType -> ObjCValueType.UNSIGNED_LONG_LONG
-        type.isClassType(KonanPrimitiveType.VECTOR128.classId) && !type.isMarkedNullable ->
+        type.classId == KonanPrimitiveType.VECTOR128.classId && !type.isMarkedNullable ->
             ObjCValueType.VECTOR_FLOAT_128
-        type.isClassType(KonanPrimitiveType.NON_NULL_NATIVE_PTR.classId) -> ObjCValueType.POINTER
+        type.classId == KonanPrimitiveType.NON_NULL_NATIVE_PTR.classId -> ObjCValueType.POINTER
         else -> null
     }
 
     if (primitiveObjCValueType != null) {
-        return ValueTypeBridge(primitiveObjCValueType)
+        /**
+         * Nullable primitives needs to be passed through priority mapping at [mapToReferenceTypeIgnoringNullability]
+         * And either be translated as `id _Nullable` or nullable mapped type
+         */
+        return if (primitiveObjCValueType == ObjCValueType.POINTER) {
+            ValueTypeBridge(primitiveObjCValueType)
+        } else if (type.isMarkedNullable) ReferenceBridge else ValueTypeBridge(primitiveObjCValueType)
     }
 
     /* If type is inlined, then build the bridge for the inlined target type */
@@ -140,7 +165,7 @@ internal fun KaSession.isObjCVoid(type: KaType): Boolean {
  * [ObjCExportMapper.bridgeReturnType]
  */
 private fun ObjCExportContext.bridgeReturnType(symbol: KaCallableSymbol): MethodBridge.ReturnValue {
-    val sessionReturnType = exportSession.exportSessionReturnType(symbol)
+    val sessionReturnType = exportSession.overrideReturnType(symbol)
 
     if (analysisSession.isArrayConstructor(symbol)) {
         return MethodBridge.ReturnValue.Instance.FactoryResult
@@ -151,7 +176,7 @@ private fun ObjCExportContext.bridgeReturnType(symbol: KaCallableSymbol): Method
         } else {
             return result
         }
-    } else if (with(analysisSession) { sessionReturnType.isSuspendFunctionType }) {
+    } else if (symbol is KaFunctionSymbol && symbol.isSuspend) {
         return MethodBridge.ReturnValue.Suspend
     }
 
@@ -171,7 +196,7 @@ private fun ObjCExportContext.bridgeReturnType(symbol: KaCallableSymbol): Method
     val successReturnValueBridge = MethodBridge.ReturnValue.Mapped(returnTypeBridge)
 
     return if (symbol.hasThrowsAnnotation) {
-        val canReturnZero = !returnTypeBridge.isReferenceOrPointer() || with(analysisSession) { sessionReturnType.canBeNull }
+        val canReturnZero = !returnTypeBridge.isReferenceOrPointer() || with(analysisSession) { sessionReturnType.isNullable }
         MethodBridge.ReturnValue.WithError.ZeroForError(
             successReturnValueBridge,
             successMayBeZero = canReturnZero

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-65584
 
 fun <T> giveItName(it: T, block: (myName: T) -> Unit) = block(it)
@@ -13,3 +13,6 @@ fun test() {
         (duplicateIt(it) { a, b -> }).also { function -> }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, integerLiteral, lambdaLiteral,
+nullableType, primaryConstructor, propertyDeclaration, typeParameter */

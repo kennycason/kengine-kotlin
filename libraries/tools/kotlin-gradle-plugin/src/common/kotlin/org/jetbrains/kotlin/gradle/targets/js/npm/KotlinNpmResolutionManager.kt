@@ -15,7 +15,7 @@ import org.gradle.api.provider.Provider
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
 import org.gradle.api.tasks.Internal
-import org.gradle.internal.service.ServiceRegistry
+import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNpmResolutionManager
 import org.jetbrains.kotlin.gradle.targets.js.nodejs.PackageManagerEnvironment
 import org.jetbrains.kotlin.gradle.targets.js.npm.resolved.KotlinRootNpmResolution
 import org.jetbrains.kotlin.gradle.targets.js.npm.resolver.KotlinCompilationNpmResolver
@@ -30,22 +30,29 @@ internal interface UsesKotlinNpmResolutionManager : Task {
 }
 
 /**
- * [KotlinNpmResolutionManager] is build service which holds state of resolution process of JS-related projects.
+ * [KotlinNpmResolutionManager] is build service which holds state of dependency resolution processes of JS-related projects.
  *
- * Terms:
+ * #### Terms
+ *
  * `*Resolver` means entities which should exist only in Configuration phase
- * `*Resolution` means entities which should be created from `*Resolver` in the end of Configuration phase (when all projects are registered themselves)
+ *
+ * `*Resolution` means entities which should be created from `*Resolver` in the end of Configuration phase (when all projects are registered themselves).
+ *
+ * #### Process
  *
  * The process is following:
- * Every project register itself via [NpmResolverPlugin] in [KotlinRootNpmResolver].
- * [KotlinRootNpmResolver] creates for every project [KotlinProjectNpmResolver],
- * and [KotlinProjectNpmResolver] creates [KotlinCompilationNpmResolver] for every compilation.
- * [KotlinCompilationNpmResolver] exist to resolve all JS-related dependencies (inter-project dependencies and NPM dependencies)`.
- * In [KotlinCompilationNpmResolver] one can get [KotlinCompilationNpmResolver.compilationNpmResolution] to get resolution,
- * but it must be called only after all projects were registered in [KotlinRootNpmResolver]
+ * 1. Every project register itself via [NpmResolverPlugin] in [KotlinRootNpmResolver].
+ * 2. [KotlinRootNpmResolver] creates for every project [KotlinProjectNpmResolver],
+ *   and [KotlinProjectNpmResolver] creates [KotlinCompilationNpmResolver] for every compilation.
+ * 3. [KotlinCompilationNpmResolver] exist to resolve all JS-related dependencies (inter-project dependencies and NPM dependencies).
+ * 4. In [KotlinCompilationNpmResolver] one can get [KotlinCompilationNpmResolver.compilationNpmResolution] to get resolution,
+ *   but it must be called only after all projects were registered in [KotlinRootNpmResolver]
  *
- * After configuration phase, on execution, tasks can call [org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.kotlinNpmResolutionManager]
- * It provides [KotlinRootNpmResolution] into [KotlinNpmResolutionManager] and since then it stores all information about resolution process in execution phase
+ * After configuration phase, on execution, tasks can call
+ * [org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.kotlinNpmResolutionManager].
+ *
+ * It provides [KotlinRootNpmResolution] into [KotlinNpmResolutionManager]
+ * and since then it stores all information about resolution process in execution phase.
  */
 abstract class KotlinNpmResolutionManager : BuildService<KotlinNpmResolutionManager.Parameters> {
 
@@ -88,7 +95,6 @@ abstract class KotlinNpmResolutionManager : BuildService<KotlinNpmResolutionMana
 
     internal fun installIfNeeded(
         args: List<String> = emptyList(),
-        services: ServiceRegistry,
         logger: Logger,
         nodeJsEnvironment: NodeJsEnvironment,
         packageManagerEnvironment: PackageManagerEnvironment,
@@ -104,7 +110,6 @@ abstract class KotlinNpmResolutionManager : BuildService<KotlinNpmResolutionMana
 
             return try {
                 nodeJsEnvironment.packageManager.resolveRootProject(
-                    services,
                     logger,
                     nodeJsEnvironment,
                     packageManagerEnvironment,
@@ -161,10 +166,12 @@ abstract class KotlinNpmResolutionManager : BuildService<KotlinNpmResolutionMana
 
         private fun registerIfAbsentImpl(
             project: Project,
-            resolution: Provider<KotlinRootNpmResolution>?,
-            gradleNodeModulesProvider: Provider<GradleNodeModulesCache>?,
-            packagesDir: Provider<Directory>
+            resolution: Provider<KotlinRootNpmResolution>,
+            gradleNodeModulesProvider: Provider<GradleNodeModulesCache>,
+            packagesDir: Provider<Directory>,
+            nameDisambiguate: (String) -> String,
         ): Provider<KotlinNpmResolutionManager> {
+            val serviceName = nameDisambiguate(serviceName)
             project.gradle.sharedServices.registrations.findByName(serviceName)?.let {
                 @Suppress("UNCHECKED_CAST")
                 return it.service as Provider<KotlinNpmResolutionManager>
@@ -188,16 +195,15 @@ abstract class KotlinNpmResolutionManager : BuildService<KotlinNpmResolutionMana
 
         fun registerIfAbsent(
             project: Project,
-            resolution: Provider<KotlinRootNpmResolution>?,
-            gradleNodeModulesProvider: Provider<GradleNodeModulesCache>?,
-            packagesDir: Provider<Directory>
-        ) = registerIfAbsentImpl(project, resolution, gradleNodeModulesProvider, packagesDir).also { serviceProvider ->
+            resolution: Provider<KotlinRootNpmResolution>,
+            gradleNodeModulesProvider: Provider<GradleNodeModulesCache>,
+            packagesDir: Provider<Directory>,
+            nameDisambiguate: (String) -> String,
+        ) = registerIfAbsentImpl(project, resolution, gradleNodeModulesProvider, packagesDir, nameDisambiguate).also { serviceProvider ->
             SingleActionPerProject.run(project, UsesKotlinNpmResolutionManager::class.java.name) {
                 project.tasks.withType<UsesKotlinNpmResolutionManager>().configureEach { task ->
                     task.usesService(serviceProvider)
-                    if (gradleNodeModulesProvider != null) {
-                        task.usesService(gradleNodeModulesProvider)
-                    }
+                    task.usesService(gradleNodeModulesProvider)
                 }
             }
         }

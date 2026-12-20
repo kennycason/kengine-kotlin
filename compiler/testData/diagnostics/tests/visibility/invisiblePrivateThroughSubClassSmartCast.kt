@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 abstract class A {
     fun foo(a: A) {
@@ -13,3 +12,5 @@ abstract class A {
 }
 
 abstract class B : A()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, isExpression */

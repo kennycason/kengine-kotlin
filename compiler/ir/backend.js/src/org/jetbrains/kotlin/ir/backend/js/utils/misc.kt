@@ -9,17 +9,18 @@ import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
 import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
 import org.jetbrains.kotlin.ir.backend.js.JsLoweredDeclarationOrigin
-import org.jetbrains.kotlin.ir.backend.js.export.isExported
 import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
+import org.jetbrains.kotlin.ir.backend.js.ir.isExported
+import org.jetbrains.kotlin.ir.backend.js.lower.hasDefaultArgumentBridge
+import org.jetbrains.kotlin.ir.backend.js.objectGetInstanceFunction
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.types.getClass
 import org.jetbrains.kotlin.ir.types.isNullableAny
+import org.jetbrains.kotlin.ir.util.hasShape
 import org.jetbrains.kotlin.ir.util.invokeFun
 import org.jetbrains.kotlin.ir.util.isEffectivelyExternal
 import org.jetbrains.kotlin.ir.util.isMethodOfAny
-import org.jetbrains.kotlin.ir.util.isTopLevel
-import org.jetbrains.kotlin.ir.util.isTopLevelDeclaration
 import org.jetbrains.kotlin.js.config.JSConfigurationKeys
 import org.jetbrains.kotlin.util.OperatorNameConventions
 
@@ -34,9 +35,9 @@ fun IrFunction.hasStableJsName(context: JsIrBackendContext): Boolean {
     }
 
     if (
-        origin == JsLoweredDeclarationOrigin.JS_SHADOWED_EXPORT ||
         origin == JsLoweredDeclarationOrigin.BRIDGE_WITHOUT_STABLE_NAME ||
-        origin == JsLoweredDeclarationOrigin.BRIDGE_PROPERTY_ACCESSOR
+        origin == JsLoweredDeclarationOrigin.BRIDGE_PROPERTY_ACCESSOR ||
+        hasDefaultArgumentBridge
     ) {
         return false
     }
@@ -53,32 +54,16 @@ fun IrFunction.hasStableJsName(context: JsIrBackendContext): Boolean {
         is IrConstructor -> true
     }
 
-    return (isEffectivelyExternal() || getJsName() != null || isExported(context)) && namedOrMissingGetter
+    return (isEffectivelyExternal() || getJsName() != null || getJsSymbol() != null || isExported(context)) && namedOrMissingGetter
 }
 
 fun IrFunction.isEqualsInheritedFromAny(): Boolean =
     name == OperatorNameConventions.EQUALS &&
-            dispatchReceiverParameter != null &&
-            extensionReceiverParameter == null &&
-            valueParameters.size == 1 &&
-            valueParameters[0].type.isNullableAny()
-
-fun IrDeclaration.hasStaticDispatch() = when (this) {
-    is IrSimpleFunction -> dispatchReceiverParameter == null
-    is IrProperty -> isTopLevelDeclaration
-    is IrField -> isStatic
-    else -> true
-}
+            hasShape(dispatchReceiver = true, regularParameters = 1) &&
+            parameters[1].type.isNullableAny()
 
 val IrValueDeclaration.isDispatchReceiver: Boolean
-    get() {
-        val parent = this.parent
-        if (parent is IrClass)
-            return true
-        if (parent is IrFunction && parent.dispatchReceiverParameter == this)
-            return true
-        return false
-    }
+    get() = this is IrValueParameter && kind == IrParameterKind.DispatchReceiver
 
 fun IrBody.prependFunctionCall(
     call: IrCall
@@ -104,20 +89,19 @@ fun IrBody.prependFunctionCall(
 }
 
 fun JsCommonBackendContext.findUnitGetInstanceFunction(): IrSimpleFunction =
-    mapping.objectToGetInstanceFunction[irBuiltIns.unitClass.owner]!!
-
-fun JsCommonBackendContext.findUnitInstanceField(): IrField =
-    mapping.objectToInstanceField[irBuiltIns.unitClass.owner]!!
+    irBuiltIns.unitClass.owner.objectGetInstanceFunction!!
 
 val JsCommonBackendContext.compileSuspendAsJsGenerator: Boolean
     get() = this is JsIrBackendContext && configuration[JSConfigurationKeys.COMPILE_SUSPEND_AS_JS_GENERATOR] == true
 
-fun IrDeclaration.isImportedFromModuleOnly(): Boolean {
-    return isTopLevel && isEffectivelyExternal() && (getJsModule() != null && !isJsNonModule() || (parent as? IrAnnotationContainer)?.getJsModule() != null)
-}
-
-fun invokeFunForLambda(call: IrCall) =
-    call.extensionReceiver!!
+/**
+ * Precondition: this is a call to either of the following intrinsics:
+ * - `kotlin.coroutines.intrinsics.invokeSuspendSuperType`
+ * - `kotlin.coroutines.intrinsics.invokeSuspendSuperTypeWithReceiver`
+ * - `kotlin.coroutines.intrinsics.invokeSuspendSuperTypeWithReceiverAndParam`
+ */
+internal fun invokeFunForLambda(call: IrCall): IrSimpleFunction =
+    call.arguments[0]!!
         .type
         .getClass()!!
         .invokeFun!!

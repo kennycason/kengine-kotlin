@@ -7,11 +7,8 @@ package org.jetbrains.kotlin.gradle.internal.properties
 
 import org.gradle.api.Project
 import org.gradle.api.provider.Provider
-import org.jetbrains.kotlin.gradle.dsl.NativeCacheKind
+import org.jetbrains.kotlin.gradle.internal.properties.NativeProperties.Companion.KONAN_DATA_DIR
 import org.jetbrains.kotlin.gradle.utils.NativeCompilerDownloader
-import org.jetbrains.kotlin.gradle.utils.mapOrNull
-import org.jetbrains.kotlin.konan.target.KonanTarget
-import org.jetbrains.kotlin.konan.target.presetName
 import java.io.File
 
 internal val Project.nativeProperties: NativeProperties
@@ -22,10 +19,9 @@ internal interface NativeProperties {
     val kotlinNativeVersion: Provider<String>
     val jvmArgs: Provider<List<String>>
     val forceDisableRunningInProcess: Provider<Boolean>
-    val konanDataDir: Provider<File?>
+    val konanDataDir: Provider<File>
     val downloadFromMaven: Provider<Boolean>
     val isToolchainEnabled: Provider<Boolean>
-    val shouldUseEmbeddableCompilerJar: Provider<Boolean>
 
     /**
      * Value of 'kotlin.native.home' property.
@@ -41,13 +37,6 @@ internal interface NativeProperties {
      */
     val actualNativeHomeDirectory: Provider<File>
 
-    val nativeCacheKind: Provider<NativeCacheKind?>
-
-    /**
-     * Dependencies caching strategy for [target].
-     */
-    fun nativeCacheKindForTarget(target: KonanTarget): Provider<NativeCacheKind?>
-
     companion object {
         /**
          * Allows a user to provide a local Kotlin/Native distribution instead of a downloaded one.
@@ -55,16 +44,23 @@ internal interface NativeProperties {
         internal val NATIVE_HOME = PropertiesBuildService.NullableStringGradleProperty(
             name = "kotlin.native.home"
         )
+
+        /**
+         * Allows the user to specify a custom location for the Kotlin/Native distribution.
+         * This property takes precedence over the 'KONAN_DATA_DIR' environment variable.
+         */
+        internal val KONAN_DATA_DIR = PropertiesBuildService.NullableStringGradleProperty(
+            name = "konan.data.dir"
+        )
     }
 }
 
 private class NativePropertiesLoader(private val project: Project) : NativeProperties {
 
     private val propertiesService = project.propertiesService
-    private val providerFactory = project.providers
 
     override val isUseXcodeMessageStyleEnabled: Provider<Boolean> = propertiesService.flatMap {
-        it.property(USE_XCODE_MESSAGE_STYLE, project)
+        it.typedProperty(USE_XCODE_MESSAGE_STYLE, project)
     }
 
     override val kotlinNativeVersion: Provider<String> = propertiesService.flatMap {
@@ -82,21 +78,21 @@ private class NativePropertiesLoader(private val project: Project) : NativePrope
     }
 
     override val forceDisableRunningInProcess: Provider<Boolean> = propertiesService.flatMap {
-        it.property(NATIVE_FORCE_DISABLE_IN_PROCESS, project)
+        it.typedProperty(NATIVE_FORCE_DISABLE_IN_PROCESS, project)
     }
 
     private val konanDataDirProperty = propertiesService.flatMap { service ->
-        service.property(KONAN_DATA_DIR, project).map { File(it) }
+        service.typedProperty(KONAN_DATA_DIR, project).map { File(it) }
     }
 
-    override val konanDataDir: Provider<File?> = konanDataDirProperty
+    override val konanDataDir: Provider<File> = konanDataDirProperty
 
     override val downloadFromMaven: Provider<Boolean> = propertiesService.flatMap {
-        it.property(NATIVE_DOWNLOAD_FROM_MAVEN, project)
+        it.typedProperty(NATIVE_DOWNLOAD_FROM_MAVEN, project)
     }
 
     override val isToolchainEnabled: Provider<Boolean> = propertiesService.flatMap {
-        it.property(NATIVE_TOOLCHAIN_ENABLED, project).zip(downloadFromMaven) { isToolchainEnabled, isDownloadFromMavenEnabled ->
+        it.typedProperty(NATIVE_TOOLCHAIN_ENABLED, project).zip(downloadFromMaven) { isToolchainEnabled, isDownloadFromMavenEnabled ->
             isToolchainEnabled && isDownloadFromMavenEnabled
         }
     }
@@ -116,28 +112,6 @@ private class NativePropertiesLoader(private val project: Project) : NativePrope
                     }
                 )
         )
-
-    override val shouldUseEmbeddableCompilerJar: Provider<Boolean> = propertiesService.flatMap {
-        it.property(NATIVE_USE_EMBEDDABLE_COMPILER_JAR, project)
-    }
-
-    override val nativeCacheKind: Provider<NativeCacheKind?> = propertiesService.flatMap {
-        it.property(NATIVE_CACHE_KIND, project).mapOrNull(providerFactory) {
-            @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
-            NativeCacheKind.byCompilerArgument(it!!)
-        }
-    }
-
-    override fun nativeCacheKindForTarget(target: KonanTarget): Provider<NativeCacheKind?> {
-        return propertiesService.flatMap {
-            val propType = PropertiesBuildService.NullableStringGradleProperty("$PROPERTIES_PREFIX.cacheKind.${target.presetName}")
-            it.property(propType, project)
-                .mapOrNull(providerFactory) {
-                    @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
-                    NativeCacheKind.byCompilerArgument(it!!)
-                }
-        }
-    }
 
     companion object {
         private const val PROPERTIES_PREFIX = "kotlin.native"
@@ -176,14 +150,6 @@ private class NativePropertiesLoader(private val project: Project) : NativePrope
             defaultValue = false
         )
 
-        /**
-         * Allows the user to specify a custom location for the Kotlin/Native distribution.
-         * This property takes precedence over the 'KONAN_DATA_DIR' environment variable.
-         */
-        private val KONAN_DATA_DIR = PropertiesBuildService.NullableStringGradleProperty(
-            name = "konan.data.dir"
-        )
-
         private val NATIVE_HOME_DEPRECATED = PropertiesBuildService.NullableStringGradleProperty(
             name = "org.jetbrains.kotlin.native.home"
         )
@@ -206,21 +172,5 @@ private class NativePropertiesLoader(private val project: Project) : NativePrope
             defaultValue = true
         )
 
-        /**
-         * Switches Kotlin/Native tasks to using embeddable compiler jar,
-         * allowing to apply backend-agnostic compiler plugin artifacts.
-         * Will be default after proper migration.
-         */
-        private val NATIVE_USE_EMBEDDABLE_COMPILER_JAR = PropertiesBuildService.BooleanGradleProperty(
-            name = "$PROPERTIES_PREFIX.useEmbeddableCompilerJar",
-            defaultValue = true
-        )
-
-        /**
-         * Dependencies caching strategy for all targets that support caches.
-         */
-        private val NATIVE_CACHE_KIND = PropertiesBuildService.NullableStringGradleProperty(
-            name = "$PROPERTIES_PREFIX.cacheKind",
-        )
     }
 }

@@ -1,5 +1,5 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-66277
-// FIR_IDENTICAL
 
 fun foo() {}
 typealias MyUnit = Unit
@@ -92,3 +92,6 @@ fun test() {
         return@l foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, functionalType, ifExpression, integerLiteral,
+lambdaLiteral, propertyDeclaration, stringLiteral, typeAliasDeclaration */

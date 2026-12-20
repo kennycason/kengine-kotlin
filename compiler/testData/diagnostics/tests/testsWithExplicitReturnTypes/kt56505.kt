@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-56505
 
 fun f1() {
@@ -16,3 +15,6 @@ class J1 {
             field = value
         }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, getter, integerLiteral, localClass,
+propertyDeclaration, setter */

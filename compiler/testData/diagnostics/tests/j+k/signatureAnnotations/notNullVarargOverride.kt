@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: BaseClass.java
 import org.jetbrains.annotations.NotNull;
 
@@ -21,3 +21,6 @@ class B : BaseClass() {
         super.loadCache(*args)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaType, nullableType, outProjection,
+override, superExpression, vararg */

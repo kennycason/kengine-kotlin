@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // MODULE: m1-common
 // FILE: common.kt
 expect enum class E {
@@ -12,7 +13,7 @@ expect annotation class NonMatching(val e: E = E.BAR)
 // FILE: jvm.kt
 actual typealias E = EJava
 actual typealias Matching = AJava
-actual typealias <!ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE!>NonMatching<!> = AJava
+<!ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE!>actual<!> typealias NonMatching = AJava
 
 // FILE: EJava.java
 public enum EJava {
@@ -25,3 +26,6 @@ public enum EJava {
 public @interface AJava {
     EJava e() default EJava.FOO;
 }
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, enumDeclaration, enumEntry, expect, javaType, primaryConstructor,
+propertyDeclaration, typeAliasDeclaration */

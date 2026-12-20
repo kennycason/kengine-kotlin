@@ -1,6 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
-// LANGUAGE: +PreferJavaFieldOverload
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 // FILE: CompressionType.java
@@ -26,3 +24,6 @@ fun main(c: CollectionWithSize) {
     CompressionType.ZIP::name checkType { _<kotlin.reflect.KProperty0<Double>>() }
     c::size checkType { _<kotlin.reflect.KProperty0<String>>() }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, javaCallableReference, javaProperty, javaType, lambdaLiteral, nullableType, typeParameter, typeWithExtension */

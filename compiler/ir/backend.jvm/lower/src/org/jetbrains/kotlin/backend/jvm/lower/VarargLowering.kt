@@ -7,7 +7,7 @@ package org.jetbrains.kotlin.backend.jvm.lower
 
 import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
+import org.jetbrains.kotlin.backend.common.phaser.PhasePrerequisites
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.ir.IrArrayBuilder
 import org.jetbrains.kotlin.backend.jvm.ir.createJvmIrBuilder
@@ -24,22 +24,19 @@ import org.jetbrains.kotlin.ir.declarations.IrPackageFragment
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.types.makeNotNull
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 
-@PhaseDescription(
-    name = "VarargLowering",
-    description = "Replace varargs with array arguments and lower arrayOf and emptyArray calls",
-    prerequisite = [PolymorphicSignatureLowering::class],
-)
+/**
+ * Replaces varargs with array arguments, and lowers [arrayOf] and [emptyArray] calls.
+ */
+@PhasePrerequisites(PolymorphicSignatureLowering::class)
 internal class VarargLowering(val context: JvmBackendContext) : FileLoweringPass, IrElementTransformerVoidWithContext() {
     override fun lower(irFile: IrFile) = irFile.transformChildrenVoid()
 
     // Ignore annotations
-    override fun visitConstructorCall(expression: IrConstructorCall): IrExpression {
-        val constructor = expression.symbol.owner
-        if (constructor.constructedClass.isAnnotationClass)
-            return expression
-        return super.visitConstructorCall(expression)
+    override fun visitAnnotation(expression: IrAnnotation): IrExpression {
+        return expression
     }
 
     override fun visitFunctionAccess(expression: IrFunctionAccessExpression): IrExpression {
@@ -47,15 +44,16 @@ internal class VarargLowering(val context: JvmBackendContext) : FileLoweringPass
         val function = expression.symbol
 
         // Replace empty varargs with empty arrays
-        for (i in 0 until expression.valueArgumentsCount) {
-            if (expression.getValueArgument(i) != null)
-                continue
+        val irFunction = function.owner
+        for ([parameter, argument] in irFunction.parameters zip expression.arguments) {
+            if (argument != null) continue
 
-            val parameter = function.owner.valueParameters[i]
             if (parameter.varargElementType != null && !parameter.hasDefaultValue()) {
                 // Compute the correct type for the array argument.
                 val arrayType = parameter.type.substitute(expression.typeSubstitutionMap).makeNotNull()
-                expression.putValueArgument(i, createBuilder().irArrayOf(arrayType))
+                // Cannot use `expression.arguments[parameter]` to get argument
+                // because of the different owner in the case of polymorphic varargs calls (e.g. `invokeExact` call)
+                expression.arguments[parameter.indexInParameters] = createBuilder().irArrayOf(arrayType)
             }
         }
 
@@ -71,9 +69,9 @@ internal class VarargLowering(val context: JvmBackendContext) : FileLoweringPass
                 is IrExpression -> +element.transform(this@VarargLowering, null)
                 is IrSpreadElement -> {
                     val spread = element.expression
-                    if (spread is IrFunctionAccessExpression && spread.symbol.owner.isArrayOf()) {
+                    if (spread is IrFunctionAccessExpression && spread.symbol.owner.isArrayOfOrArrayDotOf()) {
                         // Skip empty arrays and don't copy immediately created arrays
-                        val argument = spread.getValueArgument(0) ?: continue@loop
+                        val argument = spread.arguments[0] ?: continue@loop
                         if (argument is IrVararg) {
                             addVararg(argument)
                             continue@loop
@@ -91,13 +89,19 @@ internal class VarargLowering(val context: JvmBackendContext) : FileLoweringPass
 
 }
 
-internal val PRIMITIVE_ARRAY_OF_NAMES: Set<String> =
-    (PrimitiveType.entries.map { type -> type.name } + UnsignedType.entries.map { type -> type.typeName.asString() })
-        .map { name -> name.toLowerCaseAsciiOnly() + "ArrayOf" }.toSet()
+private val PRIMITIVE_NAMES: List<String> =
+    PrimitiveType.entries.map { it.typeName.asString() } + UnsignedType.entries.map { it.typeName.asString() }
 
-internal const val ARRAY_OF_NAME = "arrayOf"
+private val PRIMITIVE_ARRAY_NAMES: Set<String> =
+    PRIMITIVE_NAMES.map { it + "Array" }.toSet()
 
-internal fun IrFunction.isArrayOf(): Boolean {
+private val PRIMITIVE_ARRAY_OF_NAMES: Set<String> =
+    PRIMITIVE_NAMES.map { name -> name.toLowerCaseAsciiOnly() + "ArrayOf" }.toSet()
+
+private const val ARRAY_NAME = "Array"
+private const val ARRAY_OF_NAME = "arrayOf"
+
+private fun IrFunction.isArrayOf(): Boolean {
     val parent = when (val directParent = parent) {
         is IrClass -> directParent.getPackageFragment()
         is IrPackageFragment -> directParent
@@ -105,10 +109,19 @@ internal fun IrFunction.isArrayOf(): Boolean {
     }
     return parent.packageFqName == StandardNames.BUILT_INS_PACKAGE_FQ_NAME &&
             name.asString().let { it in PRIMITIVE_ARRAY_OF_NAMES || it == ARRAY_OF_NAME } &&
-            extensionReceiverParameter == null &&
-            dispatchReceiverParameter == null &&
-            valueParameters.size == 1 &&
-            valueParameters[0].isVararg
+            hasShape(regularParameters = 1) &&
+            parameters[0].isVararg
 }
+
+private fun IrFunction.isArrayDotOf(): Boolean {
+    val klass = parent as? IrClass ?: return false
+    return name == OperatorNameConventions.OF &&
+            klass.packageFqName == StandardNames.BUILT_INS_PACKAGE_FQ_NAME &&
+            klass.name.asString().let { it in PRIMITIVE_ARRAY_NAMES || it == ARRAY_NAME } &&
+            hasShape(regularParameters = 1) &&
+            parameters[0].isVararg
+}
+
+internal fun IrFunction.isArrayOfOrArrayDotOf(): Boolean = isArrayOf() || isArrayDotOf()
 
 internal fun IrFunction.isEmptyArray(): Boolean = isTopLevelInPackage("emptyArray", StandardNames.BUILT_INS_PACKAGE_FQ_NAME)

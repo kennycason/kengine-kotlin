@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +WarnAboutNonExhaustiveWhenOnAlgebraicTypes
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: foo.kt
 fun main() {
     val c: Type
@@ -15,3 +14,6 @@ public enum Type {
     TYPE,
     NO_TYPE;
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaType, localProperty, propertyDeclaration, whenExpression,
+whenWithSubject */

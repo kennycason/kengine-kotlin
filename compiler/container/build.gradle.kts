@@ -1,6 +1,8 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("test-inputs-check")
 }
 
 dependencies {
@@ -8,14 +10,14 @@ dependencies {
     api(commonDependency("javax.inject"))
     compileOnly(kotlinStdlib())
     compileOnly(intellijCore())
-    testApi(kotlinStdlib())
+    testImplementation(kotlinStdlib())
     testCompileOnly("org.jetbrains:annotations:13.0")
-    testApi(kotlinTest("junit"))
-    testImplementation(libs.junit4)
+    testImplementation(kotlinTest("junit5"))
     testCompileOnly(intellijCore())
 
+    testRuntimeOnly(libs.junit.platform.launcher)
     testRuntimeOnly(intellijCore())
-    testRuntimeOnly(commonDependency("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil"))
+    testRuntimeOnly(libs.intellij.fastutil)
 }
 
 sourceSets {
@@ -23,8 +25,9 @@ sourceSets {
     "test" { projectDefault() }
 }
 
-testsJar {}
+optInToK1Deprecation()
 
-projectTest(parallel = true) {
-    workingDir = rootDir
+
+projectTests {
+    testTask()
 }

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 //KT-235 Illegal assignment return type
 
 package kt235
@@ -5,27 +6,27 @@ package kt235
 fun main() {
     val array = MyArray()
     val f: () -> String = {
-        <!EXPECTED_TYPE_MISMATCH!>array[2] = 23<!> //error: Type mismatch: inferred type is Int (!!!) but String was expected
+        <!RETURN_TYPE_MISMATCH!>array[2] = 23<!> //error: Type mismatch: inferred type is Int (!!!) but String was expected
     }
     val g: () -> String = {
         var x = 1
-        <!EXPECTED_TYPE_MISMATCH!>x += 2<!>  //no error, but it should be here
+        <!RETURN_TYPE_MISMATCH!>x += 2<!>  //no error, but it should be here
     }
     val h: () -> String = {
-        var <!ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE!>x<!> = 1
-        <!EXPECTED_TYPE_MISMATCH!>x = 2<!>  //the same
+        var x = 1
+        <!RETURN_TYPE_MISMATCH!>x = 2<!>  //the same
     }
     val array1 = MyArray1()
     val i: () -> String = {
-        <!EXPECTED_TYPE_MISMATCH!>array1[2] = 23<!>
+        <!RETURN_TYPE_MISMATCH!>array1[2] = 23<!>
     }
 
     val fi: () -> String = {
-        <!EXPECTED_TYPE_MISMATCH!>array[2] = 23<!>
+        <!RETURN_TYPE_MISMATCH!>array[2] = 23<!>
     }
     val gi: () -> String = {
         var x = 1
-        <!EXPECTED_TYPE_MISMATCH!>x += 21<!>
+        <!RETURN_TYPE_MISMATCH!>x += 21<!>
     }
 
     var m: MyNumber = MyNumber()
@@ -47,3 +48,7 @@ class MyArray1() {
 class MyNumber() {
     operator fun inc(): MyNumber = MyNumber()
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, functionDeclaration, functionalType,
+incrementDecrementExpression, integerLiteral, lambdaLiteral, localProperty, operator, primaryConstructor,
+propertyDeclaration */

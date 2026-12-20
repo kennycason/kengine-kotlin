@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-66148
 
 interface Controller<E>
@@ -16,3 +16,6 @@ fun bar(
         foo(this).propertyForInvoke()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral,
+nullableType, thisExpression, typeParameter, typeWithExtension */

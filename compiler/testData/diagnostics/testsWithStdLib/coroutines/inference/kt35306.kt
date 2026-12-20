@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
@@ -41,3 +41,7 @@ interface Builder<T> {
 }
 
 data class Wrapped<T>(val value: T)
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, data, functionDeclaration, functionalType, integerLiteral,
+interfaceDeclaration, lambdaLiteral, nullableType, primaryConstructor, propertyDeclaration, typeParameter,
+typeWithExtension */

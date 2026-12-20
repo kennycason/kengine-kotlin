@@ -2,9 +2,8 @@ KaUsualClassType:
   abbreviation: null
   annotations: []
   classId: <local>/B
-  nullability: NON_NULLABLE
   qualifiers: [
-    qualifier:
+    KaResolvedClassTypeQualifier:
       name: B
       symbol: KaNamedClassSymbol(<local>/B)
       typeArguments: [
@@ -12,15 +11,17 @@ KaUsualClassType:
           abbreviation: null
           annotations: []
           classId: kotlin/Int
-          nullability: NON_NULLABLE
           qualifiers: [
-            qualifier:
+            KaResolvedClassTypeQualifier:
               name: Int
               symbol: KaNamedClassSymbol(kotlin/Int)
               typeArguments: []
           ]
           symbol: KaNamedClassSymbol(kotlin/Int)
           typeArguments: []
+          isMarkedNullable: false
+          isNullable: false
+          hasFlexibleNullability: false
       ]
   ]
   symbol: KaNamedClassSymbol(<local>/B)
@@ -29,16 +30,21 @@ KaUsualClassType:
       abbreviation: null
       annotations: []
       classId: kotlin/Int
-      nullability: NON_NULLABLE
       qualifiers: [
-        qualifier:
+        KaResolvedClassTypeQualifier:
           name: Int
           symbol: KaNamedClassSymbol(kotlin/Int)
           typeArguments: []
       ]
       symbol: KaNamedClassSymbol(kotlin/Int)
       typeArguments: []
+      isMarkedNullable: false
+      isNullable: false
+      hasFlexibleNullability: false
   ]
+  isMarkedNullable: false
+  isNullable: false
+  hasFlexibleNullability: false
 
 Rendered type:
 B<kotlin.Int>

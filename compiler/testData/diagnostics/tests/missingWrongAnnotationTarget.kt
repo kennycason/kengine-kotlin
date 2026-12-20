@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-53565
 
 @Target(AnnotationTarget.CLASS)
@@ -10,3 +10,6 @@ fun wrongAnnotationTargetInWhenSubject() {
         0 -> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, equalityExpression, functionDeclaration, integerLiteral, localProperty,
+propertyDeclaration, whenExpression, whenWithSubject */

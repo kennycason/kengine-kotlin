@@ -1,2 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun<!SYNTAX, SYNTAX!><!>
+
+/* GENERATED_FIR_TAGS: functionDeclaration */

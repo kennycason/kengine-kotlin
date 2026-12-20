@@ -28,7 +28,7 @@ FILE: [ResolvedTo(IMPORTS)] fileAnnotations.kt
 
 COMPILER_REQUIRED_ANNOTATIONS:
 FILE: [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[CompilerRequiredAnnotations](String())
+    @FILE:Deprecated[Unresolved](LAZY_EXPRESSION)
     @FILE:Anno[Unresolved](LAZY_EXPRESSION)
     @Target[Unresolved](LAZY_EXPRESSION) public final? [ResolvedTo(RAW_FIR)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
@@ -42,7 +42,7 @@ FILE: [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] fileAnnotations.kt
 
 COMPANION_GENERATION:
 FILE: [ResolvedTo(COMPANION_GENERATION)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[CompilerRequiredAnnotations](String())
+    @FILE:Deprecated[Unresolved](LAZY_EXPRESSION)
     @FILE:Anno[Unresolved](LAZY_EXPRESSION)
     @Target[Unresolved](LAZY_EXPRESSION) public final? [ResolvedTo(RAW_FIR)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
@@ -56,7 +56,7 @@ FILE: [ResolvedTo(COMPANION_GENERATION)] fileAnnotations.kt
 
 SUPER_TYPES:
 FILE: [ResolvedTo(SUPER_TYPES)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[CompilerRequiredAnnotations](String())
+    @FILE:Deprecated[Unresolved](LAZY_EXPRESSION)
     @FILE:Anno[Unresolved](LAZY_EXPRESSION)
     @Target[Unresolved](LAZY_EXPRESSION) public final? [ResolvedTo(RAW_FIR)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
@@ -70,9 +70,9 @@ FILE: [ResolvedTo(SUPER_TYPES)] fileAnnotations.kt
 
 TYPES:
 FILE: [ResolvedTo(TYPES)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](String())
+    @FILE:R|kotlin/Deprecated|[Types](LAZY_EXPRESSION)
     @FILE:R|one/Anno|[Types](LAZY_EXPRESSION)
-    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
+    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -84,9 +84,9 @@ FILE: [ResolvedTo(TYPES)] fileAnnotations.kt
 
 STATUS:
 FILE: [ResolvedTo(STATUS)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](String())
+    @FILE:R|kotlin/Deprecated|[Types](LAZY_EXPRESSION)
     @FILE:R|one/Anno|[Types](LAZY_EXPRESSION)
-    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
+    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -98,9 +98,9 @@ FILE: [ResolvedTo(STATUS)] fileAnnotations.kt
 
 EXPECT_ACTUAL_MATCHING:
 FILE: [ResolvedTo(EXPECT_ACTUAL_MATCHING)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](String())
+    @FILE:R|kotlin/Deprecated|[Types](LAZY_EXPRESSION)
     @FILE:R|one/Anno|[Types](LAZY_EXPRESSION)
-    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
+    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -112,9 +112,9 @@ FILE: [ResolvedTo(EXPECT_ACTUAL_MATCHING)] fileAnnotations.kt
 
 CONTRACTS:
 FILE: [ResolvedTo(CONTRACTS)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](String())
+    @FILE:R|kotlin/Deprecated|[Types](LAZY_EXPRESSION)
     @FILE:R|one/Anno|[Types](LAZY_EXPRESSION)
-    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
+    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -126,9 +126,9 @@ FILE: [ResolvedTo(CONTRACTS)] fileAnnotations.kt
 
 IMPLICIT_TYPES_BODY_RESOLVE:
 FILE: [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](String())
+    @FILE:R|kotlin/Deprecated|[Types](LAZY_EXPRESSION)
     @FILE:R|one/Anno|[Types](LAZY_EXPRESSION)
-    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
+    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -140,9 +140,9 @@ FILE: [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] fileAnnotations.kt
 
 CONSTANT_EVALUATION:
 FILE: [ResolvedTo(CONSTANT_EVALUATION)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](String())
+    @FILE:R|kotlin/Deprecated|[Types](LAZY_EXPRESSION)
     @FILE:R|one/Anno|[Types](LAZY_EXPRESSION)
-    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
+    @R|kotlin/annotation/Target|[CompilerRequiredAnnotations](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final? [ResolvedTo(COMPILER_REQUIRED_ANNOTATIONS)] annotation class Anno : R|kotlin/Annotation| {
         public? [ResolvedTo(RAW_FIR)] [ContainingClassKey=Anno] constructor([ResolvedTo(RAW_FIR)] [CorrespondingProperty=one/Anno.s] s: String): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -154,9 +154,9 @@ FILE: [ResolvedTo(CONSTANT_EVALUATION)] fileAnnotations.kt
 
 ANNOTATION_ARGUMENTS:
 FILE: [ResolvedTo(ANNOTATION_ARGUMENTS)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](message = String())
-    @FILE:R|one/Anno|[Types](s = String(anno))
-    @R|kotlin/annotation/Target|[Types](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final [ResolvedTo(STATUS)] annotation class Anno : R|kotlin/Annotation| {
+    @FILE:R|kotlin/Deprecated|[Types](message = String() [evaluated = String()])
+    @FILE:R|one/Anno|[Types](s = String(anno) [evaluated = String(anno)])
+    @R|kotlin/annotation/Target|[Types](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final [ResolvedTo(STATUS)] annotation class Anno : R|kotlin/Annotation| {
         public [ResolvedTo(STATUS)] [ContainingClassKey=Anno] constructor([ResolvedTo(STATUS)] [CorrespondingProperty=one/Anno.s] s: R|kotlin/String|): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -168,9 +168,9 @@ FILE: [ResolvedTo(ANNOTATION_ARGUMENTS)] fileAnnotations.kt
 
 BODY_RESOLVE:
 FILE: [ResolvedTo(BODY_RESOLVE)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](message = String())
-    @FILE:R|one/Anno|[Types](s = String(anno))
-    @R|kotlin/annotation/Target|[Types](Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) public final [ResolvedTo(STATUS)] annotation class Anno : R|kotlin/Annotation| {
+    @FILE:R|kotlin/Deprecated|[Types](message = String() [evaluated = String()])
+    @FILE:R|one/Anno|[Types](s = String(anno) [evaluated = String(anno)])
+    @R|kotlin/annotation/Target|[Types](AnnotationTarget#.FILE#) [compilerRequired = (allowedTargets = vararg(R|kotlin/annotation/AnnotationTarget.FILE|))] public final [ResolvedTo(STATUS)] annotation class Anno : R|kotlin/Annotation| {
         public [ResolvedTo(STATUS)] [ContainingClassKey=Anno] constructor([ResolvedTo(STATUS)] [CorrespondingProperty=one/Anno.s] s: R|kotlin/String|): R|one/Anno| {
             LAZY_super<R|kotlin/Any|>
         }
@@ -182,9 +182,9 @@ FILE: [ResolvedTo(BODY_RESOLVE)] fileAnnotations.kt
 
 FILE RAW TO BODY:
 FILE: [ResolvedTo(BODY_RESOLVE)] fileAnnotations.kt
-    @FILE:R|kotlin/Deprecated|[Types](message = String())
-    @FILE:R|one/Anno|[Types](s = String(anno))
-    @R|kotlin/annotation/Target|[Types](allowedTargets = vararg(Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|)) public final [ResolvedTo(BODY_RESOLVE)] annotation class Anno : R|kotlin/Annotation| {
+    @FILE:R|kotlin/Deprecated|[Types](message = String() [evaluated = String()])
+    @FILE:R|one/Anno|[Types](s = String(anno) [evaluated = String(anno)])
+    @R|kotlin/annotation/Target|[Types](allowedTargets = vararg(Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|) [evaluated = vararg(Q|kotlin/annotation/AnnotationTarget|.R|kotlin/annotation/AnnotationTarget.FILE|)]) public final [ResolvedTo(BODY_RESOLVE)] annotation class Anno : R|kotlin/Annotation| {
         public [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Anno] constructor([ResolvedTo(BODY_RESOLVE)] [CorrespondingProperty=one/Anno.s] s: R|kotlin/String|): R|one/Anno| {
             super<R|kotlin/Any|>()
         }

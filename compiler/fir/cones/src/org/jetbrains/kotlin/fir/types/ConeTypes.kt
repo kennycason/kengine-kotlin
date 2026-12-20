@@ -6,8 +6,6 @@
 package org.jetbrains.kotlin.fir.types
 
 import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnostic
-import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnosticWithNullability
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.model.*
 import org.jetbrains.kotlin.utils.addToStdlib.foldMap
@@ -42,6 +40,18 @@ sealed class ConeKotlinType : ConeKotlinTypeProjection(), KotlinTypeMarker, Type
 }
 
 /**
+ * Make a transformation from marker interface to cone-based type
+ *
+ * In K2 frontend context such a transformation is normally safe,
+ * as K1-based types and IR-based types cannot occur here.
+ */
+@Suppress("NOTHING_TO_INLINE")
+inline fun KotlinTypeMarker.asCone(): ConeKotlinType = this as ConeKotlinType
+
+@Deprecated(message = "This call is redundant, please just drop it", level = DeprecationLevel.ERROR)
+fun ConeKotlinType.asCone(): ConeKotlinType = this
+
+/**
  * Normally should represent a type with one related constructor, see [getConstructor],
  * but still can require unwrapping, as [ConeDefinitelyNotNullType].
  *
@@ -54,36 +64,82 @@ sealed class ConeKotlinType : ConeKotlinTypeProjection(), KotlinTypeMarker, Type
 sealed class ConeRigidType : ConeKotlinType(), RigidTypeMarker
 
 /**
+ * Make a transformation from marker interface to cone-based type
+ *
+ * In K2 frontend context such a transformation is normally safe,
+ * as K1-based types and IR-based types cannot occur here.
+ */
+@Suppress("NOTHING_TO_INLINE")
+inline fun RigidTypeMarker.asCone(): ConeRigidType = this as ConeRigidType
+
+/**
  * Normally should represent a type with one related constructor that does not require unwrapping.
  */
 sealed class ConeSimpleKotlinType : ConeRigidType(), SimpleTypeMarker
 
-class ConeClassLikeErrorLookupTag(override val classId: ClassId) : ConeClassLikeLookupTag()
+class ConeClassLikeErrorLookupTag(
+    override val classId: ClassId,
+    val diagnostic: ConeDiagnostic,
+    /**
+     * A type the error type is somehow related to, e.g., a type parameter type that is uninferred.
+     */
+    val delegatedType: ConeKotlinType? = null,
+) : ConeClassLikeLookupTag()
 
 class ConeErrorType(
-    val diagnostic: ConeDiagnostic,
+    diagnostic: ConeDiagnostic,
     val isUninferredParameter: Boolean = false,
-    val delegatedType: ConeKotlinType? = null,
+    delegatedType: ConeKotlinType? = null,
     override val typeArguments: Array<out ConeTypeProjection> = EMPTY_ARRAY,
-    override val attributes: ConeAttributes = ConeAttributes.Empty
+    override val attributes: ConeAttributes = ConeAttributes.Empty,
+    val nullable: Boolean? = null,
+    override val lookupTag: ConeClassLikeErrorLookupTag =
+        ConeClassLikeErrorLookupTag(delegatedType?.classId ?: ClassId.fromString("<error>"), diagnostic, delegatedType)
 ) : ConeClassLikeType() {
-    override val lookupTag: ConeClassLikeLookupTag
-        get() = ConeClassLikeErrorLookupTag(ClassId.fromString("<error>"))
-
     override val isMarkedNullable: Boolean
-        get() = (diagnostic as? ConeDiagnosticWithNullability)?.isNullable == true
+        get() = nullable == true
+    val diagnostic: ConeDiagnostic get() = lookupTag.diagnostic
+    val delegatedType: ConeKotlinType? get() = lookupTag.delegatedType
 
     override fun equals(other: Any?): Boolean = this === other
     override fun hashCode(): Int = System.identityHashCode(this)
 }
 
-abstract class ConeLookupTagBasedType : ConeSimpleKotlinType() {
+sealed class ConeLookupTagBasedType : ConeSimpleKotlinType() {
     abstract val lookupTag: ConeClassifierLookupTag
     abstract val isMarkedNullable: Boolean
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ConeLookupTagBasedType) return false
+
+        if (lookupTag != other.lookupTag) return false
+        if (!typeArguments.contentEquals(other.typeArguments)) return false
+        if (isMarkedNullable != other.isMarkedNullable) return false
+        if (attributes definitelyDifferFrom other.attributes) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = lookupTag.hashCode()
+        result = 31 * result + typeArguments.contentHashCode()
+        result = 31 * result + isMarkedNullable.hashCode()
+        return result
+    }
 }
 
-abstract class ConeClassLikeType : ConeLookupTagBasedType() {
+sealed class ConeClassLikeType : ConeLookupTagBasedType() {
     abstract override val lookupTag: ConeClassLikeLookupTag
+}
+
+class ConeTypeParameterType(
+    override val lookupTag: ConeTypeParameterLookupTag,
+    override val isMarkedNullable: Boolean,
+    override val attributes: ConeAttributes = ConeAttributes.Empty
+) : ConeLookupTagBasedType() {
+    override val typeArguments: Array<out ConeTypeProjection>
+        get() = EMPTY_ARRAY
 }
 
 /**
@@ -91,7 +147,17 @@ abstract class ConeClassLikeType : ConeLookupTagBasedType() {
  */
 open class ConeFlexibleType(
     val lowerBound: ConeRigidType,
-    val upperBound: ConeRigidType
+    val upperBound: ConeRigidType,
+    /**
+     * If `true`, the upper bound is a trivial, nullable copy of the lower bound.
+     *
+     * This flag is purely for optimization purposes.
+     * Callers should check this flag when they need to iterate all nested types because when it's `true`,
+     * the type arguments of [lowerBound] and [upperBound] are guaranteed to be the same,
+     * and therefore, iterating them once is enough.
+     * This prevents an exponential performance on such operations on deeply nested flexible types.
+     */
+    val isTrivial: Boolean,
 ) : ConeKotlinType(), FlexibleTypeMarker {
     final override val typeArguments: Array<out ConeTypeProjection>
         get() = lowerBound.typeArguments
@@ -106,6 +172,9 @@ open class ConeFlexibleType(
         if (other !is ConeFlexibleType) return false
 
         if (lowerBound != other.lowerBound) return false
+
+        if (isTrivial && other.isTrivial) return true
+
         if (upperBound != other.upperBound) return false
 
         return true
@@ -113,7 +182,12 @@ open class ConeFlexibleType(
 
     final override fun hashCode(): Int {
         var result = lowerBound.hashCode()
-        result = 31 * result + upperBound.hashCode()
+        // We don't use `upperBound.hashCode()` because it might lead to performance loss for trivial types.
+        // While doing something like `31 * lowerBoundResult + Boolean.hashCode(true/* markedNullable */)`
+        // to replicate `upperBound.hashCode()` behavior seems too fragile.
+        // But we want the result was different from just lowerBound's one,
+        // so we add a beautiful though random prime number.
+        result = 31 * result + 2999
         return result
     }
 }
@@ -124,7 +198,7 @@ annotation class DynamicTypeConstructor
 class ConeDynamicType @DynamicTypeConstructor constructor(
     lowerBound: ConeRigidType,
     upperBound: ConeRigidType
-) : ConeFlexibleType(lowerBound, upperBound), DynamicTypeMarker {
+) : ConeFlexibleType(lowerBound, upperBound, isTrivial = false), DynamicTypeMarker {
     companion object
 }
 
@@ -143,30 +217,17 @@ sealed interface ConeTypeConstructorMarker : TypeConstructorMarker
 
 class ConeCapturedTypeConstructor(
     val projection: ConeTypeProjection,
+    val lowerType: ConeKotlinType?,
+    val captureStatus: CaptureStatus,
     var supertypes: List<ConeKotlinType>? = null,
     val typeParameterMarker: TypeParameterMarker? = null
 ) : CapturedTypeConstructorMarker, ConeTypeConstructorMarker
 
 data class ConeCapturedType(
-    val captureStatus: CaptureStatus,
-    val lowerType: ConeKotlinType?,
     val isMarkedNullable: Boolean = false,
     val constructor: ConeCapturedTypeConstructor,
     override val attributes: ConeAttributes = ConeAttributes.Empty,
-    val isProjectionNotNull: Boolean = false
 ) : ConeSimpleKotlinType(), CapturedTypeMarker {
-
-    constructor(
-        captureStatus: CaptureStatus, lowerType: ConeKotlinType?, projection: ConeTypeProjection,
-        typeParameterMarker: TypeParameterMarker
-    ) : this(
-        captureStatus,
-        lowerType,
-        constructor = ConeCapturedTypeConstructor(
-            projection,
-            typeParameterMarker = typeParameterMarker
-        )
-    )
 
     override val typeArguments: Array<out ConeTypeProjection>
         get() = EMPTY_ARRAY
@@ -177,9 +238,7 @@ data class ConeCapturedType(
 
         other as ConeCapturedType
 
-        if (lowerType != other.lowerType) return false
         if (constructor != other.constructor) return false
-        if (captureStatus != other.captureStatus) return false
         if (isMarkedNullable != other.isMarkedNullable) return false
 
         return true
@@ -187,9 +246,7 @@ data class ConeCapturedType(
 
     override fun hashCode(): Int {
         var result = 7
-        result = 31 * result + (lowerType?.hashCode() ?: 0)
         result = 31 * result + constructor.hashCode()
-        result = 31 * result + captureStatus.hashCode()
         result = 31 * result + isMarkedNullable.hashCode()
         return result
     }
@@ -199,6 +256,7 @@ data class ConeCapturedType(
  * Types of this kind are represented as (Type & Any).
  *
  * @param original the base type for being DNN. It can be [ConeTypeVariableType], ConeTypeParameterType or [ConeCapturedType].
+ * It can be also [ConeErrorType] in a situation with uninferred parameter type diagnostic.
  */
 data class ConeDefinitelyNotNullType(
     val original: ConeSimpleKotlinType
@@ -215,7 +273,7 @@ data class ConeDefinitelyNotNullType(
 class ConeRawType private constructor(
     lowerBound: ConeRigidType,
     upperBound: ConeRigidType
-) : ConeFlexibleType(lowerBound, upperBound) {
+) : ConeFlexibleType(lowerBound, upperBound, isTrivial = false) {
     companion object {
         fun create(
             lowerBound: ConeRigidType,
@@ -239,6 +297,9 @@ class ConeRawType private constructor(
     }
 }
 
+@RequiresOptIn("When modifying an existing intersection type, consider using the `mapTypes` extension. Otherwise, make sure to not forget about upperBoundForApproximation.")
+annotation class DelicateIntersectionConstructor
+
 /**
  * This class represents so-called intersection type like T1&T2&T3 [intersectedTypes] = listOf(T1, T2, T3).
  *
@@ -257,9 +318,9 @@ class ConeRawType private constructor(
  * @param intersectedTypes collection of types to be intersected. None of them is allowed to be another intersection type.
  * @param upperBoundForApproximation a super-type (upper bound), if it's known, to be used as an approximation.
  */
-class ConeIntersectionType(
+class ConeIntersectionType @DelicateIntersectionConstructor constructor(
     val intersectedTypes: Collection<ConeKotlinType>,
-    val upperBoundForApproximation: ConeKotlinType? = null,
+    val upperBoundForApproximation: ConeKotlinType?,
 ) : ConeSimpleKotlinType(), IntersectionTypeConstructorMarker, ConeTypeConstructorMarker {
     // TODO: consider inheriting directly from ConeKotlinType (KT-70049)
     override val typeArguments: Array<out ConeTypeProjection>
@@ -286,5 +347,45 @@ class ConeIntersectionType(
     override fun hashCode(): Int {
         if (hashCode != 0) return hashCode
         return intersectedTypes.hashCode().also { hashCode = it }
+    }
+}
+
+@RequiresOptIn("Consider using ConeTypeUnifier")
+annotation class DelicateUnionConstructor
+
+/**
+ * A union type like `String? | MyError | MyOtherError`.
+ *
+ * The contract of the class is
+ *
+ * - [primaryType] must not be a union type
+ * - [richErrorTypes] must not be empty
+ * - no entry of [richErrorTypes] can be a union type.
+ * - [primaryType] can be nullable, no entry of [richErrorTypes] can be nullable.
+ */
+class ConeUnionType @DelicateUnionConstructor constructor(
+    val primaryType: ConeKotlinType,
+    val richErrorTypes: List<ConeKotlinType>,
+    override val attributes: ConeAttributes,
+) : ConeSimpleKotlinType(), ConeTypeConstructorMarker {
+    override val typeArguments: Array<out ConeTypeProjection>
+        get() = EMPTY_ARRAY
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+
+        other as ConeUnionType
+
+        if (primaryType != other.primaryType) return false
+        if (richErrorTypes != other.richErrorTypes) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = primaryType.hashCode()
+        result = 31 * result + richErrorTypes.hashCode()
+        return result
     }
 }

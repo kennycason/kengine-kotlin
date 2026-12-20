@@ -12,19 +12,19 @@ import org.gradle.api.Named
 import org.gradle.api.attributes.AttributeContainer
 import org.gradle.api.attributes.HasAttributes
 import org.gradle.api.file.FileCollection
-import org.gradle.api.file.SourceDirectorySet
 import org.gradle.api.tasks.TaskProvider
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.InternalKotlinGradlePluginApi
+import org.jetbrains.kotlin.gradle.dsl.KOTLIN_OPTIONS_DEPRECATION_MESSAGE
 import org.jetbrains.kotlin.gradle.dsl.*
-import org.jetbrains.kotlin.gradle.dsl.KotlinCommonOptionsDeprecated
-import org.jetbrains.kotlin.gradle.dsl.KotlinCompileDeprecated
+import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation.Companion.MAIN_COMPILATION_NAME
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import org.jetbrains.kotlin.tooling.core.HasMutableExtras
+import java.util.Locale.getDefault
 
 /**
  * # Kotlin compilation
- * Represents the configuration of a Kotlin Compiler invocation.
+ * Represents the configuration of a Kotlin compiler invocation.
  * The [KotlinCompilation] API is designed to ensure the correct and consistent propagation of any compilation changes
  * to all underlying tasks and configurations.
  * Use the [KotlinCompilation] API instead of getting tasks, configurations,
@@ -53,7 +53,7 @@ import org.jetbrains.kotlin.tooling.core.HasMutableExtras
  * The results of the main compilation are publishable
  * and exposed via the [KotlinTarget.apiElementsConfigurationName] consumable configuration.
  *
- Here's an example of how to use consume the outputs of the main JVM Compilation for custom processing:
+ * Here's an example of how to use the outputs of the main JVM Compilation for custom processing:
  *
  * ```kotlin
  * // build.gradle.kts
@@ -88,9 +88,14 @@ import org.jetbrains.kotlin.tooling.core.HasMutableExtras
  * There are no "main" or "test" Kotlin Compilations for the Metadata Target.
  * Instead, there is a dedicated compilation for each shared source set.
  *
+ * ## Future changes
+ *
+ * In future releases, the [KotlinCompilation] interface will no longer have a parameter of generic type.
+ * To avoid compile-time errors after updating to the latest version of the Kotlin Gradle plugin,
+ * use the [KotlinCompilationCompat] typealias.
  */
 @KotlinGradlePluginDsl
-interface KotlinCompilation<out T : KotlinCommonOptionsDeprecated> : Named,
+interface KotlinCompilation<UNUSED : KotlinAnyOptionsDeprecated> : Named,
     HasProject,
     HasMutableExtras,
     HasAttributes,
@@ -107,23 +112,24 @@ interface KotlinCompilation<out T : KotlinCommonOptionsDeprecated> : Named,
     val compilationName: String
 
     /**
-     * All [KotlinSourceSets](KotlinSourceSet) used by this compilation.
-     *
-     * Additional Kotlin source sets that can be included either via [source] or [associateWith] methods.
+     * Directly added [KotlinSourceSets](KotlinSourceSet) that are used by this compilation. I.e., doesn't contain shared source sets.
      */
     val kotlinSourceSets: Set<KotlinSourceSet>
 
     /**
      * All [KotlinSourceSets](KotlinSourceSet) used by this compilation.
-     *
-     * Additional Kotlin source sets can be included either via [source] or [associateWith] methods.
      */
     val allKotlinSourceSets: Set<KotlinSourceSet>
 
     /**
      * @suppress
      */
-    @Deprecated("Use defaultSourceSet.name instead", ReplaceWith("defaultSourceSet.name"))
+    // This API is used in IDEA to create run tasks, should be fixed via KTIJ-38347
+    @Deprecated(
+        "Use defaultSourceSet.name instead. Scheduled for removal in Kotlin 2.3",
+        ReplaceWith("defaultSourceSet.name"),
+        level = DeprecationLevel.ERROR
+    )
     val defaultSourceSetName: String get() = defaultSourceSet.name
 
     /**
@@ -194,57 +200,45 @@ interface KotlinCompilation<out T : KotlinCommonOptionsDeprecated> : Named,
         "To configure compilation compiler options use 'compileTaskProvider':\ncompilation.compileTaskProvider.configure{\n" +
                 "    compilerOptions {}\n}"
     )
-    @Suppress("DEPRECATION")
+    @Suppress("DEPRECATION_ERROR")
     val compilerOptions: HasCompilerOptions<*>
 
     /**
      * @suppress
      */
-    @Deprecated(
-        message = "Accessing task instance directly is deprecated",
-        replaceWith = ReplaceWith("compileTaskProvider")
-    )
-    val compileKotlinTask: KotlinCompileDeprecated<T>
-
-    /**
-     * @suppress
-     */
-    @Deprecated(
-        message = "Replaced with compileTaskProvider",
-        replaceWith = ReplaceWith("compileTaskProvider")
-    )
-    val compileKotlinTaskProvider: TaskProvider<out KotlinCompileDeprecated<T>>
-
-    /**
-     * @suppress
-     */
+    @Suppress("TYPEALIAS_EXPANSION_DEPRECATION_ERROR")
     @OptIn(InternalKotlinGradlePluginApi::class)
     @Deprecated(
-        message = KOTLIN_OPTIONS_DEPRECATION_MESSAGE
+        message = KOTLIN_OPTIONS_DEPRECATION_MESSAGE,
+        level = DeprecationLevel.ERROR,
     )
-    val kotlinOptions: T
+    val kotlinOptions: KotlinCommonOptionsDeprecated
 
     /**
      * @suppress
      */
+    @Suppress("TYPEALIAS_EXPANSION_DEPRECATION_ERROR")
     @OptIn(InternalKotlinGradlePluginApi::class)
     @Deprecated(
-        message = KOTLIN_OPTIONS_DEPRECATION_MESSAGE
+        message = KOTLIN_OPTIONS_DEPRECATION_MESSAGE,
+        level = DeprecationLevel.ERROR,
     )
-    fun kotlinOptions(configure: T.() -> Unit) {
-        @Suppress("DEPRECATION")
+    fun kotlinOptions(configure: KotlinCommonOptionsDeprecated.() -> Unit) {
+        @Suppress("DEPRECATION_ERROR")
         configure(kotlinOptions)
     }
 
     /**
      * @suppress
      */
+    @Suppress("TYPEALIAS_EXPANSION_DEPRECATION_ERROR")
     @OptIn(InternalKotlinGradlePluginApi::class)
     @Deprecated(
-        message = KOTLIN_OPTIONS_DEPRECATION_MESSAGE
+        message = KOTLIN_OPTIONS_DEPRECATION_MESSAGE,
+        level = DeprecationLevel.ERROR,
     )
-    fun kotlinOptions(configure: Action<@UnsafeVariance T>) {
-        @Suppress("DEPRECATION")
+    fun kotlinOptions(configure: Action<KotlinCommonOptionsDeprecated>) {
+        @Suppress("DEPRECATION_ERROR")
         configure.execute(kotlinOptions)
     }
 
@@ -281,47 +275,6 @@ interface KotlinCompilation<out T : KotlinCommonOptionsDeprecated> : Named,
     }
 
     /**
-     * Will add a [KotlinSourceSet] directly into this compilation.
-     * This method is deprecated and is soon to be removed.
-     *
-     * After this method is removed, there will be exactly one SourceSet associated with a given Kotlin compilation.
-     *
-     * To include other sources in the compilation, build a hierarchy of Source Sets instead.
-     * See: [KotlinSourceSet.dependsOn] or [KotlinTargetHierarchyDsl].
-     * This approach is most applicable if
-     * - The sources can be shared for multiple compilations
-     * - The sources shall be analyzed in a different context than [defaultSourceSet]
-     * - The project uses multiplatform and sources shall provide expects
-     *
-     * Alternatively, when just including source files from another directory,
-     * the [SourceDirectorySet] from the [defaultSourceSet] can be used.
-     * This approach is most applicable if
-     *  - sources are not intended to be shared across multiple compilations
-     *  - sources shall be analyzed in the same context as other sources in the [defaultSourceSet]
-     *
-     * Example 1: Create a new 'utils' source set and make it available to the 'main' compilation:
-     * ```kotlin
-     * kotlin {
-     *     val compilation = target.compilations.getByName("main")
-     *     val utilsSourceSet = sourceSets.create("utils")
-     *     compilation.defaultSourceSet.dependsOn(utilsSourceSet)
-     * }
-     * ```
-     *
-     * Example 2: Add 'src/utils/kotlin' to the main SourceSet
-     * ```kotlin
-     * kotlin {
-     *     val compilation = target.compilations.getByName("main")
-     *     compilation.defaultSourceSet.kotlin.srcDir("src/utils/kotlin")
-     * }
-     * ```
-     * Further details:
-     * https://kotl.in/compilation-source-deprecation
-     */
-    @Deprecated("scheduled for removal with Kotlin 2.1")
-    fun source(sourceSet: KotlinSourceSet)
-
-    /**
      * Associates the current KotlinCompilation with another KotlinCompilation.
      *
      * After this compilation will:
@@ -334,7 +287,10 @@ interface KotlinCompilation<out T : KotlinCommonOptionsDeprecated> : Named,
     /**
      * @suppress
      */
-    @Deprecated("Use 'associatedCompilations' instead", ReplaceWith("associatedCompilations.toList()"))
+    @Deprecated(
+        "Used in IDEA Import",
+        level = DeprecationLevel.HIDDEN
+    )
     val associateWith: List<KotlinCompilation<*>> get() = associatedCompilations.toList()
 
     /**
@@ -368,14 +324,56 @@ interface KotlinCompilation<out T : KotlinCommonOptionsDeprecated> : Named,
      * This property provides a unique name for the compilation based on the target name, allowing for easy distinction among them throughout the project.
      */
     val disambiguatedName
-        get() = target.disambiguationClassifier + name
+        get() = target.disambiguationClassifier + name.replaceFirstChar { it.titlecase(getDefault()) }
+
+    @Deprecated(
+        "Declaring dependencies on Compilation level is deprecated, please declare on related source set",
+        ReplaceWith("defaultSourceSet.dependencies"),
+        level = DeprecationLevel.WARNING
+    )
+    override fun dependencies(configure: KotlinDependencyHandler.() -> Unit)
+
+    @Deprecated(
+        "Declaring dependencies on Compilation level is deprecated, please declare on related source set",
+        ReplaceWith("defaultSourceSet.dependencies"),
+        level = DeprecationLevel.WARNING
+    )
+    override fun dependencies(configure: Action<KotlinDependencyHandler>)
+
+    @Deprecated(
+        "Accessing apiConfigurationName on Compilation level is deprecated, please use default source set instead",
+        ReplaceWith("defaultSourceSet.apiConfigurationName"),
+        level = DeprecationLevel.WARNING
+    )
+    override val apiConfigurationName: String
+
+    @Deprecated(
+        "Accessing implementationConfigurationName on Compilation level is deprecated, please use default source set instead",
+        ReplaceWith("defaultSourceSet.implementationConfigurationName"),
+        level = DeprecationLevel.WARNING
+    )
+    override val implementationConfigurationName: String
+
+    @Deprecated(
+        "Accessing compileOnlyConfigurationName on Compilation level is deprecated, please use default source set instead",
+        ReplaceWith("defaultSourceSet.compileOnlyConfigurationName"),
+        level = DeprecationLevel.WARNING
+    )
+    override val compileOnlyConfigurationName: String
+
+    @Deprecated(
+        "Accessing runtimeOnlyConfigurationName on Compilation level is deprecated, please use default source set instead",
+        ReplaceWith("defaultSourceSet.runtimeOnlyConfigurationName"),
+        level = DeprecationLevel.WARNING
+    )
+    override val runtimeOnlyConfigurationName: String
 }
 
 /**
  * @suppress
  */
-@Deprecated("Scheduled for removal with Kotlin 2.1")
-interface KotlinCompilationToRunnableFiles<T : KotlinCommonOptionsDeprecated> : KotlinCompilation<T> {
+@Deprecated("Scheduled for removal with Kotlin 2.3.", level = DeprecationLevel.ERROR)
+interface KotlinCompilationToRunnableFiles<T : KotlinAnyOptionsDeprecated> : KotlinCompilation<T> {
     override val runtimeDependencyConfigurationName: String
 
     override var runtimeDependencyFiles: FileCollection
@@ -384,22 +382,13 @@ interface KotlinCompilationToRunnableFiles<T : KotlinCommonOptionsDeprecated> : 
 /**
  * @suppress
  */
-@Suppress("Deprecation")
+@Suppress("Deprecation_ERROR")
 typealias DeprecatedKotlinCompilationToRunnableFiles<T> = KotlinCompilationToRunnableFiles<T>
-
 /**
  * @suppress
  */
-@Deprecated("Scheduled for removal with Kotlin 2.1")
-@Suppress("EXTENSION_SHADOWED_BY_MEMBER", "deprecation") // kept for compatibility
-val <T : KotlinCommonOptionsDeprecated> KotlinCompilation<T>.runtimeDependencyConfigurationName: String?
-    get() = (this as? KotlinCompilationToRunnableFiles<T>)?.runtimeDependencyConfigurationName
-
-/**
- * @suppress
- */
-@Deprecated("Scheduled for removal with Kotlin 2.1")
-interface KotlinCompilationWithResources<T : KotlinCommonOptionsDeprecated> : KotlinCompilation<T> {
+@Deprecated("Scheduled for removal after providing a replacement: KT-56644")
+interface KotlinCompilationWithResources<T : KotlinAnyOptionsDeprecated> : KotlinCompilation<T> {
     val processResourcesTaskName: String
 }
 
@@ -408,3 +397,13 @@ interface KotlinCompilationWithResources<T : KotlinCommonOptionsDeprecated> : Ko
  */
 @Suppress("Deprecation")
 typealias DeprecatedKotlinCompilationWithResources<T> = KotlinCompilationWithResources<T>
+
+/**
+ * Provides compile-time compatibility with changes in the [KotlinCompilation] interface.
+ */
+typealias KotlinCompilationCompat = KotlinCompilation<KotlinAnyOptionsDeprecated>
+
+/**
+ * Provides compile-time compatibility with the `kotlinOptions` DSL deprecation.
+ */
+typealias KotlinAnyOptionsDeprecated = Any

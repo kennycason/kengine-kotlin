@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -9,7 +9,6 @@ import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
-import org.jetbrains.kotlin.fakeElement
 import org.jetbrains.kotlin.fir.FirModuleData
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
 import org.jetbrains.kotlin.fir.declarations.FirVariable
@@ -17,43 +16,56 @@ import org.jetbrains.kotlin.fir.declarations.builder.buildProperty
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertyGetter
 import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertySetter
+import org.jetbrains.kotlin.fir.diagnostics.ConeSimpleDiagnostic
+import org.jetbrains.kotlin.fir.diagnostics.DiagnosticKind
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.buildErrorExpression
+import org.jetbrains.kotlin.fir.expressions.builder.buildPropertyAccessExpression
+import org.jetbrains.kotlin.fir.references.builder.buildSimpleNamedReference
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
 import org.jetbrains.kotlin.fir.types.FirTypeRef
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.SpecialNames
 
 interface DestructuringContext<T> {
     val T.returnTypeRef: FirTypeRef
     val T.name: Name
+    val T.initializerName: Name?
+    val T.isVar: Boolean
     val T.source: KtSourceElement
+    val T.initializerSource: KtSourceElement?
     fun T.extractAnnotationsTo(target: FirAnnotationContainerBuilder, containerSymbol: FirBasedSymbol<*>)
-    fun createComponentCall(container: FirVariable, entrySource: KtSourceElement?, index: Int): FirExpression {
-        return container.toComponentCall(entrySource, index)
-    }
+
+    fun interceptExpressionBuilding(
+        sourceElement: KtSourceElement?,
+        buildExpression: () -> FirExpression,
+    ): FirExpression = buildExpression()
 }
 
-fun <T> AbstractRawFirBuilder<*>.addDestructuringVariables(
+context(c: DestructuringContext<T>)
+fun <T> AbstractRawFirBuilder<*, *>.addDestructuringVariables(
     destination: MutableList<in FirVariable>,
-    c: DestructuringContext<T>,
+    context: Context<*>,
     moduleData: FirModuleData,
     container: FirVariable,
     entries: List<T>,
-    isVar: Boolean,
-    tmpVariable: Boolean,
+    kind: DestructuringKind,
+    isTmpVariable: Boolean,
     forceLocal: Boolean,
     configure: (FirVariable) -> Unit = {}
 ) {
-    if (tmpVariable) {
+    if (isTmpVariable) {
         destination += container
     }
-    for ((index, entry) in entries.withIndex()) {
+    for ([index, entry] in entries.withIndex()) {
         destination += buildDestructuringVariable(
+            context,
             moduleData,
-            c,
             container,
             entry,
-            isVar,
+            kind,
             forceLocal,
             index,
             configure,
@@ -61,39 +73,91 @@ fun <T> AbstractRawFirBuilder<*>.addDestructuringVariables(
     }
 }
 
-fun <T> AbstractRawFirBuilder<*>.buildDestructuringVariable(
+enum class DestructuringKind {
+    NameBased,
+    PositionalWithSquareBrackets,
+    PositionalWithParentheses,
+}
+
+context(c: DestructuringContext<T>)
+fun <T> AbstractRawFirBuilder<*, *>.buildDestructuringVariable(
+    context: Context<*>,
     moduleData: FirModuleData,
-    c: DestructuringContext<T>,
     container: FirVariable,
     entry: T,
-    isVar: Boolean,
+    kind: DestructuringKind,
     forceLocal: Boolean,
     index: Int,
     configure: (FirVariable) -> Unit = {}
 ): FirVariable = with(c) {
     buildProperty {
-        symbol = if (forceLocal) FirPropertySymbol(entry.name) else FirPropertySymbol(callableIdForName(entry.name))
         val localEntries = forceLocal || context.inLocalContext
-        withContainerSymbol(symbol, localEntries) {
+        symbol = when {
+            localEntries -> FirLocalPropertySymbol()
+            else -> FirRegularPropertySymbol(callableIdForName(entry.name))
+        }
+        context.withContainerSymbol(symbol, localEntries) {
             this.moduleData = moduleData
             origin = FirDeclarationOrigin.Source
             returnTypeRef = entry.returnTypeRef
             name = entry.name
-            initializer = createComponentCall(container, entry.source, index)
-            this.isVar = isVar
+            initializer = interceptExpressionBuilding(entry.source) {
+                if (kind == DestructuringKind.NameBased) {
+                    val entryFakeSource = entry.source.fakeElement(KtFakeSourceElementKind.DesugaredNameBasedDestructuring)
+                    val initializerFakeSource = entry.initializerSource?.fakeElement(KtFakeSourceElementKind.DesugaredNameBasedDestructuring) ?: entryFakeSource
+
+                    if (entry.name == SpecialNames.UNDERSCORE_FOR_UNUSED_VAR && entry.initializerName == null) {
+                        buildErrorExpression(
+                            initializerFakeSource,
+                            ConeSimpleDiagnostic(
+                                "Underscore without renaming in destructuring",
+                                DiagnosticKind.UnderscoreWithoutRenamingInDestructuring
+                            )
+                        )
+                    } else {
+                        buildPropertyAccessExpression {
+                            source = initializerFakeSource
+                            explicitReceiver = generateResolvedAccessExpression(entryFakeSource, container)
+                            calleeReference = buildSimpleNamedReference {
+                                this.source = initializerFakeSource
+                                name = entry.initializerName ?: entry.name
+                            }
+                        }
+                    }
+                } else {
+                    container.toComponentCall(
+                        entrySource = entry.source,
+                        index = index,
+                        initializerName = entry.initializerName ?: entry.name,
+                        isShortFormWithParentheses = kind == DestructuringKind.PositionalWithParentheses
+                    )
+                }
+            }
+            this.isVar = entry.isVar
             source = entry.source
-            isLocal = localEntries
             status = FirDeclarationStatusImpl(if (localEntries) Visibilities.Local else Visibilities.Public, Modality.FINAL)
-            entry.extractAnnotationsTo(this, context.containerSymbol)
+            isLocal = localEntries
+            context.containerSymbolIfAny?.let { entry.extractAnnotationsTo(this, it) }
             if (!localEntries) {
+                dispatchReceiverType = currentDispatchReceiverType(context)
                 getter = FirDefaultPropertyGetter(
-                    source?.fakeElement(KtFakeSourceElementKind.DefaultAccessor), moduleData,
-                    FirDeclarationOrigin.Source, returnTypeRef, Visibilities.Public, symbol,
+                    source = source?.fakeElement(KtFakeSourceElementKind.DefaultAccessor.Getter),
+                    moduleData = moduleData,
+                    origin = FirDeclarationOrigin.Source,
+                    propertyTypeRef = returnTypeRef,
+                    visibility = Visibilities.Public,
+                    propertySymbol = symbol,
+                    modality = Modality.FINAL,
                 )
-                if (isVar) {
+                if (entry.isVar) {
                     setter = FirDefaultPropertySetter(
-                        source?.fakeElement(KtFakeSourceElementKind.DefaultAccessor), moduleData,
-                        FirDeclarationOrigin.Source, returnTypeRef, Visibilities.Public, symbol,
+                        source = source?.fakeElement(KtFakeSourceElementKind.DefaultAccessor.Setter),
+                        moduleData = moduleData,
+                        origin = FirDeclarationOrigin.Source,
+                        propertyTypeRef = returnTypeRef,
+                        visibility = Visibilities.Public,
+                        propertySymbol = symbol,
+                        modality = Modality.FINAL,
                     )
                 }
             }

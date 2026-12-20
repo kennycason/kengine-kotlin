@@ -8,16 +8,15 @@ package org.jetbrains.kotlin.incremental.classpathDiff
 import com.intellij.openapi.util.io.FileUtil
 import org.jetbrains.kotlin.build.report.DoNothingICReporter
 import org.jetbrains.kotlin.build.report.debug
-import org.jetbrains.kotlin.build.report.metrics.BuildMetricsReporter
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildPerformanceMetric
-import org.jetbrains.kotlin.build.report.metrics.GradleBuildTime
+import org.jetbrains.kotlin.build.report.metrics.*
 import org.jetbrains.kotlin.build.report.metrics.measure
+import org.jetbrains.kotlin.buildtools.api.jvm.ClassSnapshotGranularity.CLASS_LEVEL
+import org.jetbrains.kotlin.buildtools.api.jvm.ClassSnapshotGranularity.CLASS_MEMBER_LEVEL
 import org.jetbrains.kotlin.incremental.*
 import org.jetbrains.kotlin.incremental.classpathDiff.BreadthFirstSearch.findReachableNodes
-import org.jetbrains.kotlin.incremental.classpathDiff.ClasspathSnapshotShrinker.shrinkClasspath
 import org.jetbrains.kotlin.incremental.classpathDiff.ImpactedSymbolsComputer.computeImpactedSymbols
-import org.jetbrains.kotlin.incremental.storage.ListExternalizer
-import org.jetbrains.kotlin.incremental.storage.loadFromFile
+import org.jetbrains.kotlin.incremental.snapshots.LazyClasspathSnapshot
+import org.jetbrains.kotlin.incremental.snapshots.LazySnapshotLoadingMetrics
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -25,7 +24,7 @@ import org.jetbrains.kotlin.resolve.sam.SAM_LOOKUP_NAME
 import java.util.*
 
 /** Computes changes between two [ClasspathSnapshot]s .*/
-object ClasspathChangesComputer {
+internal object ClasspathChangesComputer {
 
     /**
      * Computes changes between the current and previous classpath, plus unchanged elements that are impacted by the changes.
@@ -34,41 +33,26 @@ object ClasspathChangesComputer {
      * classpath must not contain duplicate classes.
      */
     fun computeClasspathChanges(
-        classpathSnapshotFiles: ClasspathSnapshotFiles,
         lookupStorage: LookupStorage,
-        storeCurrentClasspathSnapshotForReuse: (currentClasspathSnapshot: List<AccessibleClassSnapshot>, shrunkCurrentClasspathAgainstPreviousLookups: List<AccessibleClassSnapshot>) -> Unit,
-        reporter: ClasspathSnapshotBuildReporter
+        lazyClasspathSnapshot: LazyClasspathSnapshot,
+        reporter: ClasspathSnapshotBuildReporter,
     ): ProgramSymbolSet {
-        val currentClasspathSnapshot = reporter.measure(GradleBuildTime.LOAD_CURRENT_CLASSPATH_SNAPSHOT) {
-            val classpathSnapshot =
-                CachedClasspathSnapshotSerializer.load(classpathSnapshotFiles.currentClasspathEntrySnapshotFiles, reporter)
-            reporter.measure(GradleBuildTime.REMOVE_DUPLICATE_CLASSES) {
-                classpathSnapshot.removeDuplicateAndInaccessibleClasses()
-            }
-        }
-        val shrunkCurrentClasspathAgainstPreviousLookups = reporter.measure(GradleBuildTime.SHRINK_CURRENT_CLASSPATH_SNAPSHOT) {
-            shrinkClasspath(
-                currentClasspathSnapshot, lookupStorage,
-                ClasspathSnapshotShrinker.MetricsReporter(
-                    reporter,
-                    GradleBuildTime.GET_LOOKUP_SYMBOLS, GradleBuildTime.FIND_REFERENCED_CLASSES, GradleBuildTime.FIND_TRANSITIVELY_REFERENCED_CLASSES
-                )
-            )
-        }
+        val currentClasspathSnapshot =
+            lazyClasspathSnapshot.getCurrentClasspathSnapshot(LazySnapshotLoadingMetrics.OnClasspathDiffComputation)
+        val shrunkCurrentClasspathAgainstPreviousLookups = lazyClasspathSnapshot
+            .getComputedShrunkClasspathAgainstPreviousLookups(lookupStorage, LazySnapshotLoadingMetrics.OnClasspathDiffComputation)
         reporter.debug {
             "Shrunk current classpath snapshot for diffing," +
                     " retained ${shrunkCurrentClasspathAgainstPreviousLookups.size} / ${currentClasspathSnapshot.size} classes"
         }
-        storeCurrentClasspathSnapshotForReuse(currentClasspathSnapshot, shrunkCurrentClasspathAgainstPreviousLookups)
 
-        val shrunkPreviousClasspathSnapshot = reporter.measure(GradleBuildTime.LOAD_SHRUNK_PREVIOUS_CLASSPATH_SNAPSHOT) {
-            ListExternalizer(AccessibleClassSnapshotExternalizer).loadFromFile(classpathSnapshotFiles.shrunkPreviousClasspathSnapshotFile)
-        }
+        val shrunkPreviousClasspathSnapshot = lazyClasspathSnapshot
+            .getSavedShrunkClasspathAgainstPreviousLookups(LazySnapshotLoadingMetrics.OnClasspathDiffComputation)
         reporter.debug {
             "Loaded shrunk previous classpath snapshot for diffing, found ${shrunkPreviousClasspathSnapshot.size} classes"
         }
 
-        return reporter.measure(GradleBuildTime.COMPUTE_CHANGED_AND_IMPACTED_SET) {
+        return reporter.measure(COMPUTE_CHANGED_AND_IMPACTED_SET) {
             computeChangedAndImpactedSet(shrunkCurrentClasspathAgainstPreviousLookups, shrunkPreviousClasspathSnapshot, reporter)
         }
     }
@@ -81,26 +65,26 @@ object ClasspathChangesComputer {
     fun computeChangedAndImpactedSet(
         currentClassSnapshots: List<AccessibleClassSnapshot>,
         previousClassSnapshots: List<AccessibleClassSnapshot>,
-        reporter: ClasspathSnapshotBuildReporter
+        reporter: ClasspathSnapshotBuildReporter,
     ): ProgramSymbolSet {
         val currentClasses: Map<ClassId, AccessibleClassSnapshot> = currentClassSnapshots.associateBy { it.classId }
         val previousClasses: Map<ClassId, AccessibleClassSnapshot> = previousClassSnapshots.associateBy { it.classId }
 
-        val changedCurrentClasses: List<AccessibleClassSnapshot> = currentClasses.mapNotNull { (classId, currentClass) ->
+        val changedCurrentClasses: List<AccessibleClassSnapshot> = currentClasses.mapNotNull { [classId, currentClass] ->
             val previousClass = previousClasses[classId]
             if (previousClass == null || currentClass.classAbiHash != previousClass.classAbiHash) {
                 currentClass
             } else null
         }
 
-        val changedPreviousClasses: List<AccessibleClassSnapshot> = previousClasses.mapNotNull { (classId, previousClass) ->
+        val changedPreviousClasses: List<AccessibleClassSnapshot> = previousClasses.mapNotNull { [classId, previousClass] ->
             val currentClass = currentClasses[classId]
             if (currentClass == null || currentClass.classAbiHash != previousClass.classAbiHash) {
                 previousClass
             } else null
         }
 
-        val changedSet = reporter.measure(GradleBuildTime.COMPUTE_CLASS_CHANGES) {
+        val changedSet = reporter.measure(COMPUTE_CLASS_CHANGES) {
             computeClassChanges(changedCurrentClasses, changedPreviousClasses, reporter)
         }
         reporter.reportVerboseWithLimit { "Changed set = ${changedSet.toDebugString()}" }
@@ -109,7 +93,7 @@ object ClasspathChangesComputer {
             return changedSet
         }
 
-        val changedAndImpactedSet = reporter.measure(GradleBuildTime.COMPUTE_IMPACTED_SET) {
+        val changedAndImpactedSet = reporter.measure(COMPUTE_IMPACTED_SET) {
             // Note that changes may contain added symbols (they can also impact recompilation -- see examples in JavaClassChangesComputer).
             // So ideally, the result should be:
             //     computeImpactedSymbols(changes = changesOnPreviousClasspath, allClasses = classesOnPreviousClasspath) +
@@ -144,21 +128,21 @@ object ClasspathChangesComputer {
     private fun computeClassChanges(
         currentClassSnapshots: List<AccessibleClassSnapshot>,
         previousClassSnapshots: List<AccessibleClassSnapshot>,
-        metrics: BuildMetricsReporter<GradleBuildTime, GradleBuildPerformanceMetric>
+        metrics: BuildMetricsReporter<BuildTimeMetric, BuildPerformanceMetric>,
     ): ProgramSymbolSet {
-        val (currentKotlinClassSnapshots, currentJavaClassSnapshots) = currentClassSnapshots.partition { it is KotlinClassSnapshot }
-        val (previousKotlinClassSnapshots, previousJavaClassSnapshots) = previousClassSnapshots.partition { it is KotlinClassSnapshot }
+        val [currentKotlinClassSnapshots, currentJavaClassSnapshots] = currentClassSnapshots.partition { it is KotlinClassSnapshot }
+        val [previousKotlinClassSnapshots, previousJavaClassSnapshots] = previousClassSnapshots.partition { it is KotlinClassSnapshot }
 
         @Suppress("UNCHECKED_CAST")
-        val kotlinClassChanges = metrics.measure(GradleBuildTime.COMPUTE_KOTLIN_CLASS_CHANGES) {
+        val kotlinClassChanges = metrics.measure(COMPUTE_KOTLIN_CLASS_CHANGES) {
             computeKotlinClassChanges(
                 currentKotlinClassSnapshots as List<KotlinClassSnapshot>,
-                previousKotlinClassSnapshots as List<KotlinClassSnapshot>
+                previousKotlinClassSnapshots as List<KotlinClassSnapshot>,
             )
         }
 
         @Suppress("UNCHECKED_CAST")
-        val javaClassChanges = metrics.measure(GradleBuildTime.COMPUTE_JAVA_CLASS_CHANGES) {
+        val javaClassChanges = metrics.measure(COMPUTE_JAVA_CLASS_CHANGES) {
             JavaClassChangesComputer.compute(
                 currentJavaClassSnapshots as List<JavaClassSnapshot>,
                 previousJavaClassSnapshots as List<JavaClassSnapshot>
@@ -170,20 +154,42 @@ object ClasspathChangesComputer {
 
     private fun computeKotlinClassChanges(
         currentClassSnapshots: List<KotlinClassSnapshot>,
-        previousClassSnapshots: List<KotlinClassSnapshot>
+        previousClassSnapshots: List<KotlinClassSnapshot>,
     ): ProgramSymbolSet {
-        val (coarseGrainedCurrentClassSnapshots, fineGrainedCurrentClassSnapshots) =
-            currentClassSnapshots.partition { it.classMemberLevelSnapshot == null }
-        val (coarseGrainedPreviousClassSnapshots, fineGrainedPreviousClassSnapshots) =
-            previousClassSnapshots.partition { it.classMemberLevelSnapshot == null }
+        val granularityChangedClassIds = findClassesWithGranularityChange(currentClassSnapshots, previousClassSnapshots)
+
+        val [coarseGrainedCurrentClassSnapshots, fineGrainedCurrentClassSnapshots] = currentClassSnapshots.partition {
+            it.classMemberLevelSnapshot == null || it.classId in granularityChangedClassIds
+        }
+        val [coarseGrainedPreviousClassSnapshots, fineGrainedPreviousClassSnapshots] = previousClassSnapshots.partition {
+            it.classMemberLevelSnapshot == null || it.classId in granularityChangedClassIds
+        }
 
         return computeCoarseGrainedKotlinClassChanges(coarseGrainedCurrentClassSnapshots, coarseGrainedPreviousClassSnapshots) +
                 computeFineGrainedKotlinClassChanges(fineGrainedCurrentClassSnapshots, fineGrainedPreviousClassSnapshots)
     }
 
+    /**
+     * Identifies classes where granularity changed between previous and current snapshots (e.g., a dependency
+     * switched from [CLASS_MEMBER_LEVEL] to [CLASS_LEVEL] or vice versa). For such classes, we can only compare at the coarse (class)
+     * level since one side lacks member-level data.
+     */
+    private fun findClassesWithGranularityChange(
+        currentClassSnapshots: List<KotlinClassSnapshot>,
+        previousClassSnapshots: List<KotlinClassSnapshot>,
+    ): MutableSet<ClassId> {
+        val currentByClassId = currentClassSnapshots.associateBy { it.classId }
+        val previousByClassId = previousClassSnapshots.associateBy { it.classId }
+        val granularityChangedClassIds = (currentByClassId.keys intersect previousByClassId.keys).filterTo(mutableSetOf()) { classId ->
+            (currentByClassId.getValue(classId).classMemberLevelSnapshot == null) !=
+                    (previousByClassId.getValue(classId).classMemberLevelSnapshot == null)
+        }
+        return granularityChangedClassIds
+    }
+
     private fun computeCoarseGrainedKotlinClassChanges(
         currentClassSnapshots: List<KotlinClassSnapshot>,
-        previousClassSnapshots: List<KotlinClassSnapshot>
+        previousClassSnapshots: List<KotlinClassSnapshot>,
     ): ProgramSymbolSet {
         // Note: We have removed unchanged classes earlier in computeChangedAndImpactedSet method, so here we only have changed classes.
         return ProgramSymbolSet.Collector().run {
@@ -200,7 +206,7 @@ object ClasspathChangesComputer {
 
     private fun computeFineGrainedKotlinClassChanges(
         currentClassSnapshots: List<KotlinClassSnapshot>,
-        previousClassSnapshots: List<KotlinClassSnapshot>
+        previousClassSnapshots: List<KotlinClassSnapshot>,
     ): ProgramSymbolSet {
         val workingDir =
             FileUtil.createTempDirectory(this::class.java.simpleName, "_WorkingDir_${UUID.randomUUID()}", /* deleteOnExit */ true)
@@ -300,7 +306,7 @@ object ClasspathChangesComputer {
         val changedProgramSymbols = dirtyLookupSymbols.toProgramSymbolSet(allClasses)
 
         // Check whether there is any info in this DirtyData that has not yet been converted to `changedProgramSymbols`
-        val (changedLookupSymbols, changedFqNames) = changedProgramSymbols.toChangesEither().let {
+        val [changedLookupSymbols, changedFqNames] = changedProgramSymbols.toChangesEither().let {
             it.lookupSymbols.toSet() to it.fqNames.toSet()
         }
         val unmatchedLookupSymbols = this.dirtyLookupSymbols.toMutableSet().also {
@@ -410,7 +416,7 @@ private object ImpactedSymbolsComputer {
             }
 
             // Package members are currently not impacted, so we just copy the original set over
-            changes.packageMembers.forEach { (packageFqName, memberNames) ->
+            changes.packageMembers.forEach { [packageFqName, memberNames] ->
                 addPackageMembers(packageFqName, memberNames)
             }
         }.getResult()

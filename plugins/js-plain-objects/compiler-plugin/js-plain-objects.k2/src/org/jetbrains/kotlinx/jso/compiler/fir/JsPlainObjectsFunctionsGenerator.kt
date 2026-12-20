@@ -1,27 +1,34 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlinx.jspo.compiler.fir
 
+import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.*
-import org.jetbrains.kotlin.fir.analysis.checkers.getContainingClassSymbol
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
+import org.jetbrains.kotlin.fir.builder.FirAnnotationContainerBuilder
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
-import org.jetbrains.kotlin.fir.declarations.FirSimpleFunction
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
 import org.jetbrains.kotlin.fir.declarations.builder.buildRegularClass
-import org.jetbrains.kotlin.fir.declarations.builder.buildSimpleFunction
+import org.jetbrains.kotlin.fir.declarations.builder.buildNamedFunction
 import org.jetbrains.kotlin.fir.declarations.builder.buildTypeParameterCopy
 import org.jetbrains.kotlin.fir.declarations.builder.buildValueParameter
 import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.declarations.origin
 import org.jetbrains.kotlin.fir.declarations.utils.isCompanion
+import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
+import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationArgumentMapping
+import org.jetbrains.kotlin.fir.expressions.builder.buildLiteralExpression
 import org.jetbrains.kotlin.fir.expressions.builder.buildPropertyAccessExpression
+import org.jetbrains.kotlin.fir.expressions.impl.FirEmptyAnnotationArgumentMapping
 import org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension
 import org.jetbrains.kotlin.fir.extensions.MemberGenerationContext
 import org.jetbrains.kotlin.fir.extensions.NestedClassGenerationContext
@@ -35,12 +42,12 @@ import org.jetbrains.kotlin.fir.scopes.kotlinScopeProvider
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
-import org.jetbrains.kotlin.name.CallableId
-import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.name.SpecialNames
+import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
+import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlinx.jspo.compiler.fir.services.ClassProperty
 import org.jetbrains.kotlinx.jspo.compiler.fir.services.jsPlainObjectPropertiesProvider
 import org.jetbrains.kotlinx.jspo.compiler.resolve.JsPlainObjectsPluginKey
 import org.jetbrains.kotlinx.jspo.compiler.resolve.StandardIds
@@ -63,13 +70,17 @@ import org.jetbrains.kotlinx.jspo.compiler.resolve.StandardIds
  * ```
  * external interface Admin {
  *   val chat: Chat
+ *   val email: String?
  *
- *  inline fun copy(chat: Chat = this.chat, email: String = this.email): Admin =
- *      Admin.Companion.invoke(chat, name)
- *
+ *   @JsExport.Ignore
  *   companion object {
+ *      @JsNoDispatchReceiver
  *      inline operator fun invoke(chat: Chat, email: String? = VOID): Admin =
  *          js("{ chat: chat, name: name }")
+ *
+ *      @JsNoDispatchReceiver
+ *      inline fun copy(source: Admin, chat: Chat = VOID, email: String = VOID): Admin =
+ *          js("Object.assign({}, source, { chat: chat, email: email })")
  *   }
  * }
  * ```
@@ -113,7 +124,11 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
     }
 
     private fun generateCompanionDeclaration(owner: FirRegularClassSymbol): FirRegularClassSymbol? {
-        if (owner.companionObjectSymbol != null) return null
+        @OptIn(SymbolInternals::class)
+        if (owner.companionObjectSymbol != null) {
+            return null
+        }
+
         val classId = owner.classId.createNestedClassId(SpecialNames.DEFAULT_NAME_FOR_COMPANION_OBJECT)
         return buildRegularClass {
             resolvePhase = FirResolvePhase.BODY_RESOLVE
@@ -131,16 +146,16 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
             }
             name = classId.shortClassName
             symbol = FirRegularClassSymbol(classId)
+            annotateWith(JsStandardClassIds.Annotations.JsExportIgnore)
+            source = owner.source?.fakeElement(KtFakeSourceElementKind.PluginGenerated.Default)
+            superTypeRefs += session.builtinTypes.anyType
         }.symbol
     }
 
     override fun getCallableNamesForClass(classSymbol: FirClassSymbol<*>, context: MemberGenerationContext): Set<Name> {
         val outerClass = classSymbol.getContainingClassSymbol()
-        return when {
-            classSymbol.isCompanion && outerClass?.isJsPlainObject == true -> setOf(OperatorNameConventions.INVOKE)
-            classSymbol.isJsPlainObject -> setOf(StandardNames.DATA_CLASS_COPY)
-            else -> emptySet()
-        }
+        if (!classSymbol.isCompanion || outerClass?.isJsPlainObject != true) return emptySet()
+        return setOf(OperatorNameConventions.INVOKE, StandardNames.DATA_CLASS_COPY)
     }
 
     override fun generateFunctions(callableId: CallableId, context: MemberGenerationContext?): List<FirNamedFunctionSymbol> {
@@ -151,7 +166,8 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
 
         return when (callableId.callableName) {
             StandardNames.DATA_CLASS_COPY -> {
-                containingClass
+                possibleInterface
+                    ?.takeIf { context.owner.isCompanion }
                     ?.let { factoryFqNamesToJsPlainObjectsInterface[it.asSingleFqName()] }
                     ?.let { listOf(createJsPlainObjectCopyFunction(callableId, context.owner, it).symbol) } ?: emptyList()
             }
@@ -169,9 +185,9 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
         callableId: CallableId,
         parent: FirClassSymbol<*>,
         jsPlainObjectInterface: FirRegularClassSymbol,
-    ): FirSimpleFunction {
-        return createJsPlainObjectsFunction(callableId, parent, jsPlainObjectInterface) {
-            runIf(resolvedReturnTypeRef.coneType.isMarkedOrFlexiblyNullable) {
+    ): FirNamedFunction {
+        return createJsPlainObjectsFunction(callableId, parent, jsPlainObjectInterface, isOperator = true) {
+            runIf(resolvedTypeRef.coneType.isMarkedOrFlexiblyNullable) {
                 buildPropertyAccessExpression {
                     calleeReference = buildResolvedNamedReference {
                         name = StandardIds.VOID_PROPERTY_NAME
@@ -187,8 +203,8 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
         callableId: CallableId,
         parent: FirClassSymbol<*>,
         jsPlainObjectInterface: FirRegularClassSymbol,
-    ): FirSimpleFunction {
-        return createJsPlainObjectsFunction(callableId, parent, jsPlainObjectInterface) {
+    ): FirNamedFunction {
+        return createJsPlainObjectsFunction(callableId, parent, jsPlainObjectInterface, includeJsPlainObjectInterfaceAsParameter = true) {
             buildPropertyAccessExpression {
                 calleeReference = buildResolvedNamedReference {
                     name = StandardIds.VOID_PROPERTY_NAME
@@ -204,8 +220,10 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
         callableId: CallableId,
         parent: FirClassSymbol<*>,
         jsPlainObjectInterface: FirRegularClassSymbol,
-        getParameterDefaultValueFromProperty: FirPropertySymbol.() -> FirExpression?
-    ): FirSimpleFunction {
+        isOperator: Boolean = false,
+        includeJsPlainObjectInterfaceAsParameter: Boolean = false,
+        getParameterDefaultValueFromProperty: ClassProperty.() -> FirExpression?
+    ): FirNamedFunction {
         var typeParameterSubstitutor: ConeSubstitutor? = null
         val jsPlainObjectProperties = session.jsPlainObjectPropertiesProvider.getJsPlainObjectsPropertiesForClass(jsPlainObjectInterface)
 
@@ -213,7 +231,7 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
         val jsPlainObjectInterfaceDefaultType = jsPlainObjectInterface.defaultType()
         val typeParameterSubstitutionMap = mutableMapOf<FirTypeParameterSymbol, ConeKotlinType>()
 
-        return buildSimpleFunction {
+        return buildNamedFunction {
             val functionalSymbol = FirNamedFunctionSymbol(callableId)
 
             moduleData = jsPlainObjectInterface.moduleData
@@ -221,6 +239,7 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
             origin = JsPlainObjectsPluginKey.origin
             symbol = functionalSymbol
             name = callableId.callableName
+            source = jsPlainObjectInterface.source?.fakeElement(KtFakeSourceElementKind.PluginGenerated.Default)
 
             status = FirResolvedDeclarationStatusImpl(
                 Visibilities.Public,
@@ -228,18 +247,21 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
                 Visibilities.Public.toEffectiveVisibility(parent, forClass = true)
             ).apply {
                 isInline = true
-                isOperator = true
+                isOverride = false
+                this.isOperator = isOperator
             }
+            isLocal = parent.isLocal
 
+            annotateWith(JsStandardClassIds.Annotations.JsExportIgnore)
 
-            if (parent.isCompanion && jsPlainObjectInterface.typeParameterSymbols.isNotEmpty()) {
+            if (jsPlainObjectInterface.typeParameterSymbols.isNotEmpty()) {
                 jsPlainObjectInterface.typeParameterSymbols.mapTo(typeParameters) {
                     val typeParameter = buildTypeParameterCopy(it.fir) {
                         origin = JsPlainObjectsPluginKey.origin
                         symbol = FirTypeParameterSymbol()
                         containingDeclarationSymbol = functionalSymbol
                     }
-                    typeParameterSubstitutionMap[it] = ConeTypeParameterTypeImpl(
+                    typeParameterSubstitutionMap[it] = ConeTypeParameterType(
                         typeParameter.symbol.toLookupTag(), isMarkedNullable = false
                     )
                     typeParameter
@@ -265,11 +287,31 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
             }
 
             returnTypeRef = replacedJsPlainObjectType
-            dispatchReceiverType =
-                if (parent.isCompanion) parent.defaultType() else replacedJsPlainObjectType.coneType as ConeSimpleKotlinType
+            dispatchReceiverType = parent.defaultType().withNullability(true, session.typeContext)
+
+            annotateWith(JsStandardClassIds.Annotations.JsNoDispatchReceiver)
+
+            if (includeJsPlainObjectInterfaceAsParameter) {
+                val sourceVariableName = Name.identifier("source")
+
+                valueParameters += buildValueParameter {
+                    moduleData = session.moduleData
+                    origin = JsPlainObjectsPluginKey.origin
+                    returnTypeRef = replacedJsPlainObjectType
+                    name = sourceVariableName
+                    symbol = FirValueParameterSymbol()
+                    isCrossinline = false
+                    isNoinline = true
+                    isVararg = false
+                    resolvePhase = FirResolvePhase.BODY_RESOLVE
+                    containingDeclarationSymbol = this@buildNamedFunction.symbol
+                }
+            }
 
             jsPlainObjectProperties.mapTo(valueParameters) {
-                val typeRef = it.resolvedReturnTypeRef
+                val typeRef = it.resolvedTypeRef
+                val jsName = it.jsName
+
                 buildValueParameter {
                     moduleData = session.moduleData
                     origin = JsPlainObjectsPluginKey.origin
@@ -277,15 +319,42 @@ class JsPlainObjectsFunctionsGenerator(session: FirSession) : FirDeclarationGene
                         typeRef.withReplacedConeType(subst.substituteOrNull(typeRef.coneType))
                     } ?: typeRef
                     name = it.name
-                    symbol = FirValueParameterSymbol(it.name)
+                    symbol = FirValueParameterSymbol()
                     isCrossinline = false
                     isNoinline = true
                     isVararg = false
                     resolvePhase = FirResolvePhase.BODY_RESOLVE
-                    containingFunctionSymbol = this@buildSimpleFunction.symbol
+                    containingDeclarationSymbol = this@buildNamedFunction.symbol
                     defaultValue = it.getParameterDefaultValueFromProperty()
+                    source = it.source?.fakeElement(KtFakeSourceElementKind.PluginGenerated.Default)
+
+                    jsName?.let { name ->
+                        annotateWith(JsStandardClassIds.Annotations.JsName) {
+                            this[StandardNames.NAME] =
+                                buildLiteralExpression(null, ConstantValueKind.String, name, setType = true)
+                        }
+                    }
                 }
             }
         }.also(functionTarget::bind)
+    }
+
+    private fun FirAnnotationContainerBuilder.annotateWith(
+        classId: ClassId,
+        fillArguments: (MutableMap<Name, FirExpression>.() -> Unit)? = null
+    ) {
+        annotations += buildAnnotation {
+            annotationTypeRef = buildResolvedTypeRef {
+                coneType = classId.toLookupTag()
+                    .constructClassType(typeArguments = ConeTypeProjection.EMPTY_ARRAY, isMarkedNullable = false)
+            }
+            argumentMapping = when (fillArguments) {
+                null -> FirEmptyAnnotationArgumentMapping
+                else -> buildAnnotationArgumentMapping {
+                    mapping.fillArguments()
+                }
+            }
+
+        }
     }
 }

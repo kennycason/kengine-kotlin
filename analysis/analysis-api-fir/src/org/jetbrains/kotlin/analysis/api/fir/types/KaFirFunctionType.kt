@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -17,15 +17,17 @@ import org.jetbrains.kotlin.analysis.api.fir.types.qualifiers.UsualClassTypeQual
 import org.jetbrains.kotlin.analysis.api.fir.utils.buildAbbreviatedType
 import org.jetbrains.kotlin.analysis.api.fir.utils.createPointer
 import org.jetbrains.kotlin.analysis.api.impl.base.KaBaseContextReceiver
+import org.jetbrains.kotlin.analysis.api.impl.base.resolution.KaBaseFunctionValueParameter
 import org.jetbrains.kotlin.analysis.api.lifetime.KaLifetimeToken
 import org.jetbrains.kotlin.analysis.api.lifetime.withValidityAssertion
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.types.*
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.errorWithFirSpecificEntries
-import org.jetbrains.kotlin.analysis.utils.errors.requireIsInstance
+import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
+import org.jetbrains.kotlin.fir.resolve.transformers.ensureResolvedTypeDeclaration
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.utils.addToStdlib.requireIsInstance
 
 internal class KaFirFunctionType(
     override val coneType: ConeClassLikeTypeImpl,
@@ -53,7 +55,16 @@ internal class KaFirFunctionType(
             KaFirAnnotationListForType.create(coneType, builder)
         }
 
-    override val nullability: KaTypeNullability get() = withValidityAssertion { KaTypeNullability.create(coneType.isMarkedNullable) }
+    @Deprecated(
+        "Use `isMarkedNullable`, `isNullable` or `hasFlexibleNullability` instead. See KDocs for the migration guide",
+        replaceWith = ReplaceWith("this.isMarkedNullable"),
+        level = DeprecationLevel.HIDDEN,
+    )
+    @Suppress("DEPRECATION_ERROR")
+    override val nullability: KaTypeNullability
+        get() = withValidityAssertion {
+            if (coneType.isMarkedNullable) KaTypeNullability.NULLABLE else KaTypeNullability.NON_NULLABLE
+        }
 
     override val abbreviation: KaUsualClassType?
         get() = withValidityAssertion {
@@ -65,19 +76,24 @@ internal class KaFirFunctionType(
     override val isReflectType: Boolean
         get() = withValidityAssertion { coneType.functionTypeKind(builder.rootSession)?.isReflectType == true }
 
+    @Deprecated("Use `parameters.size` instead. See KT-80545", replaceWith = ReplaceWith("parameters.size"))
     override val arity: Int get() = withValidityAssertion { parameterTypes.size }
 
+    override val contextParameterTypes: List<KaType>
+        get() = withValidityAssertion {
+            coneType.contextParameterTypes(builder.rootSession).map { it.buildKtType() }
+        }
+
+    @Deprecated("Context receivers in function types are deprecated. Use `contextParameterTypes` instead.")
     @KaExperimentalApi
     override val contextReceivers: List<KaContextReceiver>
         get() = withValidityAssertion {
-            coneType.contextReceiversTypes(builder.rootSession)
-                .map {
-                    // Context receivers in function types may not have labels, hence the `null` label.
-                    KaBaseContextReceiver(it.buildKtType(), label = null, token)
-                }
+            // Context receivers in function types may not have labels, hence the `null` label.
+            contextParameterTypes.map { KaBaseContextReceiver(it, label = null, token) }
         }
 
-    override val hasContextReceivers: Boolean get() = withValidityAssertion { contextReceivers.isNotEmpty() }
+    @Deprecated("Use `hasContextParameters` instead.", ReplaceWith("hasContextParameters"))
+    override val hasContextReceivers: Boolean get() = withValidityAssertion { contextParameterTypes.isNotEmpty() }
 
     override val receiverType: KaType?
         get() = withValidityAssertion {
@@ -89,6 +105,20 @@ internal class KaFirFunctionType(
     override val parameterTypes: List<KaType>
         get() = withValidityAssertion {
             coneType.valueParameterTypesWithoutReceivers(builder.rootSession).map { it.buildKtType() }
+        }
+
+    override val parameters: List<KaFunctionValueParameter>
+        get() = withValidityAssertion {
+            parameterTypes.map { parameterType ->
+                val parameterConeType = (parameterType as? KaFirType)?.coneType
+
+                // Parameters have to be resolved to FirResolvePhase.ANNOTATION_ARGUMENTS
+                // as parameter names can be explicitly provided via @ParameterName annotations.
+                parameterConeType.ensureResolvedTypeDeclaration(builder.rootSession, FirResolvePhase.ANNOTATION_ARGUMENTS)
+                val name = parameterConeType?.valueParameterName(builder.rootSession)
+                KaBaseFunctionValueParameter(name, parameterType)
+
+            }
         }
 
     override val returnType: KaType
@@ -119,7 +149,7 @@ private class KaFirFunctionalClassTypePointer(
         requireIsInstance<KaFirSession>(session)
 
         val coneType = coneTypePointer.restore(session) ?: return null
-        if (!coneType.isSomeFunctionType(session.firResolveSession.useSiteFirSession)) {
+        if (!coneType.isSomeFunctionType(session.resolutionFacade.useSiteFirSession)) {
             return null
         }
 

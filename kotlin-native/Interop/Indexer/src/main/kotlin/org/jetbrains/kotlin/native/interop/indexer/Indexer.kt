@@ -50,16 +50,20 @@ private class EnumDefImpl(
 private interface ObjCContainerImpl {
     val protocols: MutableList<ObjCProtocol>
     val methods: MutableList<ObjCMethod>
+    val unavailableMethods: MutableList<ObjCUnavailableMethod>
     val properties: MutableList<ObjCProperty>
 }
 
 private class ObjCProtocolImpl(
         name: String,
+        override val binaryName: String?,
         override val location: Location,
-        override val isForwardDeclaration: Boolean
+        override val isForwardDeclaration: Boolean,
+        override val swiftName: String? = null
 ) : ObjCProtocol(name), ObjCContainerImpl {
     override val protocols = mutableListOf<ObjCProtocol>()
     override val methods = mutableListOf<ObjCMethod>()
+    override val unavailableMethods = mutableListOf<ObjCUnavailableMethod>()
     override val properties = mutableListOf<ObjCProperty>()
 }
 
@@ -67,10 +71,13 @@ private class ObjCClassImpl(
         name: String,
         override val location: Location,
         override val isForwardDeclaration: Boolean,
-        override val binaryName: String?
+        override val binaryName: String?,
+        override val typeParameters: List<String> = emptyList<String>(),
+        override val swiftName: String? = null
 ) : ObjCClass(name), ObjCContainerImpl {
     override val protocols = mutableListOf<ObjCProtocol>()
     override val methods = mutableListOf<ObjCMethod>()
+    override val unavailableMethods = mutableListOf<ObjCUnavailableMethod>()
     override val properties = mutableListOf<ObjCProperty>()
     override var baseClass: ObjCClass? = null
     override val includedCategories = mutableListOf<ObjCCategory>()
@@ -82,16 +89,49 @@ private class ObjCCategoryImpl(
 ) : ObjCCategory(name, clazz), ObjCContainerImpl {
     override val protocols = mutableListOf<ObjCProtocol>()
     override val methods = mutableListOf<ObjCMethod>()
+    override val unavailableMethods = mutableListOf<ObjCUnavailableMethod>()
     override val properties = mutableListOf<ObjCProperty>()
 }
 
 public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boolean = false) : NativeIndex() {
 
+    private val apiNotes: ApiNotes? by lazy {
+        if (library.apiNotesSwiftName) {
+            ApiNotes.load(library).also { apiNotes ->
+                if (apiNotes == null) {
+                    val modules = (library.headerFilter as? NativeLibraryHeaderFilter.Predefined)?.modules.orEmpty()
+                    val forModules = if (modules.isEmpty()) "" else " for module(s) ${modules.joinToString()}"
+                    System.err.println(
+                            "warning: apiNotesSwiftName is enabled${forModules}, but no API notes were found."
+                    )
+                }
+            }
+        } else {
+            null
+        }
+    }
+
+    /**
+     * The API notes [ApiNotes.Context] for the Objective-C class/protocol (or the class behind a category)
+     * that [memberCursor] — a method or property — belongs to, or `null` if there are no notes for it.
+     */
+    private fun apiNotesContainer(memberCursor: CValue<CXCursor>): ApiNotes.Context? {
+        return apiNotes?.let {
+            val parent = clang_getCursorSemanticParent(memberCursor)
+            return when (parent.kind) {
+                CXCursorKind.CXCursor_ObjCInterfaceDecl -> it.objCClass(getCursorSpelling(parent))
+                CXCursorKind.CXCursor_ObjCProtocolDecl -> it.protocol(getCursorSpelling(parent))
+                CXCursorKind.CXCursor_ObjCCategoryDecl -> it.objCClass(getCursorSpelling(getObjCCategoryClassCursor(parent)))
+                else -> null
+            }
+        }
+    }
+
     private sealed class DeclarationID {
         data class USR(val usr: String) : DeclarationID()
+        data class Spelling(val spelling: String) : DeclarationID()
         object VaList : DeclarationID()
         object VaListTag : DeclarationID()
-        object BuiltinVaList : DeclarationID()
         object Protocol : DeclarationID()
     }
 
@@ -182,7 +222,7 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
         }
     }
 
-    internal fun getHeaderId(file: CXFile?): HeaderId = getHeaderId(this.library, file)
+    internal fun getHeaderId(file: ClangFile?): HeaderId = getHeaderId(this.library, file)
 
     private fun getLocation(cursor: CValue<CXCursor>): Location {
         val headerId = getHeaderId(getContainingFile(cursor))
@@ -223,6 +263,8 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
 
     override lateinit var includedHeaders: List<HeaderId>
 
+    lateinit var typesDefinitions: TypesDefinitions
+
     internal fun log(message: String) {
         if (verbose) {
             println(message)
@@ -230,28 +272,48 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
     }
 
     private fun getDeclarationId(cursor: CValue<CXCursor>): DeclarationID {
-        val usr = clang_getCursorUSR(cursor).convertAndDispose()
-        if (usr == "") {
-            val kind = cursor.kind
-            val spelling = getCursorSpelling(cursor)
-            return when (kind to spelling) {
-                CXCursorKind.CXCursor_StructDecl to "__va_list_tag" -> DeclarationID.VaListTag
-                CXCursorKind.CXCursor_StructDecl to "__va_list" -> DeclarationID.VaList
-                CXCursorKind.CXCursor_TypedefDecl to "__builtin_va_list" -> DeclarationID.BuiltinVaList
-                CXCursorKind.CXCursor_ObjCInterfaceDecl to "Protocol" -> DeclarationID.Protocol
-                else -> error(kind to spelling)
-            }
+        val declarationId: DeclarationID
+        if (CXCursorKind.CXCursor_TypedefDecl == cursor.kind) {
+            /**
+             * For typedefs we want to use the name of the typedef because the USR is distinct if typedef is redeclared across 2 modules
+             * -fmodules when the modules are independent. We also decided to not use [indexTranslationUnitsForTypesDefinitions] approach
+             * because that leads to a change in the ABI of platform libraries: in the past we duplicated typedefs in typedef redeclaration
+             * cases, and we want to preserve this behavior. In [indexTranslationUnitsForTypesDefinitions] we traverse excluded headers and
+             * if a typedef is encountered in the excluded header, we would override the typedef redefinition.
+             *
+             * See: KT-81695
+             */
+            declarationId = DeclarationID.Spelling(getCursorSpelling(cursor))
+        } else {
+            val usr = getUsr(cursor)
+            declarationId = if (usr == "") {
+                val kind = cursor.kind
+                val spelling = getCursorSpelling(cursor)
+                when (kind to spelling) {
+                    CXCursorKind.CXCursor_StructDecl to "__va_list_tag" -> DeclarationID.VaListTag
+                    CXCursorKind.CXCursor_StructDecl to "__va_list" -> DeclarationID.VaList
+                    CXCursorKind.CXCursor_ObjCInterfaceDecl to "Protocol" -> DeclarationID.Protocol
+                    else -> error(kind to spelling)
+                }
+            } else DeclarationID.USR(usr)
         }
-
-        return DeclarationID.USR(usr)
+        return declarationId
     }
 
     protected fun getStructDeclAt(
-            cursor: CValue<CXCursor>
-    ): StructDecl = structRegistry.getOrPut(cursor, { createStructDecl(cursor) }) { decl ->
-        val definitionCursor = clang_getCursorDefinition(cursor)
-        if (clang_Cursor_isNull(definitionCursor) == 0) {
-            decl.def = createStructDef(definitionCursor, definitionCursor.type, decl)
+            originalCursor: CValue<CXCursor>
+    ): StructDecl {
+        /**
+         * Using the original cursor here leads to a mismatch in location between the declaration and definition of the struct. This duplication
+         * is undesirable, but we keep it for ABI compatibility since some platform libraries duplicate types this way.
+         *
+         * See [org.jetbrains.kotlin.native.interop.gen.ForwardDeclarationsTests.struct redeclaration with forward declaration - introduces type duplicate]
+         */
+        return structRegistry.getOrPut(originalCursor, { createStructDecl(originalCursor) }) { decl ->
+            val cursor = typesDefinitions.structDefinition(getCursorSpelling(originalCursor)) ?: originalCursor
+            if (!isStructDeclForward(cursor)) {
+                decl.def = createStructDef(cursor, cursor.type)
+            }
         }
     }
 
@@ -263,82 +325,31 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
                     getLocation(cursor)
             )
 
-    private data class CxxMembers(val methods: List<FunctionDecl> = emptyList(), val staticFields: List<GlobalDecl> = emptyList())
-
-    private fun collectCxxMembers(classCursor: CValue<CXCursor>, receiverType: RecordType): CxxMembers {
-        assert(library.language == Language.CPP)
-
-        val methods = mutableListOf<FunctionDecl>()
-        val staticFields = mutableListOf<GlobalDecl>()
-
-        // TODO skip method (function) when encounter UnsupportedType in params or ret value. Otherwise all class methods will be lost due to exception (?)
-        visitChildren(classCursor) { cursor, _ ->
-            if (cursor.isCxxPublic) {
-                // TODO If a kotlin class is _conceptually_ derived from its c++ counterpart, then it shall be able to override virtual private and access protected
-                when (cursor.kind) {
-                    CXCursorKind.CXCursor_CXXMethod -> {
-                        val isOperatorFunction = cursor.spelling.startsWith("operator")
-                        // operators are Not Implemented Yet
-                        if (!isOperatorFunction) {
-                            if (clang_isFunctionTypeVariadic(clang_getCursorType(cursor)) == 0) // FIXME why it doesn't work???
-                                getFunction(cursor, receiverType)?.let { methods.add(it) }
-                        }
-                    }
-                    CXCursorKind.CXCursor_Constructor,
-                    CXCursorKind.CXCursor_Destructor ->
-                        getFunction(cursor, receiverType)?.let { methods.add(it) }
-
-                    CXCursorKind.CXCursor_VarDecl -> {
-                        staticFields.add(GlobalDecl(
-                                name = getCursorSpelling(cursor),
-                                type = convertCursorType(cursor),
-                                isConst = clang_isConstQualifiedType(clang_getCursorType(cursor)) != 0,
-                                parentName = receiverType.decl.spelling)
-                        )
-                    }
-
-                    else -> {
-                    }
-                }
-            }
-            CXChildVisitResult.CXChildVisit_Continue
-        }
-        return CxxMembers(methods, staticFields)
-    }
-
-    private fun createStructDef(cursor: CValue<CXCursor>, structType: CValue<CXType>, structDecl: StructDecl? = null): StructDefImpl {
-        assert(clang_isCursorDefinition(cursor) != 0)
+    private fun createStructDef(cursor: CValue<CXCursor>, structType: CValue<CXType>): StructDefImpl {
+        assert(!isStructDeclForward(cursor))
         val type = clang_getCursorType(cursor)
         val size = clang_Type_getSizeOf(type)
         val align = clang_Type_getAlignOf(type).toInt()
         val members = getMembers(cursor, structType)
-        val cxxMembers =
-                if (library.language == Language.CPP && structDecl != null) collectCxxMembers(cursor, RecordType(structDecl))
-                else CxxMembers()
-
-        with(cxxMembers) {
-            return StructDefImpl(
-                    size, align,
-                    when (cursor.kind) {
-                        CXCursorKind.CXCursor_UnionDecl -> StructDef.Kind.UNION
-                        CXCursorKind.CXCursor_StructDecl -> StructDef.Kind.STRUCT
-                        CXCursorKind.CXCursor_ClassDecl -> StructDef.Kind.CLASS
-                        else -> error(cursor.kind)
-                    },
-                    members,
-                    methods,
-                    staticFields
-            )
-        }
+        return StructDefImpl(
+                size, align,
+                when (cursor.kind) {
+                    CXCursorKind.CXCursor_UnionDecl -> StructDef.Kind.UNION
+                    CXCursorKind.CXCursor_StructDecl -> StructDef.Kind.STRUCT
+                    CXCursorKind.CXCursor_ClassDecl -> StructDef.Kind.CLASS
+                    else -> error(cursor.kind)
+                },
+                members,
+                emptyList(),
+                emptyList()
+        )
     }
 
     // cursor may be at the root struct or at a inner anonymous struct or union,
     // while structType is always the nearest named enclosing struct/union (i.e. root struct)
     // All offsets are calculated relative to this named parent
     private fun getMembers(cursor: CValue<CXCursor>, structType: CValue<CXType>): List<StructMember> =
-            // TODO: We don't exactly preserve C++ layout here, but we don't allow general case C++ classes by value at the moment.
-            getFields(cursor.type).filter { library.language != Language.CPP || it.isCxxPublic }.map { fieldCursor ->
-
+            getFields(cursor.type).map { fieldCursor ->
                 /*
                  * We want to identify anonymous struct/union member, according with definition (ISO/IEC 9899):
                  *  "An unnamed member whose type specifier is a structure specifier with no tag is called an anonymous structure"
@@ -389,14 +400,18 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
             }
 
     private fun getEnumDefAt(cursor: CValue<CXCursor>): EnumDefImpl {
-        if (clang_isCursorDefinition(cursor) == 0) {
+        if (isEnumDeclForward(cursor)) {
             val definitionCursor = clang_getCursorDefinition(cursor)
-            if (clang_isCursorDefinition(definitionCursor) != 0) {
+            if (!isEnumDeclForward(definitionCursor)) {
                 return getEnumDefAt(definitionCursor)
-            } else {
-                // FIXME("enum declaration without constants might be not a typedef, but a forward declaration instead")
-                return enumRegistry.getOrPut(cursor) { createEnumDefImpl(cursor) }
             }
+            val resolvedCursor = typesDefinitions.enumDefinition(getCursorSpelling(cursor))
+            if (resolvedCursor != null) {
+                check(!isEnumDeclForward(resolvedCursor)) { getCursorSpelling(cursor) }
+                return getEnumDefAt(resolvedCursor)
+            }
+            // FIXME("enum declaration without constants might be not a typedef, but a forward declaration instead")
+            return enumRegistry.getOrPut(cursor) { createEnumDefImpl(cursor) }
         }
 
         return enumRegistry.getOrPut(cursor) {
@@ -447,22 +462,12 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
         }
     }
 
-    private fun isObjCInterfaceDeclForward(cursor: CValue<CXCursor>): Boolean {
-        assert(cursor.kind == CXCursorKind.CXCursor_ObjCInterfaceDecl) { cursor.kind }
-
-        // It is forward declaration <=> the first child is reference to it:
-        var result = false
-        visitChildren(cursor) { child, _ ->
-            result = (child.kind == CXCursorKind.CXCursor_ObjCClassRef && clang_getCursorReferenced(child) == cursor)
-            CXChildVisitResult.CXChildVisit_Break
-        }
-        return result
-    }
-
-    private fun getObjCClassAt(cursor: CValue<CXCursor>): ObjCClassImpl {
-        assert(cursor.kind == CXCursorKind.CXCursor_ObjCInterfaceDecl) { cursor.kind }
+    private fun getObjCClassAt(originalCursor: CValue<CXCursor>): ObjCClassImpl {
+        assert(originalCursor.kind == CXCursorKind.CXCursor_ObjCInterfaceDecl) { originalCursor.kind }
+        val cursor = typesDefinitions.classDefinition(getCursorSpelling(originalCursor)) ?: originalCursor
 
         val name = clang_getCursorDisplayName(cursor).convertAndDispose()
+        val parameters = mutableListOf<String>()
 
         if (isObjCInterfaceDeclForward(cursor)) {
             return objCClassRegistry.getOrPut(cursor) {
@@ -470,9 +475,23 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
             }
         }
 
+        visitChildren(cursor) { child, _ ->
+            if (child.kind == CXCursorKind.CXCursor_TemplateTypeParameter) {
+                parameters += getCursorSpelling(child)
+            }
+            CXChildVisitResult.CXChildVisit_Continue
+        }
+
         return objCClassRegistry.getOrPut(cursor, {
-            ObjCClassImpl(name, getLocation(cursor), isForwardDeclaration = false,
-                    binaryName = getObjCBinaryName(cursor).takeIf { it != name })
+            ObjCClassImpl(
+                    name = name,
+                    location = getLocation(cursor),
+                    isForwardDeclaration = false,
+                    binaryName = getObjCBinaryName(cursor).takeIf { it != name },
+                    typeParameters = parameters,
+                    // API notes supersede the in-header `swift_name` attribute, matching Clang.
+                    swiftName = apiNotes?.objCClass(name)?.swiftName ?: readSwiftName(cursor)
+            )
         }) { objcClass ->
             addChildrenToObjCContainer(cursor, objcClass)
             if (name in this.library.objCClassesIncludingCategories) {
@@ -507,9 +526,9 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
                 val categoryClassName = clang_getCursorDisplayName(categoryClassCursor).convertAndDispose()
                 if (className == categoryClassName) {
                     val categoryFile = getContainingFile(childCursor)
-                    val isCategoryInTheSameFileAsClass = clang_File_isEqual(categoryFile, classFile) != 0
+                    val isCategoryInTheSameFileAsClass = categoryFile == classFile
                     val isCategoryFromDefFile = library.allowIncludingObjCCategoriesFromDefFile
-                            && clang_Location_isFromMainFile(clang_getCursorLocation(childCursor)) != 0
+                            && isLocatedInDefFile(childCursor)
                     if (isCategoryInTheSameFileAsClass || isCategoryFromDefFile) {
                         result += childCursor
                     }
@@ -520,27 +539,39 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
         return result
     }
 
-    private fun getObjCProtocolAt(cursor: CValue<CXCursor>): ObjCProtocolImpl {
-        assert(cursor.kind == CXCursorKind.CXCursor_ObjCProtocolDecl) { cursor.kind }
+    private fun isLocatedInDefFile(cursor: CValue<CXCursor>): Boolean =
+            clang_Location_isFromMainFile(clang_getCursorLocation(cursor)) != 0
+
+    private fun getObjCProtocolAt(originalCursor: CValue<CXCursor>): ObjCProtocolImpl {
+        assert(originalCursor.kind == CXCursorKind.CXCursor_ObjCProtocolDecl) { originalCursor.kind }
+        val cursor = typesDefinitions.protocolDefinition(getCursorSpelling(originalCursor)) ?: originalCursor
         val name = clang_getCursorDisplayName(cursor).convertAndDispose()
 
-        if (clang_isCursorDefinition(cursor) == 0) {
+        if (isObjCProtocolDeclForward(cursor)) {
             val definition = clang_getCursorDefinition(cursor)
-            return if (clang_isCursorDefinition(definition) != 0) {
+            return if (!isObjCProtocolDeclForward(definition)) {
                 getObjCProtocolAt(definition)
             } else {
                 objCProtocolRegistry.getOrPut(cursor) {
-                    ObjCProtocolImpl(name, getLocation(cursor), isForwardDeclaration = true)
+                    ObjCProtocolImpl(name, binaryName = null, getLocation(cursor), isForwardDeclaration = true)
                 }
             }
         }
-
+        val binaryName = clang_Cursor_getObjCProtocolRuntimeName(cursor).convertAndDispose()
         return objCProtocolRegistry.getOrPut(cursor, {
-            ObjCProtocolImpl(name, getLocation(cursor), isForwardDeclaration = false)
+            ObjCProtocolImpl(
+                    name = name,
+                    binaryName = binaryName,
+                    location = getLocation(cursor),
+                    isForwardDeclaration = false,
+                    // API notes supersede the in-header `swift_name` attribute, matching Clang.
+                    swiftName = apiNotes?.protocol(name)?.swiftName ?: readSwiftName(cursor)
+            )
         }) {
             addChildrenToObjCContainer(cursor, it)
         }
     }
+
 
     private fun getObjCBinaryName(cursor: CValue<CXCursor>): String {
         val prefix = "_OBJC_CLASS_\$_"
@@ -586,7 +617,11 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
                 CXCursorKind.CXCursor_ObjCClassMethodDecl, CXCursorKind.CXCursor_ObjCInstanceMethodDecl -> {
                     getObjCMethod(child)?.let { method ->
                         result.methods.removeAll { method.replaces(it) }
-                        result.methods.add(method)
+                        result.unavailableMethods.removeAll { method.replaces(it) }
+                        when (method) {
+                            is ObjCMethod -> result.methods.add(method)
+                            is ObjCUnavailableMethod -> result.unavailableMethods.add(method)
+                        }
                     }
                 }
                 else -> {
@@ -786,32 +821,46 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
             }
 
             CXType_ObjCObjectPointer -> objCType {
-                val declaration = clang_getTypeDeclaration(clang_getPointeeType(type))
+                val pointeeType = clang_getPointeeType(type)
+                val declaration = clang_getTypeDeclaration(pointeeType)
                 val declarationKind = declaration.kind
                 val nullability = getNullability(type, typeAttributes)
                 when (declarationKind) {
-                    CXCursorKind.CXCursor_NoDeclFound -> ObjCIdType(nullability, getProtocols(type))
+                    CXCursorKind.CXCursor_NoDeclFound -> ObjCIdType(nullability, getProtocols(pointeeType))
 
                     CXCursorKind.CXCursor_ObjCInterfaceDecl ->
-                        ObjCObjectPointer(getObjCClassAt(declaration), nullability, getProtocols(type))
+                        ObjCObjectPointer(getObjCClassAt(declaration), nullability, getProtocols(pointeeType))
 
-                    CXCursorKind.CXCursor_TypedefDecl ->
+                    CXCursorKind.CXCursor_TypedefDecl -> {
                         // typedef to Objective-C class itself, e.g. `typedef NSObject Object;`,
                         //   (as opposed to `typedef NSObject* Object;`).
                         // Note: it is not yet represented as Kotlin `typealias`.
+                        val objectType = getTypedefUnderlyingObjCObjectType(declaration)
+
                         ObjCObjectPointer(
-                                getObjCClassAt(getTypedefUnderlyingObjCClass(declaration)),
+                                getObjCClassAt(clang_getTypeDeclaration(objectType)),
                                 nullability,
-                                getProtocols(type)
+                                getProtocols(objectType)
                         )
+                    }
 
                     else -> TODO("${declarationKind.toString()} ${clang_getTypeSpelling(type).convertAndDispose()}")
                 }
             }
 
-            CXType_ObjCId -> objCType { ObjCIdType(getNullability(type, typeAttributes), getProtocols(type)) }
+            CXType_ObjCId -> objCType {
+                ObjCIdType(
+                        getNullability(type, typeAttributes),
+                        protocols = emptyList() // `CXType_ObjCId` means `id` without any protocols.
+                )
+            }
 
-            CXType_ObjCClass -> objCType { ObjCClassPointer(getNullability(type, typeAttributes), getProtocols(type)) }
+            CXType_ObjCClass -> objCType {
+                ObjCClassPointer(
+                        getNullability(type, typeAttributes),
+                        protocols = emptyList() // `CXType_ObjCClass` means `Class` without any protocols.
+                )
+            }
 
             CXType_ObjCSel -> PointerType(VoidType)
 
@@ -821,14 +870,14 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
         }
     }
 
-    private tailrec fun getTypedefUnderlyingObjCClass(typedefDecl: CValue<CXCursor>): CValue<CXCursor> {
+    private tailrec fun getTypedefUnderlyingObjCObjectType(typedefDecl: CValue<CXCursor>): CValue<CXType> {
         assert(typedefDecl.kind == CXCursorKind.CXCursor_TypedefDecl)
         val underlyingType = clang_getTypedefDeclUnderlyingType(typedefDecl)
         val underlyingTypeDecl = clang_getTypeDeclaration(underlyingType)
 
         return when (underlyingTypeDecl.kind) {
-            CXCursorKind.CXCursor_TypedefDecl -> getTypedefUnderlyingObjCClass(underlyingTypeDecl)
-            CXCursorKind.CXCursor_ObjCInterfaceDecl -> underlyingTypeDecl
+            CXCursorKind.CXCursor_TypedefDecl -> getTypedefUnderlyingObjCObjectType(underlyingTypeDecl)
+            CXCursorKind.CXCursor_ObjCInterfaceDecl -> underlyingType
             else -> TODO(
                     """typedef = ${getCursorSpelling(typedefDecl)}
                         |underlying decl kind = ${underlyingTypeDecl.kind}
@@ -850,10 +899,10 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
         }
     }
 
-    private fun getProtocols(type: CValue<CXType>): List<ObjCProtocol> {
-        val num = clang_Type_getNumProtocols(type)
-        return (0 until num).map { index ->
-            getObjCProtocolAt(clang_Type_getProtocol(type, index))
+    private fun getProtocols(objectType: CValue<CXType>): List<ObjCProtocol> {
+        val num = clang_Type_getNumObjCProtocolRefs(objectType)
+        return (0..<num).map { index ->
+            getObjCProtocolAt(clang_Type_getObjCProtocolDecl(objectType, index))
         }
     }
 
@@ -965,32 +1014,27 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
             return
         }
 
-        if (library.language == Language.CPP && !cursor.isRecursivelyCxxPublic()) {
-            // c++ : skip anon namespaces, static functions and variables and private inner classes
-            return
-        }
-
         when (kind) {
             CXIdxEntity_Struct, CXIdxEntity_Union -> {
                 if (entityName == null) {
                     // Skip anonymous struct.
                     // (It gets included anyway if used as a named field type).
                 } else {
-                    if (library.language != Language.CPP) {
-                        getStructDeclAt(cursor)
-                    }
+                    getStructDeclAt(cursor)
                 }
             }
 
-            CXIdxEntity_Typedef, CXIdxEntity_CXXTypeAlias -> {
-                val type = clang_getCursorType(cursor)
-                getTypedef(type)
+            CXIdxEntity_Typedef -> {
+                // todo: KT-81201
+                if (isAvailable(cursor)) {
+                    val type = clang_getCursorType(cursor)
+                    getTypedef(type)
+                }
             }
 
             CXIdxEntity_Function -> {
-                if (isSuitableFunction(cursor)
-                        && library.language != Language.CPP) {
-                    functionById.getOrPut(getDeclarationId(cursor)) {
+                if (isSuitableFunction(cursor)) {
+                    functionById.computeIfAbsent(getDeclarationId(cursor)) {
                         getFunction(cursor)
                     }
                 }
@@ -1004,12 +1048,21 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
                 val parentKind = info.semanticContainer!!.pointed.cursor.kind
                 if (parentKind == CXCursorKind.CXCursor_TranslationUnit || parentKind == CXCursorKind.CXCursor_Namespace) {
                     // Top-level or namespace member. Skip class static members - they are loaded by visitClass
-                    globalById.getOrPut(getDeclarationId(cursor)) {
+                    globalById.computeIfAbsent(getDeclarationId(cursor)) {
+                        val definitionCursor = findDefinition(cursor)
+                        val directAccess = when {
+                            definitionCursor != null -> {
+                                val location = if (isLocatedInDefFile(definitionCursor)) "the .def file" else "a header file"
+                                DirectAccess.Unavailable("global is defined in $location")
+                            }
+                            else -> DirectAccess.Symbol(clang_Cursor_getMangling(cursor).convertAndDispose())
+                        }
                         GlobalDecl(
                                 name = entityName!!,
                                 type = convertCursorType(cursor),
                                 isConst = clang_isConstQualifiedType(clang_getCursorType(cursor)) != 0,
-                                parentName = getParentName(cursor)
+                                directAccess = directAccess,
+                                parentName = null
                         )
                     }
                 }
@@ -1041,15 +1094,25 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
 
             CXIdxEntity_ObjCProperty -> {
                 val container = clang_getCursorSemanticParent(cursor)
-                if (isAvailable(cursor) && isAvailable(container)) {
+
+                // todo: KT-81201
+                val classIfCategory = if (container.kind == CXCursorKind.CXCursor_ObjCCategoryDecl) {
+                    getObjCCategoryClassCursor(container)
+                } else {
+                    null
+                }
+                if (isAvailable(cursor) && isAvailable(container) && classIfCategory?.let(::isAvailable) ?: true) {
                     val propertyInfo = clang_index_getObjCPropertyDeclInfo(info.ptr)!!.pointed
-                    val getter = getObjCMethod(propertyInfo.getter!!.pointed.cursor.readValue())
+                    val getter = getObjCMethod(propertyInfo.getter!!.pointed.cursor.readValue()) as? ObjCMethod
                     val setter = propertyInfo.setter?.let {
-                        getObjCMethod(it.pointed.cursor.readValue())
+                        getObjCMethod(it.pointed.cursor.readValue()) as? ObjCMethod
                     }
 
                     if (getter != null) {
-                        val property = ObjCProperty(entityName!!, getter, setter)
+                        // API notes supersede the in-header `swift_name` attribute, matching Clang.
+                        val swiftName = apiNotesContainer(cursor)?.property(entityName!!, isInstance = !getter.isClass)?.swiftName
+                                ?: readSwiftName(cursor)
+                        val property = ObjCProperty(entityName!!, getter, setter, swiftName)
                         val objCContainer: ObjCContainerImpl? = when (container.kind) {
                             CXCursorKind.CXCursor_ObjCCategoryDecl -> getObjCCategoryAt(container)
                             CXCursorKind.CXCursor_ObjCInterfaceDecl -> getObjCClassAt(container)
@@ -1067,45 +1130,6 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
 
             else -> {
                 // Ignore declaration.
-            }
-        }
-    }
-
-    fun indexCxxDeclaration(cursor: CValue<CXCursor>): Unit {
-        if (library.language != Language.CPP) return
-        if (!library.includesDeclaration(cursor)) {
-            return
-        }
-
-        if (cursor.isRecursivelyCxxPublic()) {
-            when (cursor.kind) {
-                CXCursorKind.CXCursor_ClassDecl, CXCursorKind.CXCursor_StructDecl, CXCursorKind.CXCursor_UnionDecl -> {
-                    if (cursor.spelling.isEmpty()) {
-                        // Skip anonymous struct.
-                        // (It gets included anyway if used as a named field type).
-                    } else {
-                        getStructDeclAt(cursor)
-                    }
-                }
-
-                CXCursorKind.CXCursor_FunctionDecl -> {
-                    indexCxxFunction(cursor)
-                }
-
-                else -> {
-                }
-            }
-        }
-    }
-
-    private fun indexCxxFunction(cursor: CValue<CXCursor>) {
-        if (isSuitableFunction(cursor)) {
-            if (getCursorSpelling(cursor).take(8) == "operator") {
-                // not implemented yet
-            } else {
-                functionById.getOrPut(getDeclarationId(cursor)) {
-                    getFunction(cursor)
-                }
             }
         }
     }
@@ -1130,32 +1154,7 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
 
     protected open fun String.isUnknownTemplate() = false
 
-    private fun getParentName(cursor: CValue<CXCursor>, pkg: List<String> = emptyList()) : String? {
-
-        if (library.language != Language.CPP) return null
-
-        // This doesn't work for anonymous C++ struct (such as typedef struct { void foo(); } TypeDefName)  as well as anon namespace
-        // In contrast, clang_getTypeSpelling return fully qualified name for struct & class (incl. typedef anon struct),
-        // but does not help for anything elde such as template member, namespace etc
-        // So, TODO Use ultimately clang_getTypeSpelling for CXType_Record (no traversing needed) and traverse up the whole hierarchy for anythiong else
-        // Unfortunately, this won't work too for variable decl with anon type like that: ''struct { void foo(); } x;''
-        // while function is accessible as x.foo()
-
-        // skip this (zero) level:
-
-        val parent = clang_getCursorSemanticParent(cursor)
-        if (clang_isDeclaration(parent.kind) == 0)
-            return if (pkg.isNotEmpty()) pkg.joinToString("::") else null
-
-        val type = clang_getCursorType(parent)
-        if (type.kind == CXTypeKind.CXType_Record)
-            return clang_getTypeSpelling(type).convertAndDispose()
-
-        val nextPkg = if (parent.kind == CXCursorKind.CXCursor_Namespace) listOf(parent.spelling) + pkg else pkg
-        return getParentName(parent, nextPkg)
-    }
-
-    private fun getFunction(cursor: CValue<CXCursor>, receiver: RecordType? = null): FunctionDecl? {
+    private fun getFunction(cursor: CValue<CXCursor>): FunctionDecl? {
         if (!isFuncDeclEligible(cursor)) {
             log("Skip function ${clang_getCursorSpelling(cursor).convertAndDispose()}")
             return null
@@ -1170,60 +1169,36 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
         val parameters = mutableListOf<Parameter>()
         parameters += getFunctionParameters(cursor) ?: return null
 
-        val binaryName = when (library.language) {
-            Language.C, Language.CPP, Language.OBJECTIVE_C -> clang_Cursor_getMangling(cursor).convertAndDispose()
+        val definitionCursor = findDefinition(cursor)
+        val directAccess = when {
+            definitionCursor != null -> {
+                val location = if (isLocatedInDefFile(definitionCursor)) "the .def file" else "a header file"
+                DirectAccess.Unavailable("function is defined in $location")
+            }
+            else -> DirectAccess.Symbol(clang_Cursor_getMangling(cursor).convertAndDispose())
         }
-
-        val definitionCursor = clang_getCursorDefinition(cursor)
-        val isDefined = (clang_Cursor_isNull(definitionCursor) == 0)
 
         val isVararg = clang_Cursor_isVariadic(cursor) != 0
 
-        // TODO Do the following if clang_getCursorLanguage(cursor) == CXLanguageKind.CXLanguage_CPlusPlus ...
-        val parentName = getParentName(cursor)
-        val cxxMethodInfo = receiver?.let {
-            val receiverPointerType = PointerType(receiver, clang_CXXMethod_isConst(cursor) != 0)
-            CxxMethodInfo(
-                    receiverPointerType, // CXCursor_ConversionFunction has constness too
-                    when (cursor.kind) {
-                        CXCursorKind.CXCursor_Constructor -> {
-                            returnType = receiverPointerType
-                            name = "__init__" // It is intended to init preallocated memory with placement new, so it is not "create" factory method. TODO One may want "create" method also.
-                            // Parameter type for placement new is void*, but I want to emphasize that memory block ahall have proper size and alignment
-                            parameters.add(0, Parameter("self", receiverPointerType, false))
-                            CxxMethodKind.Constructor
-                        }
-                        CXCursorKind.CXCursor_Destructor -> {
-                            name = "__destroy__"
-                            parameters.add(0, Parameter("self", receiverPointerType, false))
-                            CxxMethodKind.Destructor
-                        }
-                        // CXCursorKind.CXCursor_ConversionFunction -> ...
-                        CXCursorKind.CXCursor_CXXMethod ->
-                            if (clang_CXXMethod_isStatic(cursor) != 0) {
-                                CxxMethodKind.StaticMethod
-                            } else {
-                                parameters.add(0, Parameter("self", receiverPointerType, false))
-                                CxxMethodKind.InstanceMethod
-                            }
-                        else -> CxxMethodKind.None // Not implemented. Not expected, OK to assert (?)
-                    }
-            )
-        }
-
-        return FunctionDecl(name, parameters, returnType, binaryName, isDefined, isVararg, parentName, cxxMethodInfo)
+        return FunctionDecl(name, parameters, returnType, isVararg, directAccess)
     }
 
-    private fun getObjCMethod(cursor: CValue<CXCursor>): ObjCMethod? {
-        if (!isAvailable(cursor)) {
-            return null
-        }
-
+    private fun getObjCMethod(cursor: CValue<CXCursor>): ObjCMethodOrUnavailableMethod? {
         val selector = clang_getCursorDisplayName(cursor).convertAndDispose()
 
         // Ignore some very special methods:
         when (selector) {
             "dealloc", "retain", "release", "autorelease", "retainCount", "self" -> return null
+        }
+
+        val isClass = when (cursor.kind) {
+            CXCursorKind.CXCursor_ObjCClassMethodDecl -> true
+            CXCursorKind.CXCursor_ObjCInstanceMethodDecl -> false
+            else -> error(cursor.kind)
+        }
+
+        if (!isAvailable(cursor)) {
+            return ObjCUnavailableMethod(selector, isClass)
         }
 
         val encoding = clang_getDeclObjCTypeEncoding(cursor).convertAndDispose()
@@ -1234,32 +1209,22 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
             return null // TODO: make a more universal fix.
         }
 
-        val isClass = when (cursor.kind) {
-            CXCursorKind.CXCursor_ObjCClassMethodDecl -> true
-            CXCursorKind.CXCursor_ObjCInstanceMethodDecl -> false
-            else -> error(cursor.kind)
-        }
-
         return ObjCMethod(
-            selector, encoding, parameters, returnType,
-            isVariadic = clang_Cursor_isVariadic(cursor) != 0,
-            isClass = isClass,
-            nsConsumesSelf = clang_Cursor_isObjCConsumingSelfMethod(cursor) != 0,
-            nsReturnsRetained = clang_Cursor_isObjCReturningRetainedMethod(cursor) != 0,
-            isOptional = (clang_Cursor_isObjCOptional(cursor) != 0),
-            isInit = (clang_Cursor_isObjCInitMethod(cursor) != 0),
-            isExplicitlyDesignatedInitializer = hasAttribute(cursor, OBJC_DESIGNATED_INITIALIZER),
-            isDirect = hasAttribute(cursor, OBJC_DIRECT),
+                selector = selector,
+                encoding = encoding,
+                parameters = parameters,
+                returnType = returnType,
+                isVariadic = clang_Cursor_isVariadic(cursor) != 0,
+                isClass = isClass,
+                nsConsumesSelf = clang_Cursor_isObjCConsumingSelfMethod(cursor) != 0,
+                nsReturnsRetained = clang_Cursor_isObjCReturningRetainedMethod(cursor) != 0,
+                isOptional = (clang_Cursor_isObjCOptional(cursor) != 0),
+                isInit = (clang_Cursor_isObjCInitMethod(cursor) != 0),
+                isExplicitlyDesignatedInitializer = hasAttribute(cursor, OBJC_DESIGNATED_INITIALIZER),
+                isDirect = hasAttribute(cursor, OBJC_DIRECT),
+                // API notes supersede the in-header `swift_name` attribute, matching Clang.
+                swiftName = apiNotesContainer(cursor)?.method(selector, isInstance = !isClass)?.swiftName ?: readSwiftName(cursor),
         )
-    }
-
-    // TODO: unavailable declarations should be imported as deprecated.
-    private fun isAvailable(cursor: CValue<CXCursor>): Boolean = when (clang_getCursorAvailability(cursor)) {
-        CXAvailabilityKind.CXAvailability_Available,
-        CXAvailabilityKind.CXAvailability_Deprecated -> true
-
-        CXAvailabilityKind.CXAvailability_NotAvailable,
-        CXAvailabilityKind.CXAvailability_NotAccessible -> false
     }
 
     // Skip functions which parameter or return type is TemplateRef
@@ -1311,21 +1276,34 @@ public open class NativeIndexImpl(val library: NativeLibrary, val verbose: Boole
 
 }
 
-fun buildNativeIndexImpl(library: NativeLibrary, verbose: Boolean): IndexerResult {
+fun buildNativeIndexImpl(
+        library: NativeLibrary,
+        verbose: Boolean,
+        allowPrecompiledHeaders: Boolean,
+        macroNamesCollectingMode: MacroNamesCollectingMode,
+): IndexerResult {
     val result = NativeIndexImpl(library, verbose)
-    return buildNativeIndexImpl(result)
+    return buildNativeIndexImpl(result, allowPrecompiledHeaders, macroNamesCollectingMode)
 }
 
-fun buildNativeIndexImpl(index: NativeIndexImpl): IndexerResult {
-    val compilation = indexDeclarations(index)
+fun buildNativeIndexImpl(
+        index: NativeIndexImpl,
+        allowPrecompiledHeaders: Boolean,
+        macroNamesCollectingMode: MacroNamesCollectingMode,
+): IndexerResult {
+    val compilation = indexDeclarations(index, allowPrecompiledHeaders, macroNamesCollectingMode)
     return IndexerResult(index, compilation)
 }
 
-private fun indexDeclarations(nativeIndex: NativeIndexImpl): CompilationWithPCH {
+private fun indexDeclarations(
+        nativeIndex: NativeIndexImpl,
+        allowPrecompiledHeaders: Boolean,
+        macroNamesCollectingMode: MacroNamesCollectingMode,
+): Compilation {
     // Below, declarations from PCH should be excluded to restrict `visitChildren` to visit local declarations only
     withIndex(excludeDeclarationsFromPCH = true) { index ->
         val errors = mutableListOf<Diagnostic>()
-        val translationUnit = nativeIndex.library.copyWithArgsForPCH().parse(
+        val translationUnit = nativeIndex.library.parse(
                 index,
                 options = CXTranslationUnit_DetailedPreprocessingRecord or CXTranslationUnit_ForSerialization,
                 diagnosticHandler = { if (it.isError()) errors.add(it) }
@@ -1336,7 +1314,9 @@ private fun indexDeclarations(nativeIndex: NativeIndexImpl): CompilationWithPCH 
             }
             translationUnit.ensureNoCompileErrors()
 
-            val compilation = nativeIndex.library.withPrecompiledHeader(translationUnit)
+            val compilation = nativeIndex.library.let {
+                if (allowPrecompiledHeaders) it.withPrecompiledHeader(translationUnit) else it
+            }
 
             UnitsHolder(index).use { unitsHolder ->
                 val (headers, ownTranslationUnits) = getHeadersAndUnits(nativeIndex.library, index, translationUnit, unitsHolder)
@@ -1345,17 +1325,20 @@ private fun indexDeclarations(nativeIndex: NativeIndexImpl): CompilationWithPCH 
 
                 val unitsToProcess = (ownTranslationUnits + setOf(translationUnit)).toList()
 
-                nativeIndex.includedHeaders = ownHeaders.map {
+                nativeIndex.includedHeaders = (ownHeaders - headers.mainFile).map {
                     nativeIndex.getHeaderId(it)
                 }
 
+                val allTranslationUnits = unitsHolder.loadedTranslationUnits.union(unitsToProcess)
+                nativeIndex.typesDefinitions = indexTranslationUnitsForTypesDefinitions(index, allTranslationUnits)
+
                 unitsToProcess.forEach {
-                    indexTranslationUnit(index, it, 0, object : Indexer {
+                    indexTranslationUnit(index, it, CXIndexOpt_IndexGeneratedDeclarations, object : Indexer {
                         override fun indexDeclaration(info: CXIdxDeclInfo) {
                             val file = memScoped {
                                 val fileVar = alloc<CXFileVar>()
                                 clang_indexLoc_getFileLocation(info.loc.readValue(), null, fileVar.ptr, null, null, null)
-                                fileVar.value
+                                fileVar.value?.asClangFile()
                             }
 
                             if (file?.canonicalPath in headersCanonicalPaths) {
@@ -1365,43 +1348,17 @@ private fun indexDeclarations(nativeIndex: NativeIndexImpl): CompilationWithPCH 
                     })
                 }
 
-                if (nativeIndex.library.language == Language.CPP) {
-                    unitsToProcess.forEach {
-                        visitChildren(clang_getTranslationUnitCursor(it)) { cursor, _ ->
-                            if (getContainingFile(cursor) in ownHeaders) {
-                                nativeIndex.indexCxxDeclaration(cursor)
-                            }
-                            CXChildVisitResult.CXChildVisit_Continue
-                        }
-                    }
-                }
+                val compilationWithPCH = if (allowPrecompiledHeaders)
+                    compilation as CompilationWithPCH
+                else
+                    compilation.withPrecompiledHeader(translationUnit)
+                findMacros(nativeIndex, compilationWithPCH, unitsToProcess, ownHeaders, macroNamesCollectingMode)
 
-                unitsToProcess.forEach {
-                    visitChildren(clang_getTranslationUnitCursor(it)) { cursor, _ ->
-                        val file = getContainingFile(cursor)
-                        if (file in ownHeaders && nativeIndex.library.includesDeclaration(cursor)) {
-                            when (cursor.kind) {
-                                CXCursorKind.CXCursor_ObjCInterfaceDecl -> nativeIndex.indexObjCClass(cursor)
-                                CXCursorKind.CXCursor_ObjCProtocolDecl -> nativeIndex.indexObjCProtocol(cursor)
-                                CXCursorKind.CXCursor_ObjCCategoryDecl -> {
-                                    // This fixes https://youtrack.jetbrains.com/issue/KT-49455, which effectively seems to be a bug in libclang:
-                                    // the libclang indexer doesn't properly index categories with
-                                    // `__attribute__((external_source_symbol(language="Swift",...)))`.
-                                    // As a workaround, additionally enumerate all the categories explicitly.
-                                    nativeIndex.indexObjCCategory(cursor)
-                                }
-
-                                else -> {}
-                            }
-                        }
-                        CXChildVisitResult.CXChildVisit_Continue
-                    }
-                }
-
-                findMacros(nativeIndex, compilation, unitsToProcess, ownHeaders)
                 return compilation
             }
         } finally {
+            // Drop definitions index so that we don't have dangling references when the TU is disposed
+            nativeIndex.typesDefinitions = TypesDefinitions(emptyMap(), emptyMap(), emptyMap(), emptyMap())
             clang_disposeTranslationUnit(translationUnit)
         }
     }

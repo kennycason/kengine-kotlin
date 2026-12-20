@@ -22,7 +22,6 @@ object Elements : TemplateGroupBase() {
             specialFor(RangesOfPrimitives) {
                 if (primitive in PrimitiveType.unsignedPrimitives) {
                     sinceAtLeast("1.5")
-                    wasExperimental("ExperimentalUnsignedTypes")
                     sourceFile(SourceFile.URanges)
                 }
             }
@@ -30,9 +29,6 @@ object Elements : TemplateGroupBase() {
                 if (primitive in PrimitiveType.unsignedPrimitives) {
                     sourceFile(SourceFile.URanges)
                 }
-            }
-            if (since?.let { it <= "1.4" } == true) {
-                wasExperimentalAnnotations.clear()
             }
         }
     }
@@ -237,6 +233,10 @@ object Elements : TemplateGroupBase() {
             inlineOnly()
             body { "return storage.indexOfFirst { predicate(it.to${primitive!!.name}()) }" }
         }
+
+        specialFor(CharSequences) {
+            sample("${f.sampleClass}.indexOfFirst")
+        }
     }
 
     val f_indexOfLast = fn("indexOfLast(predicate: (T) -> Boolean)") {
@@ -287,6 +287,10 @@ object Elements : TemplateGroupBase() {
             inlineOnly()
             body { "return storage.indexOfLast { predicate(it.to${primitive!!.name}()) }" }
         }
+
+        specialFor(CharSequences) {
+            sample("${f.sampleClass}.indexOfLast")
+        }
     }
 
     val f_elementAt = fn("elementAt(index: Int)") {
@@ -311,6 +315,10 @@ object Elements : TemplateGroupBase() {
             """
         }
 
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.elementAt")
+        }
+
         specialFor(CharSequences, Lists, ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned) {
             inlineOnly()
             body { "return get(index)" }
@@ -328,6 +336,18 @@ object Elements : TemplateGroupBase() {
                     """
                     return elementAtOrElse(index) { throw IndexOutOfBoundsException("index: $index, $size: $$size}") }
                     """
+                }
+            }
+            on(Platform.Native) {
+                on(Backend.Wasm) {
+                    inlineOnly()
+
+                    val size = f.code.size
+                    body {
+                        """
+                        return elementAtOrElse(index) { throw IndexOutOfBoundsException("index: $index, $size: $$size}") }
+                        """
+                    }
                 }
             }
         }
@@ -388,12 +408,22 @@ object Elements : TemplateGroupBase() {
                 """
             }
         }
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.elementAtOrElse")
+        }
     }
 
     val f_getOrElse = fn("getOrElse(index: Int, defaultValue: (Int) -> T)") {
         include(CharSequences, Lists, ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned)
     } builder {
         doc { "Returns ${f.element.prefixWithArticle()} at the given [index] or the result of calling the [defaultValue] function if the [index] is out of bounds of this ${f.collection}." }
+        sample(
+            when (family) {
+                CharSequences, Lists -> "samples.collections.Collections.Elements.getOrElse"
+                ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned -> "samples.collections.Arrays.Usage.getOrElse"
+                else -> "samples.collections.Collections.Elements.getOrElse"
+            }
+        )
         returns("T")
         inlineOnly()
         val indices = if (family == Lists) "0..<size" else "indices"
@@ -448,6 +478,9 @@ object Elements : TemplateGroupBase() {
             inlineOnly()
             body { "return this.getOrNull(index)" }
         }
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.elementAtOrNull")
+        }
     }
 
     val f_getOrNull = fn("getOrNull(index: Int)") {
@@ -474,6 +507,7 @@ object Elements : TemplateGroupBase() {
         }
         doc { "Returns the first ${f.element}." }
         throws("NoSuchElementException", "if the ${f.collection} is empty.")
+        sample("${f.sampleClass}.first")
         returns("T")
         body {
             """
@@ -574,6 +608,7 @@ object Elements : TemplateGroupBase() {
 
         doc { """Returns the first ${f.element} matching the given [predicate].
         @throws [NoSuchElementException] if no such ${f.element} is found.""" }
+        sample("${f.sampleClass}.first")
         returns("T")
 
         body {
@@ -832,6 +867,9 @@ object Elements : TemplateGroupBase() {
         inline(Inline.Only)
         doc { "Returns the last ${f.element} matching the given [predicate], or `null` if no such ${f.element} was found." }
         sample("samples.collections.Collections.Elements.find")
+        specialFor(CharSequences) {
+            sample("samples.text.Strings.findLast")
+        }
         returns("T?")
         body { "return lastOrNull(predicate)"}
     }
@@ -995,7 +1033,7 @@ object Elements : TemplateGroupBase() {
             """
             Returns a random ${f.element} from this ${f.collection}.
 
-            @throws ${if (f == RangesOfPrimitives) "IllegalArgumentException" else "NoSuchElementException"} if this ${f.collection} is empty.
+            @throws NoSuchElementException if this ${f.collection} is empty.
             """
         }
         body {
@@ -1007,7 +1045,6 @@ object Elements : TemplateGroupBase() {
         include(Collections, ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned, CharSequences, RangesOfPrimitives)
     } builder {
         since("1.4")
-        wasExperimental("ExperimentalStdlibApi")
         inlineOnly()
         returns("T?")
         doc {
@@ -1029,7 +1066,7 @@ object Elements : TemplateGroupBase() {
             """
             Returns a random ${f.element} from this ${f.collection} using the specified source of randomness.
 
-            @throws ${if (f == RangesOfPrimitives) "IllegalArgumentException" else "NoSuchElementException"} if this ${f.collection} is empty.
+            @throws NoSuchElementException if this ${f.collection} is empty.
             """
         }
         body {
@@ -1069,7 +1106,6 @@ object Elements : TemplateGroupBase() {
         include(Collections, ArraysOfObjects, ArraysOfPrimitives, ArraysOfUnsigned, CharSequences, RangesOfPrimitives)
     } builder {
         since("1.4")
-        wasExperimental("ExperimentalStdlibApi")
         returns("T?")
         doc {
             """
@@ -1135,7 +1171,9 @@ object Elements : TemplateGroupBase() {
                     Returns ${getOrdinal(n)} *element* from the ${f.collection}.
             
                     If $condition, throws an [IndexOutOfBoundsException] except in Kotlin/JS 
-                    where the behavior is unspecified.
+                    where the behavior is unspecified, and in Kotlin/Wasm where 
+                    a [trap](https://webassembly.github.io/spec/core/intro/overview.html#trap) will be raised instead,
+                    unless `-Xwasm-enable-array-range-checks` compiler flag was specified when linking an executable.
                     """
                 }
             }

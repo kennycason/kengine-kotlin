@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-63076
 
 // FILE: A.kt
@@ -55,3 +56,5 @@ fun test_4(d: D) {
     d.<!UNRESOLVED_REFERENCE!>x3<!>
     d.<!UNRESOLVED_REFERENCE!>x4<!>
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaProperty, javaType, override, stringLiteral */

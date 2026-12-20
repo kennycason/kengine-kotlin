@@ -1,21 +1,23 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
     api(project(":kotlin-annotations-jvm"))
     api(project(":compiler:util"))
-    api(project(":compiler:backend-common"))
-    api(project(":compiler:frontend"))
-    api(project(":compiler:frontend.java"))
-    api(project(":compiler:serialization"))
-    api(project(":compiler:backend.common.jvm"))
+    implementation(project(":core:descriptors"))
+    api(project(":compiler:frontend.common.jvm"))
+    implementation(project(":compiler:backend.common.jvm"))
+    implementation(project(":compiler:ir.tree"))
     compileOnly(intellijCore())
-    compileOnly(commonDependency("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil"))
+    compileOnly(libs.intellij.fastutil)
     compileOnly(libs.intellij.asm)
     compileOnly(libs.guava)
 }
+
+optInToUnsafeDuringIrConstructionAPI()
 
 sourceSets {
     "main" {

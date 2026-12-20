@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 fun <T> foo() {
@@ -13,3 +13,6 @@ fun baz() {
     bar<Int>()
     val x: Array<Int?> = arrayOfNulls(5)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, inline, integerLiteral, localProperty, nullableType, propertyDeclaration,
+reified, typeParameter */

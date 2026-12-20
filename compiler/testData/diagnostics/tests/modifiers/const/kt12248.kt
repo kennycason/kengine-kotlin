@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Bar.java
 
 public class Bar {
@@ -18,3 +18,6 @@ class Baz {
         const val BAZ = Bar.BAR + 1
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, companionObject, const, integerLiteral, javaProperty,
+objectDeclaration, propertyDeclaration */

@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
+// LANGUAGE: -ParseLambdaWithSuspendModifier
 
 import kotlin.suspend as suspendLambda
 
@@ -28,3 +28,6 @@ fun bar() {
 
     val w: (suspend () -> Int) -> Any? = ::<!NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND!>suspendLambda<!>
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType, lambdaLiteral, localProperty,
+nullableType, propertyDeclaration, suspend */

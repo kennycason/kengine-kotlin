@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //FILE:a.kt
 //KT-1580 Can't access nested class/interface from other package
 package lib
@@ -14,3 +14,5 @@ import lib.WithInner
 
 fun main(a : WithInner, b : WithInner.Inner) {
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, interfaceDeclaration, nestedClass */

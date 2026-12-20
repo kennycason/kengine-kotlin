@@ -1,13 +1,13 @@
-import org.gradle.kotlin.dsl.support.serviceOf
-
 description = "Kotlin Compiler (embeddable)"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
 }
 
-val testCompilationClasspath by configurations.creating
-val testCompilerClasspath by configurations.creating {
+val testCompilationClasspath = configurations.create("testCompilationClasspath")
+val testCompilerClasspath = configurations.create("testCompilerClasspath") {
     isCanBeConsumed = false
     extendsFrom(configurations["runtimeElements"])
     attributes {
@@ -16,16 +16,26 @@ val testCompilerClasspath by configurations.creating {
     }
 }
 
+val compilerDocumentation = configurations.create("compilerDocumentation") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
 dependencies {
+    add(compilerDocumentation.name, project(":kotlin-compiler")) {
+        isTransitive = false
+    }
+    api(project(":compiler:build-tools:kotlin-build-tools-api"))
     runtimeOnly(kotlinStdlib())
-    runtimeOnly(project(":kotlin-script-runtime"))
     runtimeOnly(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
     runtimeOnly(project(":kotlin-daemon-embeddable"))
-    runtimeOnly(commonDependency("org.jetbrains.intellij.deps", "trove4j"))
     runtimeOnly(libs.kotlinx.coroutines.core) { isTransitive = false }
-    testImplementation(libs.junit4)
-    testApi(kotlinTest("junit"))
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testCompilationClasspath(kotlinStdlib())
+    testImplementation(kotlinStdlib())
 }
 
 sourceSets {
@@ -33,44 +43,40 @@ sourceSets {
     "test" { projectDefault() }
 }
 
-// dummy is used for rewriting dependencies to the shaded packages in the embeddable compiler
-compilerDummyJar(compilerDummyForDependenciesRewriting("compilerDummy") {
-    archiveClassifier.set("dummy")
-})
-
-
 val runtimeJar = runtimeJar(embeddableCompiler()) {
     exclude("com/sun/jna/**")
     exclude("org/jetbrains/annotations/**")
+    exclude("META-INF/native-image/**")
     mergeServiceFiles()
+    manifest {
+        attributes("Multi-Release" to true)
+    }
 }
 
 val sourcesJar = sourcesJar {
-    val compilerTask = project(":kotlin-compiler").tasks.named<Jar>("sourcesJar")
-    dependsOn(compilerTask)
-    val archiveOperations = serviceOf<ArchiveOperations>()
-    from(compilerTask.map { it.archiveFile }.map { archiveOperations.zipTree(it) })
+    addEmbeddedSources("compilerDocumentation")
 }
 
 val javadocJar = javadocJar {
-    val compilerTask = project(":kotlin-compiler").tasks.named<Jar>("javadocJar")
-    dependsOn(compilerTask)
-    val archiveOperations = serviceOf<ArchiveOperations>()
-    from(compilerTask.map { it.archiveFile }.map { archiveOperations.zipTree(it) })
+    addEmbeddedJavadoc("compilerDocumentation")
 }
 
 publish {
     setArtifacts(listOf(runtimeJar, sourcesJar, javadocJar))
 }
 
-projectTest {
-    dependsOn(runtimeJar)
-    val testCompilerClasspathProvider = project.provider { testCompilerClasspath.asPath }
-    val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
-    val runtimeJarPathProvider = project.provider { runtimeJar.get().outputs.files.asPath }
-    doFirst {
-        systemProperty("compilerClasspath", "${runtimeJarPathProvider.get()}${File.pathSeparator}${testCompilerClasspathProvider.get()}")
-        systemProperty("compilationClasspath", testCompilationClasspathProvider.get())
+projectTests {
+    testTask {
+        dependsOn(runtimeJar)
+        val testCompilerClasspathProvider = project.provider { testCompilerClasspath.asPath }
+        val testCompilationClasspathProvider = project.provider { testCompilationClasspath.asPath }
+        val runtimeJarPathProvider = project.provider { runtimeJar.get().outputs.files.asPath }
+        doFirst {
+            systemProperty(
+                "compilerClasspath",
+                "${runtimeJarPathProvider.get()}${File.pathSeparator}${testCompilerClasspathProvider.get()}"
+            )
+            systemProperty("compilationClasspath", testCompilationClasspathProvider.get())
+        }
     }
 }
-

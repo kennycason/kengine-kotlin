@@ -7,17 +7,19 @@ package org.jetbrains.kotlin.fir.resolve.transformers
 
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.builtins.functions.FunctionTypeKind
-import org.jetbrains.kotlin.fakeElement
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticProperty
 import org.jetbrains.kotlin.fir.declarations.utils.isInline
+import org.jetbrains.kotlin.fir.declarations.utils.isInner
+import org.jetbrains.kotlin.fir.declarations.utils.isStatic
 import org.jetbrains.kotlin.fir.diagnostics.ConeDiagnostic
 import org.jetbrains.kotlin.fir.diagnostics.ConeSimpleDiagnostic
-import org.jetbrains.kotlin.fir.diagnostics.DiagnosticKind
 import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.expressions.builder.buildSamConversionExpression
+import org.jetbrains.kotlin.fir.expressions.builder.buildFunctionTypeConversionExpression
 import org.jetbrains.kotlin.fir.expressions.builder.buildSpreadArgumentExpression
+import org.jetbrains.kotlin.fir.expressions.impl.FirExpressionStub
 import org.jetbrains.kotlin.fir.expressions.impl.FirResolvedArgumentList
 import org.jetbrains.kotlin.fir.references.FirNamedReference
 import org.jetbrains.kotlin.fir.references.FirResolvedErrorReference
@@ -25,11 +27,11 @@ import org.jetbrains.kotlin.fir.references.builder.buildResolvedCallableReferenc
 import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
 import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.calls.*
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.Candidate
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.FirErrorReferenceWithCandidate
-import org.jetbrains.kotlin.fir.resolve.calls.candidate.FirNamedReferenceWithCandidate
+import org.jetbrains.kotlin.fir.resolve.calls.candidate.*
 import org.jetbrains.kotlin.fir.resolve.calls.stages.TypeArgumentMapping
 import org.jetbrains.kotlin.fir.resolve.dfa.FirDataFlowAnalyzer
+import org.jetbrains.kotlin.fir.resolve.dfa.cfg.CfgInternals
+import org.jetbrains.kotlin.fir.resolve.dfa.cfg.FirAnonymousFunctionReturnExpressionInfo
 import org.jetbrains.kotlin.fir.resolve.diagnostics.*
 import org.jetbrains.kotlin.fir.resolve.inference.FirTypeVariablesAfterPCLATransformer
 import org.jetbrains.kotlin.fir.resolve.substitution.ChainedSubstitutor
@@ -43,35 +45,32 @@ import org.jetbrains.kotlin.fir.scopes.impl.FirClassSubstitutionScope
 import org.jetbrains.kotlin.fir.scopes.impl.isWrappedIntegerOperator
 import org.jetbrains.kotlin.fir.scopes.impl.isWrappedIntegerOperatorForUnsignedType
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirFunctionSymbol
-import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildErrorTypeRef
 import org.jetbrains.kotlin.fir.types.builder.buildStarProjection
 import org.jetbrains.kotlin.fir.types.builder.buildTypeProjectionWithVariance
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
-import org.jetbrains.kotlin.fir.visitors.FirDefaultTransformer
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
+import org.jetbrains.kotlin.fir.visitors.TransformData
 import org.jetbrains.kotlin.fir.visitors.transformSingle
-import org.jetbrains.kotlin.resolve.calls.inference.model.ConeNoInferSubtyping
+import org.jetbrains.kotlin.resolve.calls.NewCommonSuperTypeCalculator
+import org.jetbrains.kotlin.resolve.calls.inference.components.ConstraintSystemCompletionMode
 import org.jetbrains.kotlin.resolve.calls.inference.model.InferredEmptyIntersection
-import org.jetbrains.kotlin.resolve.calls.tasks.ExplicitReceiverKind
 import org.jetbrains.kotlin.resolve.calls.tower.ApplicabilityDetail
 import org.jetbrains.kotlin.resolve.calls.tower.isSuccess
 import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.types.TypeApproximatorConfiguration
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.model.TypeConstructorMarker
+import org.jetbrains.kotlin.types.model.isError
+import org.jetbrains.kotlin.util.ArrayLiteralResolution
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
-import kotlin.collections.component1
-import kotlin.collections.component2
+import org.jetbrains.kotlin.utils.addToStdlib.runUnless
 
 class FirCallCompletionResultsWriterTransformer(
     override val session: FirSession,
-    private val scopeSession: ScopeSession,
+    override val scopeSession: ScopeSession,
     private val finalSubstitutor: ConeSubstitutor,
     private val typeCalculator: ReturnTypeCalculator,
     private val typeApproximator: ConeTypeApproximator,
@@ -80,7 +79,8 @@ class FirCallCompletionResultsWriterTransformer(
     private val samResolver: FirSamResolver,
     private val context: BodyResolveContext,
     private val mode: Mode = Mode.Normal,
-) : FirAbstractTreeTransformer<ExpectedArgumentType?>(phase = FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE) {
+) : FirAbstractTreeTransformer<ExpectedArgumentType?>(phase = FirResolvePhase.IMPLICIT_TYPES_BODY_RESOLVE),
+    SessionAndScopeSessionHolder{
 
     private fun finallySubstituteOrNull(
         type: ConeKotlinType,
@@ -98,13 +98,45 @@ class FirCallCompletionResultsWriterTransformer(
         return finallySubstituteOrNull(type) ?: type
     }
 
+    @ArrayLiteralResolution
     private val arrayOfCallTransformer = FirArrayOfCallTransformer()
+
+    @ArrayLiteralResolution
     private var enableArrayOfCallTransformation = false
 
     enum class Mode {
-        Normal, DelegatedPropertyCompletion
+        Normal,
+        DelegatedPropertyCompletion,
+
+        /**
+         * This mode solves the following problem:
+         *
+         * To resolve top-level collection literals and lambdas (ones that are not arguments of a call), we create a synthetic
+         * outer call which accepts their expected type (or `Any` if there is no expected type). See [FirSyntheticCallGenerator]
+         * for details. These calls are resolved in [org.jetbrains.kotlin.fir.resolve.ResolutionMode.ContextIndependent] resolution mode,
+         * hence normally completed in [ConstraintSystemCompletionMode.FULL] completion mode.
+         *
+         * However, in the case of PCLA, we might complete them in [ConstraintSystemCompletionMode.PCLA_POSTPONED_CALL] mode instead.
+         * That means we can't really run the whole pipeline of [FirCallCompletionResultsWriterTransformer] immediately, because
+         * that would prevent us from running [FirCallCompletionResultsWriterTransformer] of the outer call of PCLA lambda afterward
+         * (among other things, [FirCallCompletionResultsWriterTransformer] removes the candidate from `calleeReference`).
+         *
+         * (We **need** to run [FirCallCompletionResultsWriterTransformer] of outer call for PCLA because it replaces type variables in types
+         * which we may not know after resolving [ConstraintSystemCompletionMode.PCLA_POSTPONED_CALL] call.)
+         *
+         * On the other hand, some of the work done by [FirCallCompletionResultsWriterTransformer] must be done immediately.
+         * In particular, we must convert CLs to function calls and set type for lambda expressions (which sometimes might be used, e.g.,
+         * in assignment).
+         *
+         * This mode performs only these tasks that are necessary immediately.
+         *
+         * TODO: Apply this mode not only to CLs, but also to lambdas.
+         *  That should solve some problems like KT-84926.
+         */
+        TopLevelSyntheticCallInPclaCompletion,
     }
 
+    @ArrayLiteralResolution
     private inline fun <T> withFirArrayOfCallTransformer(block: () -> T): T {
         enableArrayOfCallTransformation = true
         return try {
@@ -173,21 +205,10 @@ class FirCallCompletionResultsWriterTransformer(
             replaceCalleeReference(calleeReference.toResolvedReference())
             replaceDispatchReceiver(dispatchReceiver)
             replaceExtensionReceiver(extensionReceiver)
-
-            // If the explicit receiver is a smartcast expression, we can choose to use the unwrapped expression as dispatch receiver.
-            // To maintain the invariant
-            // explicitReceiver != null => explicitReceiver == dispatchReceiver || explicitReceiver == extensionReceiver
-            // we update the explicit receiver here.
-            // We only do this if the candidate is successful, otherwise, we can lose the explicit receiver node in red code like
-            // fun f(s: String, action: (String.() -> Unit)?) {
-            //    s.action?.let { it() }
-            //}
-            if (subCandidate.explicitReceiverKind == ExplicitReceiverKind.DISPATCH_RECEIVER && subCandidate.isSuccessful) {
-                replaceExplicitReceiver(dispatchReceiver)
-            }
+            replaceExplicitReceiverIfNecessary(dispatchReceiver, subCandidate)
         }
 
-        qualifiedAccessExpression.replaceContextReceiverArguments(subCandidate.contextReceiverArguments())
+        qualifiedAccessExpression.replaceContextArguments(subCandidate.contextArguments())
 
         subCandidate.diagnostics.firstIsInstanceOrNull<NotFunctionAsOperator>()?.let { propertyAsOperator ->
             val coneNotFunctionAsOperator = ConeNotFunctionAsOperator(propertyAsOperator.symbol)
@@ -208,15 +229,22 @@ class FirCallCompletionResultsWriterTransformer(
     }
 
     private fun runPCLARelatedTasksForCandidate(candidate: Candidate) {
+        // NB: The order is important here, especially for the case of delegated var property with an implicit type.
+        // (see usages of `isImplicitTypedProperty` at FirDeclarationsResolveTransformer.transformPropertyAccessorsWithDelegate)
         for (postponedCall in candidate.postponedPCLACalls) {
             postponedCall.expression.transformSingle(this, null)
         }
 
+        // Currently, those callbacks are only from nested FirDelegatedPropertyInferenceSession.
+        // They update the property / accessor types _and_ resolve setter if it wasn't yet resolved (again implicitly typed delegated var).
+        // It should be done _after_ completion of the delegation call.
         for (callback in candidate.onPCLACompletionResultsWritingCallbacks) {
             callback(finalSubstitutor)
         }
 
         // TODO: Be aware of exponent
+        // This should happen after `onPCLACompletionResultsWritingCallbacks`,
+        // to guarantee that the setter of implicitly typed delegated var is resolved.
         val firStubTypeTransformer = FirTypeVariablesAfterPCLATransformer(finalSubstitutor)
         for (lambda in candidate.lambdasAnalyzedWithPCLA) {
             lambda.transformSingle(firStubTypeTransformer, null)
@@ -254,7 +282,7 @@ class FirCallCompletionResultsWriterTransformer(
         @OptIn(Candidate.UpdatingCandidateInvariants::class)
         updateSubstitutor(
             substitutorByMap(
-                updatedSymbol.typeParameterSymbols.zip(freshVariables).associate { (typeParameter, typeVariable) ->
+                updatedSymbol.typeParameterSymbols.zip(freshVariables).associate { [typeParameter, typeVariable] ->
                     typeParameter to typeVariable.defaultType
                 },
                 session,
@@ -283,8 +311,6 @@ class FirCallCompletionResultsWriterTransformer(
 
         val scope =
             updatedDispatchReceiverType.scope(
-                session,
-                scopeSession,
                 CallableCopyTypeCalculator.DoNothing,
                 FirResolvePhase.STATUS
             ) as? FirClassSubstitutionScope ?: return null
@@ -308,7 +334,7 @@ class FirCallCompletionResultsWriterTransformer(
 
         return findSingleSubstitutedSymbolWithOriginal(original.symbol) { processor ->
             when (original) {
-                is FirSimpleFunction -> scope.processFunctionsByName(original.name, processor)
+                is FirNamedFunction -> scope.processFunctionsByName(original.name, processor)
                 is FirProperty -> scope.processPropertiesByName(original.name, processor)
                 is FirConstructor -> scope.processDeclaredConstructors(processor)
                 else -> error("Unexpected declaration kind ${original.render()}")
@@ -348,7 +374,7 @@ class FirCallCompletionResultsWriterTransformer(
         result.replaceConeTypeOrNull(resultType)
         session.lookupTracker?.recordTypeResolveAsLookup(resultType, qualifiedAccessExpression.source, context.file.source)
 
-        result.addNonFatalDiagnostics(calleeReference)
+        result.addNonFatalDiagnostics(subCandidate)
         return result
     }
 
@@ -356,15 +382,82 @@ class FirCallCompletionResultsWriterTransformer(
         propertyAccessExpression: FirPropertyAccessExpression,
         data: ExpectedArgumentType?,
     ): FirStatement {
+        data?.argumentReplacements?.get(propertyAccessExpression)?.let { replacement ->
+            return replacement.transformSingle(this, data)
+        }
         return transformQualifiedAccessExpression(propertyAccessExpression, data)
+    }
+
+    override fun transformResolvedQualifier(resolvedQualifier: FirResolvedQualifier, data: ExpectedArgumentType?): FirStatement {
+        data?.argumentReplacements?.get(resolvedQualifier)?.let { replacement ->
+            return replacement.transformSingle(this, data)
+        }
+        // The original name is not needed anymore once the containing call is completed
+        resolvedQualifier.replaceOriginalNameForContextSensitiveResolution(null)
+        return super.transformResolvedQualifier(resolvedQualifier, data)
+    }
+
+    @ArrayLiteralResolution
+    private fun transformArrayLiteralInAnnotation(arrayLiteral: FirCollectionLiteral, data: ExpectedArgumentType?): FirStatement {
+        if (arrayLiteral.hasResolvedType) return arrayLiteral
+        val expectedArrayType = data?.getExpectedType(arrayLiteral)
+        val expectedArrayElementType = expectedArrayType?.arrayElementType()
+        arrayLiteral.transformChildren(this, expectedArrayElementType?.toExpectedType(data.argumentReplacements))
+        val arrayElementType =
+            session.typeContext.commonSuperTypeOrNull(arrayLiteral.arguments.map { it.resolvedType })?.let {
+                typeApproximator.approximateToSuperType(
+                    it,
+                    TypeApproximatorConfiguration.IntermediateApproximationToSupertypeAfterCompletionInK2
+                ) ?: it
+            } ?: expectedArrayElementType ?: session.builtinTypes.nullableAnyType.coneType
+        arrayLiteral.resultType =
+            arrayElementType.createArrayType(createPrimitiveArrayTypeIfPossible = expectedArrayType?.fullyExpandedType()?.isPrimitiveArray == true)
+        return arrayLiteral
+    }
+
+    override fun transformCollectionLiteral(
+        collectionLiteral: FirCollectionLiteral,
+        data: ExpectedArgumentType?
+    ): FirStatement {
+        if (useArrayLiteralResolution()) {
+            @OptIn(ArrayLiteralResolution::class)
+            return transformArrayLiteralInAnnotation(collectionLiteral, data)
+        }
+
+        data?.argumentReplacements?.get(collectionLiteral)?.let { replacement ->
+            handleArgumentReplacementInCfg(collectionLiteral, replacement)
+            return if (mode == Mode.TopLevelSyntheticCallInPclaCompletion) {
+                replacement.apply {
+                    // we need to replace already fixed type variables here
+                    // otherwise, we may try to incorporate constraints with fixed variables later
+                    replaceConeTypeOrNull(finallySubstituteOrSelf(resultType))
+                }
+            } else replacement.transform(this, data)
+        }
+
+        return collectionLiteral
+    }
+
+    @OptIn(CfgInternals::class)
+    private fun handleArgumentReplacementInCfg(original: FirExpression, replacement: FirExpression) {
+        if (original !is FirCollectionLiteral) return
+        check(replacement is FirFunctionCall) {
+            "Collection literal replacement must be a ${FirFunctionCall::class.simpleName}"
+        }
+        dataFlowAnalyzer.updateCollectionLiteralNodes(original, replacement)
     }
 
     override fun transformFunctionCall(functionCall: FirFunctionCall, data: ExpectedArgumentType?): FirStatement {
         val calleeReference = functionCall.calleeReference as? FirNamedReferenceWithCandidate
             ?: return functionCall
+        val subCandidate = calleeReference.candidate
+
+        if (mode == Mode.TopLevelSyntheticCallInPclaCompletion) {
+            functionCall.transformArgumentList(subCandidate.createArgumentsMapping(calleeReference.isError))
+            return functionCall
+        }
         val result = prepareQualifiedTransform(functionCall, calleeReference)
         val originalArgumentList = result.argumentList
-        val subCandidate = calleeReference.candidate
         val resultType = result.resolvedType.substituteType(
             subCandidate,
             substitutor = subCandidate.prepareCustomReturnTypeSubstitutorForFunctionCall() ?: finalSubstitutor
@@ -378,38 +471,64 @@ class FirCallCompletionResultsWriterTransformer(
             val symbol = subCandidate.symbol
             val functionIsInline =
                 (symbol as? FirNamedFunctionSymbol)?.fir?.isInline == true || symbol.isArrayConstructorWithLambda
-            for ((argument, parameter) in newArgumentList.mapping) {
+            for ([argument, parameter] in newArgumentList.mapping) {
+                session.lookupTracker?.recordTypeResolveAsLookup(parameter.returnTypeRef, argument.source, context.file.source)
                 val lambda = (argument.unwrapArgument() as? FirAnonymousFunctionExpression)?.anonymousFunction ?: continue
                 lambda.transformInlineStatus(parameter, functionIsInline, session)
             }
             result.replaceArgumentList(newArgumentList)
         }
-        val expectedArgumentsTypeMapping = runIf(!calleeReference.isError) { subCandidate.createArgumentsMapping() }
+        val expectedArgumentsTypeMapping = subCandidate.createArgumentsMapping(forErrorReference = calleeReference.isError)
 
         result.transformArgumentList(expectedArgumentsTypeMapping)
+        result.transformContextArguments(this, expectedArgumentsTypeMapping)
+
+        result.updateExplicitContextArgumentsFromArgumentList(subCandidate)
 
         result.replaceConeTypeOrNull(resultType)
         session.lookupTracker?.recordTypeResolveAsLookup(resultType, functionCall.source, context.file.source)
 
-        if (enableArrayOfCallTransformation) {
-            return arrayOfCallTransformer.transformFunctionCall(result, session)
+        if (useArrayLiteralResolution()) {
+            @OptIn(ArrayLiteralResolution::class)
+            if (enableArrayOfCallTransformation) {
+                return arrayOfCallTransformer.transformFunctionCall(result, session)
+            }
         }
 
-        result.addNonFatalDiagnostics(calleeReference)
+        result.addNonFatalDiagnostics(subCandidate)
         return result
     }
 
-    private fun FirNamedReferenceWithCandidate.computeAllArguments(
-        originalArgumentList: FirArgumentList,
-        predefinedMapping: LinkedHashMap<FirExpression, FirValueParameter>? = null
-    ): List<FirExpression> {
+    private fun FirFunctionCall.updateExplicitContextArgumentsFromArgumentList(
+        subCandidate: Candidate,
+    ) {
+        if (contextArguments.isEmpty()) return
+
+        val explicitArgumentMappingEntries = (argumentList as? FirResolvedArgumentList)
+            ?.mappingIncludingContextArguments?.filter { it.value.valueParameterKind == FirValueParameterKind.ContextParameter }
+        if (explicitArgumentMappingEntries.isNullOrEmpty()) return
+
+        val newContextArguments = contextArguments.toMutableList()
+        val contextParameterToIndex: Map<FirValueParameterSymbol, Int> = buildMap {
+            (subCandidate.symbol as? FirCallableSymbol)?.contextParameterSymbols?.withIndex()?.forEach { [index, parameter] ->
+                put(parameter, index)
+            }
+        }
+
+        explicitArgumentMappingEntries.forEach { [expression, parameter] ->
+            if (parameter.valueParameterKind == FirValueParameterKind.ContextParameter) {
+                newContextArguments[contextParameterToIndex.getValue(parameter.symbol)] = expression
+            }
+        }
+        replaceContextArguments(newContextArguments)
+    }
+
+    private fun FirNamedReferenceWithCandidate.computeAllArguments(originalArgumentList: FirArgumentList): List<FirExpression> {
         return when {
             this.isError -> originalArgumentList.arguments
-            predefinedMapping != null -> predefinedMapping.keys.toList()
             else -> candidate.argumentMapping.keys.unwrapAtoms()
         }
     }
-
 
     /**
      * For Java constructors (both real and SAM ones) call with explicit type arguments, replace relevant values with non-flexible
@@ -427,8 +546,11 @@ class FirCallCompletionResultsWriterTransformer(
      *
      * See K1 counterpart at [org.jetbrains.kotlin.resolve.calls.tower.NewAbstractResolvedCall.getSubstitutorWithoutFlexibleTypes].
      *
+     * TODO: consider dropping this function once [LanguageFeature.DontMakeExplicitNullableJavaTypeArgumentsFlexible] is removed.
+     * As a variant, we could consider applying similar transformation inside CreateFreshTypeVariableSubstitutorStage
+     * together with changing constructor's return type.
+     *
      * @return `null` for all other cases where [finalSubstitutor] should be used
-     * TODO: Get rid of this function once KT-59138 is fixed and the relevant feature for disabling it will be removed
      */
     private fun Candidate.prepareCustomReturnTypeSubstitutorForFunctionCall(): ConeSubstitutor? {
         if (typeArgumentMapping == TypeArgumentMapping.NoExplicitArguments) return null
@@ -440,7 +562,7 @@ class FirCallCompletionResultsWriterTransformer(
         val baseSubstitutor = finalSubstitutor
         val overridingMap = mutableMapOf<TypeConstructorMarker, ConeKotlinType>()
 
-        for ((index, freshVariable) in freshVariables.withIndex()) {
+        for ([index, freshVariable] in freshVariables.withIndex()) {
             val baseTypeArgument = baseSubstitutor.substituteOrNull(freshVariable.defaultType) ?: continue
             if (baseTypeArgument !is ConeFlexibleType) continue
 
@@ -466,23 +588,9 @@ class FirCallCompletionResultsWriterTransformer(
         return this.unwrapUseSiteSubstitutionOverrides().origin == FirDeclarationOrigin.Enhancement
     }
 
-    private fun FirBasedSymbol<*>.isSyntheticSamConstructor(): Boolean {
-        if (this !is FirSyntheticFunctionSymbol) return false
-
-        return this.unwrapUseSiteSubstitutionOverrides().origin == FirDeclarationOrigin.SamConstructor
-    }
-
-    private fun FirQualifiedAccessExpression.addNonFatalDiagnostics(calleeReference: FirNamedReferenceWithCandidate) {
-        if (calleeReference.candidate.doesResolutionResultOverrideOtherToPreserveCompatibility()) {
-            addNonFatalDiagnostic(ConeResolutionResultOverridesOtherToPreserveCompatibility)
-        }
-
-        if (CallToDeprecatedOverrideOfHidden in calleeReference.candidate.diagnostics) {
-            addNonFatalDiagnostic(ConeCallToDeprecatedOverrideOfHidden)
-        }
-    }
-
-    private fun FirCall.transformArgumentList(expectedArgumentsTypeMapping: ExpectedArgumentType.ArgumentsMap?) {
+    private fun FirCall.transformArgumentList(
+        expectedArgumentsTypeMapping: ExpectedArgumentType.ArgumentsMap?,
+    ) {
         val mapping = (argumentList as? FirResolvedArgumentList)?.mapping
 
         class ArgumentTransformer : FirTransformer<Nothing?>() {
@@ -495,18 +603,40 @@ class FirCallCompletionResultsWriterTransformer(
                 }
 
                 // Once we encounter the first "real" expression, we delegate to the outer transformer.
-                val transformed = element.transformSingle(this@FirCallCompletionResultsWriterTransformer, expectedArgumentsTypeMapping)
+                var transformed: FirElement =
+                    element.transformSingle(this@FirCallCompletionResultsWriterTransformer, expectedArgumentsTypeMapping)
 
-                // Finally, the result can be wrapped in a SAM conversion if necessary.
-                if (transformed is FirExpression) {
-                    val key = (element as? FirAnonymousFunctionExpression)?.anonymousFunction ?: element
-                    expectedArgumentsTypeMapping?.samConversions?.get(key)?.let { samInfo ->
-                        @Suppress("UNCHECKED_CAST")
-                        return transformed.wrapInSamExpression(samInfo.samType) as E
-                    }
+                val key = (element as? FirAnonymousFunctionExpression)?.anonymousFunction ?: element
+                expectedArgumentsTypeMapping?.argumentsWithFunctionKindConversion[key]?.let { functionKindConversion ->
+                    check(transformed is FirExpression) { "Function kind conversion should be applied to expressions only" }
+
+                    transformed = transformed.wrapInFunctionTypeConversionExpression(
+                        expectedArgumentType = functionKindConversion.expectedType,
+                        kind = functionKindConversion.toKind(),
+                        newSourceKind = KtFakeSourceElementKind.FunctionTypeConversion,
+                    )
                 }
 
-                return transformed
+                // Finally, the result can be wrapped in a SAM conversion if necessary.
+                expectedArgumentsTypeMapping?.samConversions?.get(key)?.let { samInfo ->
+                    check(transformed is FirExpression) { "SAM conversion should be applied to expressions only" }
+
+                    val samConversionExpression = transformed.wrapInFunctionTypeConversionExpression(
+                        expectedArgumentType = samInfo.samType,
+                        kind = FirFunctionConversionKind.Sam,
+                        newSourceKind = KtFakeSourceElementKind.SamConversion,
+                    )
+
+                    transformed = samConversionExpression
+                }
+
+                expectedArgumentsTypeMapping?.numericClassConversions?.get(key)?.let { expectedType ->
+                    check(transformed is FirExpression) { "Numeric class conversions conversion should be applied to expressions only" }
+                    transformed = transformed.wrapIntoNumericClassConversionTo(expectedType)
+                }
+
+                @Suppress("UNCHECKED_CAST")
+                return transformed as E
             }
 
             override fun transformNamedArgumentExpression(
@@ -531,18 +661,55 @@ class FirCallCompletionResultsWriterTransformer(
         argumentList.transformArguments(ArgumentTransformer(), null)
     }
 
-    private fun FirExpression.wrapInSamExpression(expectedArgumentType: ConeKotlinType): FirExpression {
-        return buildSamConversionExpression {
-            expression = this@wrapInSamExpression
-            coneTypeOrNull = expectedArgumentType.withNullabilityOf(resolvedType, session.typeContext)
+    private fun FirExpression.wrapInFunctionTypeConversionExpression(
+        expectedArgumentType: ConeKotlinType,
+        kind: FirFunctionConversionKind,
+        newSourceKind: KtFakeSourceElementKind,
+    ): FirFunctionTypeConversionExpression {
+        return buildFunctionTypeConversionExpression {
+            expression = this@wrapInFunctionTypeConversionExpression
+            coneTypeOrNull = expectedArgumentType.withNullabilityOfCanBeNull(resolvedType, session.typeContext)
                 .let {
                     typeApproximator.approximateToSuperType(
                         it,
                         TypeApproximatorConfiguration.TypeArgumentApproximationAfterCompletionInK2
                     ) ?: it
                 }
-            source = this@wrapInSamExpression.source?.fakeElement(KtFakeSourceElementKind.SamConversion)
+            this.kind = kind
+            source = this@wrapInFunctionTypeConversionExpression.source?.fakeElement(newSourceKind)
         }
+    }
+
+    @ArrayLiteralResolution
+    private fun transformAnnotationCallPreCollectionLiterals(
+        annotationCall: FirAnnotationCall,
+        calleeReference: FirNamedReferenceWithCandidate,
+        subCandidate: Candidate
+    ): FirAnnotationCall {
+        val expectedArgumentsTypeMapping = subCandidate.createArgumentsMapping(forErrorReference = calleeReference.isError)
+        val argumentMappingWithArrayOfCalls = withFirArrayOfCallTransformer {
+            annotationCall.argumentList.transformArguments(this, expectedArgumentsTypeMapping)
+            var index = 0
+            subCandidate.argumentMapping.mapKeysTo(LinkedHashMap(subCandidate.argumentMapping.size)) {
+                annotationCall.argumentList.arguments[index++]
+            }
+        }
+        val allArgs = when {
+            calleeReference.isError -> annotationCall.argumentList.arguments
+            else -> argumentMappingWithArrayOfCalls.keys.toList()
+        }
+        val (regularMapping, allArgsMapping) = subCandidate.handleVarargsAndReturnResultingArgumentsMapping(
+            allArgs,
+            argumentMapping = argumentMappingWithArrayOfCalls
+        )
+        val newArgumentList = when {
+            !calleeReference.isError -> buildResolvedArgumentList(annotationCall.argumentList, mapping = regularMapping)
+            else -> buildArgumentListForErrorCall(annotationCall.argumentList, mapping = allArgsMapping)
+        }
+        annotationCall.replaceArgumentList(newArgumentList)
+
+        annotationCall.transformArgumentList(expectedArgumentsTypeMapping = null)
+        return annotationCall
     }
 
     override fun transformAnnotationCall(
@@ -552,32 +719,21 @@ class FirCallCompletionResultsWriterTransformer(
         val calleeReference = annotationCall.calleeReference as? FirNamedReferenceWithCandidate ?: return annotationCall
         annotationCall.replaceCalleeReference(calleeReference.toResolvedReference())
         val subCandidate = calleeReference.candidate
-        val expectedArgumentsTypeMapping = runIf(!calleeReference.isError) { subCandidate.createArgumentsMapping() }
-        val argumentMappingWithArrayOfCalls = withFirArrayOfCallTransformer {
-            annotationCall.argumentList.transformArguments(this, expectedArgumentsTypeMapping)
-            var index = 0
-            subCandidate.argumentMapping.let {
-                LinkedHashMap<FirExpression, FirValueParameter>(it.size).let { newMapping ->
-                    subCandidate.argumentMapping.mapKeysTo(newMapping) { (_, _) ->
-                        annotationCall.argumentList.arguments[index++]
-                    }
-                }
-            }
-        }
-        val allArgs = calleeReference.computeAllArguments(annotationCall.argumentList, argumentMappingWithArrayOfCalls)
-        val (regularMapping, allArgsMapping) = subCandidate.handleVarargsAndReturnResultingArgumentsMapping(
-            allArgs,
-            precomputedArgumentMapping = argumentMappingWithArrayOfCalls
-        )
-        if (calleeReference.isError) {
-            annotationCall.replaceArgumentList(buildArgumentListForErrorCall(annotationCall.argumentList, allArgsMapping))
-        } else {
-            regularMapping.let {
-                annotationCall.replaceArgumentList(buildResolvedArgumentList(annotationCall.argumentList, it))
-            }
+
+        if (useArrayLiteralResolution()) {
+            @OptIn(ArrayLiteralResolution::class)
+            return transformAnnotationCallPreCollectionLiterals(annotationCall, calleeReference, subCandidate)
         }
 
-        annotationCall.transformArgumentList(expectedArgumentsTypeMapping = null)
+        val allArgs = calleeReference.computeAllArguments(annotationCall.argumentList)
+        val (regularMapping, allArgsMapping) = subCandidate.handleVarargsAndReturnResultingArgumentsMapping(allArgs)
+        val newArgumentList = when {
+            !calleeReference.isError -> buildResolvedArgumentList(annotationCall.argumentList, mapping = regularMapping)
+            else -> buildArgumentListForErrorCall(annotationCall.argumentList, mapping = allArgsMapping)
+        }
+        annotationCall.replaceArgumentList(newArgumentList)
+
+        annotationCall.transformArgumentList(subCandidate.createArgumentsMapping(forErrorReference = calleeReference.isError))
         return annotationCall
     }
 
@@ -587,7 +743,7 @@ class FirCallCompletionResultsWriterTransformer(
 
     private data class ResultingArgumentsMapping(
         val regularMapping: LinkedHashMap<FirExpression, FirValueParameter>,
-        val allArgsMapping: LinkedHashMap<FirExpression, FirValueParameter?>
+        val allArgsMapping: LinkedHashMap<FirExpression, FirValueParameter?>,
     )
 
     /**
@@ -600,16 +756,15 @@ class FirCallCompletionResultsWriterTransformer(
      */
     private fun Candidate.handleVarargsAndReturnResultingArgumentsMapping(
         argumentList: List<FirExpression>,
-        precomputedArgumentMapping: LinkedHashMap<FirExpression, FirValueParameter>? = null
+        argumentMapping: LinkedHashMap<FirExpression, FirValueParameter> = this.argumentMapping.unwrapAtoms(),
     ): ResultingArgumentsMapping {
-        val argumentMapping = precomputedArgumentMapping ?: this.argumentMapping.unwrapAtoms()
         val varargParameter = argumentMapping.values.firstOrNull { it.isVararg }
         return if (varargParameter != null) {
             // Create a FirVarargArgumentExpression for the vararg arguments
             val varargParameterTypeRef = varargParameter.returnTypeRef
             val resolvedArrayType = varargParameterTypeRef.substitute(this)
             val argumentMappingWithAllArgs =
-                remapArgumentsWithVararg(varargParameter, resolvedArrayType, argumentMapping, argumentList)
+                remapArgumentsWithVararg(session, varargParameter, resolvedArrayType, argumentMapping, argumentList)
             ResultingArgumentsMapping(
                 argumentMappingWithAllArgs.filterValuesNotNull(),
                 argumentMappingWithAllArgs
@@ -637,10 +792,13 @@ class FirCallCompletionResultsWriterTransformer(
         // Substitutor from type variables (not type parameters)
         substitutor: ConeSubstitutor = finalSubstitutor,
     ): ConeKotlinType {
+        // Type parameters are replaced with type variables
         val initialType = candidate.substitutor.substituteOrSelf(this)
-        val substitutedType = finallySubstituteOrNull(initialType, substitutor)
+        // Type variables are replaced with final type arguments
+        val substitutedType = finallySubstituteOrNull(initialType, substitutor) ?: initialType
+        // Everything is approximated
         val finalType = typeApproximator.approximateToSuperType(
-            type = substitutedType ?: initialType,
+            type = substitutedType,
             TypeApproximatorConfiguration.IntermediateApproximationToSupertypeAfterCompletionInK2,
         ) ?: substitutedType
 
@@ -649,7 +807,7 @@ class FirCallCompletionResultsWriterTransformer(
         //
         // In FE1.0, it's not necessary since the annotation for elvis have some strange form (see org.jetbrains.kotlin.resolve.descriptorUtil.AnnotationsWithOnly)
         // that is not propagated further.
-        return finalType?.removeExactAttribute() ?: this
+        return finalType.removeExactAttribute()
     }
 
     private fun ConeKotlinType.removeExactAttribute(): ConeKotlinType {
@@ -668,7 +826,7 @@ class FirCallCompletionResultsWriterTransformer(
             this,
             data?.getExpectedType(
                 safeCallExpression
-            )?.toExpectedType()
+            )?.toExpectedType(data.argumentReplacements)
         )
 
         safeCallExpression.propagateTypeFromQualifiedAccessAfterNullCheck(session, context.file)
@@ -688,6 +846,16 @@ class FirCallCompletionResultsWriterTransformer(
         val initialType = calleeReference.candidate.substitutor.substituteOrSelf(callableReferenceAccess.resolvedType)
         val finalType = finallySubstituteOrSelf(initialType)
 
+        (callableReferenceAccess.explicitReceiver?.unwrapSmartcastExpression() as? FirResolvedQualifier)?.apply {
+            subCandidate.ifLhsResolvedToType { lhs, kind ->
+                if (lhs.shouldBeConsideredType(kind)) {
+                    replaceResolvedLhsTypeForCallableReferenceOrNull(lhs.type)
+                }
+            }
+
+            markNotUsedAsExpressionIf(!isUsedAsExpressionReceiverIn(subCandidate))
+        }
+
         callableReferenceAccess.replaceConeTypeOrNull(finalType)
         callableReferenceAccess.replaceTypeArguments(typeArguments)
         session.lookupTracker?.recordTypeResolveAsLookup(
@@ -703,7 +871,7 @@ class FirCallCompletionResultsWriterTransformer(
                 name = calleeReference.name
                 resolvedSymbol = calleeReference.candidateSymbol
                 inferredTypeArguments.addAll(computeTypeArgumentTypes(calleeReference.candidate))
-                mappedArguments = subCandidate.callableReferenceAdaptation?.mappedArguments?.mapValues { (_, argument) ->
+                mappedArguments = subCandidate.callableReferenceAdaptation?.mappedArguments?.mapValues { [_, argument] ->
                     argument.map { it.expression }
                 } ?: emptyMap()
             }
@@ -722,7 +890,8 @@ class FirCallCompletionResultsWriterTransformer(
             replaceCalleeReference(resolvedReference)
             replaceDispatchReceiver(dispatchReceiver)
             replaceExtensionReceiver(extensionReceiver)
-            addNonFatalDiagnostics(calleeReference)
+            replaceExplicitReceiverIfNecessary(dispatchReceiver, subCandidate)
+            addNonFatalDiagnostics(subCandidate)
         }
     }
 
@@ -767,7 +936,7 @@ class FirCallCompletionResultsWriterTransformer(
         return finallySubstituteOrSelf(candidate.substitutor.substituteOrSelf(this))
     }
 
-    private fun Candidate.createArgumentsMapping(): ExpectedArgumentType.ArgumentsMap? {
+    private fun Candidate.createArgumentsMapping(forErrorReference: Boolean): ExpectedArgumentType.ArgumentsMap? {
         val lambdasReturnType = postponedAtoms.filterIsInstance<ConeResolvedLambdaAtom>().associate {
             Pair(it.anonymousFunction, finallySubstituteOrSelf(substitutor.substituteOrSelf(it.returnType)))
         }
@@ -775,7 +944,9 @@ class FirCallCompletionResultsWriterTransformer(
         val isIntegerOperator = symbol.isWrappedIntegerOperator()
 
         var samConversions: MutableMap<FirElement, FirSamResolver.SamConversionInfo>? = null
-        val arguments = argumentMapping.flatMap { (atom, valueParameter) ->
+        var functionConversions: MutableMap<FirExpression, Candidate.FunctionConversionDescription>? = null
+        var numericClassConversions: MutableMap<FirElement, ConeKotlinType>? = null
+        val arguments = argumentMapping.flatMap { [atom, valueParameter] ->
             val argument = atom.expression
             val expectedType = when {
                 isIntegerOperator -> ConeIntegerConstantOperatorTypeImpl(
@@ -788,19 +959,39 @@ class FirCallCompletionResultsWriterTransformer(
 
             argument.unwrapAndFlattenArgument(flattenArrays = false).map {
                 val element: FirElement = (it as? FirAnonymousFunctionExpression)?.anonymousFunction ?: it
-                functionTypesOfSamConversions?.get(it)?.let { samInfo ->
+                samConversionInfosOfArguments?.get(it)?.let { samInfo ->
                     if (samConversions == null) samConversions = mutableMapOf()
-                    samConversions!![element] = FirSamResolver.SamConversionInfo(
+                    samConversions[element] = FirSamResolver.SamConversionInfo(
                         functionalType = samInfo.functionalType.substituteType(this),
                         samType = samInfo.samType.substituteType(this)
                     )
+                }
+                argumentsWithFunctionKindConversion?.get(it)?.let { conversionDescription ->
+                    if (functionConversions == null) functionConversions = mutableMapOf()
+                    functionConversions[it] = conversionDescription.copy(
+                        expectedType = conversionDescription.expectedType.substituteType(this),
+                    )
+                }
+                argumentsWithNumericClassConversion?.get(it)?.let { expectedType ->
+                    if (numericClassConversions == null) numericClassConversions = mutableMapOf()
+                    numericClassConversions[it] = expectedType
                 }
                 element to expectedType
             }
         }.toMap()
 
-        if (lambdasReturnType.isEmpty() && arguments.isEmpty()) return null
-        return ExpectedArgumentType.ArgumentsMap(arguments, lambdasReturnType, samConversions ?: emptyMap())
+        val argumentReplacements = this@createArgumentsMapping.argumentReplacements
+
+        if (lambdasReturnType.isEmpty() && arguments.isEmpty() && argumentReplacements.isNullOrEmpty()) return null
+        return ExpectedArgumentType.ArgumentsMap(
+            map = arguments,
+            lambdasReturnTypes = lambdasReturnType,
+            samConversions = samConversions ?: emptyMap(),
+            argumentsWithFunctionKindConversion = functionConversions ?: emptyMap(),
+            numericClassConversions = numericClassConversions ?: emptyMap(),
+            forErrorReference = forErrorReference,
+            argumentReplacements,
+        )
     }
 
     override fun transformDelegatedConstructorCall(
@@ -824,7 +1015,7 @@ class FirCallCompletionResultsWriterTransformer(
 
         runPCLARelatedTasksForCandidate(subCandidate)
 
-        val argumentsMapping = runIf(!calleeReference.isError) { subCandidate.createArgumentsMapping() }
+        val argumentsMapping = subCandidate.createArgumentsMapping(forErrorReference = calleeReference.isError)
         delegatedConstructorCall.transformArgumentList(argumentsMapping)
 
         return delegatedConstructorCall.apply {
@@ -837,9 +1028,8 @@ class FirCallCompletionResultsWriterTransformer(
         candidate: Candidate,
     ): List<FirTypeProjection> {
         val typeArguments = computeTypeArgumentTypes(candidate)
-            .mapIndexed { index, typeFromFinalSubstitutor ->
+            .mapIndexed { index, type ->
                 val argument = access.typeArguments.getOrNull(index)
-                val type = typeFromFinalSubstitutor.storeNonFlexibleCounterpartInAttributeIfNecessary(argument)
                 val sourceForTypeArgument = argument?.source
                     ?: access.calleeReference.source?.fakeElement(KtFakeSourceElementKind.ImplicitTypeArgument)
                 when (argument) {
@@ -847,7 +1037,10 @@ class FirCallCompletionResultsWriterTransformer(
                         val typeRef = argument.typeRef as FirResolvedTypeRef
                         buildTypeProjectionWithVariance {
                             source = sourceForTypeArgument
-                            this.typeRef = if (typeRef.coneType.fullyExpandedType(session) is ConeErrorType) typeRef else typeRef.withReplacedConeType(type)
+                            this.typeRef =
+                                if (typeRef.coneType.fullyExpandedType() is ConeErrorType) typeRef else typeRef.withReplacedConeType(
+                                    type
+                                )
                             variance = argument.variance
                         }
                     }
@@ -883,34 +1076,13 @@ class FirCallCompletionResultsWriterTransformer(
         } else typeArguments
     }
 
-    /**
-     * @see org.jetbrains.kotlin.fir.expressions.ExplicitTypeArgumentIfMadeFlexibleSyntheticallyTypeAttribute
-     * TODO: Get rid of this function once KT-59138 is fixed and the relevant feature for disabling it will be removed
-     */
-    private fun ConeKotlinType.storeNonFlexibleCounterpartInAttributeIfNecessary(
-        argument: FirTypeProjection?,
-    ): ConeKotlinType {
-        if (this !is ConeFlexibleType) return this
-        if (argument !is FirTypeProjectionWithVariance) return this
-
-        return withAttributes(
-            attributes.add(
-                ExplicitTypeArgumentIfMadeFlexibleSyntheticallyTypeAttribute(
-                    argument.typeRef.coneType.fullyExpandedType(
-                        session
-                    )
-                )
-            )
-        )
-    }
-
     private fun computeTypeArgumentTypes(
         candidate: Candidate,
     ): List<ConeKotlinType> {
         val declaration = candidate.symbol.fir as? FirCallableDeclaration ?: return emptyList()
 
         return declaration.typeParameters.map {
-            val typeParameter = ConeTypeParameterTypeImpl(it.symbol.toLookupTag(), false)
+            val typeParameter = ConeTypeParameterType(it.symbol.toLookupTag(), false)
             val substitution = candidate.substitutor.substituteOrSelf(typeParameter)
             finallySubstituteOrSelf(substitution).let { substitutedType ->
                 typeApproximator.approximateToSuperType(
@@ -931,13 +1103,24 @@ class FirCallCompletionResultsWriterTransformer(
         anonymousFunction: FirAnonymousFunction,
         data: ExpectedArgumentType?,
     ): FirStatement {
-        // The case where we can't find any return expressions not common, and happens when there are anonymous function arguments
-        // that aren't mapped to any parameter in the call. So, we don't run body resolve transformation for them, thus there's
-        // no control flow info either. Example: second lambda in the call like list.filter({}, {})
-        val returnExpressions = dataFlowAnalyzer.returnExpressionsOfAnonymousFunctionOrNull(anonymousFunction)
-            ?: return transformImplicitTypeRefInAnonymousFunction(anonymousFunction)
+        val returnExpressions =
+            dataFlowAnalyzer
+                .returnExpressionsOfAnonymousFunction(anonymousFunction)
+                .replacePostponedAtomsInReturnExpressions(data)
 
-        val expectedType = data?.getExpectedType(anonymousFunction)?.let { expectedArgumentType ->
+        /*
+         * If the resolved call contains some errors, we want to consider expected type only for calculation of
+         *   the functional kind of the lambda, not for its parameter or return types
+         *
+         * Theoretically, there is nothing wrong in using the expected type all the times, but if the expected type contains error types,
+         *   they will leak inside types of lambda, which will cause some diagnostics to be duplicated (like `CANNOT_INFER_PARAMETER_TYPE`)
+         * Examples of affected tests:
+         * - compiler/testData/diagnostics/tests/inference/crashWithNestedLambdasRedCode.kt
+         * - compiler/testData/diagnostics/tests/inference/pcla/regresssions/exponentialErrorsInCSInitial.kt
+         * - compiler/testData/diagnostics/tests/resolve/lambdaAgainstTypeVariableWithConstraintAfter.kt
+         */
+        val containingCallIsError = (data as? ExpectedArgumentType.ArgumentsMap)?.forErrorReference == true
+        val initialExpectedType = data?.getExpectedType(anonymousFunction)?.let { expectedArgumentType ->
             // From the argument mapping, the expected type of this anonymous function would be:
             when {
                 // a built-in functional type, no-brainer
@@ -950,14 +1133,19 @@ class FirCallCompletionResultsWriterTransformer(
                 }
             }
         }
-
+        val expectedType = initialExpectedType?.takeUnless { containingCallIsError }
         var needUpdateLambdaType = anonymousFunction.typeRef is FirImplicitTypeRef
 
         val receiverParameter = anonymousFunction.receiverParameter
         val initialReceiverType = receiverParameter?.typeRef?.coneTypeSafe<ConeKotlinType>()
         val resultReceiverType = initialReceiverType?.let { finallySubstituteOrNull(it) }
         if (resultReceiverType != null) {
-            receiverParameter.replaceTypeRef(receiverParameter.typeRef.resolvedTypeFromPrototype(resultReceiverType))
+            receiverParameter.replaceTypeRef(
+                receiverParameter.typeRef.resolvedTypeFromPrototype(
+                    resultReceiverType,
+                    (receiverParameter.source ?: anonymousFunction.source)?.fakeElement(KtFakeSourceElementKind.LambdaReceiver)
+                )
+            )
             needUpdateLambdaType = true
         }
 
@@ -966,13 +1154,21 @@ class FirCallCompletionResultsWriterTransformer(
             ?: runIf(returnExpressions.any { it.expression.source?.kind is KtFakeSourceElementKind.ImplicitUnit.Return })
             { session.builtinTypes.unitType.coneType }
             ?: (expectedType as? ConeClassLikeType)?.returnType(session) as? ConeClassLikeType
-            ?: (data as? ExpectedArgumentType.ArgumentsMap)?.lambdasReturnTypes?.get(anonymousFunction)
+            ?: runUnless(containingCallIsError) { (data as? ExpectedArgumentType.ArgumentsMap)?.lambdasReturnTypes?.get(anonymousFunction) }
 
-        val newData = expectedReturnType?.toExpectedType()
-        val result = transformElement(anonymousFunction, newData)
-        for ((expression, _) in returnExpressions) {
+        val newData = expectedReturnType?.toExpectedType(data?.argumentReplacements)
+        for ((expression, _ = isExplicit) in returnExpressions) {
             expression.transformSingle(this, newData)
         }
+
+        // TODO: Avoid recursive transformation of statements again (KT-76677)
+        // The only thing that seems necessary is writing the resulting type of the block
+        // from already analyzed statements.
+        // On the other hand, what does "resulting type of a block" means and why it's obtained from the last statement-only
+        // is a different question.
+        // Currently, it only seems to be heavily used by org.jetbrains.kotlin.fir.resolve.ResolveUtilsKt.addReturnToLastStatementIfNeeded
+        // below when checking the `isNothing` case.
+        anonymousFunction.body?.let { transformBlock(it, newData) }
 
         val resultReturnType = anonymousFunction.computeReturnType(
             session,
@@ -982,61 +1178,87 @@ class FirCallCompletionResultsWriterTransformer(
         )
 
         if (initialReturnType != resultReturnType) {
-            val fakeSource = result.source?.fakeElement(KtFakeSourceElementKind.ImplicitFunctionReturnType)
-            result.replaceReturnTypeRef(result.returnTypeRef.resolvedTypeFromPrototype(resultReturnType, fakeSource))
-            session.lookupTracker?.recordTypeResolveAsLookup(result.returnTypeRef, result.source, context.file.source)
+            val fakeSource = anonymousFunction.source?.fakeElement(KtFakeSourceElementKind.ImplicitFunctionReturnType)
+            anonymousFunction.replaceReturnTypeRef(anonymousFunction.returnTypeRef.resolvedTypeFromPrototype(resultReturnType, fakeSource))
+            session.lookupTracker?.recordTypeResolveAsLookup(anonymousFunction.returnTypeRef, anonymousFunction.source, context.file.source)
             needUpdateLambdaType = true
         }
 
         if (needUpdateLambdaType) {
             // When we get the FunctionTypeKind, we have to check the deserialized ConeType first because it checks both
             // class ID and annotations. On the other hand, `functionTypeKind()` checks only class ID.
-            val kind = expectedType?.functionTypeKindForDeserializedConeType()
-                ?: expectedType?.functionTypeKind(session)
-                ?: result.typeRef.coneTypeSafe<ConeClassLikeType>()?.functionTypeKind(session)
-            result.replaceTypeRef(result.constructFunctionTypeRef(session, kind))
-            session.lookupTracker?.recordTypeResolveAsLookup(result.typeRef, result.source, context.file.source)
+            val kind = initialExpectedType?.functionTypeKindForDeserializedConeType()
+                ?: initialExpectedType?.functionTypeKind(session)
+                ?: anonymousFunction.typeRef.coneTypeSafe<ConeClassLikeType>()?.functionTypeKind(session)
+            anonymousFunction.replaceTypeRef(anonymousFunction.constructFunctionTypeRef(session, kind))
+            session.lookupTracker?.recordTypeResolveAsLookup(anonymousFunction.typeRef, anonymousFunction.source, context.file.source)
         }
         // Have to delay this until the type is written to avoid adding a return if the type is Unit.
-        result.addReturnToLastStatementIfNeeded(session)
-        return result
+        anonymousFunction.addReturnToLastStatementIfNeeded(session)
+        return anonymousFunction
+    }
+
+    /**
+     * Some postponed atoms when may require replacing one FIR nodes with another one.
+     * For example, after context-sensitive resolution, FirPropertyAccessExpression may turn into FirResolvedQualifier.
+     *
+     * So, we need to replace them both inside FirAnonymousFunctionReturnExpressionInfo, but also transform
+     * the parent node (return-expression or block for last statement in lambda).
+     */
+    private fun Collection<FirAnonymousFunctionReturnExpressionInfo>.replacePostponedAtomsInReturnExpressions(
+        data: ExpectedArgumentType?,
+    ): Collection<FirAnonymousFunctionReturnExpressionInfo> {
+
+        val replacements = data?.argumentReplacements ?: return this
+
+        return map { returnInfo ->
+            val replacement = replacements[returnInfo.expression] ?: return@map returnInfo
+
+            class ReturnExpressionReplacer : FirTransformer<Nothing?>() {
+                override fun <E : FirElement> transformElement(element: E, data: Nothing?): E {
+                    @Suppress("UNCHECKED_CAST")
+                    return when {
+                        element === returnInfo.expression -> {
+                            handleArgumentReplacementInCfg(returnInfo.expression, replacement)
+                            replacement as E
+                        }
+                        else -> element
+                    }
+                }
+
+                override fun transformReturnExpression(
+                    returnExpression: FirReturnExpression,
+                    data: Nothing?,
+                ): FirStatement {
+                    return returnExpression.transformResult(this, data)
+                }
+
+                override fun transformBlock(
+                    block: FirBlock,
+                    data: Nothing?,
+                ): FirStatement {
+                    return block.transformStatementsIndexed(this) { index ->
+                        // Transform only the last statement
+                        if (index == block.statements.lastIndex)
+                            TransformData.Data(null)
+                        else
+                            TransformData.Nothing
+                    }
+                }
+            }
+
+            returnInfo.copy(
+                expression = replacement,
+                containingStatement =
+                    returnInfo.containingStatement.transformSingle(ReturnExpressionReplacer(), null),
+            )
+        }
     }
 
     private fun ConeKotlinType.functionTypeKindForDeserializedConeType(): FunctionTypeKind? {
-        val coneClassLikeType = this as? ConeClassLikeType ?: return null
-        val classId = coneClassLikeType.classId ?: return null
+        val coneClassLikeType = this.lowerBoundIfFlexible() as? ConeClassLikeType ?: return null
+        val classId = coneClassLikeType.classId
         return session.functionTypeService.extractSingleExtensionKindForDeserializedConeType(classId, coneClassLikeType.customAnnotations)
-    }
-
-    private fun transformImplicitTypeRefInAnonymousFunction(
-        anonymousFunction: FirAnonymousFunction,
-    ): FirStatement {
-        val implicitTypeTransformer = object : FirDefaultTransformer<Any?>() {
-            override fun <E : FirElement> transformElement(element: E, data: Any?): E {
-                @Suppress("UNCHECKED_CAST")
-                return (element.transformChildren(this, data) as E)
-            }
-
-            override fun transformImplicitTypeRef(
-                implicitTypeRef: FirImplicitTypeRef,
-                data: Any?,
-            ): FirTypeRef =
-                buildErrorTypeRef {
-                    source = implicitTypeRef.source
-                    // NB: this error message assumes that it is used only if CFG for the anonymous function is not available
-                    diagnostic = ConeSimpleDiagnostic("Cannot infer type w/o CFG", DiagnosticKind.InferenceError)
-                }
-
-        }
-        anonymousFunction.transformChildren(implicitTypeTransformer, null)
-
-        anonymousFunction.body?.let {
-            if (!it.isResolved) {
-                it.resultType = session.builtinTypes.unitType.coneType
-            }
-        }
-
-        return anonymousFunction
     }
 
     override fun transformReturnExpression(
@@ -1048,21 +1270,14 @@ class FirCallCompletionResultsWriterTransformer(
             return returnExpression
         }
 
-        val newData = labeledElement.returnTypeRef.coneTypeSafe<ConeKotlinType>()?.toExpectedType()
+        val newData =
+            labeledElement.returnTypeRef.coneTypeSafe<ConeKotlinType>()?.toExpectedType(data?.argumentReplacements)
         return super.transformReturnExpression(returnExpression, newData)
     }
 
     override fun transformBlock(block: FirBlock, data: ExpectedArgumentType?): FirStatement {
-        val initialType = block.resolvedType
-        var resultType = finallySubstituteOrNull(initialType) ?: block.resolvedType
-        (resultType as? ConeIntegerLiteralType)?.let {
-            resultType =
-                it.getApproximatedType(data?.getExpectedType(block)?.fullyExpandedType(session))
-        }
-        block.replaceConeTypeOrNull(resultType)
-        session.lookupTracker?.recordTypeResolveAsLookup(resultType, block.source, context.file.source)
         transformElement(block, data)
-        if (block.resolvedType is ConeErrorType) {
+        if (!block.isUnitCoerced) {
             block.writeResultType(session)
         }
         return block
@@ -1074,7 +1289,14 @@ class FirCallCompletionResultsWriterTransformer(
         whenExpression: FirWhenExpression,
         data: ExpectedArgumentType?,
     ): FirStatement {
-        return transformSyntheticCall(whenExpression, data).apply {
+        return transformSyntheticCallWithDataFlowTypeRefining(
+            whenExpression, data
+        ) {
+            when {
+                isProperlyExhaustive -> branches.map { it.result.resultType }
+                else -> null
+            }
+        }.apply {
             replaceReturnTypeIfNotExhaustive(session)
         }
     }
@@ -1083,21 +1305,89 @@ class FirCallCompletionResultsWriterTransformer(
         tryExpression: FirTryExpression,
         data: ExpectedArgumentType?,
     ): FirStatement {
-        return transformSyntheticCall(tryExpression, data)
+        return transformSyntheticCallWithDataFlowTypeRefining(
+            tryExpression, data
+        ) {
+            buildList {
+                add(tryBlock.resultType)
+                catches.mapTo(this) { it.block.resultType }
+            }
+        }
     }
 
     override fun transformCheckNotNullCall(
         checkNotNullCall: FirCheckNotNullCall,
         data: ExpectedArgumentType?,
     ): FirStatement {
-        return transformSyntheticCall(checkNotNullCall, data)
+        return transformSyntheticCallWithDataFlowTypeRefining(
+            checkNotNullCall,
+            data
+        ) {
+            listOf(argumentList.arguments[0].resultType.makeConeTypeDefinitelyNotNullOrNotNull(session.typeContext))
+        }
+    }
+
+    /**
+     * Transforms synthetic call as usual plus adding RefinedTypeForDataFlowTypeAttribute if branches have more precise types
+     * than the inferred expression type.
+     *
+     * It might happen because we add equality constraint with the expected type to preserve K1 semantics.
+     * See [org.jetbrains.kotlin.fir.resolve.inference.FirCallCompleter.isSyntheticFunctionCallThatShouldUseEqualityConstraint]
+     */
+    private inline fun <reified D> transformSyntheticCallWithDataFlowTypeRefining(
+        syntheticCall: D,
+        data: ExpectedArgumentType?,
+        computeBranchTypes: D.() -> List<ConeKotlinType>?,
+    ): D where D : FirResolvable, D : FirExpression {
+        // Having this variable before `transformSyntheticCall` is crucial because after there would be no candidate left
+        val wasExpectedTypeAddedAsEqualityForSyntheticCall = syntheticCall.wasExpectedTypeAddedAsEqualityForSyntheticCall()
+        return transformSyntheticCall(syntheticCall, data).apply {
+            if (wasExpectedTypeAddedAsEqualityForSyntheticCall &&
+                LanguageFeature.EqualityConstraintForOperatorsUnderAssignments.isEnabled()
+            ) {
+                computeBranchTypes()?.let { branchTypes -> addRefinedTypeForDataFlow(branchTypes) }
+            }
+        }
+    }
+
+    private fun FirResolvable.wasExpectedTypeAddedAsEqualityForSyntheticCall(): Boolean =
+        candidate()?.wasExpectedTypeAddedAsEqualityForSyntheticCall == true
+
+    /**
+     * Adds RefinedTypeForDataFlowTypeAttribute if CST of the branch types differs from the current type.
+     */
+    private fun FirExpression.addRefinedTypeForDataFlow(branchTypes: List<ConeKotlinType>): Unit = context(session.typeContext) {
+        val currentType = resultType
+        if (currentType.isUnitOrFlexibleUnit) return
+        if (branchTypes.any { type -> type.contains { it.isError() } }) return
+
+        val refinedTypeForDataFlow = NewCommonSuperTypeCalculator.commonSuperType(branchTypes) as ConeKotlinType
+
+        if (!refinedTypeForDataFlow.isUnitOrFlexibleUnit &&
+            currentType != refinedTypeForDataFlow &&
+            // the refined type doesn't contradict the expression type
+            AbstractTypeChecker.isSubtypeOf(session.typeContext, refinedTypeForDataFlow, currentType)
+        ) {
+            resultType = currentType.withAttributes(
+                currentType.attributes.add(RefinedTypeForDataFlowTypeAttribute(refinedTypeForDataFlow))
+            )
+        }
     }
 
     override fun transformElvisExpression(
         elvisExpression: FirElvisExpression,
         data: ExpectedArgumentType?,
     ): FirStatement {
+        // We don't call transformSyntheticCallWithDataFlowTypeRefining for elvis because currently they're being
+        // treated very specially at FirControlFlowStatementsResolveTransformer.transformElvisExpression
         return transformSyntheticCall(elvisExpression, data)
+    }
+
+    override fun transformEqualityOperatorCall(
+        equalityOperatorCall: FirEqualityOperatorCall,
+        data: ExpectedArgumentType?,
+    ): FirStatement {
+        return transformSyntheticCall(equalityOperatorCall, data)
     }
 
     private inline fun <reified D> transformSyntheticCall(
@@ -1105,7 +1395,7 @@ class FirCallCompletionResultsWriterTransformer(
         data: ExpectedArgumentType?,
     ): D where D : FirResolvable, D : FirExpression {
         val calleeReference = syntheticCall.calleeReference as? FirNamedReferenceWithCandidate
-        val declaration = calleeReference?.candidate?.symbol?.fir as? FirSimpleFunction
+        val declaration = calleeReference?.candidate?.symbol?.fir as? FirNamedFunction
 
         if (calleeReference == null || declaration == null) {
             transformSyntheticCallChildren(syntheticCall, data)
@@ -1127,8 +1417,8 @@ class FirCallCompletionResultsWriterTransformer(
             val diagnostic = resolvedCalleeReference.diagnostic
             if (diagnostic is ConeConstraintSystemHasContradiction) {
                 val candidate = diagnostic.candidate as Candidate
-                val newSyntheticCallType =
-                    session.typeContext.commonSuperTypeOrNull(candidate.argumentMapping.keys.map { it.expression.resolvedType })
+                val argumentTypes = candidate.argumentMapping.keys.unwrapResolvedTypes()
+                val newSyntheticCallType = session.typeContext.commonSuperTypeOrNull(argumentTypes)
                 if (newSyntheticCallType != null && !newSyntheticCallType.hasError()) {
                     syntheticCall.replaceConeTypeOrNull(newSyntheticCallType)
                 }
@@ -1144,7 +1434,8 @@ class FirCallCompletionResultsWriterTransformer(
         syntheticCall: D,
         data: ExpectedArgumentType?,
     ) where D : FirResolvable, D : FirExpression {
-        val newData = data?.getExpectedType(syntheticCall)?.toExpectedType() ?: syntheticCall.resolvedType.toExpectedType()
+        val newExpectedType = data?.getExpectedType(syntheticCall) ?: syntheticCall.resolvedType
+        val newData = newExpectedType.toExpectedType(syntheticCall.candidate()?.argumentReplacements)
 
         if (syntheticCall is FirTryExpression) {
             syntheticCall.transformCalleeReference(this, newData)
@@ -1181,47 +1472,19 @@ class FirCallCompletionResultsWriterTransformer(
         return integerLiteralOperatorCall.transformSingle(integerOperatorApproximator, expectedType)
     }
 
-    override fun transformArrayLiteral(arrayLiteral: FirArrayLiteral, data: ExpectedArgumentType?): FirStatement {
-        if (arrayLiteral.isResolved) return arrayLiteral
-        val expectedArrayType = data?.getExpectedType(arrayLiteral)
-        val expectedArrayElementType = expectedArrayType?.arrayElementType()
-        arrayLiteral.transformChildren(this, expectedArrayElementType?.toExpectedType())
-        val arrayElementType =
-            session.typeContext.commonSuperTypeOrNull(arrayLiteral.arguments.map { it.resolvedType })?.let {
-                typeApproximator.approximateToSuperType(
-                    it,
-                    TypeApproximatorConfiguration.IntermediateApproximationToSupertypeAfterCompletionInK2
-                )
-                    ?: it
-            } ?: expectedArrayElementType ?: session.builtinTypes.nullableAnyType.coneType
-        arrayLiteral.resultType =
-            arrayElementType.createArrayType(createPrimitiveArrayTypeIfPossible = expectedArrayType?.fullyExpandedType(session)?.isPrimitiveArray == true)
-        return arrayLiteral
-    }
-
     override fun transformVarargArgumentsExpression(
         varargArgumentsExpression: FirVarargArgumentsExpression,
         data: ExpectedArgumentType?,
     ): FirStatement {
-        val expectedType = data?.getExpectedType(varargArgumentsExpression)?.let { ExpectedArgumentType.ExpectedType(it) }
+        val expectedType = data?.getExpectedType(varargArgumentsExpression)
+            ?.let { ExpectedArgumentType.ExpectedType(it, data.argumentReplacements) }
         varargArgumentsExpression.transformChildren(this, expectedType)
         return varargArgumentsExpression
     }
 
     // TODO: report warning with a checker and return true here only in case of errors, KT-59676
     private fun FirNamedReferenceWithCandidate.hasAdditionalResolutionErrors(): Boolean =
-        candidate.system.errors.any { it is InferredEmptyIntersection }
-
-    private fun FirNamedReferenceWithCandidate.noInferTypeMismatchIfAny(): ConeNoInferTypeMismatch? {
-        for (error in candidate.system.errors) {
-            if (error !is ConeNoInferSubtyping) continue
-            val lowerType = finalSubstitutor.substituteOrSelf(error.lowerType as ConeKotlinType)
-            val upperType = finalSubstitutor.substituteOrSelf(error.upperType as ConeKotlinType)
-            if (AbstractTypeChecker.isSubtypeOf(session.typeContext, lowerType, upperType)) continue
-            return ConeNoInferTypeMismatch(lowerType, upperType)
-        }
-        return null
-    }
+        candidate.errors.any { it is InferredEmptyIntersection }
 
     private fun FirNamedReferenceWithCandidate.toResolvedReference(): FirNamedReference {
         val errorDiagnostic = when {
@@ -1239,29 +1502,60 @@ class FirCallCompletionResultsWriterTransformer(
             // NB: these additional errors might not lead to marking candidate unsuccessful because it may be a warning in FE 1.0
             // We consider those warnings as errors in FIR
             hasAdditionalResolutionErrors() -> ConeConstraintSystemHasContradiction(candidate)
-            else -> noInferTypeMismatchIfAny()
+            else -> null
         }
 
         return when (errorDiagnostic) {
-            null -> buildResolvedNamedReference {
-                source = this@toResolvedReference.source
-                name = this@toResolvedReference.name
-                resolvedSymbol = this@toResolvedReference.candidateSymbol
+            null -> when {
+                candidate.isExplicitBackingFieldAccess -> buildExplicitBackingFieldReference(source, name, candidate)
+                else -> buildResolvedNamedReference {
+                    source = this@toResolvedReference.source
+                    name = this@toResolvedReference.name
+                    resolvedSymbol = this@toResolvedReference.candidateSymbol
+                }
             }
 
             else -> toErrorReference(errorDiagnostic)
         }
     }
+
+    override fun <E : FirElement> transformElement(
+        element: E,
+        data: ExpectedArgumentType?,
+    ): E {
+        // FirCallCompletionResultsWriterTransformer is expected to transform only a call and its expression arguments.
+        // Though one of the arguments might be a lambda with arbitrary declarations inside, for a non-PCLA case all of them should be
+        // processed in IndependentMode and fully completed.
+        // In the case of PCLA, we use a dedicated FirTypeVariablesAfterPCLATransformer for adapting all the type variable usages inside the
+        // lambda.
+        //
+        // This `if` is not only a fast-path avoiding unnecessary tree traversal, but also semantically necessary to avoid
+        // traversal of some nodes that are not fully ready yet.
+        // The main case currently is a delegated _var_ property inside PCLA, for which deliberately not resolve its setter until the
+        // completion ends
+        // (see usages of `isImplicitTypedProperty` at FirDeclarationsResolveTransformer.transformPropertyAccessorsWithDelegate).
+        if (element is FirDeclaration) return element
+        return super.transformElement(element, data)
+    }
 }
 
-sealed class ExpectedArgumentType {
+sealed class ExpectedArgumentType(
+    val argumentReplacements: Map<FirElement, FirExpression>?,
+) {
     class ArgumentsMap(
         val map: Map<FirElement, ConeKotlinType>,
         val lambdasReturnTypes: Map<FirAnonymousFunction, ConeKotlinType>,
         val samConversions: Map<FirElement, FirSamResolver.SamConversionInfo>,
-    ) : ExpectedArgumentType()
+        val argumentsWithFunctionKindConversion: Map<FirExpression, Candidate.FunctionConversionDescription>,
+        val numericClassConversions: Map<FirElement, ConeKotlinType>,
+        val forErrorReference: Boolean,
+        argumentReplacements: Map<FirElement, FirExpression>?,
+    ) : ExpectedArgumentType(argumentReplacements)
 
-    class ExpectedType(val type: ConeKotlinType) : ExpectedArgumentType()
+    class ExpectedType(
+        val type: ConeKotlinType,
+        argumentReplacements: Map<FirElement, FirExpression>?,
+    ) : ExpectedArgumentType(argumentReplacements)
 }
 
 private fun ExpectedArgumentType.getExpectedType(argument: FirElement): ConeKotlinType? = when (this) {
@@ -1269,18 +1563,105 @@ private fun ExpectedArgumentType.getExpectedType(argument: FirElement): ConeKotl
     is ExpectedArgumentType.ExpectedType -> type
 }
 
-fun ConeKotlinType.toExpectedType(): ExpectedArgumentType = ExpectedArgumentType.ExpectedType(this)
+fun ConeKotlinType.toExpectedType(
+    argumentReplacements: Map<FirElement, FirExpression>?,
+): ExpectedArgumentType = ExpectedArgumentType.ExpectedType(this, argumentReplacements)
 
 internal fun Candidate.doesResolutionResultOverrideOtherToPreserveCompatibility(): Boolean =
     ResolutionResultOverridesOtherToPreserveCompatibility in diagnostics
 
-internal fun FirQualifiedAccessExpression.addNonFatalDiagnostic(diagnostic: ConeDiagnostic) {
-    replaceNonFatalDiagnostics(nonFatalDiagnostics + listOf(diagnostic))
+/**
+ * If the [LanguageFeature.CompanionBlocks] is enabled, we allow `JustSimpleQuailifer::staticMember` instead of
+ * `QualifierWithTypeArguments<...>::staticMember`. HOWEVER, in case the static receiver has explicit type arguments,
+ * we still have to pretend it is a type (because we need to report errors on incorrect types).
+ */
+context(_: SessionHolder)
+private fun CallableReferenceLhsAsType.shouldBeConsideredType(kind: CallableReferenceWithTypeLhsKind): Boolean {
+    return !isProperStaticReceiver
+            || kind == CallableReferenceWithTypeLhsKind.FOR_CLASS_MEMBER
+            || LanguageFeature.CompanionBlocks.isDisabled()
+}
+
+context(_: SessionHolder)
+private fun CallableReferenceLhsAsType.shouldReportInvalidStaticReceiver(kind: CallableReferenceWithTypeLhsKind): Boolean {
+    if (kind == CallableReferenceWithTypeLhsKind.FOR_CLASS_MEMBER) return false
+    return hasExplicitTypeArguments && LanguageFeature.CompanionBlocks.isEnabled() || hasNullableMark
+}
+
+context(_: SessionHolder)
+internal fun FirQualifiedAccessExpression.addNonFatalDiagnostics(candidate: Candidate) {
+    val newNonFatalDiagnostics = mutableListOf<ConeDiagnostic>()
+    candidate.ifLhsResolvedToType { lhs, kind ->
+        if (lhs.diagnostic == null) {
+            if (lhs.shouldReportInvalidStaticReceiver(kind)) {
+                newNonFatalDiagnostics.add(
+                    ConeInvalidStaticReceiverInCallableReference(
+                        forObject = kind == CallableReferenceWithTypeLhsKind.FOR_OBJECT_MEMBER,
+                        dueToNullableMark = !lhs.hasExplicitTypeArguments,
+                    )
+                )
+            }
+        } else if (lhs.shouldBeConsideredType(kind)) {
+            newNonFatalDiagnostics.add(lhs.diagnostic)
+        }
+    }
+
+    if (candidate.doesResolutionResultOverrideOtherToPreserveCompatibility()) {
+        newNonFatalDiagnostics += ConeResolutionResultOverridesOtherToPreserveCompatibility
+    }
+
+    for (diagnostic in candidate.diagnostics) {
+        if (diagnostic is CallToDeprecatedOverrideOfHidden) {
+            newNonFatalDiagnostics += ConeCallToDeprecatedOverrideOfHidden
+        }
+    }
+
+    appendNonFatalDiagnostics(newNonFatalDiagnostics)
+}
+
+fun FirQualifiedAccessExpression.appendNonFatalDiagnostics(newDiagnostics: List<ConeDiagnostic>) {
+    if (newDiagnostics.isNotEmpty()) {
+        replaceNonFatalDiagnostics(nonFatalDiagnostics + newDiagnostics)
+    }
+}
+
+fun FirQualifiedAccessExpression.appendNonFatalDiagnostics(vararg newDiagnostics: ConeDiagnostic) {
+    if (newDiagnostics.isNotEmpty()) {
+        replaceNonFatalDiagnostics(nonFatalDiagnostics + newDiagnostics)
+    }
+}
+
+fun FirResolvedQualifier.appendNonFatalDiagnostics(vararg newDiagnostics: ConeDiagnostic) {
+    if (newDiagnostics.isNotEmpty()) {
+        replaceNonFatalDiagnostics(nonFatalDiagnostics + newDiagnostics)
+    }
+}
+
+private enum class CallableReferenceWithTypeLhsKind {
+    FOR_STATIC, FOR_CLASS_MEMBER, FOR_OBJECT_MEMBER
+}
+
+private inline fun Candidate.ifLhsResolvedToType(block: (CallableReferenceLhsAsType, CallableReferenceWithTypeLhsKind) -> Unit) {
+    val callableReferenceInfo = callInfo as? CallableReferenceInfo ?: return
+    val lhsAsType = callableReferenceInfo.lhsAsType ?: return
+
+    val kind = when {
+        callableReferenceInfo.explicitReceiver is FirExpressionStub -> CallableReferenceWithTypeLhsKind.FOR_CLASS_MEMBER
+        // fallback to FOR_CLASS_MEMBER when unresolved
+        symbol is FirErrorFunctionSymbol -> CallableReferenceWithTypeLhsKind.FOR_CLASS_MEMBER
+        (symbol as? FirCallableSymbol<*>)?.isStatic == true -> CallableReferenceWithTypeLhsKind.FOR_STATIC
+        // inner class constructor may be called on the object / companion object child
+        (symbol as? FirCallableSymbol<*>)?.isInner == true -> CallableReferenceWithTypeLhsKind.FOR_OBJECT_MEMBER
+        symbol is FirConstructorSymbol -> CallableReferenceWithTypeLhsKind.FOR_STATIC
+        symbol.isSyntheticSamConstructor() -> CallableReferenceWithTypeLhsKind.FOR_STATIC
+        else -> CallableReferenceWithTypeLhsKind.FOR_OBJECT_MEMBER
+    }
+    block(lhsAsType, kind)
 }
 
 private fun <K, V : Any> LinkedHashMap<out K, out V?>.filterValuesNotNull(): LinkedHashMap<K, V> {
     val result = LinkedHashMap<K, V>()
-    for ((key, value) in this) {
+    for ([key, value] in this) {
         if (value != null) {
             result[key] = value
         }
@@ -1298,4 +1679,15 @@ inline fun <K1, K2, V> LinkedHashMap<K1, V>.mapKeysToLinkedMap(transform: (K1) -
 
 private fun Collection<ConeResolutionAtom>.unwrapAtoms(): List<FirExpression> {
     return map { it.expression }
+}
+
+private fun Collection<ConeResolutionAtom>.unwrapResolvedTypes(): List<ConeKotlinType> {
+    fun ConeResolutionAtom.unwrapExpression(): FirExpression =
+        when (this) {
+            is ConeCollectionLiteralAtom -> subAtom?.unwrapExpression() ?: expression
+            is ConeResolutionAtomWithPostponedChild -> subAtom?.unwrapExpression() ?: expression
+            else -> expression
+        }
+
+    return map { it.unwrapExpression().resolvedType }
 }

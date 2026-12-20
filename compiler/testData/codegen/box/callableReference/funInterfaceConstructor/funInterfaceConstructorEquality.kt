@@ -1,13 +1,5 @@
-// LANGUAGE: +KotlinFunInterfaceConstructorReference
-
-// DONT_TARGET_EXACT_BACKEND: JVM
-//  ^ old JVM BE generates bogus code that fails in 'invoke', but works almost as expected in terms of equality
-
-// IGNORE_BACKEND: WASM
-//  ^ Failed: ks1 != ks2 (same file, same SAM type)
-
-// IGNORE_BACKEND: JS_IR, JS_IR_ES6
-//  ^ Failed: ks1 != ks2 (same file, same SAM type)
+// IGNORE_KLIB_RUNTIME_ERRORS_WITH_CUSTOM_SECOND_STAGE: JS:2.3
+// ^^^ KT-15101 js: Same callable references are not equal
 
 // FILE: funInterfaceConstructorEquality.kt
 

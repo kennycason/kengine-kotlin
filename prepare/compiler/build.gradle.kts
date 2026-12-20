@@ -8,6 +8,8 @@ import java.util.regex.Pattern.quote
 description = "Kotlin Compiler"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     // HACK: java plugin makes idea import dependencies on this project as source (with empty sources however),
     // this prevents reindexing of kotlin-compiler.jar after build on every change in compiler modules
     `java-library`
@@ -16,110 +18,104 @@ plugins {
 }
 
 
-val fatJarContents by configurations.creating {
+val fatJarContents = configurations.create("fatJarContents") {
     isCanBeResolved = true
     isCanBeConsumed = false
     attributes {
         attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
     }
 }
-val fatJarContentsStripMetadata by configurations.creating
-val fatJarContentsStripServices by configurations.creating
-val fatJarContentsStripVersions by configurations.creating
-
-val compilerVersion by configurations.creating
-
-// JPS build assumes fat jar is built from embedded configuration,
-// but we can't use it in gradle build since slightly more complex processing is required like stripping metadata & services from some jars
-if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-    val embedded by configurations
-    embedded.apply {
-        extendsFrom(fatJarContents)
-        extendsFrom(fatJarContentsStripMetadata)
-        extendsFrom(fatJarContentsStripServices)
-        extendsFrom(fatJarContentsStripVersions)
-        extendsFrom(compilerVersion)
+val compilerSources = configurations.create("compilerSources") {
+    isCanBeResolved = true
+    isCanBeConsumed = false
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.DOCUMENTATION))
+        attribute(DocsType.DOCS_TYPE_ATTRIBUTE, objects.named(DocsType.SOURCES))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
     }
 }
+val fatJarContentsStripMetadata = configurations.create("fatJarContentsStripMetadata")
+val fatJarContentsStripServices = configurations.create("fatJarContentsStripServices")
+val fatJarContentsStripVersions = configurations.create("fatJarContentsStripVersions")
 
-val api by configurations
-val proguardLibraries by configurations.creating {
+val compilerVersion = configurations.create("compilerVersion")
+
+val builtinsMetadata = configurations.create("builtinsMetadata")
+
+val api = configurations.api.get()
+val proguardLibraries = configurations.create("proguardLibraries") {
     extendsFrom(api)
 }
 
 // Libraries to copy to the lib directory
-val libraries by configurations.creating {
+val libraries = configurations.create("libraries") {
     exclude("org.jetbrains.kotlin", "kotlin-stdlib-common")
 }
 
-val librariesStripVersion by configurations.creating
+val librariesStripVersion = configurations.create("librariesStripVersion")
 
 // for sbom only
-val librariesKotlinTest by configurations.creating
+val librariesKotlinTest = configurations.create("librariesKotlinTest")
 
 // Compiler plugins should be copied without `kotlin-` prefix
-val compilerPlugins by configurations.creating {
+val compilerPlugins = configurations.create("compilerPlugins") {
     exclude("org.jetbrains.kotlin", "kotlin-stdlib-common")
 
     isCanBeConsumed = false
     isCanBeResolved = true
 }
-val compilerPluginsCompat by configurations.creating {
+val compilerPluginsCompat = configurations.create("compilerPluginsCompat") {
     exclude("org.jetbrains.kotlin", "kotlin-stdlib-common")
 
     isCanBeConsumed = false
     isCanBeResolved = true
 }
 
-val sources by configurations.creating {
+val sources = configurations.create("sources") {
     exclude("org.jetbrains.kotlin", "kotlin-stdlib-common")
     isTransitive = false
 }
 
 // contents of dist/maven directory
-val distMavenContents by configurations.creating {
+val distMavenContents = configurations.create("distMavenContents") {
     isTransitive = false
 }
 // contents of dist/common directory
-val distCommonContents by configurations.creating
-val distStdlibMinimalForTests by configurations.creating
-val buildNumber by configurations.creating
+val distCommonContents = configurations.create("distCommonContents")
+val distStdlibMinimalForTests = configurations.create("distStdlibMinimalForTests")
+val buildNumber = configurations.create("buildNumber")
 
 val compilerBaseName = name
 
-val compilerModules: Array<String> by rootProject.extra
-
 val distLibraryProjects = listOfNotNull(
-    ":kotlin-annotation-processing-compiler",
     ":kotlin-annotation-processing-cli",
     ":kotlin-annotation-processing-runtime",
     ":kotlin-annotation-processing",
     ":kotlin-annotations-jvm",
-    ":kotlin-ant",
     ":kotlin-daemon",
     ":kotlin-daemon-client",
-    ":kotlin-imports-dumper-compiler-plugin",
     ":kotlin-main-kts",
     ":kotlin-preloader",
     // Although, Kotlin compiler is compiled against reflect of an older version (which is bundled into minimal supported IDEA). We put
     // SNAPSHOT reflect into the dist because we use reflect dist in user code compile classpath (see JvmArgumentsKt.configureStandardLibs).
     // We can use reflect of a bigger version in Kotlin compiler runtime, because kotlin-reflect follows backwards binary compatibility
     ":kotlin-reflect",
+    ":kotlin-metadata-jvm",
     ":kotlin-runner",
     ":kotlin-script-runtime",
     ":kotlin-scripting-common",
     ":kotlin-scripting-compiler",
     ":kotlin-scripting-compiler-impl",
     ":kotlin-scripting-jvm",
-    ":js:js.engines",
     ":libraries:tools:mutability-annotations-compat",
-    ":plugins:android-extensions-compiler",
-    ":plugins:jvm-abi-gen"
+    ":plugins:jvm-abi-gen",
+    ":kotlin-jklib-compiler"
 )
 
 val distCompilerPluginProjects = listOf(
     ":kotlin-allopen-compiler-plugin",
-    ":kotlin-android-extensions-runtime",
+    ":kotlin-atomicfu-compiler-plugin",
     ":plugins:parcelize:parcelize-compiler",
     ":plugins:parcelize:parcelize-runtime",
     ":kotlin-noarg-compiler-plugin",
@@ -138,6 +134,7 @@ val distCompilerPluginProjectsCompat = listOf(
 val distSourcesProjects = listOfNotNull(
     ":kotlin-annotations-jvm",
     ":kotlin-script-runtime",
+    ":kotlin-metadata-jvm",
 )
 
 configurations.all {
@@ -148,38 +145,36 @@ configurations.all {
 
 dependencies {
     api(kotlinStdlib("jdk8"))
-    api(project(":kotlin-script-runtime"))
     api(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    api(commonDependency("org.jetbrains.intellij.deps", "trove4j"))
     api(libs.kotlinx.coroutines.core)
+    api(project(":compiler:build-tools:kotlin-build-tools-api"))
 
     proguardLibraries(project(":kotlin-annotations-jvm"))
 
     compilerVersion(project(":compiler:compiler.version"))
     proguardLibraries(project(":compiler:compiler.version"))
-    compilerModules
-        .filter { it != ":compiler:compiler.version" } // Version will be added directly to the final jar excluding proguard and relocation
+    CompilerModules.compilerModules
         .forEach {
-            fatJarContents(project(it)) { isTransitive = false }
+            compilerSources(project(it)) { isTransitive = false }
+            if (it != ":compiler:compiler.version") { // Version will be added directly to the final jar excluding proguard and relocation
+                fatJarContents(project(it)) { isTransitive = false }
+            }
         }
 
     libraries(kotlinStdlib("jdk8"))
     librariesKotlinTest(kotlinTest("junit"))
-    if (!kotlinBuildProperties.isInJpsBuildIdeaSync) {
-        libraries(kotlinStdlib(classifier = "distJsJar"))
-        libraries(kotlinStdlib(classifier = "distJsKlib"))
-    }
+    libraries(kotlinStdlib(classifier = "distJsJar"))
+    libraries(kotlinStdlib(classifier = "distJsKlib"))
+    libraries(kotlinStdlib(classifier = "distWasmJsKlib"))
+    libraries(kotlinStdlib(classifier = "distWasmWasiKlib"))
 
     librariesStripVersion(libs.kotlinx.coroutines.core) { isTransitive = false }
-    librariesStripVersion(commonDependency("org.jetbrains.intellij.deps:trove4j")) { isTransitive = false }
 
     distLibraryProjects.forEach {
         libraries(project(it)) { isTransitive = false }
     }
-    if (!kotlinBuildProperties.isInJpsBuildIdeaSync) {
-        distCompilerPluginProjects.forEach {
-            compilerPlugins(project(it)) { isTransitive = false }
-        }
+    distCompilerPluginProjects.forEach {
+        compilerPlugins(project(it)) { isTransitive = false }
     }
     distCompilerPluginProjectsCompat.forEach {
         compilerPluginsCompat(
@@ -199,44 +194,38 @@ dependencies {
     sources(kotlinStdlib("jdk7", classifier = "sources"))
     sources(kotlinStdlib("jdk8", classifier = "sources"))
 
-    if (kotlinBuildProperties.isInJpsBuildIdeaSync) {
-        sources(kotlinStdlib(classifier = "sources"))
-        sources("org.jetbrains.kotlin:kotlin-reflect:$bootstrapKotlinVersion:sources")
-    } else {
-        sources(project(":kotlin-stdlib", configuration = "distSources"))
-        sources(project(":kotlin-stdlib", configuration = "distJsSourcesJar"))
-        sources(project(":kotlin-reflect", configuration = "sources"))
+    sources(project(":kotlin-stdlib", configuration = "distSources"))
+    sources(project(":kotlin-stdlib", configuration = "distJsSourcesJar"))
+    sources(project(":kotlin-reflect", configuration = "sources"))
 
-        distStdlibMinimalForTests(project(":kotlin-stdlib-jvm-minimal-for-test"))
+    distStdlibMinimalForTests(project(":kotlin-stdlib-jvm-minimal-for-test"))
 
-        distCommonContents(project(":kotlin-stdlib", configuration = "commonMainMetadataElements"))
-        distCommonContents(project(":kotlin-stdlib", configuration = "metadataSourcesElements"))
-    }
+    distCommonContents(project(":kotlin-stdlib", configuration = "commonMainMetadataElements"))
+    distCommonContents(project(":kotlin-stdlib", configuration = "metadataSourcesElements"))
 
     distMavenContents(kotlinStdlib(classifier = "sources"))
 
     buildNumber(project(":prepare:build.version", configuration = "buildVersion"))
 
-    if (!kotlinBuildProperties.isInJpsBuildIdeaSync) {
-        fatJarContents(kotlinBuiltins())
-    }
     fatJarContents(commonDependency("javax.inject"))
-    fatJarContents(commonDependency("org.jline", "jline"))
     fatJarContents(commonDependency("org.fusesource.jansi", "jansi"))
     fatJarContents(protobufFull())
     fatJarContents(commonDependency("com.google.code.findbugs", "jsr305"))
     fatJarContents(libs.vavr)
     fatJarContents(commonDependency("org.jetbrains.kotlinx:kotlinx-collections-immutable-jvm")) { isTransitive = false }
+    fatJarContents(project(":kotlin-tooling-core")) { isTransitive = false }
 
     fatJarContents(intellijCore())
     fatJarContents(commonDependency("org.jetbrains.intellij.deps.jna:jna")) { isTransitive = false }
     fatJarContents(commonDependency("org.jetbrains.intellij.deps.jna:jna-platform")) { isTransitive = false }
-    fatJarContents(commonDependency("org.jetbrains.intellij.deps.fastutil:intellij-deps-fastutil"))
+    fatJarContents(libs.intellij.fastutil)
     fatJarContents(commonDependency("org.lz4:lz4-java")) { isTransitive = false }
     fatJarContents(libs.intellij.asm) { isTransitive = false }
     fatJarContents(libs.guava) { isTransitive = false }
+    fatJarContents(libs.guava.failureaccess) { isTransitive = false }
+    fatJarContents(libs.opentelemetry.api) { isTransitive = false }
     //Gson is needed for kotlin-build-statistics. Build statistics could be enabled for JPS and Gradle builds. Gson will come from inteliij or KGP.
-    proguardLibraries(commonDependency("com.google.code.gson:gson")) { isTransitive = false}
+    proguardLibraries(commonDependency("com.google.code.gson:gson")) { isTransitive = false }
 
     fatJarContentsStripServices(commonDependency("com.fasterxml:aalto-xml")) { isTransitive = false }
     fatJarContents(commonDependency("org.codehaus.woodstox:stax2-api")) { isTransitive = false }
@@ -245,6 +234,12 @@ dependencies {
     fatJarContentsStripMetadata(intellijJDom()) { isTransitive = false }
     fatJarContentsStripMetadata(commonDependency("org.jetbrains.intellij.deps:log4j")) { isTransitive = false }
     fatJarContentsStripVersions(commonDependency("one.util:streamex")) { isTransitive = false }
+
+    // Used by JS parser
+    fatJarContents(libs.antlr.runtime) { isTransitive = false }
+    proguardLibraries(libs.antlr.runtime) { isTransitive = false }
+
+    builtinsMetadata(kotlinStdlib())
 }
 
 val librariesKotlinTestFiles = files(
@@ -265,10 +260,16 @@ publish()
 val distSbomTask = configureSbom(
     target = "Dist",
     documentName = "Kotlin Compiler Distribution",
-    setOf(configurations.runtimeClasspath.name, libraries.name, librariesKotlinTest.name, librariesStripVersion.name, compilerPlugins.name)
+    setOf(
+        configurations.runtimeClasspath.name,
+        libraries.name, librariesKotlinTest.name, librariesStripVersion.name,
+        compilerPlugins.name,
+        fatJarContents.name, fatJarContentsStripServices.name, fatJarContentsStripMetadata.name, fatJarContentsStripVersions.name,
+        proguardLibraries.name,
+    )
 )
 
-val packCompiler by task<Jar> {
+val packCompiler = tasks.register<Jar>("packCompiler") {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     destinationDirectory.set(layout.buildDirectory.dir("libs"))
     archiveClassifier.set("before-proguard")
@@ -295,12 +296,22 @@ val packCompiler by task<Jar> {
     dependsOn(fatJarContentsStripVersions)
     from {
         fatJarContentsStripVersions.files.map {
-            zipTree(it).matching { exclude("META-INF/versions/**") }
+            zipTree(it).matching {
+                includeEmptyDirs = false
+                exclude("META-INF/versions/**")
+            }
+        }
+    }
+
+    dependsOn(builtinsMetadata)
+    from {
+        builtinsMetadata.files.map {
+            zipTree(it).matching { include("**/*.kotlin_builtins") }
         }
     }
 }
 
-val proguard by task<CacheableProguardTask> {
+val proguard = tasks.register<CacheableProguardTask>("proguard") {
     dependsOn(packCompiler)
 
     javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_1_8))
@@ -314,10 +325,10 @@ val proguard by task<CacheableProguardTask> {
             !org/apache/log4j/net/SMTP*,
             !org/apache/log4j/or/jms/MessageRenderer*,
             !org/jdom/xpath/Jaxen*,
-            !org/jline/builtins/ssh/**,
             !org/mozilla/javascript/xml/impl/xmlbeans/**,
             !net/sf/cglib/**,
             !META-INF/maven**,
+            !META-INF/versions/**,
             **.class,**.properties,**.kt,**.kotlin_*,**.jnilib,**.so,**.dll,**.txt,**.caps,
             custom-formatters.js,
             META-INF/services/**,META-INF/native/**,META-INF/extensions/**,META-INF/MANIFEST.MF,
@@ -354,7 +365,7 @@ val proguard by task<CacheableProguardTask> {
 }
 
 val pack: TaskProvider<out DefaultTask> = if (kotlinBuildProperties.proguard) proguard else packCompiler
-val distDir: String by rootProject.extra
+val distDir = "$rootDir/dist"
 
 val jar = runtimeJar {
     dependsOn(pack)
@@ -368,18 +379,19 @@ val jar = runtimeJar {
         compilerVersion.map(::zipTree)
     }
 
+    // ProGuard does not preserve the META-INF/versions/9 multi-release layout, it rewrites classes to paths derived from their FQ name.
+    // To fix it, we exclude VarHandleWrapperImpl.class from injars (see above) and add it here to the correct location manually.
+    from(packCompiler.map { zipTree(it.archiveFile.get().asFile) }) {
+        include("META-INF/versions/9/com/intellij/concurrency/VarHandleWrapperImpl.class")
+    }
+
     manifest.attributes["Class-Path"] = compilerManifestClassPath
     manifest.attributes["Main-Class"] = "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"
+    manifest.attributes["Multi-Release"] = "true"
 }
 
 sourcesJar {
-    from {
-        compilerModules.map {
-            project(it).mainSourceSet.allSource
-        }
-    }
-
-    dependsOn(":compiler:fir:checkers:generateCheckersComponents", ":compiler:ir.tree:generateTree")
+    addEmbeddedSources("compilerSources")
 }
 
 javadocJar()
@@ -453,7 +465,7 @@ val distMaven = distTask<Sync>("distMaven") {
     from(distMavenContents)
 }
 
-distTask<Copy>("dist") {
+val dist = distTask<Copy>("dist") {
     destinationDir = File(distDir)
 
     dependsOn(distKotlinc)
@@ -476,4 +488,9 @@ inline fun <reified T : AbstractCopyTask> Project.distTask(
     rename(quote("-$version"), "")
     rename(quote("-$bootstrapKotlinVersion"), "")
     block()
+}
+
+artifacts {
+    val distElements = configurations.create("distElements")
+    add(distElements.name, dist)
 }

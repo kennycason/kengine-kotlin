@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,7 +7,7 @@ package org.jetbrains.kotlin.codegen.state
 
 import org.jetbrains.kotlin.config.*
 import org.jetbrains.kotlin.metadata.deserialization.BinaryVersion
-import org.jetbrains.kotlin.utils.metadataVersion
+import org.jetbrains.kotlin.util.metadataVersion
 
 class JvmBackendConfig(configuration: CompilerConfiguration) {
     val languageVersionSettings: LanguageVersionSettings = configuration.languageVersionSettings
@@ -36,6 +36,9 @@ class JvmBackendConfig(configuration: CompilerConfiguration) {
             ?: if (languageVersionSettings.supportsFeature(LanguageFeature.LightweightLambdas))
                 JvmClosureGenerationScheme.INDY
             else JvmClosureGenerationScheme.CLASS
+
+    val indyAllowAnnotatedLambdas: Boolean =
+        languageVersionSettings.supportsFeature(LanguageFeature.JvmIndyAllowLambdasWithAnnotations)
 
     // In 1.6, `typeOf` became stable and started to rely on a few internal stdlib functions which were missing before 1.6.
     val stableTypeOf: Boolean =
@@ -80,7 +83,7 @@ class JvmBackendConfig(configuration: CompilerConfiguration) {
 
     val shouldInlineConstVals: Boolean = languageVersionSettings.supportsFeature(LanguageFeature.InlineConstVals)
 
-    val jvmDefaultMode: JvmDefaultMode = languageVersionSettings.getFlag(JvmAnalysisFlags.jvmDefaultMode)
+    val jvmDefaultMode: JvmDefaultMode = languageVersionSettings.jvmDefaultMode
 
     val disableOptimization: Boolean = configuration.getBoolean(JVMConfigurationKeys.DISABLE_OPTIMIZATION)
 
@@ -90,15 +93,32 @@ class JvmBackendConfig(configuration: CompilerConfiguration) {
 
     val noNewJavaAnnotationTargets: Boolean = configuration.getBoolean(JVMConfigurationKeys.NO_NEW_JAVA_ANNOTATION_TARGETS)
 
-    val oldInnerClassesLogic: Boolean = configuration.getBoolean(JVMConfigurationKeys.OLD_INNER_CLASSES_LOGIC)
-
-    val supportMultiFieldValueClasses: Boolean = languageVersionSettings.supportsFeature(LanguageFeature.ValueClasses)
-
     val enableDebugMode: Boolean = configuration.getBoolean(JVMConfigurationKeys.ENABLE_DEBUG_MODE)
 
-    val enableIrInliner: Boolean = configuration.getBoolean(JVMConfigurationKeys.ENABLE_IR_INLINER)
-
-    val useFir: Boolean = configuration.getBoolean(CommonConfigurationKeys.USE_FIR)
+    val enhancedCoroutinesDebugging = configuration.getBoolean(JVMConfigurationKeys.ENHANCED_COROUTINES_DEBUGGING)
 
     val emitJvmTypeAnnotations: Boolean = configuration.getBoolean(JVMConfigurationKeys.EMIT_JVM_TYPE_ANNOTATIONS)
+
+    // Fixed coroutines debugging uses stdlib function to null out spilled locals.
+    // By default the function returns `null`, the debugger replaces it with implementation, that returns its argument.
+    // This way we avoid memory leaks in release builds and do not make coroutines undebuggable.
+    val nullOutSpilledCoroutineLocalsUsingStdlibFunction: Boolean =
+        languageVersionSettings.supportsFeature(LanguageFeature.JvmNullOutSpilledCoroutineLocals)
+
+    val wrapContinuationForTailCallFunctions: Boolean =
+        languageVersionSettings.supportsFeature(LanguageFeature.WrapContinuationForTailCallFunctions)
+
+    // The new inline variables scheme: inline marker variables carry inline scope numbers
+    // instead of the old `$iv` suffix depth scheme. Used for Android inline functions debugging.
+    val useInlineScopesNumbers: Boolean =
+        languageVersionSettings.supportsFeature(LanguageFeature.JvmInlineScopesNumbers)
+
+    val whenGenerationScheme: JvmWhenGenerationScheme =
+        if (target.majorVersion >= JvmTarget.JVM_21.majorVersion)
+            configuration.get(JVMConfigurationKeys.WHEN_GENERATION_SCHEME, JvmWhenGenerationScheme.INDY)
+        else JvmWhenGenerationScheme.INLINE
+
+    val generateDebugMetadataV2: Boolean = languageVersionSettings.apiVersion >= ApiVersion.KOTLIN_2_3
+
+    val implicitJvmExposeBoxed: Boolean = languageVersionSettings.getFlag(JvmAnalysisFlags.implicitJvmExposeBoxed)
 }

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-69170
 
 interface OuterController<T1 : Any>
@@ -40,7 +41,11 @@ fun main() {
             }
 
             // Base <: E4v
-            add(<!TYPE_MISMATCH!>Base()<!>)
+            add(<!ARGUMENT_TYPE_MISMATCH!>Base()<!>)
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+interfaceDeclaration, lambdaLiteral, nullableType, primaryConstructor, propertyDeclaration, typeConstraint,
+typeParameter, typeWithExtension */

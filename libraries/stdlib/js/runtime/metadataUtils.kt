@@ -4,24 +4,50 @@
  */
 package kotlin.js
 
+import kotlin.internal.UsedFromCompilerGeneratedCode
+
 // There was a problem with per-module compilation (KT-55758) when the top-level state (globalInterfaceId) was reinitialized during stdlib module initialization
 // As a result we miss already incremented globalInterfaceId and had the same interfaceIds in two different modules
 // So, to keep the state consistent it was moved into the variable without initializer and function
 @Suppress("MUST_BE_INITIALIZED")
 private var globalInterfaceId: dynamic
 
-private fun generateInterfaceId(): Int {
+// TODO: Merge the following two functions into one after the next boostrap
+@UsedFromCompilerGeneratedCode
+internal fun generateInterfaceId(): Int {
     if (globalInterfaceId === VOID) {
         globalInterfaceId = 0
     }
     globalInterfaceId = globalInterfaceId.unsafeCast<Int>() + 1
-    return globalInterfaceId.unsafeCast<Int>()
+    return globalInterfaceId
+}
+
+@UsedFromCompilerGeneratedCode
+internal fun generateInterfaceSymbolById(): String {
+    return "#__interface_${generateInterfaceId()}"
+}
+
+
+@Suppress("MUST_BE_INITIALIZED")
+private var globalAssociatedObjectId: dynamic
+
+/**
+ * Calls to this function are only emitted when compiling incrementally.
+ */
+@UsedFromCompilerGeneratedCode
+internal fun nextAssociatedObjectId(): Int {
+    if (globalAssociatedObjectId === VOID) {
+        globalAssociatedObjectId = 0
+    }
+    globalAssociatedObjectId = globalAssociatedObjectId.unsafeCast<Int>() + 1
+    return globalAssociatedObjectId.unsafeCast<Int>()
 }
 
 internal const val METADATA_KIND_INTERFACE = "interface"
 internal const val METADATA_KIND_OBJECT = "object"
 internal const val METADATA_KIND_CLASS = "class"
 
+@OptIn(JsIntrinsic::class)
 internal fun initMetadataFor(
     kind: String,
     ctor: Ctor,
@@ -43,12 +69,21 @@ internal fun initMetadataFor(
     val metadata = createMetadata(kind, name, defaultConstructor, associatedObjectKey, associatedObjects, suspendArity)
     ctor.`$metadata$` = metadata
 
+    val prototype = ctor.prototype
+
     if (interfaces != null) {
-        val receiver = if (metadata.iid != VOID) ctor else ctor.prototype
-        receiver.`$imask$` = implement(interfaces)
+        for (i in interfaces) {
+            js("Object.assign(prototype, i.prototype)")
+            prototype[i.Symbol] = true
+        }
+    }
+
+    if (kind === METADATA_KIND_INTERFACE) {
+        ctor.Symbol = jsGenerateInterfaceSymbol()
     }
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForClass(
     ctor: Ctor,
     name: String?,
@@ -63,6 +98,7 @@ internal fun initMetadataForClass(
     initMetadataFor(kind, ctor, name, defaultConstructor, parent, interfaces, suspendArity, associatedObjectKey, associatedObjects)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForObject(
     ctor: Ctor,
     name: String?,
@@ -77,6 +113,7 @@ internal fun initMetadataForObject(
     initMetadataFor(kind, ctor, name, defaultConstructor, parent, interfaces, suspendArity, associatedObjectKey, associatedObjects)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForInterface(
     ctor: Ctor,
     name: String?,
@@ -91,18 +128,22 @@ internal fun initMetadataForInterface(
     initMetadataFor(kind, ctor, name, defaultConstructor, parent, interfaces, suspendArity, associatedObjectKey, associatedObjects)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForLambda(ctor: Ctor, parent: Ctor?, interfaces: Array<dynamic>?, suspendArity: Array<Int>?) {
     initMetadataForClass(ctor, "Lambda", VOID, parent, interfaces, suspendArity, VOID, VOID)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForFunctionReference(ctor: Ctor, parent: Ctor?, interfaces: Array<dynamic>?, suspendArity: Array<Int>?) {
     initMetadataForClass(ctor, "FunctionReference", VOID, parent, interfaces, suspendArity, VOID, VOID)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForCoroutine(ctor: Ctor, parent: Ctor?, interfaces: Array<dynamic>?, suspendArity: Array<Int>?) {
     initMetadataForClass(ctor, "Coroutine", VOID, parent, interfaces, suspendArity, VOID, VOID)
 }
 
+@UsedFromCompilerGeneratedCode
 internal fun initMetadataForCompanion(ctor: Ctor, parent: Ctor?, interfaces: Array<dynamic>?, suspendArity: Array<Int>?) {
     initMetadataForObject(ctor, "Companion", VOID, parent, interfaces, suspendArity, VOID, VOID)
 }
@@ -118,7 +159,6 @@ internal fun createMetadata(
     suspendArity: Array<Int>?,
 ): Metadata {
     val undef = VOID
-    val iid = if (kind == METADATA_KIND_INTERFACE) generateInterfaceId() else VOID
     return js("""({
     kind: kind,
     simpleName: name,
@@ -126,15 +166,11 @@ internal fun createMetadata(
     associatedObjects: associatedObjects,
     suspendArity: suspendArity,
     ${'$'}kClass$: undef,
-    defaultConstructor: defaultConstructor,
-    iid: iid
+    defaultConstructor: defaultConstructor
 })""")
 }
 
 internal external interface Metadata {
-    // TODO: This field can be used from user libs, e.g. kotlinx.serialization:
-    //  https://github.com/Kotlin/kotlinx.serialization/blob/b8de86f0e351f1099d2afb03ff92e2ef6256cbc7/core/jsMain/src/kotlinx/serialization/internal/Platform.kt#L74
-    //  This must be reworked
     val kind: String
     // This field gives fast access to the prototype of metadata owner (Object.getPrototypeOf())
     // Can be pre-initialized or lazy initialized and then should be immutable
@@ -142,7 +178,6 @@ internal external interface Metadata {
     val associatedObjectKey: Number?
     val associatedObjects: dynamic
     val suspendArity: Array<Int>?
-    val iid: Int?
 
     var `$kClass$`: dynamic
     val defaultConstructor: dynamic

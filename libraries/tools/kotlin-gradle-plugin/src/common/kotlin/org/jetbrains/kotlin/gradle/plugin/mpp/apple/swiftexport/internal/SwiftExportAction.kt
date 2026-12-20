@@ -5,13 +5,17 @@
 
 package org.jetbrains.kotlin.gradle.plugin.mpp.apple.swiftexport.internal
 
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.workers.WorkAction
 import org.gradle.workers.WorkParameters
-import org.jetbrains.kotlin.gradle.utils.getFile
-import org.jetbrains.kotlin.swiftexport.standalone.*
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.SerializationTools
+import org.jetbrains.kotlin.gradle.utils.getFile
 import org.jetbrains.kotlin.konan.target.Distribution
+import org.jetbrains.kotlin.swiftexport.standalone.*
+import org.jetbrains.kotlin.swiftexport.standalone.config.SwiftExportConfig
+import org.jetbrains.kotlin.swiftexport.standalone.config.SwiftModuleConfig
+import org.jetbrains.kotlin.swiftexport.standalone.config.SwiftModuleExportMode
 import java.time.Instant
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -19,6 +23,7 @@ import java.util.logging.Logger
 internal abstract class SwiftExportAction : WorkAction<SwiftExportAction.SwiftExportWorkParameters> {
     internal interface SwiftExportWorkParameters : SwiftExportTaskParameters, WorkParameters {
         val konanDistribution: Property<Distribution>
+        val swiftModules: ListProperty<SwiftExportedModule>
     }
 
     private val swiftExportLogger = object : SwiftExportLogger {
@@ -32,37 +37,56 @@ internal abstract class SwiftExportAction : WorkAction<SwiftExportAction.SwiftEx
             SwiftExportLogger.Severity.Info -> Level.INFO
             SwiftExportLogger.Severity.Warning -> Level.WARNING
             SwiftExportLogger.Severity.Error -> Level.SEVERE
-            else -> Level.INFO
         }
     }
 
     override fun execute() {
-
-        val exportModules = parameters.swiftModules.get().map { module ->
-            module.toInputModule(config(module.flattenPackage))
-        }.toSet()
+        val exportSettings = parameters.swiftExportSettings
+        val exportModules = parameters.swiftModules.zip(exportSettings) { modules, settings ->
+            modules.map { module ->
+                module.toInputModule(
+                    createModuleConfig(
+                        module.rootPackage,
+                        module.exportMode,
+                        settings
+                    )
+                )
+            }.toSet()
+        }.get()
 
         val modules = GradleSwiftExportModules(
-            runSwiftExport(exportModules).getOrThrow().toPlainList(),
+            runSwiftExport(exportModules, createSwiftExportConfig()).getOrThrow().toPlainList(),
             Instant.now().toEpochMilli()
         )
 
         val json = SerializationTools.writeToJson(modules)
-        parameters.swiftModulesFile.getFile().writeText(json)
+        parameters.swiftModulesFile.getFile().also { it.parentFile.mkdirs() }.writeText(json)
     }
 
-    private fun config(flattenPackage: String?): SwiftExportConfig {
-        return SwiftExportConfig(
-            settings = mutableMapOf(
-                SwiftExportConfig.STABLE_DECLARATIONS_ORDER to parameters.stableDeclarationsOrder.getOrElse(true).toString(),
-                SwiftExportConfig.BRIDGE_MODULE_NAME to parameters.bridgeModuleName.getOrElse(SwiftExportConfig.DEFAULT_BRIDGE_MODULE_NAME),
-                SwiftExportConfig.RENDER_DOC_COMMENTS to parameters.renderDocComments.getOrElse(false).toString(),
-            ).also { settings ->
-                flattenPackage?.let { settings[SwiftExportConfig.ROOT_PACKAGE] = it }
+    private fun createModuleConfig(
+        flattenPackage: String?,
+        exportMode: SwiftExportedModuleMode,
+        settings: Map<String, String>,
+    ): SwiftModuleConfig {
+        return SwiftModuleConfig(
+            bridgeModuleName = parameters.bridgeModuleName.getOrElse(SwiftModuleConfig.DEFAULT_BRIDGE_MODULE_NAME),
+            rootPackage = flattenPackage,
+            experimentalFeatures = settings,
+            exportMode = when (exportMode) {
+                SwiftExportedModuleMode.FULL -> SwiftModuleExportMode.Full
+                SwiftExportedModuleMode.TRANSITIVE -> SwiftModuleExportMode.Transitive
+                SwiftExportedModuleMode.HIDDEN -> SwiftModuleExportMode.Excluded
             },
-            logger = swiftExportLogger,
+        )
+    }
+
+    private fun createSwiftExportConfig(): SwiftExportConfig {
+        return SwiftExportConfig(
+            outputPath = parameters.outputPath.getFile().toPath(),
+            stableDeclarationsOrder = parameters.stableDeclarationsOrder.getOrElse(true),
             distribution = parameters.konanDistribution.get(),
-            outputPath = parameters.outputPath.getFile().toPath()
+            logger = swiftExportLogger,
+            konanTarget = parameters.konanTarget.get(),
         )
     }
 }
@@ -80,7 +104,7 @@ internal fun Set<SwiftExportModule>.toPlainList(): List<GradleSwiftExportModule>
     return modules.toList()
 }
 
-private fun SwiftExportedModule.toInputModule(config: SwiftExportConfig): InputModule {
+private fun SwiftExportedModule.toInputModule(config: SwiftModuleConfig): InputModule {
     return InputModule(
         name = moduleName,
         path = artifact.toPath(),

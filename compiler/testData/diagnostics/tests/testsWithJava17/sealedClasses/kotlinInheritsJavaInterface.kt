@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-41215
 
 // FILE: Base.java
@@ -10,3 +10,5 @@ public final class A extends Base {}
 // FILE: B.kt
 
 class B : <!CLASS_INHERITS_JAVA_SEALED_CLASS!>Base<!>
+
+/* GENERATED_FIR_TAGS: classDeclaration, javaType */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +EliminateAmbiguitiesOnInheritedSamInterfaces
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // FILE: Fn.java
 public interface Fn<T, R> {
@@ -29,3 +28,7 @@ fun test(j: J) {
 
     j.bar { it checkType { _<String>() }; "" } checkType { _<Int>() }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, javaFunction, javaType, lambdaLiteral, nullableType, samConversion, stringLiteral, typeParameter,
+typeWithExtension */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SamConversionForKotlinFunctions
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ISSUE: KT-27565
 
@@ -20,3 +19,5 @@ fun foo(f: Runnable, selector: () -> Unit) {}
 fun foo(func1: () -> Unit, func2: () -> Unit) {}
 
 fun bar() {}
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, functionalType, javaType, lambdaLiteral */

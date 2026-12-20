@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 package myPack
 
 annotation class Anno(val number: String)
@@ -14,3 +14,6 @@ fun topLevelFun() {
             set(@Anno(<!ANNOTATION_ARGUMENT_MUST_BE_CONST!>variableToResolve<!>) value) = Unit
     }
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, annotationDeclaration, annotationUseSiteTargetField, classDeclaration,
+functionDeclaration, getter, integerLiteral, localClass, primaryConstructor, propertyDeclaration, setter, stringLiteral */

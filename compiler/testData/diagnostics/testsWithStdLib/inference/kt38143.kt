@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE
 
 // Generic interface, nothing interesting here
@@ -34,3 +34,6 @@ fun main() {
     baz.execute(Unit)
     baz.execute()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, in, interfaceDeclaration,
+localProperty, nullableType, out, override, propertyDeclaration, stringLiteral, typeParameter */

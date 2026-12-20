@@ -25,20 +25,16 @@ import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.toKotlinType
 import org.jetbrains.kotlin.ir.util.SymbolTable
-import org.jetbrains.kotlin.ir.util.TypeTranslator
 import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi2ir.containsNull
 import org.jetbrains.kotlin.psi2ir.findSingleFunction
-import org.jetbrains.kotlin.psi2ir.generators.GeneratorContext
-import org.jetbrains.kotlin.psi2ir.generators.GeneratorExtensions
-import org.jetbrains.kotlin.psi2ir.generators.OPERATORS_DESUGARED_TO_CALLS
-import org.jetbrains.kotlin.psi2ir.generators.getSubstitutedFunctionTypeForSamType
+import org.jetbrains.kotlin.psi2ir.generators.*
 import org.jetbrains.kotlin.resolve.descriptorUtil.module
 import org.jetbrains.kotlin.types.*
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
@@ -74,7 +70,7 @@ internal class InsertImplicitCasts(
 
     private fun postprocessReturnExpressions(element: IrElement) {
         // We need to re-create type parameter context for casts of postprocessed return values.
-        element.acceptChildrenVoid(object : IrElementVisitorVoid {
+        element.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitReturn(expression: IrReturn) {
                 super.visitReturn(expression)
                 val expectedReturnType = expectedFunctionExpressionReturnType[expression.returnTargetSymbol.descriptor] ?: return
@@ -116,10 +112,19 @@ internal class InsertImplicitCasts(
     }
 
     private fun IrMemberAccessExpression<*>.transformReceiverArguments(substitutedDescriptor: CallableDescriptor) {
-        dispatchReceiver = dispatchReceiver?.cast(getEffectiveDispatchReceiverType(substitutedDescriptor))
+        val callableDescriptor = symbol.descriptor as? CallableDescriptor ?: return
+        val hasDispatchReceiver = callableDescriptor.dispatchReceiverParameter != null
+        if (hasDispatchReceiver) {
+            arguments[0] = arguments[0]?.cast(getEffectiveDispatchReceiverType(substitutedDescriptor))
+        }
         val extensionReceiverType = substitutedDescriptor.extensionReceiverParameter?.type
         val originalExtensionReceiverType = substitutedDescriptor.original.extensionReceiverParameter?.type
-        extensionReceiver = extensionReceiver?.cast(extensionReceiverType, originalExtensionReceiverType)
+        val hasExtensionReceiver = callableDescriptor.extensionReceiverParameter != null
+        if (hasExtensionReceiver) {
+            val extensionReceiverIndex = callableDescriptor.contextReceiverParameters.size + if (hasDispatchReceiver) 1 else 0
+            arguments[extensionReceiverIndex] =
+                arguments[extensionReceiverIndex]?.cast(extensionReceiverType, originalExtensionReceiverType)
+        }
     }
 
     private fun getEffectiveDispatchReceiverType(descriptor: CallableDescriptor): KotlinType? =
@@ -144,8 +149,13 @@ internal class InsertImplicitCasts(
         return expression.transformPostfix {
             transformReceiverArguments(substitutedDescriptor)
             for (index in substitutedDescriptor.valueParameters.indices) {
-                val irIndex = index + substitutedDescriptor.contextReceiverParameters.size
-                val argument = getValueArgument(irIndex) ?: continue
+                val dispatchReceiverOffset =
+                    if ((expression.symbol.descriptor as? CallableDescriptor)?.dispatchReceiverParameter != null) 1 else 0
+                val extensionReceiverOffset =
+                    if ((expression.symbol.descriptor as? CallableDescriptor)?.extensionReceiverParameter != null) 1 else 0
+                val irIndex =
+                    index + substitutedDescriptor.contextReceiverParameters.size + dispatchReceiverOffset + extensionReceiverOffset
+                val argument = arguments[irIndex] ?: continue
                 val parameterType = substitutedDescriptor.valueParameters[index].type
                 val originalParameterType = substitutedDescriptor.original.valueParameters[index].type
 
@@ -157,7 +167,7 @@ internal class InsertImplicitCasts(
                     else
                         parameterType
 
-                putValueArgument(irIndex, argument.cast(expectedType, originalExpectedType = originalParameterType))
+                arguments[irIndex] = argument.cast(expectedType, originalExpectedType = originalParameterType)
             }
         }
     }
@@ -232,7 +242,7 @@ internal class InsertImplicitCasts(
     override fun visitFunction(declaration: IrFunction): IrStatement =
         typeTranslator.buildWithScope(declaration) {
             declaration.transformPostfix {
-                valueParameters.forEach {
+                parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }.forEach {
                     it.defaultValue?.coerceInnerExpression(it.descriptor.type)
                 }
             }
@@ -467,7 +477,7 @@ internal class InsertImplicitCasts(
             hasDispatchReceiver = true,
             hasExtensionReceiver = false,
         ).also { irCall ->
-            irCall.dispatchReceiver = this
+            irCall.arguments[0] = this
         }
     }
 
@@ -493,7 +503,7 @@ internal class InsertImplicitCasts(
             hasDispatchReceiver = false,
             hasExtensionReceiver = true,
         ).also { irCall ->
-            irCall.extensionReceiver = this
+            irCall.arguments[0] = this
         }
     }
 

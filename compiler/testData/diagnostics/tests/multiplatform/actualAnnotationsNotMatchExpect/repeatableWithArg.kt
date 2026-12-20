@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // MODULE: m1-common
 // FILE: common.kt
@@ -29,7 +30,7 @@ actual fun diffentOrder() {}
 
 @AnnWithArg(s = "1")
 @AnnWithArg(s = "3")
-actual fun <!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>withDifferentArgLessOnActual<!>() {}
+<!ACTUAL_ANNOTATIONS_NOT_MATCH_EXPECT!>actual<!> fun withDifferentArgLessOnActual() {}
 
 @AnnWithArg(s = "1")
 @AnnWithArg(s = "2")
@@ -38,3 +39,6 @@ actual fun withDifferentArgLessOnExpect() {}
 
 @AnnWithArg(s = "1")
 actual fun withSameArgLessOnActual() {}
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, expect, functionDeclaration, primaryConstructor,
+propertyDeclaration, stringLiteral */

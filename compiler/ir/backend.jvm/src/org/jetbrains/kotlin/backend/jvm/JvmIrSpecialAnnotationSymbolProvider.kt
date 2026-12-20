@@ -11,16 +11,17 @@ import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.impl.IrExternalPackageFragmentImpl
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
-import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
+import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.DescriptorlessExternalPackageFragmentSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.defaultType
-import org.jetbrains.kotlin.ir.util.createImplicitParameterDeclarationWithWrappedDescriptor
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.load.java.JvmAnnotationNames
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.StandardClassIds.Annotations.EnhancedNullability
@@ -31,12 +32,12 @@ import org.jetbrains.kotlin.name.StandardClassIds.Annotations.RawTypeAnnotation
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstance
 import kotlin.apply
 
-object JvmIrSpecialAnnotationSymbolProvider : IrSpecialAnnotationsProvider() {
+class JvmIrSpecialAnnotationSymbolProvider(builtInsModule: IrModuleFragment) : IrSpecialAnnotationsProvider() {
     private val kotlinJvmInternalPackage: IrExternalPackageFragmentImpl =
-        IrExternalPackageFragmentImpl(DescriptorlessExternalPackageFragmentSymbol(), JvmAnnotationNames.KOTLIN_JVM_INTERNAL)
+        IrExternalPackageFragmentImpl(DescriptorlessExternalPackageFragmentSymbol(), JvmAnnotationNames.KOTLIN_JVM_INTERNAL, builtInsModule)
 
     private val kotlinInternalIrPackage: IrExternalPackageFragmentImpl =
-        IrExternalPackageFragmentImpl(DescriptorlessExternalPackageFragmentSymbol(), IrBuiltIns.KOTLIN_INTERNAL_IR_FQN)
+        IrExternalPackageFragmentImpl(DescriptorlessExternalPackageFragmentSymbol(), IrBuiltIns.KOTLIN_INTERNAL_IR_FQN, builtInsModule)
 
     private val enhancedNullabilityAnnotationInfo: AnnotationInfo = EnhancedNullability.getAnnotationInfo(kotlinJvmInternalPackage)
     private val flexibleNullabilityAnnotationInfo: AnnotationInfo = FlexibleNullability.getAnnotationInfo(kotlinInternalIrPackage)
@@ -44,15 +45,15 @@ object JvmIrSpecialAnnotationSymbolProvider : IrSpecialAnnotationsProvider() {
     private val rawTypeAnnotationInfo: AnnotationInfo = RawTypeAnnotation.getAnnotationInfo(kotlinInternalIrPackage)
     private val flexibleArrayElementVarianceAnnotationInfo: AnnotationInfo = FlexibleArrayElementVariance.getAnnotationInfo(kotlinInternalIrPackage)
 
-    override fun generateEnhancedNullabilityAnnotationCall(): IrConstructorCall = enhancedNullabilityAnnotationInfo.toConstructorCall()
-    override fun generateFlexibleNullabilityAnnotationCall(): IrConstructorCall = flexibleNullabilityAnnotationInfo.toConstructorCall()
-    override fun generateFlexibleMutabilityAnnotationCall(): IrConstructorCall = flexibleMutabilityAnnotationInfo.toConstructorCall()
-    override fun generateRawTypeAnnotationCall(): IrConstructorCall = rawTypeAnnotationInfo.toConstructorCall()
-    override fun generateFlexibleArrayElementVarianceAnnotationCall(): IrConstructorCall =
-        flexibleArrayElementVarianceAnnotationInfo.toConstructorCall()
+    override fun generateEnhancedNullabilityAnnotation(): IrAnnotation = enhancedNullabilityAnnotationInfo.toAnnotation()
+    override fun generateFlexibleNullabilityAnnotation(): IrAnnotation = flexibleNullabilityAnnotationInfo.toAnnotation()
+    override fun generateFlexibleMutabilityAnnotation(): IrAnnotation = flexibleMutabilityAnnotationInfo.toAnnotation()
+    override fun generateRawTypeAnnotation(): IrAnnotation = rawTypeAnnotationInfo.toAnnotation()
+    override fun generateFlexibleArrayElementVarianceAnnotation(): IrAnnotation =
+        flexibleArrayElementVarianceAnnotationInfo.toAnnotation()
 
-    private fun AnnotationInfo.toConstructorCall(): IrConstructorCallImpl {
-        return IrConstructorCallImpl.fromSymbolOwner(defaultType, constructorSymbol)
+    private fun AnnotationInfo.toAnnotation(): IrAnnotationImpl {
+        return IrAnnotationImpl.fromSymbolOwner(defaultType, constructorSymbol)
     }
 
     private class AnnotationInfo(val defaultType: IrType, val constructorSymbol: IrConstructorSymbol)
@@ -62,7 +63,7 @@ object JvmIrSpecialAnnotationSymbolProvider : IrSpecialAnnotationsProvider() {
             kind = ClassKind.ANNOTATION_CLASS
             name = shortClassName
         }.apply {
-            createImplicitParameterDeclarationWithWrappedDescriptor()
+            createThisReceiverParameter()
             parent = irPackage
             addConstructor {
                 isPrimary = true

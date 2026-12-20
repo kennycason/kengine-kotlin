@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 
 object Entities {
@@ -2236,3 +2236,5 @@ object Entities {
 //        "&zwj;" to 8205,
         "&zwnj;" to 8204)
 }
+
+/* GENERATED_FIR_TAGS: integerLiteral, objectDeclaration, propertyDeclaration, stringLiteral */

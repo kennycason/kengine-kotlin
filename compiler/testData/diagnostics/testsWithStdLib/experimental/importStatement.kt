@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // FILE: api.kt
 
@@ -27,3 +27,5 @@ import feature.experimental.self.ImportedClass
 import feature.experimental.self.importedFunction
 import feature.experimental.self.importedProperty
 import feature.experimental.self.ImportedClass.importedObjectMember
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, functionDeclaration, objectDeclaration, propertyDeclaration */

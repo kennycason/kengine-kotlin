@@ -7,7 +7,6 @@ package org.jetbrains.kotlin.backend.jvm.lower
 
 import org.jetbrains.kotlin.backend.common.ClassLoweringPass
 import org.jetbrains.kotlin.backend.common.lower.InitializersLoweringBase
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
 import org.jetbrains.kotlin.backend.jvm.ir.constantValue
@@ -18,10 +17,9 @@ import org.jetbrains.kotlin.ir.util.patchDeclarationParents
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.name.Name
 
-@PhaseDescription(
-    name = "StaticInitializers",
-    description = "Move code from object init blocks and static field initializers to a new <clinit> function"
-)
+/**
+ * Moves code from object init blocks and static field initializers to a new `<clinit>` function.
+ */
 internal class StaticInitializersLowering(override val context: JvmBackendContext) : InitializersLoweringBase(context), ClassLoweringPass {
     override fun lower(irClass: IrClass) {
         val staticInitializerStatements = extractInitializers(irClass) {
@@ -36,8 +34,7 @@ internal class StaticInitializersLowering(override val context: JvmBackendContex
                     IrDeclarationOrigin.FIELD_FOR_ENUM_ENTRY -> 2
                     IrDeclarationOrigin.FIELD_FOR_ENUM_VALUES -> 3
                     IrDeclarationOrigin.FIELD_FOR_ENUM_ENTRIES -> 4
-                    IrDeclarationOrigin.FIELD_FOR_OBJECT_INSTANCE -> 5
-                    else -> 6
+                    else -> 5
                 }
             }
             irClass.addFunction {

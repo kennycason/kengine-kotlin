@@ -12,7 +12,6 @@ import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.metadata.builtins.BuiltInsProtoBuf
 import org.jetbrains.kotlin.metadata.deserialization.NameResolver
 import org.jetbrains.kotlin.metadata.java.JavaClassProtoBuf
-import org.jetbrains.kotlin.metadata.js.JsProtoBuf
 import org.jetbrains.kotlin.metadata.jvm.JvmProtoBuf
 import org.jetbrains.kotlin.metadata.serialization.Interner
 import org.jetbrains.kotlin.name.ClassId
@@ -63,11 +62,6 @@ open class ProtoCompareGenerated(
             }
         }
 
-        if (old.hasExtension(JsProtoBuf.packageFqName) != new.hasExtension(JsProtoBuf.packageFqName)) return false
-        if (old.hasExtension(JsProtoBuf.packageFqName)) {
-            if (old.getExtension(JsProtoBuf.packageFqName) != new.getExtension(JsProtoBuf.packageFqName)) return false
-        }
-
         if (old.hasExtension(BuiltInsProtoBuf.packageFqName) != new.hasExtension(BuiltInsProtoBuf.packageFqName)) return false
         if (old.hasExtension(BuiltInsProtoBuf.packageFqName)) {
             if (old.getExtension(BuiltInsProtoBuf.packageFqName) != new.getExtension(BuiltInsProtoBuf.packageFqName)) return false
@@ -87,7 +81,6 @@ open class ProtoCompareGenerated(
         VERSION_REQUIREMENT_TABLE,
         JVM_EXT_PACKAGE_MODULE_NAME,
         JVM_EXT_PACKAGE_LOCAL_VARIABLE_LIST,
-        JS_EXT_PACKAGE_FQ_NAME,
         BUILT_INS_EXT_PACKAGE_FQ_NAME,
         KLIB_EXT_PACKAGE_FQ_NAME
     }
@@ -118,11 +111,6 @@ open class ProtoCompareGenerated(
             for(i in 0..old.getExtensionCount(JvmProtoBuf.packageLocalVariable) - 1) {
                 if (!checkEquals(old.getExtension(JvmProtoBuf.packageLocalVariable, i), new.getExtension(JvmProtoBuf.packageLocalVariable, i))) result.add(ProtoBufPackageKind.JVM_EXT_PACKAGE_LOCAL_VARIABLE_LIST)
             }
-        }
-
-        if (old.hasExtension(JsProtoBuf.packageFqName) != new.hasExtension(JsProtoBuf.packageFqName)) result.add(ProtoBufPackageKind.JS_EXT_PACKAGE_FQ_NAME)
-        if (old.hasExtension(JsProtoBuf.packageFqName)) {
-            if (old.getExtension(JsProtoBuf.packageFqName) != new.getExtension(JsProtoBuf.packageFqName)) result.add(ProtoBufPackageKind.JS_EXT_PACKAGE_FQ_NAME)
         }
 
         if (old.hasExtension(BuiltInsProtoBuf.packageFqName) != new.hasExtension(BuiltInsProtoBuf.packageFqName)) result.add(ProtoBufPackageKind.BUILT_INS_EXT_PACKAGE_FQ_NAME)
@@ -190,11 +178,7 @@ open class ProtoCompareGenerated(
             if (!checkEquals(oldTypeTable.getType(old.inlineClassUnderlyingTypeId), newTypeTable.getType(new.inlineClassUnderlyingTypeId))) return false
         }
 
-        if (!checkEqualsClassMultiFieldValueClassUnderlyingName(old, new)) return false
-
-        if (!checkEqualsClassMultiFieldValueClassUnderlyingType(old, new)) return false
-
-        if (!checkEqualsClassMultiFieldValueClassUnderlyingTypeId(old, new)) return false
+        if (!checkEqualsClassAnnotation(old, new)) return false
 
         if (!checkEqualsClassVersionRequirement(old, new)) return false
 
@@ -202,6 +186,8 @@ open class ProtoCompareGenerated(
         if (old.hasVersionRequirementTable()) {
             if (!checkEquals(old.versionRequirementTable, new.versionRequirementTable)) return false
         }
+
+        if (!checkEqualsClassCompilerPluginData(old, new)) return false
 
         if (old.hasExtension(JvmProtoBuf.classModuleName) != new.hasExtension(JvmProtoBuf.classModuleName)) return false
         if (old.hasExtension(JvmProtoBuf.classModuleName)) {
@@ -225,20 +211,6 @@ open class ProtoCompareGenerated(
         if (old.hasExtension(JvmProtoBuf.jvmClassFlags) != new.hasExtension(JvmProtoBuf.jvmClassFlags)) return false
         if (old.hasExtension(JvmProtoBuf.jvmClassFlags)) {
             if (old.getExtension(JvmProtoBuf.jvmClassFlags) != new.getExtension(JvmProtoBuf.jvmClassFlags)) return false
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.classAnnotation) != new.getExtensionCount(JsProtoBuf.classAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.classAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.classAnnotation, i), new.getExtension(JsProtoBuf.classAnnotation, i))) return false
-            }
-        }
-
-        if (old.hasExtension(JsProtoBuf.classContainingFileId) != new.hasExtension(JsProtoBuf.classContainingFileId)) return false
-        if (old.hasExtension(JsProtoBuf.classContainingFileId)) {
-            if (old.getExtension(JsProtoBuf.classContainingFileId) != new.getExtension(JsProtoBuf.classContainingFileId)) return false
         }
 
         if (old.hasExtension(JavaClassProtoBuf.isPackagePrivateClass) != new.hasExtension(JavaClassProtoBuf.isPackagePrivateClass)) return false
@@ -285,17 +257,14 @@ open class ProtoCompareGenerated(
         INLINE_CLASS_UNDERLYING_PROPERTY_NAME,
         INLINE_CLASS_UNDERLYING_TYPE,
         INLINE_CLASS_UNDERLYING_TYPE_ID,
-        MULTI_FIELD_VALUE_CLASS_UNDERLYING_NAME_LIST,
-        MULTI_FIELD_VALUE_CLASS_UNDERLYING_TYPE_LIST,
-        MULTI_FIELD_VALUE_CLASS_UNDERLYING_TYPE_ID_LIST,
+        ANNOTATION_LIST,
         VERSION_REQUIREMENT_LIST,
         VERSION_REQUIREMENT_TABLE,
+        COMPILER_PLUGIN_DATA_LIST,
         JVM_EXT_CLASS_MODULE_NAME,
         JVM_EXT_CLASS_LOCAL_VARIABLE_LIST,
         JVM_EXT_ANONYMOUS_OBJECT_ORIGIN_NAME,
         JVM_EXT_JVM_CLASS_FLAGS,
-        JS_EXT_CLASS_ANNOTATION_LIST,
-        JS_EXT_CLASS_CONTAINING_FILE_ID,
         JAVA_EXT_IS_PACKAGE_PRIVATE_CLASS,
         BUILT_INS_EXT_CLASS_ANNOTATION_LIST,
         KLIB_EXT_CLASS_ANNOTATION_LIST
@@ -355,11 +324,7 @@ open class ProtoCompareGenerated(
             if (!checkEquals(oldTypeTable.getType(old.inlineClassUnderlyingTypeId), newTypeTable.getType(new.inlineClassUnderlyingTypeId))) result.add(ProtoBufClassKind.INLINE_CLASS_UNDERLYING_TYPE_ID)
         }
 
-        if (!checkEqualsClassMultiFieldValueClassUnderlyingName(old, new)) result.add(ProtoBufClassKind.MULTI_FIELD_VALUE_CLASS_UNDERLYING_NAME_LIST)
-
-        if (!checkEqualsClassMultiFieldValueClassUnderlyingType(old, new)) result.add(ProtoBufClassKind.MULTI_FIELD_VALUE_CLASS_UNDERLYING_TYPE_LIST)
-
-        if (!checkEqualsClassMultiFieldValueClassUnderlyingTypeId(old, new)) result.add(ProtoBufClassKind.MULTI_FIELD_VALUE_CLASS_UNDERLYING_TYPE_ID_LIST)
+        if (!checkEqualsClassAnnotation(old, new)) result.add(ProtoBufClassKind.ANNOTATION_LIST)
 
         if (!checkEqualsClassVersionRequirement(old, new)) result.add(ProtoBufClassKind.VERSION_REQUIREMENT_LIST)
 
@@ -367,6 +332,8 @@ open class ProtoCompareGenerated(
         if (old.hasVersionRequirementTable()) {
             if (!checkEquals(old.versionRequirementTable, new.versionRequirementTable)) result.add(ProtoBufClassKind.VERSION_REQUIREMENT_TABLE)
         }
+
+        if (!checkEqualsClassCompilerPluginData(old, new)) result.add(ProtoBufClassKind.COMPILER_PLUGIN_DATA_LIST)
 
         if (old.hasExtension(JvmProtoBuf.classModuleName) != new.hasExtension(JvmProtoBuf.classModuleName)) result.add(ProtoBufClassKind.JVM_EXT_CLASS_MODULE_NAME)
         if (old.hasExtension(JvmProtoBuf.classModuleName)) {
@@ -390,20 +357,6 @@ open class ProtoCompareGenerated(
         if (old.hasExtension(JvmProtoBuf.jvmClassFlags) != new.hasExtension(JvmProtoBuf.jvmClassFlags)) result.add(ProtoBufClassKind.JVM_EXT_JVM_CLASS_FLAGS)
         if (old.hasExtension(JvmProtoBuf.jvmClassFlags)) {
             if (old.getExtension(JvmProtoBuf.jvmClassFlags) != new.getExtension(JvmProtoBuf.jvmClassFlags)) result.add(ProtoBufClassKind.JVM_EXT_JVM_CLASS_FLAGS)
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.classAnnotation) != new.getExtensionCount(JsProtoBuf.classAnnotation)) {
-            result.add(ProtoBufClassKind.JS_EXT_CLASS_ANNOTATION_LIST)
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.classAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.classAnnotation, i), new.getExtension(JsProtoBuf.classAnnotation, i))) result.add(ProtoBufClassKind.JS_EXT_CLASS_ANNOTATION_LIST)
-            }
-        }
-
-        if (old.hasExtension(JsProtoBuf.classContainingFileId) != new.hasExtension(JsProtoBuf.classContainingFileId)) result.add(ProtoBufClassKind.JS_EXT_CLASS_CONTAINING_FILE_ID)
-        if (old.hasExtension(JsProtoBuf.classContainingFileId)) {
-            if (old.getExtension(JsProtoBuf.classContainingFileId) != new.getExtension(JsProtoBuf.classContainingFileId)) result.add(ProtoBufClassKind.JS_EXT_CLASS_CONTAINING_FILE_ID)
         }
 
         if (old.hasExtension(JavaClassProtoBuf.isPackagePrivateClass) != new.hasExtension(JavaClassProtoBuf.isPackagePrivateClass)) result.add(ProtoBufClassKind.JAVA_EXT_IS_PACKAGE_PRIVATE_CLASS)
@@ -467,9 +420,21 @@ open class ProtoCompareGenerated(
             if (!checkEquals(oldTypeTable.getType(old.receiverTypeId), newTypeTable.getType(new.receiverTypeId))) return false
         }
 
+        if (old.hasCompanionExtensionReceiverType() != new.hasCompanionExtensionReceiverType()) return false
+        if (old.hasCompanionExtensionReceiverType()) {
+            if (!checkEquals(old.companionExtensionReceiverType, new.companionExtensionReceiverType)) return false
+        }
+
+        if (old.hasCompanionExtensionReceiverTypeId() != new.hasCompanionExtensionReceiverTypeId()) return false
+        if (old.hasCompanionExtensionReceiverTypeId()) {
+            if (!checkEquals(oldTypeTable.getType(old.companionExtensionReceiverTypeId), newTypeTable.getType(new.companionExtensionReceiverTypeId))) return false
+        }
+
         if (!checkEqualsFunctionContextReceiverType(old, new)) return false
 
         if (!checkEqualsFunctionContextReceiverTypeId(old, new)) return false
+
+        if (!checkEqualsFunctionContextParameter(old, new)) return false
 
         if (!checkEqualsFunctionValueParameter(old, new)) return false
 
@@ -480,6 +445,12 @@ open class ProtoCompareGenerated(
             if (!checkEquals(old.contract, new.contract)) return false
         }
 
+        if (!checkEqualsFunctionCompilerPluginData(old, new)) return false
+
+        if (!checkEqualsFunctionAnnotation(old, new)) return false
+
+        if (!checkEqualsFunctionExtensionReceiverAnnotation(old, new)) return false
+
         if (old.hasExtension(JvmProtoBuf.methodSignature) != new.hasExtension(JvmProtoBuf.methodSignature)) return false
         if (old.hasExtension(JvmProtoBuf.methodSignature)) {
             if (!checkEquals(old.getExtension(JvmProtoBuf.methodSignature), new.getExtension(JvmProtoBuf.methodSignature))) return false
@@ -488,20 +459,6 @@ open class ProtoCompareGenerated(
         if (old.hasExtension(JvmProtoBuf.lambdaClassOriginName) != new.hasExtension(JvmProtoBuf.lambdaClassOriginName)) return false
         if (old.hasExtension(JvmProtoBuf.lambdaClassOriginName)) {
             if (!checkStringEquals(old.getExtension(JvmProtoBuf.lambdaClassOriginName), new.getExtension(JvmProtoBuf.lambdaClassOriginName))) return false
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.functionAnnotation) != new.getExtensionCount(JsProtoBuf.functionAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.functionAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.functionAnnotation, i), new.getExtension(JsProtoBuf.functionAnnotation, i))) return false
-            }
-        }
-
-        if (old.hasExtension(JsProtoBuf.functionContainingFileId) != new.hasExtension(JsProtoBuf.functionContainingFileId)) return false
-        if (old.hasExtension(JsProtoBuf.functionContainingFileId)) {
-            if (old.getExtension(JsProtoBuf.functionContainingFileId) != new.getExtension(JsProtoBuf.functionContainingFileId)) return false
         }
 
         if (old.hasExtension(JavaClassProtoBuf.isStaticMethod) != new.hasExtension(JavaClassProtoBuf.isStaticMethod)) return false
@@ -579,9 +536,21 @@ open class ProtoCompareGenerated(
             if (!checkEquals(oldTypeTable.getType(old.receiverTypeId), newTypeTable.getType(new.receiverTypeId))) return false
         }
 
+        if (old.hasCompanionExtensionReceiverType() != new.hasCompanionExtensionReceiverType()) return false
+        if (old.hasCompanionExtensionReceiverType()) {
+            if (!checkEquals(old.companionExtensionReceiverType, new.companionExtensionReceiverType)) return false
+        }
+
+        if (old.hasCompanionExtensionReceiverTypeId() != new.hasCompanionExtensionReceiverTypeId()) return false
+        if (old.hasCompanionExtensionReceiverTypeId()) {
+            if (!checkEquals(oldTypeTable.getType(old.companionExtensionReceiverTypeId), newTypeTable.getType(new.companionExtensionReceiverTypeId))) return false
+        }
+
         if (!checkEqualsPropertyContextReceiverType(old, new)) return false
 
         if (!checkEqualsPropertyContextReceiverTypeId(old, new)) return false
+
+        if (!checkEqualsPropertyContextParameter(old, new)) return false
 
         if (old.hasSetterValueParameter() != new.hasSetterValueParameter()) return false
         if (old.hasSetterValueParameter()) {
@@ -600,6 +569,30 @@ open class ProtoCompareGenerated(
 
         if (!checkEqualsPropertyVersionRequirement(old, new)) return false
 
+        if (!checkEqualsPropertyCompilerPluginData(old, new)) return false
+
+        if (!checkEqualsPropertyAnnotation(old, new)) return false
+
+        if (!checkEqualsPropertyGetterAnnotation(old, new)) return false
+
+        if (!checkEqualsPropertySetterAnnotation(old, new)) return false
+
+        if (!checkEqualsPropertyExtensionReceiverAnnotation(old, new)) return false
+
+        if (!checkEqualsPropertyBackingFieldAnnotation(old, new)) return false
+
+        if (!checkEqualsPropertyDelegateFieldAnnotation(old, new)) return false
+
+        if (old.hasGetterContract() != new.hasGetterContract()) return false
+        if (old.hasGetterContract()) {
+            if (!checkEquals(old.getterContract, new.getterContract)) return false
+        }
+
+        if (old.hasSetterContract() != new.hasSetterContract()) return false
+        if (old.hasSetterContract()) {
+            if (!checkEquals(old.setterContract, new.setterContract)) return false
+        }
+
         if (old.hasExtension(JvmProtoBuf.propertySignature) != new.hasExtension(JvmProtoBuf.propertySignature)) return false
         if (old.hasExtension(JvmProtoBuf.propertySignature)) {
             if (!checkEquals(old.getExtension(JvmProtoBuf.propertySignature), new.getExtension(JvmProtoBuf.propertySignature))) return false
@@ -608,43 +601,6 @@ open class ProtoCompareGenerated(
         if (old.hasExtension(JvmProtoBuf.flags) != new.hasExtension(JvmProtoBuf.flags)) return false
         if (old.hasExtension(JvmProtoBuf.flags)) {
             if (old.getExtension(JvmProtoBuf.flags) != new.getExtension(JvmProtoBuf.flags)) return false
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.propertyAnnotation) != new.getExtensionCount(JsProtoBuf.propertyAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.propertyAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.propertyAnnotation, i), new.getExtension(JsProtoBuf.propertyAnnotation, i))) return false
-            }
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.propertyGetterAnnotation) != new.getExtensionCount(JsProtoBuf.propertyGetterAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.propertyGetterAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.propertyGetterAnnotation, i), new.getExtension(JsProtoBuf.propertyGetterAnnotation, i))) return false
-            }
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.propertySetterAnnotation) != new.getExtensionCount(JsProtoBuf.propertySetterAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.propertySetterAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.propertySetterAnnotation, i), new.getExtension(JsProtoBuf.propertySetterAnnotation, i))) return false
-            }
-        }
-
-        if (old.hasExtension(JsProtoBuf.compileTimeValue) != new.hasExtension(JsProtoBuf.compileTimeValue)) return false
-        if (old.hasExtension(JsProtoBuf.compileTimeValue)) {
-            if (!checkEquals(old.getExtension(JsProtoBuf.compileTimeValue), new.getExtension(JsProtoBuf.compileTimeValue))) return false
-        }
-
-        if (old.hasExtension(JsProtoBuf.propertyContainingFileId) != new.hasExtension(JsProtoBuf.propertyContainingFileId)) return false
-        if (old.hasExtension(JsProtoBuf.propertyContainingFileId)) {
-            if (old.getExtension(JsProtoBuf.propertyContainingFileId) != new.getExtension(JsProtoBuf.propertyContainingFileId)) return false
         }
 
         if (old.hasExtension(JavaClassProtoBuf.isStaticField) != new.hasExtension(JavaClassProtoBuf.isStaticField)) return false
@@ -785,6 +741,8 @@ open class ProtoCompareGenerated(
 
         if (!checkEqualsTypeAliasVersionRequirement(old, new)) return false
 
+        if (!checkEqualsTypeAliasCompilerPluginData(old, new)) return false
+
         return true
     }
 
@@ -813,23 +771,7 @@ open class ProtoCompareGenerated(
 
         if (!checkEqualsTypeParameterUpperBoundId(old, new)) return false
 
-        if (old.getExtensionCount(JvmProtoBuf.typeParameterAnnotation) != new.getExtensionCount(JvmProtoBuf.typeParameterAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JvmProtoBuf.typeParameterAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JvmProtoBuf.typeParameterAnnotation, i), new.getExtension(JvmProtoBuf.typeParameterAnnotation, i))) return false
-            }
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.typeParameterAnnotation) != new.getExtensionCount(JsProtoBuf.typeParameterAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.typeParameterAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.typeParameterAnnotation, i), new.getExtension(JsProtoBuf.typeParameterAnnotation, i))) return false
-            }
-        }
+        if (!checkEqualsTypeParameterAnnotation(old, new)) return false
 
         if (old.getExtensionCount(BuiltInsProtoBuf.typeParameterAnnotation) != new.getExtensionCount(BuiltInsProtoBuf.typeParameterAnnotation)) {
             return false
@@ -920,27 +862,11 @@ open class ProtoCompareGenerated(
             if (old.flags != new.flags) return false
         }
 
-        if (old.getExtensionCount(JvmProtoBuf.typeAnnotation) != new.getExtensionCount(JvmProtoBuf.typeAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JvmProtoBuf.typeAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JvmProtoBuf.typeAnnotation, i), new.getExtension(JvmProtoBuf.typeAnnotation, i))) return false
-            }
-        }
+        if (!checkEqualsTypeAnnotation(old, new)) return false
 
         if (old.hasExtension(JvmProtoBuf.isRaw) != new.hasExtension(JvmProtoBuf.isRaw)) return false
         if (old.hasExtension(JvmProtoBuf.isRaw)) {
             if (old.getExtension(JvmProtoBuf.isRaw) != new.getExtension(JvmProtoBuf.isRaw)) return false
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.typeAnnotation) != new.getExtensionCount(JsProtoBuf.typeAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.typeAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.typeAnnotation, i), new.getExtension(JsProtoBuf.typeAnnotation, i))) return false
-            }
         }
 
         if (old.getExtensionCount(BuiltInsProtoBuf.typeAnnotation) != new.getExtensionCount(BuiltInsProtoBuf.typeAnnotation)) {
@@ -974,18 +900,13 @@ open class ProtoCompareGenerated(
 
         if (!checkEqualsConstructorVersionRequirement(old, new)) return false
 
+        if (!checkEqualsConstructorCompilerPluginData(old, new)) return false
+
+        if (!checkEqualsConstructorAnnotation(old, new)) return false
+
         if (old.hasExtension(JvmProtoBuf.constructorSignature) != new.hasExtension(JvmProtoBuf.constructorSignature)) return false
         if (old.hasExtension(JvmProtoBuf.constructorSignature)) {
             if (!checkEquals(old.getExtension(JvmProtoBuf.constructorSignature), new.getExtension(JvmProtoBuf.constructorSignature))) return false
-        }
-
-        if (old.getExtensionCount(JsProtoBuf.constructorAnnotation) != new.getExtensionCount(JsProtoBuf.constructorAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.constructorAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.constructorAnnotation, i), new.getExtension(JsProtoBuf.constructorAnnotation, i))) return false
-            }
         }
 
         if (old.hasExtension(JavaClassProtoBuf.isPackagePrivateConstructor) != new.hasExtension(JavaClassProtoBuf.isPackagePrivateConstructor)) return false
@@ -1020,14 +941,7 @@ open class ProtoCompareGenerated(
             if (!checkStringEquals(old.name, new.name)) return false
         }
 
-        if (old.getExtensionCount(JsProtoBuf.enumEntryAnnotation) != new.getExtensionCount(JsProtoBuf.enumEntryAnnotation)) {
-            return false
-        }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.enumEntryAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.enumEntryAnnotation, i), new.getExtension(JsProtoBuf.enumEntryAnnotation, i))) return false
-            }
-        }
+        if (!checkEqualsEnumEntryAnnotation(old, new)) return false
 
         if (old.getExtensionCount(BuiltInsProtoBuf.enumEntryAnnotation) != new.getExtensionCount(BuiltInsProtoBuf.enumEntryAnnotation)) {
             return false
@@ -1063,6 +977,14 @@ open class ProtoCompareGenerated(
         return true
     }
 
+    open fun checkEquals(old: ProtoBuf.CompilerPluginData, new: ProtoBuf.CompilerPluginData): Boolean {
+        if (!checkStringEquals(old.pluginId, new.pluginId)) return false
+
+        if (old.data != new.data) return false
+
+        return true
+    }
+
     open fun checkEquals(old: ProtoBuf.ValueParameter, new: ProtoBuf.ValueParameter): Boolean {
         if (old.hasFlags() != new.hasFlags()) return false
         if (old.hasFlags()) {
@@ -1091,13 +1013,21 @@ open class ProtoCompareGenerated(
             if (!checkEquals(oldTypeTable.getType(old.varargElementTypeId), newTypeTable.getType(new.varargElementTypeId))) return false
         }
 
-        if (old.getExtensionCount(JsProtoBuf.parameterAnnotation) != new.getExtensionCount(JsProtoBuf.parameterAnnotation)) {
-            return false
+        if (!checkEqualsValueParameterAnnotation(old, new)) return false
+
+        if (old.hasAnnotationParameterDefaultValue() != new.hasAnnotationParameterDefaultValue()) return false
+        if (old.hasAnnotationParameterDefaultValue()) {
+            if (!checkEquals(old.annotationParameterDefaultValue, new.annotationParameterDefaultValue)) return false
         }
-        else {
-            for(i in 0..old.getExtensionCount(JsProtoBuf.parameterAnnotation) - 1) {
-                if (!checkEquals(old.getExtension(JsProtoBuf.parameterAnnotation, i), new.getExtension(JsProtoBuf.parameterAnnotation, i))) return false
-            }
+
+        if (old.hasEqualityBoundType() != new.hasEqualityBoundType()) return false
+        if (old.hasEqualityBoundType()) {
+            if (!checkEquals(old.equalityBoundType, new.equalityBoundType)) return false
+        }
+
+        if (old.hasEqualityBoundTypeId() != new.hasEqualityBoundTypeId()) return false
+        if (old.hasEqualityBoundTypeId()) {
+            if (!checkEquals(oldTypeTable.getType(old.equalityBoundTypeId), newTypeTable.getType(new.equalityBoundTypeId))) return false
         }
 
         if (old.getExtensionCount(BuiltInsProtoBuf.parameterAnnotation) != new.getExtensionCount(BuiltInsProtoBuf.parameterAnnotation)) {
@@ -1305,6 +1235,11 @@ open class ProtoCompareGenerated(
             if (old.kind != new.kind) return false
         }
 
+        if (old.hasConditionKind() != new.hasConditionKind()) return false
+        if (old.hasConditionKind()) {
+            if (old.conditionKind != new.conditionKind) return false
+        }
+
         return true
     }
 
@@ -1505,31 +1440,11 @@ open class ProtoCompareGenerated(
         return true
     }
 
-    open fun checkEqualsClassMultiFieldValueClassUnderlyingName(old: ProtoBuf.Class, new: ProtoBuf.Class): Boolean {
-        if (old.multiFieldValueClassUnderlyingNameCount != new.multiFieldValueClassUnderlyingNameCount) return false
+    open fun checkEqualsClassAnnotation(old: ProtoBuf.Class, new: ProtoBuf.Class): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
 
-        for(i in 0..old.multiFieldValueClassUnderlyingNameCount - 1) {
-            if (!checkStringEquals(old.getMultiFieldValueClassUnderlyingName(i), new.getMultiFieldValueClassUnderlyingName(i))) return false
-        }
-
-        return true
-    }
-
-    open fun checkEqualsClassMultiFieldValueClassUnderlyingType(old: ProtoBuf.Class, new: ProtoBuf.Class): Boolean {
-        if (old.multiFieldValueClassUnderlyingTypeCount != new.multiFieldValueClassUnderlyingTypeCount) return false
-
-        for(i in 0..old.multiFieldValueClassUnderlyingTypeCount - 1) {
-            if (!checkEquals(old.getMultiFieldValueClassUnderlyingType(i), new.getMultiFieldValueClassUnderlyingType(i))) return false
-        }
-
-        return true
-    }
-
-    open fun checkEqualsClassMultiFieldValueClassUnderlyingTypeId(old: ProtoBuf.Class, new: ProtoBuf.Class): Boolean {
-        if (old.multiFieldValueClassUnderlyingTypeIdCount != new.multiFieldValueClassUnderlyingTypeIdCount) return false
-
-        for(i in 0..old.multiFieldValueClassUnderlyingTypeIdCount - 1) {
-            if (!checkEquals(oldTypeTable.getType(old.getMultiFieldValueClassUnderlyingTypeId(i)), newTypeTable.getType(new.getMultiFieldValueClassUnderlyingTypeId(i)))) return false
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
         }
 
         return true
@@ -1540,6 +1455,16 @@ open class ProtoCompareGenerated(
 
         for(i in 0..old.versionRequirementCount - 1) {
             if (old.getVersionRequirement(i) != new.getVersionRequirement(i)) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsClassCompilerPluginData(old: ProtoBuf.Class, new: ProtoBuf.Class): Boolean {
+        if (old.compilerPluginDataCount != new.compilerPluginDataCount) return false
+
+        for(i in 0..old.compilerPluginDataCount - 1) {
+            if (!checkEquals(old.getCompilerPluginData(i), new.getCompilerPluginData(i))) return false
         }
 
         return true
@@ -1575,6 +1500,16 @@ open class ProtoCompareGenerated(
         return true
     }
 
+    open fun checkEqualsFunctionContextParameter(old: ProtoBuf.Function, new: ProtoBuf.Function): Boolean {
+        if (old.contextParameterCount != new.contextParameterCount) return false
+
+        for(i in 0..old.contextParameterCount - 1) {
+            if (!checkEquals(old.getContextParameter(i), new.getContextParameter(i))) return false
+        }
+
+        return true
+    }
+
     open fun checkEqualsFunctionValueParameter(old: ProtoBuf.Function, new: ProtoBuf.Function): Boolean {
         if (old.valueParameterCount != new.valueParameterCount) return false
 
@@ -1590,6 +1525,36 @@ open class ProtoCompareGenerated(
 
         for(i in 0..old.versionRequirementCount - 1) {
             if (old.getVersionRequirement(i) != new.getVersionRequirement(i)) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsFunctionCompilerPluginData(old: ProtoBuf.Function, new: ProtoBuf.Function): Boolean {
+        if (old.compilerPluginDataCount != new.compilerPluginDataCount) return false
+
+        for(i in 0..old.compilerPluginDataCount - 1) {
+            if (!checkEquals(old.getCompilerPluginData(i), new.getCompilerPluginData(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsFunctionAnnotation(old: ProtoBuf.Function, new: ProtoBuf.Function): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsFunctionExtensionReceiverAnnotation(old: ProtoBuf.Function, new: ProtoBuf.Function): Boolean {
+        if (old.extensionReceiverAnnotationCount != new.extensionReceiverAnnotationCount) return false
+
+        for(i in 0..old.extensionReceiverAnnotationCount - 1) {
+            if (!checkEquals(old.getExtensionReceiverAnnotation(i), new.getExtensionReceiverAnnotation(i))) return false
         }
 
         return true
@@ -1625,11 +1590,91 @@ open class ProtoCompareGenerated(
         return true
     }
 
+    open fun checkEqualsPropertyContextParameter(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.contextParameterCount != new.contextParameterCount) return false
+
+        for(i in 0..old.contextParameterCount - 1) {
+            if (!checkEquals(old.getContextParameter(i), new.getContextParameter(i))) return false
+        }
+
+        return true
+    }
+
     open fun checkEqualsPropertyVersionRequirement(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
         if (old.versionRequirementCount != new.versionRequirementCount) return false
 
         for(i in 0..old.versionRequirementCount - 1) {
             if (old.getVersionRequirement(i) != new.getVersionRequirement(i)) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertyCompilerPluginData(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.compilerPluginDataCount != new.compilerPluginDataCount) return false
+
+        for(i in 0..old.compilerPluginDataCount - 1) {
+            if (!checkEquals(old.getCompilerPluginData(i), new.getCompilerPluginData(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertyAnnotation(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertyGetterAnnotation(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.getterAnnotationCount != new.getterAnnotationCount) return false
+
+        for(i in 0..old.getterAnnotationCount - 1) {
+            if (!checkEquals(old.getGetterAnnotation(i), new.getGetterAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertySetterAnnotation(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.setterAnnotationCount != new.setterAnnotationCount) return false
+
+        for(i in 0..old.setterAnnotationCount - 1) {
+            if (!checkEquals(old.getSetterAnnotation(i), new.getSetterAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertyExtensionReceiverAnnotation(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.extensionReceiverAnnotationCount != new.extensionReceiverAnnotationCount) return false
+
+        for(i in 0..old.extensionReceiverAnnotationCount - 1) {
+            if (!checkEquals(old.getExtensionReceiverAnnotation(i), new.getExtensionReceiverAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertyBackingFieldAnnotation(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.backingFieldAnnotationCount != new.backingFieldAnnotationCount) return false
+
+        for(i in 0..old.backingFieldAnnotationCount - 1) {
+            if (!checkEquals(old.getBackingFieldAnnotation(i), new.getBackingFieldAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsPropertyDelegateFieldAnnotation(old: ProtoBuf.Property, new: ProtoBuf.Property): Boolean {
+        if (old.delegateFieldAnnotationCount != new.delegateFieldAnnotationCount) return false
+
+        for(i in 0..old.delegateFieldAnnotationCount - 1) {
+            if (!checkEquals(old.getDelegateFieldAnnotation(i), new.getDelegateFieldAnnotation(i))) return false
         }
 
         return true
@@ -1665,6 +1710,16 @@ open class ProtoCompareGenerated(
         return true
     }
 
+    open fun checkEqualsTypeAliasCompilerPluginData(old: ProtoBuf.TypeAlias, new: ProtoBuf.TypeAlias): Boolean {
+        if (old.compilerPluginDataCount != new.compilerPluginDataCount) return false
+
+        for(i in 0..old.compilerPluginDataCount - 1) {
+            if (!checkEquals(old.getCompilerPluginData(i), new.getCompilerPluginData(i))) return false
+        }
+
+        return true
+    }
+
     open fun checkEqualsVersionRequirementTableRequirement(old: ProtoBuf.VersionRequirementTable, new: ProtoBuf.VersionRequirementTable): Boolean {
         if (old.requirementCount != new.requirementCount) return false
 
@@ -1695,11 +1750,31 @@ open class ProtoCompareGenerated(
         return true
     }
 
+    open fun checkEqualsTypeParameterAnnotation(old: ProtoBuf.TypeParameter, new: ProtoBuf.TypeParameter): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
+        }
+
+        return true
+    }
+
     open fun checkEqualsTypeArgument(old: ProtoBuf.Type, new: ProtoBuf.Type): Boolean {
         if (old.argumentCount != new.argumentCount) return false
 
         for(i in 0..old.argumentCount - 1) {
             if (!checkEquals(old.getArgument(i), new.getArgument(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsTypeAnnotation(old: ProtoBuf.Type, new: ProtoBuf.Type): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
         }
 
         return true
@@ -1725,11 +1800,51 @@ open class ProtoCompareGenerated(
         return true
     }
 
+    open fun checkEqualsConstructorCompilerPluginData(old: ProtoBuf.Constructor, new: ProtoBuf.Constructor): Boolean {
+        if (old.compilerPluginDataCount != new.compilerPluginDataCount) return false
+
+        for(i in 0..old.compilerPluginDataCount - 1) {
+            if (!checkEquals(old.getCompilerPluginData(i), new.getCompilerPluginData(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsConstructorAnnotation(old: ProtoBuf.Constructor, new: ProtoBuf.Constructor): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsEnumEntryAnnotation(old: ProtoBuf.EnumEntry, new: ProtoBuf.EnumEntry): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
+        }
+
+        return true
+    }
+
     open fun checkEqualsAnnotationArgument(old: ProtoBuf.Annotation, new: ProtoBuf.Annotation): Boolean {
         if (old.argumentCount != new.argumentCount) return false
 
         for(i in 0..old.argumentCount - 1) {
             if (!checkEquals(old.getArgument(i), new.getArgument(i))) return false
+        }
+
+        return true
+    }
+
+    open fun checkEqualsValueParameterAnnotation(old: ProtoBuf.ValueParameter, new: ProtoBuf.ValueParameter): Boolean {
+        if (old.annotationCount != new.annotationCount) return false
+
+        for(i in 0..old.annotationCount - 1) {
+            if (!checkEquals(old.getAnnotation(i), new.getAnnotation(i))) return false
         }
 
         return true
@@ -1846,10 +1961,6 @@ fun ProtoBuf.Package.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) 
         hashCode = 31 * hashCode + getExtension(JvmProtoBuf.packageLocalVariable, i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
-    if (hasExtension(JsProtoBuf.packageFqName)) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.packageFqName)
-    }
-
     if (hasExtension(BuiltInsProtoBuf.packageFqName)) {
         hashCode = 31 * hashCode + getExtension(BuiltInsProtoBuf.packageFqName)
     }
@@ -1934,16 +2045,8 @@ fun ProtoBuf.Class.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) ->
         hashCode = 31 * hashCode + typeById(inlineClassUnderlyingTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
-    for(i in 0..multiFieldValueClassUnderlyingNameCount - 1) {
-        hashCode = 31 * hashCode + stringIndexes(getMultiFieldValueClassUnderlyingName(i))
-    }
-
-    for(i in 0..multiFieldValueClassUnderlyingTypeCount - 1) {
-        hashCode = 31 * hashCode + getMultiFieldValueClassUnderlyingType(i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    for(i in 0..multiFieldValueClassUnderlyingTypeIdCount - 1) {
-        hashCode = 31 * hashCode + typeById(getMultiFieldValueClassUnderlyingTypeId(i)).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..versionRequirementCount - 1) {
@@ -1952,6 +2055,10 @@ fun ProtoBuf.Class.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) ->
 
     if (hasVersionRequirementTable()) {
         hashCode = 31 * hashCode + versionRequirementTable.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..compilerPluginDataCount - 1) {
+        hashCode = 31 * hashCode + getCompilerPluginData(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     if (hasExtension(JvmProtoBuf.classModuleName)) {
@@ -1968,14 +2075,6 @@ fun ProtoBuf.Class.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) ->
 
     if (hasExtension(JvmProtoBuf.jvmClassFlags)) {
         hashCode = 31 * hashCode + getExtension(JvmProtoBuf.jvmClassFlags)
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.classAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.classAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    if (hasExtension(JsProtoBuf.classContainingFileId)) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.classContainingFileId)
     }
 
     if (hasExtension(JavaClassProtoBuf.isPackagePrivateClass)) {
@@ -2026,12 +2125,24 @@ fun ProtoBuf.Function.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int)
         hashCode = 31 * hashCode + typeById(receiverTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
+    if (hasCompanionExtensionReceiverType()) {
+        hashCode = 31 * hashCode + companionExtensionReceiverType.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasCompanionExtensionReceiverTypeId()) {
+        hashCode = 31 * hashCode + typeById(companionExtensionReceiverTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
     for(i in 0..contextReceiverTypeCount - 1) {
         hashCode = 31 * hashCode + getContextReceiverType(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..contextReceiverTypeIdCount - 1) {
         hashCode = 31 * hashCode + typeById(getContextReceiverTypeId(i)).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..contextParameterCount - 1) {
+        hashCode = 31 * hashCode + getContextParameter(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..valueParameterCount - 1) {
@@ -2046,20 +2157,24 @@ fun ProtoBuf.Function.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int)
         hashCode = 31 * hashCode + contract.hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
+    for(i in 0..compilerPluginDataCount - 1) {
+        hashCode = 31 * hashCode + getCompilerPluginData(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..extensionReceiverAnnotationCount - 1) {
+        hashCode = 31 * hashCode + getExtensionReceiverAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
     if (hasExtension(JvmProtoBuf.methodSignature)) {
         hashCode = 31 * hashCode + getExtension(JvmProtoBuf.methodSignature).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     if (hasExtension(JvmProtoBuf.lambdaClassOriginName)) {
         hashCode = 31 * hashCode + stringIndexes(getExtension(JvmProtoBuf.lambdaClassOriginName))
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.functionAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.functionAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    if (hasExtension(JsProtoBuf.functionContainingFileId)) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.functionContainingFileId)
     }
 
     if (hasExtension(JavaClassProtoBuf.isStaticMethod)) {
@@ -2118,12 +2233,24 @@ fun ProtoBuf.Property.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int)
         hashCode = 31 * hashCode + typeById(receiverTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
+    if (hasCompanionExtensionReceiverType()) {
+        hashCode = 31 * hashCode + companionExtensionReceiverType.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasCompanionExtensionReceiverTypeId()) {
+        hashCode = 31 * hashCode + typeById(companionExtensionReceiverTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
     for(i in 0..contextReceiverTypeCount - 1) {
         hashCode = 31 * hashCode + getContextReceiverType(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..contextReceiverTypeIdCount - 1) {
         hashCode = 31 * hashCode + typeById(getContextReceiverTypeId(i)).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..contextParameterCount - 1) {
+        hashCode = 31 * hashCode + getContextParameter(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     if (hasSetterValueParameter()) {
@@ -2142,32 +2269,48 @@ fun ProtoBuf.Property.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int)
         hashCode = 31 * hashCode + getVersionRequirement(i)
     }
 
+    for(i in 0..compilerPluginDataCount - 1) {
+        hashCode = 31 * hashCode + getCompilerPluginData(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..getterAnnotationCount - 1) {
+        hashCode = 31 * hashCode + getGetterAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..setterAnnotationCount - 1) {
+        hashCode = 31 * hashCode + getSetterAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..extensionReceiverAnnotationCount - 1) {
+        hashCode = 31 * hashCode + getExtensionReceiverAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..backingFieldAnnotationCount - 1) {
+        hashCode = 31 * hashCode + getBackingFieldAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    for(i in 0..delegateFieldAnnotationCount - 1) {
+        hashCode = 31 * hashCode + getDelegateFieldAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasGetterContract()) {
+        hashCode = 31 * hashCode + getterContract.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasSetterContract()) {
+        hashCode = 31 * hashCode + setterContract.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
     if (hasExtension(JvmProtoBuf.propertySignature)) {
         hashCode = 31 * hashCode + getExtension(JvmProtoBuf.propertySignature).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     if (hasExtension(JvmProtoBuf.flags)) {
         hashCode = 31 * hashCode + getExtension(JvmProtoBuf.flags)
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.propertyAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.propertyAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.propertyGetterAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.propertyGetterAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.propertySetterAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.propertySetterAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    if (hasExtension(JsProtoBuf.compileTimeValue)) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.compileTimeValue).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    if (hasExtension(JsProtoBuf.propertyContainingFileId)) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.propertyContainingFileId)
     }
 
     if (hasExtension(JavaClassProtoBuf.isStaticField)) {
@@ -2262,6 +2405,10 @@ fun ProtoBuf.TypeAlias.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int
         hashCode = 31 * hashCode + getVersionRequirement(i)
     }
 
+    for(i in 0..compilerPluginDataCount - 1) {
+        hashCode = 31 * hashCode + getCompilerPluginData(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
     return hashCode
 }
 
@@ -2298,12 +2445,8 @@ fun ProtoBuf.TypeParameter.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: 
         hashCode = 31 * hashCode + typeById(getUpperBoundId(i)).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
-    for(i in 0..getExtensionCount(JvmProtoBuf.typeParameterAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JvmProtoBuf.typeParameterAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.typeParameterAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.typeParameterAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..getExtensionCount(BuiltInsProtoBuf.typeParameterAnnotation) - 1) {
@@ -2376,16 +2519,12 @@ fun ProtoBuf.Type.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) -> 
         hashCode = 31 * hashCode + flags
     }
 
-    for(i in 0..getExtensionCount(JvmProtoBuf.typeAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JvmProtoBuf.typeAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     if (hasExtension(JvmProtoBuf.isRaw)) {
         hashCode = 31 * hashCode + getExtension(JvmProtoBuf.isRaw).hashCode()
-    }
-
-    for(i in 0..getExtensionCount(JsProtoBuf.typeAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.typeAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..getExtensionCount(BuiltInsProtoBuf.typeAnnotation) - 1) {
@@ -2414,12 +2553,16 @@ fun ProtoBuf.Constructor.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (I
         hashCode = 31 * hashCode + getVersionRequirement(i)
     }
 
-    if (hasExtension(JvmProtoBuf.constructorSignature)) {
-        hashCode = 31 * hashCode + getExtension(JvmProtoBuf.constructorSignature).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..compilerPluginDataCount - 1) {
+        hashCode = 31 * hashCode + getCompilerPluginData(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
-    for(i in 0..getExtensionCount(JsProtoBuf.constructorAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.constructorAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasExtension(JvmProtoBuf.constructorSignature)) {
+        hashCode = 31 * hashCode + getExtension(JvmProtoBuf.constructorSignature).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     if (hasExtension(JavaClassProtoBuf.isPackagePrivateConstructor)) {
@@ -2444,8 +2587,8 @@ fun ProtoBuf.EnumEntry.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int
         hashCode = 31 * hashCode + stringIndexes(name)
     }
 
-    for(i in 0..getExtensionCount(JsProtoBuf.enumEntryAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.enumEntryAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..getExtensionCount(BuiltInsProtoBuf.enumEntryAnnotation) - 1) {
@@ -2475,6 +2618,16 @@ fun ProtoBuf.Annotation.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (In
     return hashCode
 }
 
+fun ProtoBuf.CompilerPluginData.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) -> Int, typeById: (Int) -> ProtoBuf.Type): Int {
+    var hashCode = 1
+
+    hashCode = 31 * hashCode + stringIndexes(pluginId)
+
+    hashCode = 31 * hashCode + data.hashCode()
+
+    return hashCode
+}
+
 fun ProtoBuf.ValueParameter.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) -> Int, typeById: (Int) -> ProtoBuf.Type): Int {
     var hashCode = 1
 
@@ -2500,8 +2653,20 @@ fun ProtoBuf.ValueParameter.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes:
         hashCode = 31 * hashCode + typeById(varargElementTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
-    for(i in 0..getExtensionCount(JsProtoBuf.parameterAnnotation) - 1) {
-        hashCode = 31 * hashCode + getExtension(JsProtoBuf.parameterAnnotation, i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    for(i in 0..annotationCount - 1) {
+        hashCode = 31 * hashCode + getAnnotation(i).hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasAnnotationParameterDefaultValue()) {
+        hashCode = 31 * hashCode + annotationParameterDefaultValue.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasEqualityBoundType()) {
+        hashCode = 31 * hashCode + equalityBoundType.hashCode(stringIndexes, fqNameIndexes, typeById)
+    }
+
+    if (hasEqualityBoundTypeId()) {
+        hashCode = 31 * hashCode + typeById(equalityBoundTypeId).hashCode(stringIndexes, fqNameIndexes, typeById)
     }
 
     for(i in 0..getExtensionCount(BuiltInsProtoBuf.parameterAnnotation) - 1) {
@@ -2690,6 +2855,10 @@ fun ProtoBuf.Effect.hashCode(stringIndexes: (Int) -> Int, fqNameIndexes: (Int) -
 
     if (hasKind()) {
         hashCode = 31 * hashCode + kind.hashCode()
+    }
+
+    if (hasConditionKind()) {
+        hashCode = 31 * hashCode + conditionKind.hashCode()
     }
 
     return hashCode

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // OPT_IN: kotlin.RequiresOptIn
 
 import kotlin.experimental.ExperimentalTypeInference
@@ -25,3 +25,6 @@ fun test() {
         })
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, functionDeclaration, functionalType, in, interfaceDeclaration,
+lambdaLiteral, nullableType, override, suspend, typeParameter, typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-62447, KT-62628
 // FIR_DUMP
 
@@ -10,3 +10,5 @@ fun main() {
 annotation class Anno
 
 val prop: @Anno <!UNRESOLVED_REFERENCE!>Foo<!>? = null
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, functionDeclaration, localProperty, propertyDeclaration, stringLiteral */

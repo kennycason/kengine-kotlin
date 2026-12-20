@@ -25,9 +25,12 @@ fun FirRegularClassSymbol.getRetention(session: FirSession): AnnotationRetention
 }
 
 fun FirAnnotation.getRetention(): AnnotationRetention? {
-    val (enumId, entryName) = findArgumentByName(StandardClassIds.Annotations.ParameterNames.retentionValue)
-        ?.extractEnumValueArgumentInfo()
-        ?: return null
+    (
+        val enumId = enumClassId, val entryName = enumEntryName
+    ) =
+        findArgumentByName(StandardClassIds.Annotations.ParameterNames.retentionValue)
+            ?.extractEnumValueArgumentInfo()
+            ?: return null
 
     if (enumId != StandardClassIds.AnnotationRetention) {
         return null
@@ -41,11 +44,11 @@ fun FirDeclaration.getRetentionAnnotation(session: FirSession): FirAnnotation? {
 }
 
 private fun FirRegularClassSymbol.getRetentionAnnotation(session: FirSession): FirAnnotation? {
-    return getAnnotationByClassId(StandardClassIds.Annotations.Retention, session)
+    return getAnnotationWithResolvedArgumentsByClassId(StandardClassIds.Annotations.Retention, session)
 }
 
 fun FirClassLikeSymbol<*>.getExplicitAnnotationRetention(session: FirSession): AnnotationRetention? {
-    return getAnnotationByClassId(StandardClassIds.Annotations.Retention, session)?.getRetention()
+    return getAnnotationWithResolvedArgumentsByClassId(StandardClassIds.Annotations.Retention, session)?.getRetention()
 }
 
 fun FirClassLikeSymbol<*>.getAnnotationRetention(session: FirSession): AnnotationRetention {

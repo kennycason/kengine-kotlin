@@ -1,10 +1,11 @@
 KaNamedFunctionSymbol:
+  anchorPsi: KtNamedFunction
   annotations: [
     kotlin/OptIn(markerClass = [kotlin.contracts.ExperimentalContracts::class])
       psi: KtAnnotationEntry
   ]
   callableId: /logicalNotContract
-  compilerVisibility: Public
+  contextParameters: []
   contextReceivers: []
   contractEffects: [
     KaContractConditionalContractEffectDeclaration:
@@ -15,39 +16,51 @@ KaNamedFunctionSymbol:
           argument:
             KaContractBooleanValueParameterExpression:
               parameterSymbol:
-                KaValueParameterSymbol:
-                  annotations: []
-                  callableId: null
-                  compilerVisibility: Public
-                  contextReceivers: []
-                  generatedPrimaryConstructorProperty: null
-                  hasDefaultValue: false
-                  isActual: false
-                  isCrossinline: false
-                  isExpect: false
-                  isExtension: false
-                  isImplicitLambdaParameter: false
-                  isNoinline: false
-                  isVal: true
-                  isVararg: false
-                  location: LOCAL
-                  modality: FINAL
-                  name: value
-                  origin: SOURCE
-                  receiverParameter: null
-                  returnType: KaUsualClassType:
-                    annotations: []
-                    typeArguments: []
-                    type: kotlin/Boolean
-                  visibility: PUBLIC
-                  getContainingFileSymbol: KaFileSymbol(logicalNotContract.kt)
-                  getContainingJvmClassName: LogicalNotContractKt
-                  getContainingModule: KaSourceModule "Sources of main"
-                  deprecationStatus: null
+                KaContractExplicitParameterValue:
+                  symbol:
+                    KaValueParameterSymbol:
+                      anchorPsi: KtParameter
+                      annotations: []
+                      callableId: null
+                      contextParameters: []
+                      contextReceivers: []
+                      hasDeclaredDefaultValue: false
+                      hasDefaultValue: false
+                      isActual: false
+                      isCompanion: false
+                      isCrossinline: false
+                      isDelegated: false
+                      isExpect: false
+                      isExtension: false
+                      isExternal: false
+                      isImplicitLambdaParameter: false
+                      isNoinline: false
+                      isVal: true
+                      isVararg: false
+                      location: LOCAL
+                      modality: FINAL
+                      name: value
+                      origin: SOURCE
+                      primaryConstructorProperty: null
+                      psi: KtParameter
+                      realPsi: KtParameter
+                      receiverParameter: null
+                      returnType: KaUsualClassType:
+                        annotations: []
+                        typeArguments: []
+                        type: kotlin/Boolean
+                      typeParameters: []
+                      visibility: PUBLIC
+                      getContainingFileSymbol: KaFileSymbol(logicalNotContract.kt)
+                      getContainingJvmClassName: LogicalNotContractKt
+                      getContainingModule: KaSourceModule "Sources of main"
+                      deprecation: null
+                      importableFqName: null
   ]
   hasStableParameterNames: true
   isActual: false
   isBuiltinFunctionInvoke: false
+  isCompanion: false
   isExpect: false
   isExtension: false
   isExternal: false
@@ -62,6 +75,8 @@ KaNamedFunctionSymbol:
   modality: FINAL
   name: logicalNotContract
   origin: SOURCE
+  psi: KtNamedFunction
+  realPsi: KtNamedFunction
   receiverParameter: null
   returnType: KaUsualClassType:
     annotations: []
@@ -70,16 +85,20 @@ KaNamedFunctionSymbol:
   typeParameters: []
   valueParameters: [
     KaValueParameterSymbol:
+      anchorPsi: KtParameter
       annotations: []
       callableId: null
-      compilerVisibility: Public
+      contextParameters: []
       contextReceivers: []
-      generatedPrimaryConstructorProperty: null
+      hasDeclaredDefaultValue: false
       hasDefaultValue: false
       isActual: false
+      isCompanion: false
       isCrossinline: false
+      isDelegated: false
       isExpect: false
       isExtension: false
+      isExternal: false
       isImplicitLambdaParameter: false
       isNoinline: false
       isVal: true
@@ -88,19 +107,28 @@ KaNamedFunctionSymbol:
       modality: FINAL
       name: value
       origin: SOURCE
+      primaryConstructorProperty: null
+      psi: KtParameter
+      realPsi: KtParameter
       receiverParameter: null
       returnType: KaUsualClassType:
         annotations: []
         typeArguments: []
         type: kotlin/Boolean
+      typeParameters: []
       visibility: PUBLIC
       getContainingFileSymbol: KaFileSymbol(logicalNotContract.kt)
       getContainingJvmClassName: LogicalNotContractKt
       getContainingModule: KaSourceModule "Sources of main"
-      deprecationStatus: null
+      deprecation: null
+      importableFqName: null
   ]
   visibility: PUBLIC
   getContainingFileSymbol: KaFileSymbol(logicalNotContract.kt)
   getContainingJvmClassName: LogicalNotContractKt
+  canBeOperator: false
   getContainingModule: KaSourceModule "Sources of main"
-  deprecationStatus: null
+  deprecation: null
+  returnValueStatus: Unspecified
+  javaMethodName: logicalNotContract
+  importableFqName: logicalNotContract

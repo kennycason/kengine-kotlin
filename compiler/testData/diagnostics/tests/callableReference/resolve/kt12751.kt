@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // KT-12751 Type inference failed with forEach and bound reference
 
@@ -14,3 +14,6 @@ fun foo(list: L<CharSequence>, b: B) {
     list.foo(b::remove)
     list.foo<CharSequence>(b::remove)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, nullableType, out, typeParameter */

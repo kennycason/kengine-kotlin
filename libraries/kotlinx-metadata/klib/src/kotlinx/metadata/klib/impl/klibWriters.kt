@@ -7,24 +7,18 @@ package kotlinx.metadata.klib.impl
 
 import kotlin.metadata.internal.*
 import kotlin.metadata.internal.common.KmModuleFragment
-import kotlinx.metadata.klib.KlibSourceFile
+import kotlinx.metadata.klib.KlibMetadataVersion
 import org.jetbrains.kotlin.library.metadata.KlibMetadataProtoBuf
 import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.serialization.ApproximatingStringTable
+import kotlin.metadata.KmAnnotation
+import kotlin.metadata.KmType
 
-class ReverseSourceFileIndexWriteExtension : WriteContextExtension {
-    private val filesReverseIndex = mutableMapOf<KlibSourceFile, Int>()
+class KlibMetadataVersionWriteExtension(val version: KlibMetadataVersion) : WriteContextExtension
 
-    val fileIndex: List<KlibSourceFile>
-        get() = filesReverseIndex
-            .map { (file, index) -> index to file }
-            .sortedBy { it.first }
-            .map { it.second }
+class KlibTypeWriteExtension(val processType: (KmType) -> Unit) : WriteContextExtension
 
-    fun getIndexOf(file: KlibSourceFile): Int = filesReverseIndex.getOrPut(file) {
-        filesReverseIndex.size
-    }
-}
+class KlibAnnotationWriteExtension(val processAnnotation: (KmAnnotation) -> Unit) : WriteContextExtension
 
 class KlibModuleFragmentWriter(
     stringTable: ApproximatingStringTable,
@@ -38,7 +32,7 @@ class KlibModuleFragmentWriter(
         super.writeModuleFragment(kmPackageFragment)
 
         // TODO: This should be moved to ModuleFragmentWriter.
-        val (strings, qualifiedNames) = (c.strings as ApproximatingStringTable).buildProto()
+        val [strings, qualifiedNames] = (c.strings as ApproximatingStringTable).buildProto()
         t.strings = strings
         t.qualifiedNames = qualifiedNames
 

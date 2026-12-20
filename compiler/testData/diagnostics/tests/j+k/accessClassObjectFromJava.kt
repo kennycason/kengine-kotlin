@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 class Foo {
   companion object {
     val bar = 1
@@ -9,3 +9,6 @@ class Foo {
 
   }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, integerLiteral, objectDeclaration,
+propertyDeclaration */

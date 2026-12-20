@@ -5,15 +5,19 @@
 
 #pragma once
 
-#include "Allocator.hpp"
+#include "alloc/Allocator.hpp"
+
+#include <optional>
 
 #include "ExtraObjectDataFactory.hpp"
-#include "GC.hpp"
-#include "GCScheduler.hpp"
-#include "GlobalData.hpp"
+#include "gc/GC.hpp"
+#include "gcScheduler/GCScheduler.hpp"
+#include "gc/GCStatistics.hpp"
+#include "mm/GlobalData.hpp"
 #include "ObjectFactory.hpp"
 #include "ObjectFactoryAllocator.hpp"
 #include "ObjectFactorySweep.hpp"
+#include "alloc/SegregatedFinalizerProcessor.hpp"
 #include "Logging.hpp"
 
 namespace kotlin::alloc {
@@ -37,16 +41,32 @@ using FinalizerQueueSingle = ObjectFactoryImpl::FinalizerQueue;
 using FinalizerQueue = SegregatedFinalizerQueue<FinalizerQueueSingle>;
 using FinalizerQueueTraits = ObjectFactoryImpl::FinalizerQueueTraits;
 
+// Taking the locks before the pause is completed. So that any destroying thread
+// would not publish into the global state at an unexpected time.
+struct SweepState : private MoveOnly {
+    SweepState(ObjectFactoryImpl& objectFactory, ExtraObjectDataFactory& extraObjectDataFactory) noexcept;
+
+    ExtraObjectDataFactory::Iterable extraObjectFactoryIterable_;
+    ObjectFactoryImpl::Iterable objectFactoryIterable_;
+};
+
 class Allocator::Impl : private Pinned {
 public:
-    Impl() noexcept = default;
+    Impl() noexcept : finalizerProcessor_([](int64_t epoch) noexcept { mm::GlobalData::Instance().gc().onEpochFinalized(epoch); }) {}
 
     ObjectFactoryImpl& objectFactory() noexcept { return objectFactory_; }
     ExtraObjectDataFactory& extraObjectDataFactory() noexcept { return extraObjectDataFactory_; }
+    std::optional<SweepState>& sweepState() noexcept { return sweepState_; }
+    FinalizerQueue& pendingFinalizers() noexcept { return pendingFinalizers_; }
+    SegregatedFinalizerProcessor<FinalizerQueueSingle, FinalizerQueueTraits>& finalizerProcessor() noexcept { return finalizerProcessor_; }
 
 private:
     ObjectFactoryImpl objectFactory_;
     ExtraObjectDataFactory extraObjectDataFactory_;
+    std::optional<SweepState> sweepState_;
+    // Preallocated place for finalizers for avoiding memory allocation during GC.
+    FinalizerQueue pendingFinalizers_;
+    SegregatedFinalizerProcessor<FinalizerQueueSingle, FinalizerQueueTraits> finalizerProcessor_;
 };
 
 class Allocator::ThreadData::Impl : private Pinned {

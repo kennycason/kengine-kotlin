@@ -13,9 +13,6 @@ import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.*
 import org.gradle.work.DisableCachingByDefault
 import org.jetbrains.kotlin.gradle.utils.*
-import org.jetbrains.kotlin.gradle.utils.onlyIfCompat
-import org.jetbrains.kotlin.gradle.utils.runCommand
-import org.jetbrains.kotlin.gradle.utils.runCommandWithFallback
 import java.io.File
 
 /**
@@ -26,7 +23,7 @@ import java.io.File
 @DisableCachingByDefault(because = "Abstract super-class, not to be instantiated directly")
 abstract class AbstractPodInstallTask : CocoapodsTask() {
     init {
-        onlyIfCompat("Podfile location is set") { podfile.isPresent }
+        onlyIf("Podfile location is set") { podfile.isPresent }
     }
 
     @get:Optional
@@ -86,21 +83,22 @@ abstract class AbstractPodInstallTask : CocoapodsTask() {
     private fun runPodInstall(updateRepo: Boolean): String {
         val podInstallCommand = listOfNotNull(podExecutable(), "install", if (updateRepo) "--repo-update" else null)
 
-        return runCommandWithFallback(podInstallCommand,
-                                      logger,
-                                      fallback = { result ->
-                                          val output = result.stdErr.ifBlank { result.stdOut }
-                                          if (output.contains("out-of-date source repos which you can update with `pod repo update` or with `pod install --repo-update`") && updateRepo.not()) {
-                                              CommandFallback.Action(runPodInstall(true))
-                                          } else {
-                                              CommandFallback.Error(sharedHandleError(podInstallCommand, result))
-                                          }
-                                      },
-                                      processConfiguration = {
-                                          directory(workingDir.get())
-                                          // CocoaPods requires to be run with Unicode external encoding
-                                          environment().putIfAbsent("LC_ALL", "en_US.UTF-8")
-                                      })
+        return runCommandWithFallback(
+            podInstallCommand,
+            logger,
+            fallback = { result ->
+                val output = result.stdErr.ifBlank { result.stdOut }
+                if (output.contains("out-of-date source repos which you can update with `pod repo update` or with `pod install --repo-update`") && updateRepo.not()) {
+                    CommandFallback.Action(runPodInstall(true))
+                } else {
+                    CommandFallback.Error(sharedHandleError(podInstallCommand, result))
+                }
+            },
+            processConfiguration = {
+                directory(workingDir.get())
+                // CocoaPods requires to be run with Unicode external encoding
+                environment().putIfAbsent("LC_ALL", "en_US.UTF-8")
+            })
     }
 
     private fun sharedHandleError(podInstallCommand: List<String>, result: RunProcessResult): String? {
@@ -115,7 +113,19 @@ abstract class AbstractPodInstallTask : CocoapodsTask() {
             |        
         """.trimMargin()
 
-        if (output.contains("No such file or directory")) {
+        if (output.contains("requires Ruby version")) {
+            message += """
+               |        Your Ruby version appears to be too old for CocoaPods.
+               |        
+               |        To resolve this, either:
+               |          - Install CocoaPods via Homebrew: brew install cocoapods
+               |          - Update Ruby using a version manager like rbenv or rvm
+               |        
+               |        For more information, see: https://guides.cocoapods.org/using/getting-started.html
+               |
+            """.trimMargin()
+            return message
+        } else if (output.contains("No such file or directory")) {
             message += """ 
                |        Full command: $command
                |        
@@ -123,17 +133,28 @@ abstract class AbstractPodInstallTask : CocoapodsTask() {
                |        Please check that CocoaPods v1.14 or above is installed.
                |        
                |        To check CocoaPods version type 'pod --version' in the terminal
-               |        To install CocoaPods execute 'sudo gem install cocoapods'
-               |        For more information, refer to the documentation: https://kotl.in/fx2sde
+               |        
+               |        You can install CocoaPods using Homebrew:
+               |        $ brew install cocoapods
+               |        
+               |        Or using RubyGems (may require updating Ruby via rbenv or rvm):
+               |        $ gem install cocoapods
+               |        
+               |        For more information, refer to the documentation: https://kotl.in/kmp-cocoapods
                |
             """.trimMargin()
             return message
         } else if (output.contains("[Xcodeproj] Unknown object version")) {
             message += """
                |        Your CocoaPods installation may be outdated or corrupted
-               |
-               |        To update CocoaPods execute 'sudo gem install cocoapods'
-               |        For more information, refer to the documentation: https://kotl.in/0xfxux
+               |        
+               |        You can update CocoaPods using Homebrew:
+               |        $ brew upgrade cocoapods
+               |        
+               |        Or using RubyGems:
+               |        $ gem update cocoapods
+               |        
+               |        For more information, refer to the documentation: https://kotl.in/kmp-cocoapods
                |
             """.trimMargin()
             return message
@@ -147,14 +168,21 @@ abstract class AbstractPodInstallTask : CocoapodsTask() {
                   |        ERROR: CocoaPods executable not found in your PATH.
                   |        Please make sure CocoaPods is installed on your system.
                   |
-                  |        You can install CocoaPods using the following command:
-                  |        ${'$'} sudo gem install cocoapods
+                  |        You can install CocoaPods using Homebrew:
+                  |        $ brew install cocoapods
+                  |
+                  |        Or using RubyGems (may require updating Ruby via rbenv or rvm):
+                  |        $ gem install cocoapods
+                  |
+                  |        For detailed installation instructions, see the CocoaPods Getting Started guide:
+                  |        https://guides.cocoapods.org/using/getting-started.html
                   |
                   |        If CocoaPods is already installed and not in your PATH, you can define the
-                  |        CocoaPods executable path in the local.properties file by executing the following:
-                  |        ${'$'} echo -e "kotlin.apple.cocoapods.bin=${'$'}(which pod)" >> local.properties
+                  |        CocoaPods executable path in the local.properties file:
+                  |        $ echo "kotlin.apple.cocoapods.bin=$(which pod)" >> local.properties
                   |
-                  |        For more information, refer to the documentation: https://kotl.in/hxxwtk
+                  |        For more information on CocoaPods integration with Kotlin Multiplatform:
+                  |        https://kotl.in/kmp-cocoapods
                   |        
                """.trimMargin()
     }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 @file:OptIn(ExperimentalJsCollectionsApi::class)
@@ -139,7 +139,7 @@ private fun <E> createJsSetViewWith(
 ): dynamic {
     val setView = objectCreate<JsSetView<E>>().also {
         js("it[Symbol.iterator] = valuesIterator")
-        defineProp(it, "size", setSize, VOID)
+        defineProp(it, "size", setSize, VOID, true)
     }
 
     return js("""
@@ -202,7 +202,7 @@ private fun <K, V> createJsMapViewWith(
 ): dynamic {
     val mapView = objectCreate<JsMapView<K, V>>().also {
         js("it[Symbol.iterator] = entriesIterator")
-        defineProp(it, "size", mapSize, VOID)
+        defineProp(it, "size", mapSize, VOID, true)
     }
 
     return js("""
@@ -224,18 +224,18 @@ private fun <K, V> createJsMapViewWith(
 private fun <T> createJsIteratorFrom(iterator: Iterator<T>, transform: (T) -> dynamic = { it }): dynamic {
     val iteratorNext = { iterator.next() }
     val iteratorHasNext = { iterator.hasNext() }
-    val jsIterator = js(
-        """
-        {
-            next: function() {
-                var result = { done: !iteratorHasNext() };
-                if (!result.done) result.value = transform(iteratorNext());
-                return result;
-            }
-        }
-        """
-    )
-    js("jsIterator[Symbol.iterator] = function() { return this; }")
+    val iteratorConstructor = js("typeof Iterator === 'function' ? Iterator : Object")
+    val jsIterator = js("Object.create(iteratorConstructor.prototype)")
+
+    js("""
+        jsIterator.next = function() {
+            var result = { done: !iteratorHasNext() };
+            if (!result.done) result.value = transform(iteratorNext());
+            return result;
+        };
+        jsIterator[Symbol.iterator] = function() { return this; };
+    """)
+
     return jsIterator
 }
 

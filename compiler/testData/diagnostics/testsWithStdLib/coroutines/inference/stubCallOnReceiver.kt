@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 // Similar to kt36220.kt, but with receivers instead of it
 // ISSUE: KT-64823 (K2/PCLA difference)
@@ -23,3 +23,6 @@ fun bar() {
         serialize { this.toString() }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType,
+thisExpression, typeConstraint, typeParameter, typeWithExtension */

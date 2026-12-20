@@ -3,49 +3,59 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 description = "Kotlin Scripting Compiler Plugin"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("test-inputs-check")
 }
 
 dependencies {
     compileOnly(project(":compiler:frontend"))
     compileOnly(project(":compiler:frontend.java"))
-    compileOnly(project(":compiler:psi"))
+    compileOnly(project(":compiler:psi:psi-api"))
     compileOnly(project(":compiler:plugin-api"))
     compileOnly(project(":compiler:fir:entrypoint"))
     compileOnly(project(":compiler:fir:raw-fir:raw-fir.common"))
+    compileOnly(project(":compiler:fir:raw-fir:psi2fir"))
     compileOnly(project(":compiler:fir:tree"))
+    compileOnly(project(":compiler:fir:providers"))
+    compileOnly(project(":compiler:fir:fir2ir:jvm-backend"))
+    compileOnly(project(":compiler:fir:plugin-utils"))
     compileOnly(project(":compiler:cli"))
+    compileOnly(project(":compiler:cli-jvm"))
     compileOnly(project(":core:descriptors.runtime"))
+    compileOnly(project(":core:reflection.common.jvm"))
     compileOnly(project(":compiler:ir.tree"))
     compileOnly(project(":compiler:backend.jvm.entrypoint"))
+    compileOnly(project(":compiler:backend.common.jvm"))
+    compileOnly(project(":compiler:serialization.common"))
+    compileOnly(project(":compiler:serialization"))
     compileOnly(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
     api(project(":kotlin-scripting-common"))
     api(project(":kotlin-scripting-jvm"))
     api(project(":kotlin-scripting-compiler-impl"))
+    compileOnly(project(":kotlin-script-runtime")) // only for the K1 REPL, to be dropped with it
     api(kotlinStdlib())
-    api(commonDependency("org.jline", "jline"))
     compileOnly(intellijCore())
+    compileOnly(libs.intellij.asm)
 
-    testApi(project(":compiler:frontend"))
-    testApi(project(":compiler:plugin-api"))
-    testApi(project(":compiler:util"))
-    testApi(project(":compiler:cli"))
-    testApi(project(":compiler:cli-common"))
-    testApi(project(":compiler:frontend.java"))
-    testApi(projectTests(":compiler:tests-common"))
-    testImplementation(libs.junit4)
-
-    testImplementation(intellijCore())
-    testImplementation(libs.kotlinx.coroutines.core)
-    testImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
+    compileOnly(project(":core:descriptors"))
+    compileOnly(project(":core:descriptors.jvm"))
+    compileOnly(project(":core:deserialization"))
+    compileOnly(project(":compiler:container"))
+    compileOnly(project(":compiler:ir.psi2ir"))
+    compileOnly(project(":compiler:resolution"))
+    compileOnly(project(":kotlin-util-klib-metadata"))
+    implementation(project(":kotlin-power-assert-compiler-plugin")) // TODO: KT-74787
+    implementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
 }
 
 optInToExperimentalCompilerApi()
+optInToK1Deprecation()
+optInToUnsafeDuringIrConstructionAPI()
 
 sourceSets {
     "main" { projectDefault() }
-    "test" { projectDefault() }
 }
 
 tasks.withType<KotlinJvmCompile>().configureEach {
@@ -60,27 +70,3 @@ publish()
 runtimeJar()
 sourcesJar()
 javadocJar()
-
-testsJar()
-
-projectTest(parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    val scriptClasspath = testSourceSet.output.classesDirs.joinToString(File.pathSeparator)
-    doFirst {
-        systemProperty("kotlin.test.script.classpath", scriptClasspath)
-    }
-}
-
-projectTest(taskName = "testWithK1", parallel = true) {
-    dependsOn(":dist")
-    workingDir = rootDir
-    val scriptClasspath = testSourceSet.output.classesDirs.joinToString(File.pathSeparator)
-
-    doFirst {
-        systemProperty("kotlin.test.script.classpath", scriptClasspath)
-        systemProperty("kotlin.script.test.base.compiler.arguments", "-language-version 1.9")
-        systemProperty("kotlin.script.base.compiler.arguments", "-language-version 1.9")
-    }
-}
-

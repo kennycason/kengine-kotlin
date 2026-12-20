@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Ticker.java
 
 public interface Ticker {
@@ -26,3 +26,6 @@ fun main(flag: Boolean) {
 
     Tickers.consumeTicker(Selectors.select({ s -> s + s }, null))
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, flexibleType, functionDeclaration, ifExpression, javaFunction, javaType,
+lambdaLiteral, nullableType, samConversion */

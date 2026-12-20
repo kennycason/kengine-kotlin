@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 package test
 import kotlin.reflect.KClass
 
@@ -11,3 +11,6 @@ class MyClass {
     }
 
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, companionObject, objectDeclaration,
+primaryConstructor, propertyDeclaration, starProjection */

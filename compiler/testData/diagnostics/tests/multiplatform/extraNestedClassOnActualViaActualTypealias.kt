@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect class Foo {
@@ -13,3 +13,5 @@ class FooImpl {
 }
 
 actual typealias Foo = FooImpl
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, nestedClass, typeAliasDeclaration */

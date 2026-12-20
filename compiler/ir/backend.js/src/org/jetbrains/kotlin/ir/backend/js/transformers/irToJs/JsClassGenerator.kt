@@ -6,17 +6,23 @@
 package org.jetbrains.kotlin.ir.backend.js.transformers.irToJs
 
 import org.jetbrains.kotlin.backend.common.compilationException
+import org.jetbrains.kotlin.backend.common.lower.AbstractSuspendFunctionsLowering
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.ir.backend.js.BackendJsSymbols.RuntimeMetadataKind
 import org.jetbrains.kotlin.ir.backend.js.JsIrBackendContext
-import org.jetbrains.kotlin.ir.backend.js.export.isAllowedFakeOverriddenDeclaration
-import org.jetbrains.kotlin.ir.backend.js.export.isExported
-import org.jetbrains.kotlin.ir.backend.js.export.isOverriddenExported
-import org.jetbrains.kotlin.ir.backend.js.lower.CallableReferenceLowering
-import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.AbstractSuspendFunctionsLowering
+import org.jetbrains.kotlin.ir.backend.js.ir.isAllowedFakeOverriddenDeclaration
+import org.jetbrains.kotlin.ir.backend.js.ir.isExported
+import org.jetbrains.kotlin.ir.backend.js.ir.isOverriddenEnumProperty
+import org.jetbrains.kotlin.ir.backend.js.ir.isOverriddenExported
+import org.jetbrains.kotlin.ir.backend.js.lower.WebCallableReferenceLowering
+import org.jetbrains.kotlin.ir.backend.js.lower.coroutines.suspendArityStore
 import org.jetbrains.kotlin.ir.backend.js.lower.isEs6ConstructorReplacement
+import org.jetbrains.kotlin.ir.backend.js.lower.originalFqName
+import org.jetbrains.kotlin.ir.backend.js.objectGetInstanceFunction
 import org.jetbrains.kotlin.ir.backend.js.utils.*
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.irAttribute
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrClassifierSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
@@ -26,12 +32,9 @@ import org.jetbrains.kotlin.js.backend.ast.*
 import org.jetbrains.kotlin.js.backend.ast.JsVars.JsVar
 import org.jetbrains.kotlin.js.common.isValidES5Identifier
 import org.jetbrains.kotlin.name.SpecialNames
-import org.jetbrains.kotlin.utils.addIfNotNull
+import org.jetbrains.kotlin.utils.*
 import org.jetbrains.kotlin.utils.addToStdlib.butIf
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
-import org.jetbrains.kotlin.utils.memoryOptimizedMap
-import org.jetbrains.kotlin.utils.memoryOptimizedMapNotNull
-import org.jetbrains.kotlin.utils.toSmartList
 
 class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationContext) {
     private val backendContext = context.staticContext.backendContext
@@ -41,6 +44,14 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
 
     private val className = context.getNameForClass(irClass)
     private val baseClass: IrType? = irClass.superTypes.firstOrNull { !it.classifierOrFail.isInterface }
+
+    private val classAssociatedObjects = irClass.annotations.associateByNotNull(
+        keySelector = { it.classSymbol.owner },
+        valueTransform = { annotation ->
+            val objectGetInstanceFunction = annotation.associatedObject()?.objectGetInstanceFunction
+            objectGetInstanceFunction?.let { context.staticContext.getNameForStaticFunction(it).makeRef() }
+        }
+    )
 
     private val classNameUsedInsideDeclarationStatements = when {
         perFile -> JsName("$", true)
@@ -53,7 +64,7 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
     private val baseClassRef by lazy(LazyThreadSafetyMode.NONE) { // Lazy in case was not collected by namer during JsClassGenerator construction
         if (baseClass != null && !baseClass.isAny()) baseClass.getClassRef(context.staticContext) else null
     }
-    private val classModel = JsIrClassModel(irClass)
+    private val classModel = JsIrClassModel(irClass, classAssociatedObjects.keys)
     private val classBlock = JsCompositeBlock()
 
     private val interfaceDefaultsBlock = when {
@@ -68,24 +79,29 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
     }
 
     private fun JsCompositeBlock.wrapInFunction(): JsStatement {
-        val classHolder = JsVar(JsName("${className.ident}Class", true))
+        val classHolderName = JsDeclarable.Named(JsName("${className.ident}Class", true))
         val functionWrapper = JsFunction(emptyScope, JsBlock(), "lazy wrapper for classes in per-file").apply {
             name = className
             with(body.statements) {
                 add(
                     JsIf(
-                        JsAstUtils.equality(classHolder.name.makeRef(), jsUndefined),
+                        JsAstUtils.equality(classHolderName.name.makeRef(), jsUndefined),
                         JsBlock(
                             classModel.preDeclarationBlock.statements + statements + classModel.postDeclarationBlock.statements +
-                                    JsAstUtils.assignment(classHolder.name.makeRef(), classNameRef).makeStmt()
+                                    JsAstUtils.assignment(classHolderName.name.makeRef(), classNameRef).makeStmt()
                         )
                     )
                 )
-                add(JsReturn(classHolder.name.makeRef()))
+                add(JsReturn(classHolderName.name.makeRef()))
             }
         }
 
-        return JsCompositeBlock(interfaceDefaultsBlock.statements + listOf(JsVars(classHolder), functionWrapper.makeStmt())).also {
+        return JsCompositeBlock(
+            interfaceDefaultsBlock.statements + listOf(
+                JsVars(JsVars.Variant.Var, JsVar(classHolderName)),
+                functionWrapper.makeStmt()
+            )
+        ).also {
             classModel.preDeclarationBlock.statements.clear()
             classModel.postDeclarationBlock.statements.clear()
         }
@@ -125,14 +141,18 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
 
                     if (es6mode) {
                         if (declaration.isEs6ConstructorReplacement && irClass.isInterface) continue
-                        val (memberName, function) = generateMemberFunction(declaration)
+                        val [memberName, symbolKey, function] = generateMemberFunction(declaration)
                         function?.let { jsClass.members += it.escapedIfNeed() }
-                        declaration.generateAssignmentIfMangled(memberName)
+                        declaration.generateAssignmentIfMangled(memberName, symbolKey)
                     } else {
-                        val (memberName, function) = generateMemberFunction(declaration)
-                        val memberRef = jsElementAccess(memberName, classPrototypeRef)
-                        function?.let { classBlock.statements += jsAssignment(memberRef, it.apply { name = null }).makeStmt() }
-                        declaration.generateAssignmentIfMangled(memberName)
+                        val [memberName, symbolKey, function] = generateMemberFunction(declaration)
+                        val memberRef = jsElementAccess(memberName, symbolKey, classPrototypeRef)
+                        function?.let {
+                            it.name = null
+                            it.computedName = null
+                            classBlock.statements += jsAssignment(memberRef, it).makeStmt()
+                        }
+                        declaration.generateAssignmentIfMangled(memberName, symbolKey)
                     }
                 }
                 is IrClass -> {
@@ -149,9 +169,12 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
             }
         }
 
+        fun IrSimpleFunction.hasImplicitParameters(): Boolean =
+            parameters.any { it.kind == IrParameterKind.ExtensionReceiver || it.kind == IrParameterKind.Context }
+
         if (!irClass.isInterface) {
             for (property in properties) {
-                if (property.getter?.extensionReceiverParameter != null || property.setter?.extensionReceiverParameter != null)
+                if (property.getter?.hasImplicitParameters() == true || property.setter?.hasImplicitParameters() == true)
                     continue
 
                 if (!property.visibility.isPublicAPI || property.isSimpleProperty || property.isJsExportIgnore())
@@ -181,27 +204,35 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
                 // Don't generate `defineProperty` if the property overrides a property from an exported class,
                 // because we've already generated `defineProperty` for the base class property.
                 // In other words, we only want to generate `defineProperty` once for each property.
-                // The exception is case when we override val with var,
-                // so we need regenerate `defineProperty` with setter.
+                // The exception is the case when we override val with var,
+                // so we need to regenerate `defineProperty` with setter.
                 // P.S. If the overridden property is owned by an interface - we should generate defineProperty
-                // for overridden property in the first class which override those properties
+                // for overridden property in the first class which overrides those properties
                 val hasOverriddenExportedInterfaceProperties = overriddenSymbols.any { it.owner.isDefinedInsideExportedInterface() }
-                        && !overriddenSymbols.any { it.owner.parentClassOrNull.isExportedClass(backendContext) }
+                val hasOverriddenExternalInterfaceProperties = overriddenSymbols.any { it.owner.isDefinedInsideExternalInterface() }
 
-                val getterOverridesExternal = property.getter?.overridesExternal() == true
-                val overriddenExportedGetter = !property.getter?.overriddenSymbols.isNullOrEmpty() &&
+                val getterOverridesExternal = overriddenSymbols.any { it.owner.realOverrideTarget.isEffectivelyExternal() }
+                val thereIsNewlyIntroducedExternalSetter =
+                    property.overridesExternal() && property.isVar && property.overriddenSymbols.all { !it.owner.isVar }
+
+                val overriddenExportedGetter = overriddenSymbols.isNotEmpty() &&
                         property.getter?.isOverriddenExported(backendContext) == true
 
                 val noOverriddenExportedSetter = property.setter?.isOverriddenExported(backendContext) == false
 
-                val needsOverride = (overriddenExportedGetter && noOverriddenExportedSetter) ||
-                        property.isAllowedFakeOverriddenDeclaration(backendContext)
+                val thereIsPropertyJsName = property.getJsName() != null
+                val classIsExported = irClass.isExported(backendContext)
+                val ownProperty = overriddenSymbols.isEmpty()
+                val ownExportedSetter = overriddenExportedGetter && noOverriddenExportedSetter
+                val needsOverride = ownExportedSetter || property.isOverriddenEnumProperty(backendContext)
 
-                if (irClass.isExported(backendContext) &&
-                    (overriddenSymbols.isEmpty() || needsOverride) ||
+                if (classIsExported &&
+                    (ownProperty || needsOverride) ||
                     hasOverriddenExportedInterfaceProperties ||
+                    hasOverriddenExternalInterfaceProperties ||
                     getterOverridesExternal ||
-                    property.getJsName() != null
+                    thereIsNewlyIntroducedExternalSetter ||
+                    thereIsPropertyJsName
                 ) {
                     val propertyName = context.getNameForProperty(property)
 
@@ -219,15 +250,22 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
                     //     });
 
                     val getterForwarder = property.getter
-                        .takeIf { it.shouldExportAccessor(backendContext) }
                         .getOrGenerateIfFinalOrEs6Mode {
                             propertyAccessorForwarder("getter forwarder") {
                                 JsReturn(JsInvocation(it))
                             }
                         }
 
+                    // We export setters in 4 cases:
+                    // 1. The class is exported and the setter its own
+                    // 2. There is @JsName annotation on property
+                    // 3. The setter is a newly introduced to an overridden external property
+                    // 4. The setter is an overridden setter defined in an external/exported interface
                     val setterForwarder = property.setter
-                        .takeIf { it.shouldExportAccessor(backendContext) }
+                        ?.takeIf { setter ->
+                            (classIsExported && (ownProperty || ownExportedSetter)) || thereIsPropertyJsName || thereIsNewlyIntroducedExternalSetter ||
+                                    setter.overriddenSymbols.any { it.owner.isDefinedInsideExportedInterface() || it.owner.isDefinedInsideExternalInterface() }
+                        }
                         .getOrGenerateIfFinalOrEs6Mode {
                             val setterArgName = JsName("value", false)
                             propertyAccessorForwarder("setter forwarder") {
@@ -271,9 +309,17 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
     }
 
     private fun IrSimpleFunction.isDefinedInsideExportedInterface(): Boolean {
+        val irClass = parentClassOrNull ?: return false
         if (isJsExportIgnore() || correspondingPropertySymbol?.owner?.isJsExportIgnore() == true) return false
-        return (!isFakeOverride && parentClassOrNull.isExportedInterface(backendContext)) ||
-                overriddenSymbols.any { it.owner.isDefinedInsideExportedInterface() }
+        if (!isFakeOverride && irClass.isExportedInterface(backendContext)) return true
+        return overriddenSymbols.any { it.owner.isDefinedInsideExportedInterface() }
+    }
+
+    private fun IrSimpleFunction.isDefinedInsideExternalInterface(): Boolean {
+        val irClass = parentClassOrNull ?: return false
+        if (isEffectivelyExternal()) return irClass.isInterface
+        if (!isFakeOverride && irClass.isClass) return false
+        return overriddenSymbols.any { it.owner.isDefinedInsideExternalInterface() }
     }
 
     private fun IrSimpleFunction.accessorRef(): JsNameRef? =
@@ -285,11 +331,12 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
             )
         }
 
-    private fun IrSimpleFunction.generateAssignmentIfMangled(memberName: JsName) {
+    private fun IrSimpleFunction.generateAssignmentIfMangled(memberName: JsName, symbolKey: JsExpression?) {
         if (
             irClass.isExported(backendContext) &&
             visibility.isPublicAPI && hasMangledName() &&
-            correspondingPropertySymbol == null
+            correspondingPropertySymbol == null &&
+            symbolKey == null
         ) {
             classBlock.statements += jsAssignment(prototypeAccessRef(), jsElementAccess(memberName, classPrototypeRef)).makeStmt()
         }
@@ -299,7 +346,7 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
         return getJsName() == null && !name.asString().isValidES5Identifier()
     }
 
-    private fun IrSimpleFunction.prototypeAccessRef(): JsExpression {
+    private fun IrSimpleFunction.prototypeAccessRef(): JsAssignableExpression {
         return jsElementAccess(name.asString(), classPrototypeRef)
     }
 
@@ -314,8 +361,9 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
         return !superIrClass.isSubclassOf(this)
     }
 
-    private fun generateMemberFunction(declaration: IrSimpleFunction): Pair<JsName, JsFunction?> {
-        val memberName = context.getNameForMemberFunction(declaration.realOverrideTarget)
+    private fun generateMemberFunction(declaration: IrSimpleFunction): Triple<JsName, JsExpression?, JsFunction?> {
+        val symbolKey = declaration.getJsSymbolForOverriddenDeclaration()?.toWellKnownSymbolAccess()
+        val memberName = context.getNameForMemberFunction(declaration.realOverrideTargetOrNull ?: declaration)
 
         if (declaration.isReal && declaration.body != null) {
             val translatedFunction: JsFunction = declaration.accept(IrFunctionToJsTransformer(), context)
@@ -323,10 +371,10 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
 
             if (irClass.isInterface) {
                 interfaceDefaultsBlock.statements += translatedFunction.makeStmt()
-                return Pair(memberName, null)
+                return Triple(memberName, symbolKey, null)
             }
 
-            return Pair(memberName, translatedFunction)
+            return Triple(memberName, symbolKey, translatedFunction)
         }
 
         // do not generate code like
@@ -343,20 +391,19 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
                     }
                 }
                 .find { it.modality != Modality.ABSTRACT }
-                ?.let {
-                    val implClassDeclaration = it.parent as IrClass
+                ?.let { realOverride ->
+                    val implClassDeclaration = realOverride.parent as IrClass
 
                     if (implClassDeclaration.shouldCopyFrom()) {
-                        val reference = context.getNameForStaticDeclaration(it).makeRef()
-                        classModel.postDeclarationBlock.statements += jsAssignment(
-                            jsElementAccess(memberName, classPrototypeRef),
-                            reference
-                        ).makeStmt()
+                        val reference = context.getNameForStaticDeclaration(realOverride).makeRef()
+                        val elementAccess = jsElementAccess(memberName, symbolKey, classPrototypeRef)
+                        classModel.postDeclarationBlock.statements += jsAssignment(elementAccess, reference).makeStmt()
                         if (isFakeOverride) {
                             classModel.postDeclarationBlock.statements += missedOverrides
                                 .map { missedOverride ->
                                     val name = context.getNameForMemberFunction(missedOverride)
-                                    val ref = jsElementAccess(name.ident, classPrototypeRef)
+                                    val symbol = missedOverride.getJsSymbol()?.toWellKnownSymbolAccess()
+                                    val ref = jsElementAccess(name, symbol, classPrototypeRef)
                                     jsAssignment(ref, reference).makeStmt()
                                 }
                         }
@@ -364,7 +411,7 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
                 }
         }
 
-        return Pair(memberName, null)
+        return Triple(memberName, symbolKey, null)
     }
 
     private fun maybeGeneratePrimaryConstructor() {
@@ -385,23 +432,42 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
         val associatedObjects = generateAssociatedObjects()
         val suspendArity = generateSuspendArity()
 
+        var metadataKind: RuntimeMetadataKind? = null
         if (defaultConstructor == null && associatedObjectKey == null && associatedObjects == null) {
-            val initSpecialMetadata = getSpecialInitMetadata(name)
-            if (initSpecialMetadata != null) {
-                return initSpecialMetadata.invokeWithoutNullArgs(ctor, parent, interfaces, suspendArity)
+            metadataKind = when {
+                irClass.isCompanion && name?.value == SpecialNames.DEFAULT_NAME_FOR_COMPANION_OBJECT.asString() -> RuntimeMetadataKind.COMPANION_OBJECT
+                !irClass.isClass -> null
+                irClass.origin == WebCallableReferenceLowering.LAMBDA_IMPL -> RuntimeMetadataKind.LAMBDA
+                irClass.origin == WebCallableReferenceLowering.FUNCTION_REFERENCE_IMPL -> RuntimeMetadataKind.FUNCTION_REFERENCE
+                irClass.origin == AbstractSuspendFunctionsLowering.DECLARATION_ORIGIN_COROUTINE_IMPL -> RuntimeMetadataKind.COROUTINE
+                else -> null
             }
         }
 
-        return getInitMetadata().invokeWithoutNullArgs(
-            ctor,
-            name,
-            defaultConstructor,
-            parent,
-            interfaces,
-            suspendArity,
-            associatedObjectKey,
-            associatedObjects
-        )
+        if (metadataKind == null) {
+            metadataKind = when {
+                irClass.isInterface -> RuntimeMetadataKind.INTERFACE
+                irClass.isObject -> RuntimeMetadataKind.OBJECT
+                else -> RuntimeMetadataKind.CLASS
+            }
+        }
+
+        val initMetadataSymbol = backendContext.symbols.getInitMetadataSymbol(metadataKind)!!
+
+        return if (metadataKind.isSpecial) {
+            initMetadataSymbol.invokeWithoutNullArgs(ctor, parent, interfaces, suspendArity)
+        } else {
+            initMetadataSymbol.invokeWithoutNullArgs(
+                ctor,
+                name,
+                defaultConstructor,
+                parent,
+                interfaces,
+                suspendArity,
+                associatedObjectKey,
+                associatedObjects
+            )
+        }
     }
 
     private fun IrType.asConstructorRef(): JsExpression? {
@@ -415,37 +481,8 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
     private fun IrType.isFunctionType() = isFunctionOrKFunction() || isSuspendFunctionOrKFunction()
 
     private fun generateSimpleName(): JsStringLiteral? {
-        return irClass.name.takeIf { !it.isSpecial }?.let { JsStringLiteral(it.identifier) }
-    }
-
-    private fun getInitMetadata(): IrSimpleFunctionSymbol {
-        return with(backendContext.intrinsics) {
-            when {
-                irClass.isInterface -> initMetadataForInterfaceSymbol
-                irClass.isObject -> initMetadataForObjectSymbol
-                else -> initMetadataForClassSymbol
-            }
-        }
-    }
-
-    private fun getSpecialInitMetadata(name: JsStringLiteral?): IrSimpleFunctionSymbol? {
-        if (irClass.isCompanion && name?.value == SpecialNames.DEFAULT_NAME_FOR_COMPANION_OBJECT.asString()) {
-            return backendContext.intrinsics.initMetadataForCompanionSymbol
-        }
-        if (irClass.isClass) {
-            when (irClass.origin) {
-                CallableReferenceLowering.LAMBDA_IMPL -> {
-                    return backendContext.intrinsics.initMetadataForLambdaSymbol
-                }
-                CallableReferenceLowering.FUNCTION_REFERENCE_IMPL -> {
-                    return backendContext.intrinsics.initMetadataForFunctionReferenceSymbol
-                }
-                AbstractSuspendFunctionsLowering.DECLARATION_ORIGIN_COROUTINE_IMPL -> {
-                    return backendContext.intrinsics.initMetadataForCoroutineSymbol
-                }
-            }
-        }
-        return null
+        val originalName = irClass.originalFqName?.shortNameOrSpecial() ?: irClass.name
+        return originalName.takeIf { !it.isSpecial }?.let { JsStringLiteral(it.identifier) }
     }
 
     private fun IrSimpleFunctionSymbol.invokeWithoutNullArgs(vararg arguments: JsExpression?): JsStatement {
@@ -457,15 +494,14 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
 
     private fun generateInterfacesList(): JsArrayLiteral? {
         val listRef = irClass.superTypes
-            .filter { it.classOrNull?.owner?.isExternal != true }
-            .takeIf { it.size > 1 || it.singleOrNull() != baseClass }
-            ?.mapNotNull { it.asConstructorRef() }
-            ?.takeIf { it.isNotEmpty() } ?: return null
+            .filter { it.classOrNull?.owner?.isExternal != true && it != baseClass }
+            .mapNotNull { it.asConstructorRef() }
+            .takeIf { it.isNotEmpty() } ?: return null
         return JsArrayLiteral(listRef.toSmartList())
     }
 
     private fun findDefaultConstructor(): JsNameRef? {
-        return when (val defaultConstructor = backendContext.findDefaultConstructorFor(irClass)) {
+        return when (val defaultConstructor = irClass.findDefaultConstructorForReflection()) {
             is IrConstructor -> context.getNameForConstructor(defaultConstructor).makeRef()
             is IrSimpleFunction -> when {
                 es6mode -> JsNameRef(context.getNameForMemberFunction(defaultConstructor), classNameRef)
@@ -476,51 +512,80 @@ class JsClassGenerator(private val irClass: IrClass, val context: JsGenerationCo
     }
 
     private fun generateSuspendArity(): JsArrayLiteral? {
-        val invokeFunctions = backendContext.mapping.suspendArityStore[irClass] ?: return null
+        val invokeFunctions = irClass.suspendArityStore ?: return null
         val arity = invokeFunctions
-            .map { it.valueParameters.size }
+            .map { it.nonDispatchParameters.size }
             .distinct()
             .map { JsIntLiteral(it) }
 
         return JsArrayLiteral(arity.toSmartList()).takeIf { arity.isNotEmpty() }
     }
 
-    private fun generateAssociatedObjectKey(): JsIntLiteral? {
-        return context.getAssociatedObjectKey(irClass)?.let { JsIntLiteral(it) }
+    private fun generateAssociatedObjectKey(): JsExpression? {
+        if (!irClass.isAssociatedObjectAnnotatedAnnotation) return null
+        return if (backendContext.incrementalCacheEnabled) {
+            JsInvocation(
+                context.getNameForStaticFunction(backendContext.symbols.nextAssociatedObjectId.owner).makeRef(),
+            )
+        } else {
+            val key = backendContext.nextAssociatedObjectKey++
+            irClass.associatedObjectKey = key
+            JsIntLiteral(key)
+        }
     }
 
-    private fun generateAssociatedObjects(): JsObjectLiteral? {
-        val associatedObjects = irClass.annotations.mapNotNull { annotation ->
-            val annotationClass = annotation.symbol.owner.constructedClass
-            context.getAssociatedObjectKey(annotationClass)?.let { key ->
-                annotation.associatedObject()?.let { obj ->
-                    backendContext.mapping.objectToGetInstanceFunction[obj]?.let { factory ->
-                        JsPropertyInitializer(JsIntLiteral(key), context.staticContext.getNameForStaticFunction(factory).makeRef())
-                    }
-                }
-            }
-        }.toSmartList()
+    private fun generateAssociatedObjects(): JsExpression? {
+        if (classAssociatedObjects.isEmpty()) return null
 
-        return associatedObjects
-            .takeIf { it.isNotEmpty() }
-            ?.let { JsObjectLiteral(it) }
+        return when {
+            !backendContext.incrementalCacheEnabled -> {
+                JsObjectLiteral(
+                    classAssociatedObjects
+                        .map { [key, objectGetInstanceFunction] ->
+                            JsPropertyInitializer.KeyValue(JsIntLiteral(key.associatedObjectKey!!), objectGetInstanceFunction)
+                        }
+                        .toSmartList()
+                )
+            }
+            es6mode -> {
+                JsObjectLiteral(
+                    classAssociatedObjects
+                        .map { [key, objectGetInstanceFunction] ->
+                            JsPropertyInitializer.KeyValue(
+                                JsInvocation(
+                                    context.staticContext.getNameForStaticFunction(backendContext.symbols.getAssociatedObjectId.owner).makeRef(),
+                                    key.getClassRef(context.staticContext),
+                                ),
+                                objectGetInstanceFunction
+                            )
+                        }
+                        .toSmartList()
+                )
+            }
+            else -> {
+                // In ES5 object literals don't support computed keys, so we have to invoke a helper function to construct the associated
+                // object map.
+                JsInvocation(
+                    context.staticContext.getNameForStaticFunction(backendContext.symbols.makeAssociatedObjectMapES5.owner).makeRef(),
+                    JsArrayLiteral(
+                        classAssociatedObjects.flatMap { [key, objectGetInstanceFunction] ->
+                            listOf(key.getClassRef(context.staticContext), objectGetInstanceFunction)
+                        }.toSmartList()
+                    )
+                )
+            }
+        }
     }
 }
 
 fun JsFunction.escapedIfNeed(): JsFunction {
-    if (name?.ident?.isValidES5Identifier() == false) {
-        name = JsName("'${name.ident}'", name.isTemporary)
+    val identifier = name?.ident
+    if (computedName == null && identifier?.isValidES5Identifier() == false) {
+        name = null
+        computedName = JsStringLiteral(identifier)
     }
     return this
 
-}
-
-fun IrSimpleFunction?.shouldExportAccessor(context: JsIrBackendContext): Boolean {
-    if (this == null) return false
-
-    if (parentAsClass.isExported(context)) return true
-
-    return isAccessorOfOverriddenStableProperty(context)
 }
 
 fun IrSimpleFunction.overriddenStableProperty(context: JsIrBackendContext): Boolean {
@@ -530,35 +595,33 @@ fun IrSimpleFunction.overriddenStableProperty(context: JsIrBackendContext): Bool
         return isOverriddenExported(context)
     }
 
-    return overridesExternal() || property.getJsName() != null
-}
-
-fun IrSimpleFunction.isAccessorOfOverriddenStableProperty(context: JsIrBackendContext): Boolean {
-    return overriddenStableProperty(context) || correspondingPropertySymbol!!.owner.overridesExternal()
-}
-
-private fun IrOverridableDeclaration<*>.overridesExternal(): Boolean {
-    if (this.isEffectivelyExternal()) return true
-
-    return overriddenSymbols.any { (it.owner as IrOverridableDeclaration<*>).overridesExternal() }
+    return property.getJsName() != null || overridesExternal()
 }
 
 private val IrClassifierSymbol.isInterface get() = (owner as? IrClass)?.isInterface == true
 
-private fun IrClassSymbol.existsInRuntime(): Boolean {
-    return !owner.isEffectivelyExternal() || !owner.isInterface
-}
+private fun IrClass.existsInRuntime(): Boolean =
+    !isEffectivelyExternal() || !isInterface
 
-class JsIrClassModel(val klass: IrClass) {
-    val superClasses = klass.superTypes.memoryOptimizedMapNotNull {
-        (it.classifierOrNull as IrClassSymbol).takeIf(IrClassSymbol::existsInRuntime)
-    }
+class JsIrClassModel(val klass: IrClass, val associatedObjects: Iterable<IrClass>) {
+    val dependsOnClasses = klass.superTypes
+        .memoryOptimizedMap { (it.classifierOrNull as IrClassSymbol).owner }
+        .plus(associatedObjects)
+        .memoryOptimizedMapNotNull { symbol -> symbol.takeIf(IrClass::existsInRuntime) }
 
     val preDeclarationBlock = JsCompositeBlock()
     val postDeclarationBlock = JsCompositeBlock()
 }
 
-class JsIrIcClassModel(val superClasses: List<JsName>) {
+class JsIrIcClassModel(val dependsOnClasses: List<JsName>) {
     val preDeclarationBlock = JsCompositeBlock()
     val postDeclarationBlock = JsCompositeBlock()
 }
+
+/**
+ * Each `@AssociatedObjectKey`-annotated annotation class is assigned a unique integer.
+ *
+ * This property is only used in non-incremental compilation.
+ * When compiling incrementally, these integers are assigned at runtime.
+ */
+private var IrClass.associatedObjectKey: Int? by irAttribute(copyByDefault = false)

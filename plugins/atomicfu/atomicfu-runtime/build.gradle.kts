@@ -1,46 +1,46 @@
+import org.gradle.kotlin.dsl.support.serviceOf
 import plugins.configureDefaultPublishing
 import plugins.configureKotlinPomAttributes
 
 description = "Runtime library for the Atomicfu compiler plugin"
 
 plugins {
-    kotlin("js")
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
+    kotlin("multiplatform")
     `maven-publish`
+    id("nodejs-configuration")
 }
 
 group = "org.jetbrains.kotlin"
 
-repositories {
-    mavenCentral()
-}
+val buildFeatures = serviceOf<BuildFeatures>()
 
 kotlin {
-    js() {
-        browser()
-        nodejs()
+    js {
+        if (!buildFeatures.isolatedProjects.active.get()) {
+            browser()
+            nodejs()
+        }
     }
 
     sourceSets {
-        js().compilations["main"].defaultSourceSet {
+        jsMain {
             dependencies {
-                compileOnly(kotlin("stdlib-js"))
+                compileOnly(project(":kotlin-stdlib"))
             }
         }
     }
 }
 
-dependencies {
-    implicitDependenciesOnJdkVariantsOfBootstrapStdlib(project)
-}
-
-val emptyJavadocJar by tasks.creating(Jar::class) {
+val emptyJavadocJar = tasks.register("emptyJavadocJar", Jar::class) {
     archiveClassifier.set("javadoc")
 }
-
 publishing {
     publications {
         create<MavenPublication>("maven") {
-            from(components["kotlin"])
+            // FIXME: Remove customized publication in KT-83065
+            from(kotlin.js().components.single())
             configureKotlinPomAttributes(project, "Runtime library for the Atomicfu compiler plugin", packaging = "klib")
         }
         withType<MavenPublication> {
@@ -48,5 +48,4 @@ publishing {
         }
     }
 }
-
 configureDefaultPublishing()

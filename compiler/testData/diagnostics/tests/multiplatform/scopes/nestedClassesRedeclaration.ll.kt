@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FIR2IR
 // LANGUAGE: +MultiPlatformProjects
 
 // MODULE: common
@@ -40,3 +42,5 @@ actual class C {
 actual abstract class D {
     class N
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, nestedClass, primaryConstructor */

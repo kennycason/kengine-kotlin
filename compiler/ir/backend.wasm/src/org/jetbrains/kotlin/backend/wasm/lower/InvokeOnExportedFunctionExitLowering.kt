@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.backend.common.lower.irNot
 import org.jetbrains.kotlin.backend.wasm.WasmBackendContext
 import org.jetbrains.kotlin.backend.wasm.ir2wasm.isExported
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
+import org.jetbrains.kotlin.ir.backend.js.ir.JsIrBuilder
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.buildVariable
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
@@ -20,43 +21,40 @@ import org.jetbrains.kotlin.ir.declarations.IrFunction
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
 import org.jetbrains.kotlin.ir.expressions.IrSyntheticBody
-import org.jetbrains.kotlin.ir.util.file
 import org.jetbrains.kotlin.ir.util.statements
-import org.jetbrains.kotlin.ir.util.toIrConst
 import org.jetbrains.kotlin.name.Name
 
-// This pass needed to call coroutines event loop run after exported functions calls
-// @WasmExport
-// fun someExportedMethod() {
-//     println("hello world")
-// }
-//
-// converts into
-//
-// @WasmExport
-// fun someExportedMethod() {
-//     val currentIsNotFirstWasmExportCall = isNotFirstWasmExportCall
-//     try {
-//         isNotFirstWasmExportCall = true
-//         println("hello world")
-//     } finally {
-//         isNotFirstWasmExportCall = currentIsNotFirstWasmExportCall
-//         if (!currentIsNotFirstWasmExportCall) invokeOnExportedFunctionExit()
-//     }
-// }
-
+/**
+ * Calls exported function exit callback for WASI.
+ *
+ *     @WasmExport
+ *     fun someExportedMethod() {
+ *         println("hello world")
+ *     }
+ *
+ * converts into
+ *
+ *     @WasmExport
+ *     fun someExportedMethod() {
+ *         val currentIsNotFirstWasmExportCall = isNotFirstWasmExportCall
+ *         try {
+ *             isNotFirstWasmExportCall = true
+ *             println("hello world")
+ *         } finally {
+ *             isNotFirstWasmExportCall = currentIsNotFirstWasmExportCall
+ *             if (!currentIsNotFirstWasmExportCall) invokeOnExportedFunctionExit()
+ *         }
+ *     }
+ */
 internal class InvokeOnExportedFunctionExitLowering(val context: WasmBackendContext) : FileLoweringPass {
     private val invokeOnExportedFunctionExit get() = context.wasmSymbols.invokeOnExportedFunctionExit
-    private val irBooleanType = context.wasmSymbols.irBuiltIns.booleanType
+    private val irBooleanType = context.irBuiltIns.booleanType
     private val isNotFirstWasmExportCallGetter = context.wasmSymbols.isNotFirstWasmExportCall.owner.getter!!.symbol
     private val isNotFirstWasmExportCallSetter = context.wasmSymbols.isNotFirstWasmExportCall.owner.setter!!.symbol
 
     private fun processExportFunction(irFunction: IrFunction) {
         val body = irFunction.body ?: return
         if (body is IrBlockBody && body.statements.isEmpty()) return
-        context.applyIfDefined(irFunction.file) {
-            if (irFunction in it.closureCallExports.values) return
-        }
 
         val bodyType = when (body) {
             is IrExpressionBody -> body.expression.type
@@ -80,7 +78,7 @@ internal class InvokeOnExportedFunctionExitLowering(val context: WasmBackendCont
                 +irSet(
                     isNotFirstWasmExportCallSetter.owner.returnType,
                     null, isNotFirstWasmExportCallSetter,
-                    true.toIrConst(irBooleanType)
+                    JsIrBuilder.buildBoolean(irBooleanType, true)
                 )
 
                 +body.statements

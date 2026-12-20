@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -NOTHING_TO_INLINE -UNUSED_PARAMETER
 // OPT_IN: kotlin.RequiresOptIn
 // FILE: api.kt
@@ -83,3 +83,6 @@ internal class InternalClass {
         <!OPT_IN_USAGE!>f<!>()
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, getter, inline, propertyDeclaration,
+setter */

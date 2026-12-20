@@ -5,8 +5,12 @@
 
 package org.jetbrains.kotlin.resolve.calls.tower
 
+import org.jetbrains.kotlin.K1Deprecation
+import org.jetbrains.kotlin.builtins.functions.AllowedToUsedOnlyInK1
 import org.jetbrains.kotlin.config.LanguageVersionSettings
-import org.jetbrains.kotlin.descriptors.*
+import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
+import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.resolve.calls.inference.components.FreshVariableNewTypeSubstitutor
@@ -20,8 +24,12 @@ import org.jetbrains.kotlin.resolve.constants.IntegerValueTypeConstant
 import org.jetbrains.kotlin.resolve.scopes.receivers.CastImplicitClassReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitClassReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
-import org.jetbrains.kotlin.types.*
+import org.jetbrains.kotlin.types.KotlinType
+import org.jetbrains.kotlin.types.TypeApproximator
+import org.jetbrains.kotlin.types.TypeApproximatorConfiguration
+import org.jetbrains.kotlin.types.UnwrappedType
 
+@K1Deprecation
 class NewResolvedCallImpl<D : CallableDescriptor>(
     override val resolvedCallAtom: ResolvedCallAtom,
     substitutor: NewTypeSubstitutor?,
@@ -73,7 +81,7 @@ class NewResolvedCallImpl<D : CallableDescriptor>(
 
     override fun updateContextReceiverTypes(newTypes: List<KotlinType>) {
         if (contextReceivers.size != newTypes.size) return
-        contextReceivers = contextReceivers.zip(newTypes).map { (receiver, type) -> receiver.replaceType(type) }
+        contextReceivers = contextReceivers.zip(newTypes).map { [receiver, type] -> receiver.replaceType(type) }
     }
 
     override fun getStatus(): ResolutionStatus = getResultApplicability(diagnostics).toResolutionStatus()
@@ -101,7 +109,11 @@ class NewResolvedCallImpl<D : CallableDescriptor>(
         typeArguments = freshSubstitutor.freshVariables.map {
             val substituted = (substitutor ?: FreshVariableNewTypeSubstitutor.Empty).safeSubstitute(it.defaultType)
             typeApproximator
-                .approximateToSuperType(substituted, TypeApproximatorConfiguration.IntegerLiteralsTypesApproximation)
+                .approximateToSuperType(
+                    substituted,
+                    @OptIn(AllowedToUsedOnlyInK1::class)
+                    TypeApproximatorConfiguration.IntegerLiteralsTypesApproximation,
+                )
                 ?: substituted
         }
 
@@ -168,7 +180,7 @@ class NewResolvedCallImpl<D : CallableDescriptor>(
         if (arguments.isEmpty()) return null
 
         val expectedTypeForConvertedArguments = hashMapOf<ValueArgument, UnwrappedType>()
-        for ((argument, convertedType) in arguments) {
+        for ([argument, convertedType] in arguments) {
             val typeWithFreshVariables = resolvedCallAtom.freshVariablesSubstitutor.safeSubstitute(convertedType)
             val expectedType = substitutor?.safeSubstitute(typeWithFreshVariables) ?: typeWithFreshVariables
             expectedTypeForConvertedArguments[argument.psiCallArgument.valueArgument] = expectedType
@@ -182,7 +194,7 @@ class NewResolvedCallImpl<D : CallableDescriptor>(
 
         val expectedTypeForConvertedArguments = hashMapOf<KtExpression, IntegerValueTypeConstant>()
 
-        for ((argument, convertedConstant) in resolvedCallAtom.argumentsWithConstantConversion) {
+        for ([argument, convertedConstant] in resolvedCallAtom.argumentsWithConstantConversion) {
             val expression = argument.psiExpression ?: continue
             expectedTypeForConvertedArguments[expression] = convertedConstant
         }

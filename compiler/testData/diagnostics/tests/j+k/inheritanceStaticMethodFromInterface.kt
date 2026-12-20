@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: I.java
 
 public interface I {
@@ -31,3 +31,5 @@ fun main() {
     K.<!UNRESOLVED_REFERENCE!>foo<!>()
     K.<!UNRESOLVED_REFERENCE!>bar<!>()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaProperty, javaType */

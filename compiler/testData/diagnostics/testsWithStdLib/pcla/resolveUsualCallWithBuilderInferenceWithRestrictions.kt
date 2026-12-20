@@ -1,6 +1,6 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // ALLOW_KOTLIN_PACKAGE
-// WITH_NEW_INFERENCE
 // FILE: annotation.kt
 
 package kotlin
@@ -24,7 +24,7 @@ val member = build {
     add(42)
 }
 
-val memberWithoutAnn = <!NEW_INFERENCE_NO_INFORMATION_FOR_PARAMETER{OI}!>wrongBuild<!> {
+val memberWithoutAnn = wrongBuild {
     add(42)
 }
 
@@ -35,3 +35,7 @@ val extension = build {
 val safeExtension = build {
     safeExtensionAdd("foo")
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, integerLiteral, lambdaLiteral, nullableType, propertyDeclaration, stringLiteral, typeParameter,
+typeWithExtension */

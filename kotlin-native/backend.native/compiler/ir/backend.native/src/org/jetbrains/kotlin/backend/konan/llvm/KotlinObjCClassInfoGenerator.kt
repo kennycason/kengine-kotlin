@@ -8,12 +8,12 @@ package org.jetbrains.kotlin.backend.konan.llvm
 import llvm.LLVMLinkage
 import llvm.LLVMValueRef
 import org.jetbrains.kotlin.backend.konan.*
-import org.jetbrains.kotlin.ir.util.getAnnotationStringValue
 import org.jetbrains.kotlin.backend.konan.ir.*
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.objcinterop.*
+import org.jetbrains.kotlin.ir.util.getConstArgument
 
 internal class KotlinObjCClassInfoGenerator(override val generationState: NativeGenerationState) : ContextUtils {
     fun generate(irClass: IrClass) {
@@ -38,14 +38,14 @@ internal class KotlinObjCClassInfoGenerator(override val generationState: Native
         val exportedClassName = selectExportedClassName(irClass)
         val className = exportedClassName ?: selectInternalClassName(irClass)
 
-        val classNameLiteral = className?.let { staticData.cStringLiteral(it) } ?: NullPointer(llvm.int8Type)
+        val classNameLiteral = className?.let { staticData.cStringLiteral(it) } ?: llvm.nullPointer
         val info = Struct(runtime.kotlinObjCClassInfo,
                           classNameLiteral,
                           llvm.constInt32(if (exportedClassName != null) 1 else 0),
 
                           staticData.cStringLiteral(superclassName),
-                          staticData.placeGlobalConstArray("", llvm.int8PtrType,
-                        protocolNames.map { staticData.cStringLiteral(it) } + NullPointer(llvm.int8Type)),
+                          staticData.placeGlobalConstArray("", llvm.pointerType,
+                        protocolNames.map { staticData.cStringLiteral(it) } + llvm.nullPointer),
 
                           staticData.placeGlobalConstArray("", runtime.objCMethodDescription, instanceMethods),
                           llvm.constInt32(instanceMethods.size),
@@ -56,14 +56,14 @@ internal class KotlinObjCClassInfoGenerator(override val generationState: Native
                           objCLLvmDeclarations.bodyOffsetGlobal.pointer,
 
                           irClass.typeInfoPtr,
-                          companionObject?.typeInfoPtr ?: NullPointer(runtime.typeInfoType),
+                          companionObject?.typeInfoPtr ?: llvm.nullPointer,
 
                           staticData.placeGlobal(
                         "kobjcclassptr:${irClass.fqNameForIrSerialization}#internal",
-                        NullPointer(llvm.int8Type)
+                        llvm.nullPointer,
                 ).pointer,
 
-                          generateClassDataImp(irClass)
+                          generateClassDataImp(irClass, objCLLvmDeclarations)
         )
 
         objCLLvmDeclarations.classInfoGlobal.setInitializer(info)
@@ -81,6 +81,7 @@ internal class KotlinObjCClassInfoGenerator(override val generationState: Native
 
         assert(irClass.getSuperClassNotAny()!!.isExternalObjCClass())
         val allInitMethodsInfo = irClass.getSuperClassNotAny()!!.constructors
+                .filterNot { it.isObjCUnavailable() }
                 .mapNotNull { it.getObjCInitMethod()?.getExternalObjCMethodInfo() }
                 .filter { it.selector !in allImplementedSelectors }
                 .distinctBy { it.selector }
@@ -98,19 +99,17 @@ internal class KotlinObjCClassInfoGenerator(override val generationState: Native
         return if (irClass.annotations.hasAnnotation(exportObjCClassAnnotation)) irClass.name.asString() else null
     }
 
-    private fun selectInternalClassName(irClass: IrClass): String? = if (irClass.isExported()) {
+    private fun selectInternalClassName(irClass: IrClass): String? = if (irClass.isExported) {
         irClass.fqNameForIrSerialization.asString()
     } else {
         null // Generate as anonymous.
     }
 
-    private val impType = pointerType(functionType(llvm.int8PtrType, true, llvm.int8PtrType, llvm.int8PtrType))
-
     private inner class ObjCMethodDesc(
             val selector: String, val encoding: String, val impFunction: ConstPointer
     ) : Struct(
             runtime.objCMethodDescription,
-            impFunction.bitcast(impType),
+            impFunction,
             staticData.cStringLiteral(selector),
             staticData.cStringLiteral(encoding)
     )
@@ -123,21 +122,27 @@ internal class KotlinObjCClassInfoGenerator(override val generationState: Native
                                 return@mapNotNull null
 
                 ObjCMethodDesc(
-                        annotation.getAnnotationStringValue("selector"),
-                        annotation.getAnnotationStringValue("encoding"),
+                        annotation.getConstArgument<String>("selector")!!,
+                        annotation.getConstArgument<String>("encoding")!!,
                         it.llvmFunction.toConstPointer()
                 )
             }
 
-    private fun generateClassDataImp(irClass: IrClass): ConstPointer {
+    private fun generateClassDataImp(irClass: IrClass, objCLLvmDeclarations: KotlinObjCClassLlvmDeclarations): ConstPointer {
         val classDataPointer = staticData.placeGlobal(
                 "kobjcclassdata:${irClass.fqNameForIrSerialization}#internal",
-                Zero(runtime.kotlinObjCClassData)
+                Struct(
+                        runtime.kotlinObjCClassData,
+                        llvm.nullPointer,
+                        objCLLvmDeclarations.classInfoGlobal.pointer,
+                        llvm.nullPointer,
+                        ConstInt32(llvm, 0)
+                )
         ).pointer
 
         val functionProto = LlvmFunctionSignature(
                 returnType = LlvmRetType(classDataPointer.llvmType, isObjectType = false),
-                parameterTypes = listOf(LlvmParamType(llvm.int8PtrType), LlvmParamType(llvm.int8PtrType)),
+                parameterTypes = listOf(LlvmParamType(llvm.pointerType), LlvmParamType(llvm.pointerType)),
         ).toProto(
                 name = "kobjcclassdataimp:${irClass.fqNameForIrSerialization}#internal",
                 origin = null,
@@ -160,7 +165,8 @@ internal class KotlinObjCClassInfoGenerator(override val generationState: Native
 internal fun CodeGenerator.kotlinObjCClassInfo(irClass: IrClass): LLVMValueRef {
     require(irClass.isKotlinObjCClass())
     return if (isExternal(irClass)) {
-        importGlobal(irClass.kotlinObjCClassInfoSymbolName, runtime.kotlinObjCClassInfo, irClass)
+        generationState.dependenciesTracker.add(irClass)
+        importGlobal(irClass.kotlinObjCClassInfoSymbolName, runtime.kotlinObjCClassInfo)
     } else {
         llvmDeclarations.forClass(irClass).objCDeclarations!!.classInfoGlobal.llvmGlobal
     }

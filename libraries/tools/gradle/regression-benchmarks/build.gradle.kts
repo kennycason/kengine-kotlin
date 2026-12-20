@@ -1,8 +1,7 @@
-import org.jetbrains.kotlin.build.androidsdkprovisioner.ProvisioningType
-
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     `java-base`
-    id("android-sdk-provisioner")
 }
 
 val compilerClasspath = configurations.create("compilerClasspath") {
@@ -77,29 +76,14 @@ fun addBenchmarkTask(
     }
 }
 
-val acceptLicensesTask = with(androidSdkProvisioner) {
-    registerAcceptLicensesTask()
-}
-
-addBenchmarkTask(
-    taskName = "benchmarkRegressionDuckduckgo",
-    script = "duckduckgo.benchmark.kts",
-    JavaLanguageVersion.of(17)
-) {
-    androidSdkProvisioner {
-        provideToThisTaskAsEnvironmentVariable(ProvisioningType.SDK)
-        dependsOn(acceptLicensesTask)
-    }
-}
-
 addBenchmarkTask(
     taskName = "benchmarkRegressionGraphql",
     script = "graphql-kotlin.benchmark.kts",
-    JavaLanguageVersion.of(11)
+    JavaLanguageVersion.of(17)
 )
 
 addBenchmarkTask(
     taskName = "benchmarkRegressionKvision",
     script = "kvision.benchmark.kts",
-    JavaLanguageVersion.of(11)
+    JavaLanguageVersion.of(17)
 )

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 public class A() {
     public val <!REDECLARATION!>FOO<!>: String = "test"
 
@@ -12,3 +12,6 @@ public class B() {
       public class <!REDECLARATION!>FOO<!>() { }
    }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, nestedClass, objectDeclaration, primaryConstructor,
+propertyDeclaration, stringLiteral */

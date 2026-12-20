@@ -19,12 +19,8 @@ import org.jetbrains.annotations.NonNls
 import org.jetbrains.kotlin.analysis.decompiled.light.classes.origin.LightMemberOriginForCompiledField
 import org.jetbrains.kotlin.analysis.decompiled.light.classes.origin.LightMemberOriginForCompiledMethod
 import org.jetbrains.kotlin.analysis.decompiler.psi.file.KtClsFile
-import org.jetbrains.kotlin.analyzer.KotlinModificationTrackerService
-import org.jetbrains.kotlin.asJava.classes.ClassContentFinderCache
-import org.jetbrains.kotlin.asJava.classes.getEnumEntriesPsiMethod
-import org.jetbrains.kotlin.asJava.classes.getEnumValueOfPsiMethod
-import org.jetbrains.kotlin.asJava.classes.getEnumValuesPsiMethod
-import org.jetbrains.kotlin.asJava.classes.lazyPub
+import org.jetbrains.kotlin.asJava.KotlinAsJavaSupport
+import org.jetbrains.kotlin.asJava.classes.*
 import org.jetbrains.kotlin.asJava.isGetEntriesMethod
 import org.jetbrains.kotlin.asJava.isSyntheticValuesOrValueOfMethod
 import org.jetbrains.kotlin.load.java.structure.LightClassOriginKind
@@ -35,11 +31,11 @@ internal inline fun <R : PsiElement, T> R.cachedValueWithLibraryTracker(
 ): T = CachedValuesManager.getCachedValue(this) {
     CachedValueProvider.Result.createSingleDependency(
         computer(),
-        KotlinModificationTrackerService.getInstance(project).allLibrariesModificationTracker,
+        KotlinAsJavaSupport.getInstance(project).librariesModificationTracker(),
     )
 }
 
-private inline fun <reified T> Collection<T>.toArrayIfNotEmptyOrDefault(default: Array<T>): Array<T> {
+internal inline fun <reified T> Collection<T>.toArrayIfNotEmptyOrDefault(default: Array<T>): Array<T> {
     return if (isNotEmpty()) toTypedArray() else default
 }
 
@@ -52,7 +48,7 @@ open class KtLightClassForDecompiledDeclaration(
     private val contentFinderCache by lazyPub {
         ClassContentFinderCache(
             extensibleClass = this,
-            modificationTrackers = listOf(KotlinModificationTrackerService.getInstance(project).allLibrariesModificationTracker),
+            modificationTrackers = listOf(KotlinAsJavaSupport.getInstance(project).librariesModificationTracker()),
         )
     }
 
@@ -125,6 +121,23 @@ open class KtLightClassForDecompiledDeclaration(
 
     override fun isEnum(): Boolean = clsDelegate.isEnum
     override fun isRecord(): Boolean = clsDelegate.isRecord
+
+    override fun getRecordHeader(): PsiRecordHeader? = cachedValueWithLibraryTracker {
+        val clsRecordHeader = clsDelegate.recordHeader
+        if (clsRecordHeader != null) {
+            KtLightRecordHeaderForDecompiledDeclaration(
+                clsDelegate = clsRecordHeader,
+                containingClass = this,
+                kotlinOrigin = kotlinOrigin?.primaryConstructor,
+            )
+        } else {
+            null
+        }
+    }
+
+    override fun getRecordComponents(): Array<PsiRecordComponent> =
+        recordHeader?.recordComponents ?: PsiRecordComponent.EMPTY_ARRAY
+
     override fun getExtendsListTypes(): Array<PsiClassType> = PsiClassImplUtil.getExtendsListTypes(this)
     override fun getTypeParameterList(): PsiTypeParameterList? = clsDelegate.typeParameterList
     override fun isAnnotationType(): Boolean = clsDelegate.isAnnotationType
@@ -226,7 +239,6 @@ open class KtLightClassForDecompiledDeclaration(
     override fun hashCode(): Int = qualifiedName?.hashCode() ?: kotlinOrigin?.fqName?.hashCode() ?: 0
     override fun copy(): PsiElement = this
     override fun clone(): Any = this
-    override fun toString(): String = "${this.javaClass.simpleName} of $parent"
     override fun getName(): String? = clsDelegate.name
     override fun isValid(): Boolean = file.isValid && clsDelegate.isValid && (kotlinOrigin?.isValid != false)
 }

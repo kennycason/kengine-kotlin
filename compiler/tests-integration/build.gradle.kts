@@ -1,53 +1,70 @@
+import org.jetbrains.kotlin.testFederation.testFederation
+
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("java-test-fixtures")
+    id("test-coverage-convention")
 }
 
-val compilerModules: Array<String> by rootProject.extra
-val otherCompilerModules = compilerModules.filter { it != path }
+val otherCompilerModules = CompilerModules.compilerModules.filter { it != path }
 
-val antLauncherJar by configurations.creating
+val antLauncherJar = configurations.create("antLauncherJar")
 
 dependencies {
-    testImplementation(intellijCore())
+    testFixturesApi(kotlinStdlib())
 
-    testApi(project(":kotlin-script-runtime"))
+    testFixturesApi(kotlinTest())
+    testCompileOnly(kotlinTest("junit5"))
 
-    testApi(kotlinStdlib())
-
-    testApi(kotlinTest())
-    testCompileOnly(kotlinTest("junit"))
-
-    testImplementation(libs.junit4)
-    testImplementation(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
-    testImplementation(libs.junit.platform.launcher)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testFixturesApi(libs.junit.platform.launcher)
 
     testRuntimeOnly(libs.junit.jupiter.engine)
-    testRuntimeOnly(libs.junit.vintage.engine)
 
-    testApi(projectTests(":compiler:tests-common"))
-    testApi(projectTests(":compiler:tests-common-new"))
-    testApi(projectTests(":compiler:fir:raw-fir:psi2fir"))
-    testApi(projectTests(":compiler:fir:raw-fir:light-tree2fir"))
-    testApi(projectTests(":compiler:fir:analysis-tests:legacy-fir-tests"))
-    testApi(projectTests(":generators:test-generator"))
-    testApi(project(":compiler:ir.tree")) // used for deepCopyWithSymbols call that is removed by proguard from the compiler TODO: make it more straightforward
-    testApi(project(":kotlin-scripting-compiler"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":compiler:fir:raw-fir:psi2fir")))
+    testFixturesApi(testFixtures(project(":compiler:fir:raw-fir:light-tree2fir")))
+    testFixturesApi(testFixtures(project(":compiler:fir:raw-fir:mp-parsing2fir")))
+    testFixturesApi(testFixtures(project(":compiler:fir:analysis-tests:legacy-fir-tests")))
+    testFixturesApi(testFixtures(project(":generators:test-generator")))
+    testFixturesApi(project(":compiler:ir.tree")) // used for deepCopyWithSymbols call that is removed by proguard from the compiler TODO: make it more straightforward
+    testFixturesApi(project(":kotlin-scripting-compiler"))
 
     otherCompilerModules.forEach {
         testCompileOnly(project(it))
     }
 
     testImplementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
-    testCompileOnly(toolsJarApi())
+    testImplementation(project(":kotlinx-metadata-klib"))
+    testFixturesCompileOnly(toolsJarApi())
     testRuntimeOnly(toolsJar())
+
+    testImplementation(commonDependency("com.google.code.gson:gson"))
 
     antLauncherJar(commonDependency("org.apache.ant", "ant"))
     antLauncherJar(toolsJar())
 }
 
+/**
+ * The `:abi-comparator` dependency is a fat-jar which contains some metadata-related classes. Together with `tests-common-new` it appeared
+ * on runtime classpath of `:compiler:tests-integration` and conflicted with the same classes from `protobufLite`,
+ * required for `kotlinx-metadata-klib` dependency.
+ *
+ * But it's not possible to just remove the `:abi-comparator` dependency from the `:tests-common-new` because of KT-86586.
+ * So it's removed from the test runtime classpath here manually.
+ */
+configurations {
+    testRuntimeClasspath {
+        exclude(module = "abi-comparator")
+    }
+}
+
 optInToExperimentalCompilerApi()
+optInToK1Deprecation()
 
 sourceSets {
     "main" { none() }
@@ -55,27 +72,71 @@ sourceSets {
         projectDefault()
         generatedTestDir()
     }
+    "testFixtures" { projectDefault() }
 }
 
-projectTest(
-    parallel = true,
-    defineJDKEnvVariables = listOf(JdkMajorVersion.JDK_1_8, JdkMajorVersion.JDK_11_0, JdkMajorVersion.JDK_17_0),
-    jUnitMode = JUnitMode.JUnit4
-) {
-    dependsOn(":dist")
+projectTests {
+    testTask(
+        defineJDKEnvVariables = listOf(
+            JdkMajorVersion.JDK_1_8,
+            JdkMajorVersion.JDK_11_0,
+            JdkMajorVersion.JDK_17_0,
+            JdkMajorVersion.JDK_21_0
+        ),
+        maxHeapSize = testMaxHeapSizeLarge,
+    ) {
+        dependsOn(":dist")
+        dependsOn(":kotlin-stdlib:compileKotlinWasmJs")
 
-    workingDir = rootDir
+        workingDir = rootDir
 
-    useJUnitPlatform()
+        useJUnitPlatform()
 
-    systemProperty("kotlin.test.script.classpath", testSourceSet.output.classesDirs.joinToString(File.pathSeparator))
-    val antLauncherJarPathProvider = project.provider {
-        antLauncherJar.asPath
-    }
-    doFirst {
-        systemProperty("kotlin.ant.classpath", antLauncherJarPathProvider.get())
+        jvmArgumentProviders.add(
+            project.objects.newInstance(SystemPropertyClasspathProvider::class.java).apply {
+                property.set("kotlin.test.script.classpath")
+                classpath.from(testSourceSet.output.classesDirs)
+            }
+        )
+        addClasspathProperty(antLauncherJar, "kotlin.ant.classpath")
         systemProperty("kotlin.ant.launcher.class", "org.apache.tools.ant.Main")
+
+        /*
+        This test is still using junit3 style tests, neither 'Category' nor 'Tag' mechanics are supported.
+        We just run all tests as smoke tests.
+        */
+        testFederation {
+            smokeTests { includeAll() }
+        }
     }
+
+    testGenerator("org.jetbrains.kotlin.TestGeneratorForTestsIntegrationTestsKt")
+
+    testData(isolated, "testData")
+    testData(project(":compiler").isolated, "testData/cli")
+    testData(project(":compiler").isolated, "testData/codegen")
+    testData(project(":compiler").isolated, "testData/compileKotlinAgainstCustomBinaries")
+    testData(project(":compiler").isolated, "testData/ir/klibLayout/multiFiles.kt")
+    testData(project(":compiler").isolated, "testData/kotlinClassFinder/nestedClass.kt")
+    testData(project(":compiler").isolated, "testData/loadJavaPackageAnnotations")
+
+    withJvmStdlibAndReflect()
+    withTestJar()
+    withThirdPartyAnnotations()
+    @OptIn(KotlinCompilerDistUsage::class)
+    withDist()
+    withThirdPartyJsr305()
+    withThirdPartyJava8Annotations()
+    withWasmRuntime()
+    withMockJdkRuntime()
+    withMockJDKModifiedRuntime()
+    withMockJdkAnnotationsJar()
+    withStdlibCommon()
+    withJsRuntime()
+    withLombokCompilerPluginJar()
+    withAllOpenCompilerPluginJar()
+    withNoArgCompilerPluginJar()
+    withMainKtsJar()
+    withScriptingPlugin()
 }
 
-testsJar()

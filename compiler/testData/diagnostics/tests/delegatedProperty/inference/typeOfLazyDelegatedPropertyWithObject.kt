@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 import kotlin.reflect.KProperty
@@ -28,3 +28,7 @@ fun <T> lazy(initializer: () -> T): Lazy<T> = TODO()
 interface Lazy<out T> {
     operator fun getValue(thisRef: Any?, property: KProperty<*>): T = TODO()
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, functionalType,
+interfaceDeclaration, lambdaLiteral, nullableType, operator, out, propertyDeclaration, propertyDelegate, starProjection,
+typeParameter */

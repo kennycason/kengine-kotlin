@@ -6,7 +6,7 @@
 package org.jetbrains.kotlin.fir.resolve.substitution
 
 import org.jetbrains.kotlin.fir.types.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
+import org.jetbrains.kotlin.fir.types.ConeClassLikeTypeImpl
 import org.jetbrains.kotlin.fir.utils.exceptions.withConeTypeEntry
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
@@ -52,7 +52,7 @@ abstract class AbstractConeSubstitutor(protected val typeContext: ConeTypeContex
             substitutedType?.attributes?.add(it) ?: it
         }
 
-        return if (substitutedType != null || substitutedAttributes != null) {
+        return runIf(substitutedType != null || substitutedAttributes != null) {
             var result = substitutedType ?: type
 
             if (substitutedAttributes != null) {
@@ -60,30 +60,24 @@ abstract class AbstractConeSubstitutor(protected val typeContext: ConeTypeContex
             }
 
             result
-        } else {
-            null
         }
     }
 
     private fun ConeKotlinType.substituteRecursive(): ConeKotlinType? {
         return when (this) {
             is ConeClassLikeType -> this.substituteArguments()
-            is ConeLookupTagBasedType, is ConeTypeVariableType -> return null
-            is ConeFlexibleType -> this.substituteBounds()?.let {
-                // TODO: may be (?) it's worth adding regular type comparison via AbstractTypeChecker
-                // However, the simplified check here should be enough for typical flexible types
-                if (it.lowerBound == it.upperBound) it.lowerBound
-                else it
-            }
-            is ConeCapturedType -> return substitute(::substituteOrNull)
+            is ConeTypeParameterType, is ConeTypeVariableType -> null
+            is ConeFlexibleType -> this.mapTypesOrNull(typeContext) { substituteOrNull(it) }
+            is ConeCapturedType -> this.substitute(::substituteOrNull)
             is ConeDefinitelyNotNullType -> this.substituteOriginal()
             is ConeIntersectionType -> this.substituteIntersectedTypes()
-            is ConeStubType -> return null
-            is ConeIntegerLiteralType -> return null
+            is ConeStubType -> null
+            is ConeIntegerLiteralType -> null
+            is ConeUnionType -> this.substituteUnionType()
         }
     }
 
-    private fun ConeIntersectionType.substituteIntersectedTypes(): ConeIntersectionType? {
+    private fun ConeIntersectionType.substituteIntersectedTypes(): ConeKotlinType? {
         val substitutedTypes = ArrayList<ConeKotlinType>(intersectedTypes.size)
         var somethingIsSubstituted = false
         for (type in intersectedTypes) {
@@ -92,11 +86,29 @@ abstract class AbstractConeSubstitutor(protected val typeContext: ConeTypeContex
             } ?: type
             substitutedTypes += substitutedType
         }
-        if (!somethingIsSubstituted) return null
-        return ConeIntersectionType(substitutedTypes)
+        val substitutedUpperBound = substituteOrNull(upperBoundForApproximation)
+        if (!somethingIsSubstituted && substitutedUpperBound == null) return null
+
+        return ConeTypeIntersector.intersectTypes(typeContext, substitutedTypes, substitutedUpperBound ?: upperBoundForApproximation)
     }
 
-    private fun ConeDefinitelyNotNullType.substituteOriginal(): ConeKotlinType? {
+    private fun ConeUnionType.substituteUnionType(): ConeKotlinType? {
+        var somethingIsSubstituted = false
+        val substitutedPrimaryType = substituteOrNull(primaryType)?.also { somethingIsSubstituted = true }
+            ?: primaryType
+
+        val substitutedRichErrorTypes = richErrorTypes.map {
+            substituteOrNull(it)?.also {
+                somethingIsSubstituted = true
+            } ?: it
+        }
+
+        if (!somethingIsSubstituted) return null
+
+        return ConeTypeUnifier.unify(substitutedPrimaryType, substitutedRichErrorTypes, attributes, typeContext)
+    }
+
+    protected fun ConeDefinitelyNotNullType.substituteOriginal(): ConeKotlinType? {
         val substitutedOriginal = substituteOrNull(original) ?: return null
         val substituted = substitutedOriginal.withNullability(
             nullable = false,
@@ -109,30 +121,18 @@ abstract class AbstractConeSubstitutor(protected val typeContext: ConeTypeContex
         ) ?: substituted
     }
 
-    private fun ConeFlexibleType.substituteBounds(): ConeFlexibleType? {
-        val newLowerBound = substituteOrNull(lowerBound)
-        val newUpperBound = substituteOrNull(upperBound)
-        if (newLowerBound != null || newUpperBound != null) {
-            return ConeFlexibleType(
-                newLowerBound?.lowerBoundIfFlexible() ?: lowerBound,
-                newUpperBound?.upperBoundIfFlexible() ?: upperBound
-            )
-        }
-        return null
-    }
-
     private fun ConeSimpleKotlinType.substituteArguments(): ConeKotlinType? {
-        val newArguments by lazy { arrayOfNulls<ConeTypeProjection>(typeArguments.size) }
+        val newArguments by lazy(LazyThreadSafetyMode.NONE) { arrayOfNulls<ConeTypeProjection>(typeArguments.size) }
         var initialized = false
 
-        for ((index, typeArgument) in this.typeArguments.withIndex()) {
+        for ([index, typeArgument] in this.typeArguments.withIndex()) {
             newArguments[index] = substituteArgument(typeArgument, index)?.also {
                 initialized = true
             }
         }
 
         if (initialized) {
-            for ((index, typeArgument) in this.typeArguments.withIndex()) {
+            for ([index, typeArgument] in this.typeArguments.withIndex()) {
                 if (newArguments[index] == null) {
                     newArguments[index] = typeArgument
                 }

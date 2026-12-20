@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
@@ -15,3 +15,6 @@ private fun <T> Builder<T>.consumer(builder: Builder<T>): Unit = TODO()
 fun <T> Builder<T>.foo(): Buildee<T> = builder {
     consumer(this)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, funWithExtensionReceiver, functionDeclaration, functionalType,
+inline, lambdaLiteral, nullableType, thisExpression, typeParameter, typeWithExtension */

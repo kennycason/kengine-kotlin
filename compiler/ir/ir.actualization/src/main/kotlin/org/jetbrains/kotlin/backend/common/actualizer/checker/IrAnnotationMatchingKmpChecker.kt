@@ -5,10 +5,10 @@
 
 package org.jetbrains.kotlin.backend.common.actualizer.checker
 
+import org.jetbrains.kotlin.backend.common.actualizer.IrExpectActualMap
 import org.jetbrains.kotlin.backend.common.actualizer.reportActualAnnotationsNotMatchExpect
-import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.util.fileOrNull
@@ -16,14 +16,9 @@ import org.jetbrains.kotlin.ir.util.isFakeOverride
 import org.jetbrains.kotlin.resolve.calls.mpp.AbstractExpectActualAnnotationMatchChecker
 
 internal object IrAnnotationMatchingKmpChecker : IrExpectActualChecker {
-
-    override fun check(context: IrExpectActualChecker.Context) = with(context) {
-        val languageVersionSettings = diagnosticsReporter.languageVersionSettings
-        if (!languageVersionSettings.supportsFeature(LanguageFeature.MultiplatformRestrictions)) {
-            return
-        }
-
-        for ((expectSymbol, actualSymbol) in expectActualMap.expectToActual) {
+    @OptIn(IrExpectActualMap.MappingForCheckers::class)
+    override fun check(context: IrExpectActualChecker.Context): Unit = with(context) {
+        for ([expectSymbol, actualSymbol] in expectActualMap.expectToActual) {
             if (expectSymbol is IrTypeParameterSymbol) {
                 continue
             }
@@ -40,7 +35,7 @@ internal object IrAnnotationMatchingKmpChecker : IrExpectActualChecker {
             diagnosticsReporter.reportActualAnnotationsNotMatchExpect(
                 incompatibility.expectSymbol as IrSymbol,
                 incompatibility.actualSymbol as IrSymbol,
-                incompatibility.type.mapAnnotationType { it.annotationSymbol as IrConstructorCall },
+                incompatibility.type.mapAnnotationType { it.annotationSymbol as IrAnnotation },
                 reportOn,
             )
         }

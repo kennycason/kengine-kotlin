@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // See KT-9529 Smart cast causes code to be incompilable
 
 fun <T : Any> foo(o: T): Collection<T> {
@@ -7,3 +7,6 @@ fun <T : Any> foo(o: T): Collection<T> {
     }
     return listOf(o)
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, intersectionType, isExpression, smartcast, typeConstraint,
+typeParameter */

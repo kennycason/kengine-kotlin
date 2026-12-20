@@ -89,12 +89,7 @@ internal class StandaloneDeclarationGenerator(private val context: GeneratorCont
                 it.toIrType()
             }
 
-            irClass.thisReceiver = context.symbolTable.descriptorExtension.declareValueParameter(
-                startOffset, endOffset,
-                IrDeclarationOrigin.INSTANCE_RECEIVER,
-                descriptor.thisAsReceiverParameter,
-                descriptor.thisAsReceiverParameter.type.toIrType()
-            ).also { it.parent = irClass }
+            irClass.setThisReceiverParameter(context)
 
             irClass.valueClassRepresentation = descriptor.valueClassRepresentation?.mapUnderlyingType { it.toIrType() as IrSimpleType }
         }
@@ -132,12 +127,12 @@ internal class StandaloneDeclarationGenerator(private val context: GeneratorCont
         }
     }
 
-    protected fun declareParameter(descriptor: ParameterDescriptor, ktElement: KtPureElement?, irOwnerElement: IrElement): IrValueParameter {
+    protected fun declareParameter(descriptor: ParameterDescriptor, ktElement: KtPureElement?, irOwnerElement: IrElement, kind: IrParameterKind): IrValueParameter {
         return symbolTable.descriptorExtension.declareValueParameter(
             ktElement?.pureStartOffset ?: irOwnerElement.startOffset,
             ktElement?.pureEndOffset ?: irOwnerElement.endOffset,
             IrDeclarationOrigin.DEFINED,
-            descriptor, descriptor.type.toIrType(),
+            descriptor, kind, descriptor.type.toIrType(),
             (descriptor as? ValueParameterDescriptor)?.varargElementType?.toIrType()
         )
     }
@@ -150,21 +145,26 @@ internal class StandaloneDeclarationGenerator(private val context: GeneratorCont
 
         // TODO: KtElements
 
-        irFunction.dispatchReceiverParameter = functionDescriptor.dispatchReceiverParameter?.let {
-            declareParameter(it, null, irFunction)
-        }
-
-        irFunction.extensionReceiverParameter = functionDescriptor.extensionReceiverParameter?.let {
-            declareParameter(it, null, irFunction)
+        functionDescriptor.dispatchReceiverParameter?.let {
+            irFunction.parameters += declareParameter(it, null, irFunction, IrParameterKind.DispatchReceiver)
         }
 
         // Declare all the value parameters up first.
-        irFunction.valueParameters = functionDescriptor.valueParameters.map { valueParameterDescriptor ->
+        val [contextParameters, regularParameters] = functionDescriptor.valueParameters.map { valueParameterDescriptor ->
             val ktParameter = DescriptorToSourceUtils.getSourceFromDescriptor(valueParameterDescriptor) as? KtParameter
-            declareParameter(valueParameterDescriptor, ktParameter, irFunction).also {
+            val kind = if (valueParameterDescriptor.index < functionDescriptor.contextReceiverParameters.size) IrParameterKind.Context else IrParameterKind.Regular
+            declareParameter(valueParameterDescriptor, ktParameter, irFunction, kind).also {
                 it.defaultValue = irFunction.defaultArgumentFactory(it)
             }
+        }.partition {
+            it.kind == IrParameterKind.Context
         }
+
+        irFunction.parameters += contextParameters
+        functionDescriptor.extensionReceiverParameter?.let {
+            irFunction.parameters += declareParameter(it, null, irFunction, IrParameterKind.ExtensionReceiver)
+        }
+        irFunction.parameters += regularParameters
     }
 
     fun generateConstructor(

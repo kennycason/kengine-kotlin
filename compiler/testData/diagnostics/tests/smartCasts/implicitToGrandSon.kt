@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 open class A {
     open fun foo() = "FAIL"
 
@@ -10,3 +10,6 @@ open class B : A()
 open class C : B() {
     override fun foo() = "OK"
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, isExpression, override, smartcast,
+stringLiteral, thisExpression */

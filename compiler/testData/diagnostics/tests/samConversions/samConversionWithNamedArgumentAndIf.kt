@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67311
 
 fun interface Callable<in T, out R> {
@@ -16,3 +16,6 @@ fun runTest() {
         }
     )
 }
+
+/* GENERATED_FIR_TAGS: funInterface, functionDeclaration, ifExpression, in, interfaceDeclaration, lambdaLiteral,
+nullableType, operator, out, samConversion, stringLiteral, typeParameter */

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // MODULE: m1
 // FILE: a.kt
@@ -33,51 +34,25 @@ import p.*
 
 fun test2() {
     propPublic
-    <!INVISIBLE_MEMBER!>propInternal<!>
-    <!INVISIBLE_MEMBER!>propPrivate<!>
+    <!INVISIBLE_REFERENCE!>propInternal<!>
+    <!INVISIBLE_REFERENCE!>propPrivate<!>
     funPublic()
-    <!INVISIBLE_MEMBER!>funInternal<!>()
-    <!INVISIBLE_MEMBER!>funPrivate<!>()
+    <!INVISIBLE_REFERENCE!>funInternal<!>()
+    <!INVISIBLE_REFERENCE!>funPrivate<!>()
     ClassPublic()
-    <!INVISIBLE_MEMBER!>ClassInternal<!>()
-    <!INVISIBLE_MEMBER!>ClassPrivate<!>()
+    <!INVISIBLE_REFERENCE!>ClassInternal<!>()
+    <!INVISIBLE_REFERENCE!>ClassPrivate<!>()
 
     val inst = A()
     inst.propPublic
-    inst.<!INVISIBLE_MEMBER!>propInternal<!>
-    inst.<!INVISIBLE_MEMBER!>propPrivate<!>
+    inst.<!INVISIBLE_REFERENCE!>propInternal<!>
+    inst.<!INVISIBLE_REFERENCE!>propPrivate<!>
     inst.funPublic()
-    inst.<!INVISIBLE_MEMBER!>funInternal<!>()
-    inst.<!INVISIBLE_MEMBER!>funPrivate<!>()
+    inst.<!INVISIBLE_REFERENCE!>funInternal<!>()
+    inst.<!INVISIBLE_REFERENCE!>funPrivate<!>()
     inst.ClassPublic()
-    inst.<!INVISIBLE_MEMBER!>ClassInternal<!>()
-    inst.<!INVISIBLE_MEMBER!>ClassPrivate<!>()
+    inst.<!INVISIBLE_REFERENCE!>ClassInternal<!>()
+    inst.<!INVISIBLE_REFERENCE!>ClassPrivate<!>()
 }
 
-// MODULE: m3(m2)
-// FILE: c.kt
-
-import <!UNRESOLVED_REFERENCE!>p<!>.*
-
-fun test3() {
-    <!UNRESOLVED_REFERENCE!>propPublic<!>
-    <!UNRESOLVED_REFERENCE!>propInternal<!>
-    <!UNRESOLVED_REFERENCE!>propPrivate<!>
-    <!UNRESOLVED_REFERENCE!>funPublic<!>()
-    <!UNRESOLVED_REFERENCE!>funInternal<!>()
-    <!UNRESOLVED_REFERENCE!>funPrivate<!>()
-    <!UNRESOLVED_REFERENCE!>ClassPublic<!>()
-    <!UNRESOLVED_REFERENCE!>ClassInternal<!>()
-    <!UNRESOLVED_REFERENCE!>ClassPrivate<!>()
-
-    val inst = <!UNRESOLVED_REFERENCE!>A<!>()
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>propPublic<!>
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>propInternal<!>
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>propPrivate<!>
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>funPublic<!>()
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>funInternal<!>()
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>funPrivate<!>()
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>ClassPublic<!>()
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>ClassInternal<!>()
-    <!DEBUG_INFO_ELEMENT_WITH_ERROR_TYPE!>inst<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>ClassPrivate<!>()
-}
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner, localProperty, propertyDeclaration */

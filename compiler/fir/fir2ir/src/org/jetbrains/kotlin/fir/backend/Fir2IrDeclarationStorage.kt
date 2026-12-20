@@ -10,38 +10,43 @@ import org.jetbrains.kotlin.builtins.StandardNames.DATA_CLASS_COPY
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.fileClasses.JvmFileClassUtil
 import org.jetbrains.kotlin.fir.*
-import org.jetbrains.kotlin.fir.analysis.checkers.getContainingClassSymbol
-import org.jetbrains.kotlin.fir.analysis.checkers.isVisibleInClass
 import org.jetbrains.kotlin.fir.backend.generators.isExternalParent
 import org.jetbrains.kotlin.fir.backend.utils.ConversionTypeOrigin
-import org.jetbrains.kotlin.fir.backend.utils.contextReceiversForFunctionOrContainingProperty
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticProperty
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.descriptors.FirBuiltInsPackageFragment
 import org.jetbrains.kotlin.fir.descriptors.FirModuleDescriptor
+import org.jetbrains.kotlin.fir.lazy.Fir2IrLazyClass
 import org.jetbrains.kotlin.fir.lazy.Fir2IrLazyConstructor
 import org.jetbrains.kotlin.fir.lazy.Fir2IrLazyProperty
 import org.jetbrains.kotlin.fir.lazy.Fir2IrLazySimpleFunction
 import org.jetbrains.kotlin.fir.resolve.calls.FirSimpleSyntheticPropertySymbol
 import org.jetbrains.kotlin.fir.resolve.getContainingClass
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.resolve.providers.firProvider
 import org.jetbrains.kotlin.fir.resolve.toClassSymbol
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
-import org.jetbrains.kotlin.fir.types.*
+import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
+import org.jetbrains.kotlin.fir.types.ConeClassLikeLookupTag
+import org.jetbrains.kotlin.fir.types.classLikeLookupTagIfAny
+import org.jetbrains.kotlin.fir.types.coneType
+import org.jetbrains.kotlin.fir.types.resolvedType
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin.Companion.FILLED_FOR_UNBOUND_SYMBOL
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
+import org.jetbrains.kotlin.ir.declarations.impl.IrModuleFragmentImpl
 import org.jetbrains.kotlin.ir.expressions.IrSyntheticBodyKind
 import org.jetbrains.kotlin.ir.irFlag
 import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.symbols.impl.*
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.classOrNull
-import org.jetbrains.kotlin.ir.util.createParameterDeclarations
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.load.kotlin.FacadeClassSource
 import org.jetbrains.kotlin.name.FqName
@@ -50,6 +55,7 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.resolve.jvm.JvmClassName
 import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedContainerAbiStability
 import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedContainerSource
+import org.jetbrains.kotlin.serialization.deserialization.descriptors.PreReleaseInfo
 import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
@@ -61,12 +67,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 class Fir2IrDeclarationStorage(
     private val c: Fir2IrComponents,
-    private val sourceModuleDescriptor: FirModuleDescriptor,
+    private val sourceModule: IrModuleFragment,
     commonMemberStorage: Fir2IrCommonMemberStorage
 ) : Fir2IrComponents by c {
 
     private val fragmentCache: ConcurrentHashMap<FqName, ExternalPackageFragments> = ConcurrentHashMap()
-    private val moduleDescriptorCache: ConcurrentHashMap<FirModuleData, FirModuleDescriptor> = ConcurrentHashMap()
+    private val irModuleCache: ConcurrentHashMap<FirModuleData, IrModuleFragment> = ConcurrentHashMap()
 
     private class ExternalPackageFragments(
         val fragmentsForDependencies: ConcurrentHashMap<FirModuleData, IrExternalPackageFragment>,
@@ -78,8 +84,13 @@ class Fir2IrDeclarationStorage(
 
     private val scriptCache: ConcurrentHashMap<FirScript, IrScript> = ConcurrentHashMap()
 
+    private val replSnippetCache: ConcurrentHashMap<FirReplSnippet, IrReplSnippet> = ConcurrentHashMap()
+
     class DataClassGeneratedFunctionsStorage {
         var hashCodeSymbol: IrSimpleFunctionSymbol? = null
+            set(value) {
+                field = value
+            }
         var toStringSymbol: IrSimpleFunctionSymbol? = null
         var equalsSymbol: IrSimpleFunctionSymbol? = null
     }
@@ -101,7 +112,7 @@ class Fir2IrDeclarationStorage(
          * That's why, we are using original java function as a key in that case.
          */
         data class SyntheticPropertyKey(
-            val originalFunction: FirSimpleFunction,
+            val originalFunction: FirNamedFunction,
             val dispatchReceiverLookupTag: ConeClassLikeLookupTag?,
         )
 
@@ -150,25 +161,21 @@ class Fir2IrDeclarationStorage(
     @Suppress("unused")
     @DelicateDeclarationStorageApi
     fun forEachCachedDeclarationSymbol(block: (IrSymbol) -> Unit) {
-        functionCache.values.forEachWithRemapping(symbolsMappingForLazyClasses::remapFunctionSymbol, block)
+        functionCache.values.forEachSkipFakeOverrides(block)
         constructorCache.values.forEach(block)
-        propertyCache.normal.values.forEachWithRemapping(symbolsMappingForLazyClasses::remapPropertySymbol, block)
-        propertyCache.synthetic.values.forEachWithRemapping(symbolsMappingForLazyClasses::remapPropertySymbol, block)
-        getterForPropertyCache.values.forEachWithRemapping(symbolsMappingForLazyClasses::remapFunctionSymbol, block)
-        setterForPropertyCache.values.forEachWithRemapping(symbolsMappingForLazyClasses::remapFunctionSymbol, block)
+        propertyCache.normal.values.forEachSkipFakeOverrides(block)
+        propertyCache.synthetic.values.forEachSkipFakeOverrides(block)
+        getterForPropertyCache.values.forEachSkipFakeOverrides(block)
+        setterForPropertyCache.values.forEachSkipFakeOverrides(block)
         backingFieldForPropertyCache.values.forEach(block)
         propertyForBackingFieldCache.values.forEach(block)
         delegateVariableForPropertyCache.values.forEach(block)
     }
 
-    private inline fun <S : IrSymbol> Collection<S>.forEachWithRemapping(remapper: (S) -> S, block: (S) -> Unit) {
+    private inline fun <S : IrSymbol> Collection<S>.forEachSkipFakeOverrides(block: (S) -> Unit) {
         for (symbol in this) {
-            val updatedSymbol = if (symbol is IrFakeOverrideSymbolBase<*, *, *>) {
-                remapper(symbol)
-            } else {
-                symbol
-            }
-            block(updatedSymbol)
+            if (symbol is IrFakeOverrideSymbolBase<*, *, *>) continue
+            block(symbol)
         }
     }
 
@@ -191,15 +198,15 @@ class Fir2IrDeclarationStorage(
         val parentIsExpect: Boolean,
     ) {
         companion object {
+            context(c: Fir2IrComponents)
             operator fun invoke(
                 originalSymbol: FirCallableSymbol<*>,
-                dispatchReceiverLookupTag: ConeClassLikeLookupTag,
-                c: Fir2IrComponents
+                dispatchReceiverLookupTag: ConeClassLikeLookupTag
             ): FakeOverrideIdentifier {
                 return FakeOverrideIdentifier(
                     originalSymbol,
                     dispatchReceiverLookupTag,
-                    dispatchReceiverLookupTag.toRegularClassSymbol(c.session)?.isExpect == true
+                    dispatchReceiverLookupTag.toRegularClassSymbol()?.isExpect == true
                 )
             }
         }
@@ -211,19 +218,19 @@ class Fir2IrDeclarationStorage(
     private val delegatedClassesMap: MutableMap<IrClassSymbol, MutableMap<IrClassSymbol, IrFieldSymbol>> = commonMemberStorage.delegatedClassesInfo
     private val firClassesWithInheritanceByDelegation: MutableSet<FirClass> = commonMemberStorage.firClassesWithInheritanceByDelegation
 
-    private val localStorage: Fir2IrLocalCallableStorage by threadLocal { Fir2IrLocalCallableStorage() }
+    private val localStorage: Fir2IrLocalCallableStorage by threadLocal {
+        Fir2IrLocalCallableStorage(commonMemberStorage.localCallableCache)
+    }
 
     // TODO: move to common storage
     private val propertyForFieldCache: ConcurrentHashMap<FirField, IrPropertySymbol> = ConcurrentHashMap()
 
     // ------------------------------------ package fragments ------------------------------------
 
-    fun getDependenciesModuleDescriptor(moduleData: FirModuleData): FirModuleDescriptor {
-        return moduleDescriptorCache.getOrPut(moduleData) {
-            FirModuleDescriptor.createDependencyModuleDescriptor(
-                moduleData,
-                sourceModuleDescriptor.builtIns
-            )
+    fun getDependenciesIrModule(moduleData: FirModuleData): IrModuleFragment {
+        return irModuleCache.getOrPut(moduleData) {
+            val moduleDescriptor = FirModuleDescriptor.createDependencyModuleDescriptor(moduleData, sourceModule.descriptor.builtIns)
+            IrModuleFragmentImpl(moduleDescriptor)
         }
     }
 
@@ -243,7 +250,7 @@ class Fir2IrDeclarationStorage(
     ): IrExternalPackageFragment {
         val isBuiltIn = allowBuiltins && fqName in BUILT_INS_PACKAGE_FQ_NAMES
         val fragments = fragmentCache.getOrPut(fqName) {
-            val fragmentForPrecompiledBinaries = callablesGenerator.createExternalPackageFragment(fqName, sourceModuleDescriptor)
+            val fragmentForPrecompiledBinaries = callablesGenerator.createExternalPackageFragment(fqName, sourceModule)
             ExternalPackageFragments(ConcurrentHashMap(), ConcurrentHashMap(), fragmentForPrecompiledBinaries)
         }
         // Make sure that external package fragments have a different module descriptor. The module descriptors are compared
@@ -252,14 +259,14 @@ class Fir2IrDeclarationStorage(
         return when (firOrigin) {
             FirDeclarationOrigin.Precompiled -> fragments.fragmentForPrecompiledBinaries
             else -> {
-                val moduleDescriptor = getDependenciesModuleDescriptor(moduleData)
+                val irModule = getDependenciesIrModule(moduleData)
                 if (isBuiltIn) {
                     fragments.builtinFragmentsForDependencies.getOrPut(moduleData) {
-                        callablesGenerator.createExternalPackageFragment(FirBuiltInsPackageFragment(fqName, moduleDescriptor))
+                        callablesGenerator.createExternalPackageFragment(fqName, irModule, ::FirBuiltInsPackageFragment)
                     }
                 } else {
                     fragments.fragmentsForDependencies.getOrPut(moduleData) {
-                        callablesGenerator.createExternalPackageFragment(fqName, moduleDescriptor)
+                        callablesGenerator.createExternalPackageFragment(fqName, irModule)
                     }
                 }
             }
@@ -278,12 +285,13 @@ class Fir2IrDeclarationStorage(
 
     private class NonCachedSourceFacadeContainerSource(
         override val className: JvmClassName,
-        override val facadeClassName: JvmClassName?
+        override val facadeClassName: JvmClassName?,
     ) : DeserializedContainerSource, FacadeClassSource {
         override val incompatibility get() = null
-        override val isPreReleaseInvisible get() = false
+        override val preReleaseInfo: PreReleaseInfo get() = PreReleaseInfo.DEFAULT_VISIBLE
         override val abiStability get() = DeserializedContainerAbiStability.STABLE
         override val presentableString get() = className.internalName
+        override val jvmClassName: JvmClassName? get() = null
 
         override fun getContainingFile(): SourceFile = SourceFile.NO_SOURCE_FILE
     }
@@ -294,12 +302,12 @@ class Fir2IrDeclarationStorage(
         function: FirFunction,
         fakeOverrideOwnerLookupTag: ConeClassLikeLookupTag? = null,
     ): IrSimpleFunctionSymbol? {
-        return if (function is FirSimpleFunction) getCachedIrFunctionSymbol(function, fakeOverrideOwnerLookupTag)
+        return if (function is FirNamedFunction) getCachedIrFunctionSymbol(function, fakeOverrideOwnerLookupTag)
         else localStorage.getLocalFunctionSymbol(function)
     }
 
     fun getCachedIrFunctionSymbol(
-        function: FirSimpleFunction,
+        function: FirNamedFunction,
         fakeOverrideOwnerLookupTag: ConeClassLikeLookupTag? = null,
     ): IrSimpleFunctionSymbol? {
         if (function.visibility == Visibilities.Local) {
@@ -358,7 +366,7 @@ class Fir2IrDeclarationStorage(
     ): IrSimpleFunctionSymbol {
         if (
             parentIsExternal ||
-            function !is FirSimpleFunction ||
+            function !is FirNamedFunction ||
             !function.isFakeOverrideOrDelegated(fakeOverrideOwnerLookupTag)
         ) {
             return createFunctionSymbol()
@@ -384,6 +392,7 @@ class Fir2IrDeclarationStorage(
             ?: error("IR class for $containingClassLookupTag not found")
     }
 
+    @OptIn(UnsafeDuringIrConstructionAPI::class)
     private fun cacheIrFunctionSymbol(
         function: FirFunction,
         irFunctionSymbol: IrSimpleFunctionSymbol,
@@ -399,7 +408,6 @@ class Fir2IrDeclarationStorage(
                 val key = FakeOverrideIdentifier(
                     originalFunction.symbol,
                     fakeOverrideOwnerLookupTag ?: function.containingClassLookupTag()!!,
-                    c
                 )
                 irForFirSessionDependantDeclarationMap[key] = irFunctionSymbol
             }
@@ -412,9 +420,19 @@ class Fir2IrDeclarationStorage(
                  *
                  * In AA API mode the source-based data class may come as a dependency, which means that even for generated method we
                  *   will create a regular Fir2IrLazyFunction
+                 *
+                 * Additionally in case of pulling declarations from other snippets, they are
                  */
-                require(OperatorNameConventions.isComponentN(name) || name == DATA_CLASS_COPY || configuration.allowNonCachedDeclarations) {
-                    "Only componentN functions should be cached this way, but got: $name"
+                require(
+                    OperatorNameConventions.isComponentN(name) || name == DATA_CLASS_COPY ||
+                            configuration.allowNonCachedDeclarations ||
+                            (irFunctionSymbol.owner.parent as? Fir2IrLazyClass)?.origin == IrDeclarationOrigin.REPL_FROM_OTHER_SNIPPET
+                ) {
+                    buildString {
+                        appendLine("Only componentN functions should be cached this way, but got: ${function.render()}")
+                        appendLine("fakeOverrideOwnerLookupTag: $fakeOverrideOwnerLookupTag")
+                        appendLine("Dispatch receiver: ${function.dispatchReceiverType}")
+                    }
                 }
                 functionCache[function] = irFunctionSymbol
             }
@@ -426,15 +444,19 @@ class Fir2IrDeclarationStorage(
     }
 
     fun <T : IrFunction> T.putParametersInScope(function: FirFunction): T {
-        val contextReceivers = function.contextReceiversForFunctionOrContainingProperty()
+        val contextParameters = function.contextParametersForFunctionOrContainingProperty()
 
-        for ((firParameter, irParameter) in function.valueParameters.zip(valueParameters.drop(contextReceivers.size))) {
+        for ([firParameter, irParameter] in contextParameters.zip(this.parameters.filter { it.kind == IrParameterKind.Context })) {
+            localStorage.putParameter(firParameter, irParameter.symbol)
+        }
+
+        for ([firParameter, irParameter] in function.valueParameters.zip(parameters.filter { it.kind == IrParameterKind.Regular })) {
             localStorage.putParameter(firParameter, irParameter.symbol)
         }
         return this
     }
 
-    internal fun cacheGeneratedFunction(firFunction: FirSimpleFunction, irFunction: IrSimpleFunction) {
+    internal fun cacheGeneratedFunction(firFunction: FirNamedFunction, irFunction: IrSimpleFunction) {
         val containingClass = firFunction.getContainingClass()!!
         val cache = dataClassGeneratedFunctionsCache.computeIfAbsent(containingClass) { DataClassGeneratedFunctionsStorage() }
         val irSymbol = irFunction.symbol
@@ -442,7 +464,12 @@ class Fir2IrDeclarationStorage(
             OperatorNameConventions.EQUALS -> cache.equalsSymbol = irSymbol
             OperatorNameConventions.HASH_CODE -> cache.hashCodeSymbol = irSymbol
             OperatorNameConventions.TO_STRING -> cache.toStringSymbol = irSymbol
-            else -> error("Only toString, hashCode and equals should be cached this way, but got $name")
+            else -> error(
+                buildString {
+                    appendLine("Only componentN functions should be cached this way, but got: ${firFunction.render()}")
+                    appendLine("Dispatch receiver: ${firFunction.dispatchReceiverType}")
+                }
+            )
         }
     }
 
@@ -478,6 +505,7 @@ class Fir2IrDeclarationStorage(
 
         // caching of created constructor is not called here, because `callablesGenerator` calls `cacheIrConstructor` by itself
         val symbol = IrConstructorSymbolImpl()
+        cacheIrConstructorSymbol(constructor, symbol)
         if (potentiallyExternal) {
             val irParent = findIrParent(constructor, fakeOverrideOwnerLookupTag = null)
             if (irParent.isExternalParent()) {
@@ -492,7 +520,6 @@ class Fir2IrDeclarationStorage(
                 }
             }
         }
-        cacheIrConstructorSymbol(constructor, symbol)
 
         return symbol
     }
@@ -518,8 +545,8 @@ class Fir2IrDeclarationStorage(
      */
     @Suppress("KDocUnresolvedReference")
     private data class FirSyntheticPropertyKey(
-        val originalForGetter: FirSimpleFunction,
-        val originalForSetter: FirSimpleFunction?,
+        val originalForGetter: FirNamedFunction,
+        val originalForSetter: FirNamedFunction?,
     ) {
         constructor(property: FirSyntheticProperty) : this(property.getter.delegate, property.setter?.delegate)
     }
@@ -583,7 +610,7 @@ class Fir2IrDeclarationStorage(
         val originalFirProperty = property.unwrapFakeOverridesOrDelegated()
         val originalSymbols = getIrPropertySymbols(originalFirProperty.symbol)
         require(property.isStubPropertyForPureField != true) {
-            "What are we doing here?"
+            "What are we doing here? ${property.render()}"
         }
 
         val containingClassSymbol = findContainingIrClassSymbol(property, fakeOverrideOwnerLookupTag)
@@ -594,7 +621,7 @@ class Fir2IrDeclarationStorage(
 
         val setterSymbol = runIf(property.isVar) {
             val setterIsVisible = property.setter?.let { setter ->
-                fakeOverrideOwnerLookupTag?.toClassSymbol(session)?.fir?.let { containingClass ->
+                fakeOverrideOwnerLookupTag?.toClassSymbol()?.fir?.let { containingClass ->
                     setter.isVisibleInClass(containingClass)
                 }
             } ?: true
@@ -626,7 +653,6 @@ class Fir2IrDeclarationStorage(
             val key = FakeOverrideIdentifier(
                 originalProperty.symbol,
                 fakeOverrideOwnerLookupTag ?: property.containingClassLookupTag()!!,
-                c
             )
             irForFirSessionDependantDeclarationMap[key] = irPropertySymbol
         } else {
@@ -634,12 +660,13 @@ class Fir2IrDeclarationStorage(
         }
     }
 
+    @OptIn(UnsafeDuringIrConstructionAPI::class)
     fun getIrPropertySymbol(
         firPropertySymbol: FirPropertySymbol,
         fakeOverrideOwnerLookupTag: ConeClassLikeLookupTag? = null,
     ): IrSymbol {
         val property = prepareProperty(firPropertySymbol.fir)
-        if (property.isLocal) {
+        if (property.symbol is FirLocalPropertySymbol) {
             return localStorage.getDelegatedProperty(property) ?: getIrVariableSymbol(property)
         }
         getCachedIrPropertySymbol(property, fakeOverrideOwnerLookupTag)?.let { return it }
@@ -748,7 +775,7 @@ class Fir2IrDeclarationStorage(
 
             originalField.isJavaOrEnhancement -> getIrPropertySymbolForJavaField(field, fakeOverrideOwnerLookupTag)
 
-            else -> errorWithAttachment("Unknown field kind. Only java fields and fields for supertype delegation are supported") {
+            else -> errorWithAttachment("Unknown field kind. Only java fields and fields for supertype delegation are supported: ${field.render()}") {
                 withFirEntry("field", field)
                 withFirEntry("originalField", originalField)
             }
@@ -798,7 +825,7 @@ class Fir2IrDeclarationStorage(
 
         if (staticFakeOverride && !parentIsExternal) {
             errorWithAttachment(
-                "Fake-overrides for static field in non-external classes are not allowed",
+                "Fake-overrides for static field in non-external classes are not allowed: ${field.render()}",
                 buildAttachment = buildAttachment
             )
         }
@@ -814,7 +841,7 @@ class Fir2IrDeclarationStorage(
         } else {
             requireWithAttachment(
                 irParent.isExternalParent(),
-                { "Non f/o field with non-external parent" },
+                { "Non f/o field with non-external parent: ${field.render()}" },
                 buildAttachment = buildAttachment
             )
 
@@ -854,7 +881,6 @@ class Fir2IrDeclarationStorage(
             val key = FakeOverrideIdentifier(
                 originalField.symbol,
                 fakeOverrideOwnerLookupTag ?: field.containingClassLookupTag()!!,
-                c
             )
             irForFirSessionDependantDeclarationMap[key] = irPropertySymbol
         } else {
@@ -910,12 +936,16 @@ class Fir2IrDeclarationStorage(
         return getIrPropertyForwardedSymbol(firBackingFieldSymbol.fir.propertySymbol.fir)
     }
 
+    internal fun getIrBackingFieldSymbol(firPropertySymbol: FirPropertySymbol): IrSymbol {
+        return getIrPropertyForwardedSymbol(firPropertySymbol.fir)
+    }
+
     fun getIrDelegateFieldSymbol(delegateFieldSymbol: FirDelegateFieldSymbol): IrSymbol {
         return getIrPropertyForwardedSymbol(delegateFieldSymbol.fir)
     }
 
     private fun getIrPropertyForwardedSymbol(fir: FirProperty): IrSymbol {
-        if (fir.isLocal) {
+        if (fir.symbol is FirLocalPropertySymbol) {
             // local property cannot be referenced before declaration, so it's safe to take an owner from the symbol
             @OptIn(UnsafeDuringIrConstructionAPI::class)
             val delegatedProperty = localStorage.getDelegatedProperty(fir)?.owner
@@ -1005,7 +1035,9 @@ class Fir2IrDeclarationStorage(
         val symbols = createLocalDelegatedPropertySymbols(property)
         val irProperty = callablesGenerator.createIrLocalDelegatedProperty(property, irParent, symbols)
         val symbol = irProperty.symbol
-        delegateVariableForPropertyCache[symbol] = irProperty.delegate.symbol
+        val irDelegate = irProperty.delegate
+        requireNotNull(irDelegate) { "Local delegated property ${irProperty.render()} has no delegate" }
+        delegateVariableForPropertyCache[symbol] = irDelegate.symbol
         getterForPropertyCache[symbol] = irProperty.getter.symbol
         irProperty.setter?.let { setterForPropertyCache[symbol] = it.symbol }
         localStorage.putDelegatedProperty(property, symbol)
@@ -1074,7 +1106,7 @@ class Fir2IrDeclarationStorage(
     }
 
     private fun FirCallableDeclaration.computeExternalOrigin(): IrDeclarationOrigin {
-        val containingClass = containingClassLookupTag()?.toRegularClassSymbol(session)
+        val containingClass = containingClassLookupTag()?.toRegularClassSymbol()
         return when (containingClass?.isJavaOrEnhancement) {
             true -> IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB
             else -> IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB
@@ -1093,7 +1125,7 @@ class Fir2IrDeclarationStorage(
         }
 
         getCachedIrFunctionSymbol(function, fakeOverrideOwnerLookupTag)?.let { return it }
-        if (function is FirSimpleFunction && !isLocal) {
+        if (function is FirNamedFunction && !isLocal) {
             val irParent = findIrParent(function, fakeOverrideOwnerLookupTag)
             if (irParent?.isExternalParent() == true) {
                 val symbol = createMemberFunctionSymbol(function, fakeOverrideOwnerLookupTag, parentIsExternal = true)
@@ -1149,7 +1181,6 @@ class Fir2IrDeclarationStorage(
             val key = FakeOverrideIdentifier(
                 declaration.unwrapFakeOverridesOrDelegated().symbol,
                 fakeOverrideOwnerLookupTag ?: declaration.containingClassLookupTag()!!,
-                c
             )
             irForFirSessionDependantDeclarationMap[key]?.let { return it as IS }
         } else {
@@ -1206,8 +1237,10 @@ class Fir2IrDeclarationStorage(
 
     @LeakedDeclarationCaches
     private fun fillUnboundSymbols(cache: Map<out FirCallableDeclaration, IrSymbol>) {
-        for ((firDeclaration, irSymbol) in cache) {
+        for ([firDeclaration, irSymbol] in cache) {
             if (irSymbol.isBound) continue
+            // To generate a declaration, we should assure its signature resolve is over here (KT-70856)
+            firDeclaration.lazyResolveToPhase(FirResolvePhase.ANNOTATION_ARGUMENTS)
             generateDeclaration(firDeclaration.symbol)
         }
     }
@@ -1229,6 +1262,7 @@ class Fir2IrDeclarationStorage(
             is FirNamedFunctionSymbol -> createAndCacheIrFunction(
                 originalSymbol.fir,
                 irParent,
+                predefinedOrigin = FILLED_FOR_UNBOUND_SYMBOL,
                 fakeOverrideOwnerLookupTag = null
             )
 
@@ -1250,6 +1284,20 @@ class Fir2IrDeclarationStorage(
         }
     }
 
+    // ------------------------------------ REPL snippets ------------------------------------
+
+    fun getCachedIrReplSnippet(snippet: FirReplSnippet): IrReplSnippet? {
+        return replSnippetCache[snippet]
+    }
+
+    fun createIrReplSnippet(snippet: FirReplSnippet): IrReplSnippet {
+        getCachedIrReplSnippet(snippet)?.let { error("IrReplSnippet already created: ${snippet.render()}") }
+        val symbol = IrReplSnippetSymbolImpl()
+        return callablesGenerator.createIrReplSnippet(snippet, symbol).also {
+            replSnippetCache[snippet] = it
+        }
+    }
+
     // ------------------------------------ scoping ------------------------------------
 
     fun enterScope(symbol: IrSymbol) {
@@ -1258,7 +1306,8 @@ class Fir2IrDeclarationStorage(
             symbol is IrAnonymousInitializerSymbol ||
             symbol is IrPropertySymbol ||
             symbol is IrEnumEntrySymbol ||
-            symbol is IrScriptSymbol
+            symbol is IrScriptSymbol ||
+            symbol is IrReplSnippetSymbol
         ) {
             localStorage.enterCallable()
         }
@@ -1270,12 +1319,14 @@ class Fir2IrDeclarationStorage(
             symbol is IrAnonymousInitializerSymbol ||
             symbol is IrPropertySymbol ||
             symbol is IrEnumEntrySymbol ||
-            symbol is IrScriptSymbol
+            symbol is IrScriptSymbol ||
+            symbol is IrReplSnippetSymbol
         ) {
+            @OptIn(LeakedDeclarationCaches::class)
             if (configuration.allowNonCachedDeclarations) {
                 // See KDoc to `fillUnboundSymbols` function
-                @OptIn(LeakedDeclarationCaches::class)
                 fillUnboundSymbols(localStorage.lastCache.localFunctions)
+                extensions.preserveLocalScope(symbol, localStorage.lastCache)
             }
             localStorage.leaveCallable()
         }
@@ -1368,7 +1419,7 @@ class Fir2IrDeclarationStorage(
                         source = containerSource
                     ).apply {
                         parent = parentPackage
-                        createParameterDeclarations()
+                        createThisReceiverParameter()
                         this.isNonCachedSourceFileFacade = true
                     }
                 }
@@ -1387,7 +1438,7 @@ class Fir2IrDeclarationStorage(
         val callableOrigin = callableDeclaration.origin
         val parentLookupTag = fakeOverrideOwnerLookupTag ?: callableDeclaration.containingClassLookupTag()
         return findIrParent(
-            callableId.packageName,
+            callableId!!.packageName,
             parentLookupTag,
             firBasedSymbol,
             callableOrigin
@@ -1425,7 +1476,7 @@ private object IsStubPropertyForPureFieldKey : FirDeclarationDataKey()
 
 internal var FirProperty.isStubPropertyForPureField: Boolean? by FirDeclarationDataRegistry.data(IsStubPropertyForPureFieldKey)
 
-internal var IrClass.isNonCachedSourceFileFacade: Boolean by irFlag(followAttributeOwner = false)
+internal var IrClass.isNonCachedSourceFileFacade: Boolean by irFlag(copyByDefault = false)
 
 /**
  * Opt-in to this annotation indicates that some code uses annotated function but it actually shouldn't

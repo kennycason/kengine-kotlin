@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +MultiPlatformProjects
 // MODULE: m1-common
 // FILE: common.kt
@@ -21,7 +22,7 @@ expect interface My {
 
 <!ABSTRACT_MEMBER_NOT_IMPLEMENTED!>class MyImpl1<!>: My
 
-class MyImpl2: My {
+<!ABSTRACT_MEMBER_NOT_IMPLEMENTED!>class MyImpl2<!>: My {
     override fun foo() {}
     override val f = 0
     override val e = 1
@@ -35,3 +36,6 @@ expect interface Outer {
         fun foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, expect, functionDeclaration, getter, integerLiteral, interfaceDeclaration,
+nestedClass, override, propertyDeclaration, stringLiteral */

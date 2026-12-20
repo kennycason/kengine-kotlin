@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-45796
 
 // MODULE: m1-common
@@ -8,7 +10,7 @@ expect sealed class SealedClass() {
 }
 
 fun whenForExpectSealed(s: SealedClass): Int {
-    return <!EXPECT_TYPE_IN_WHEN_WITHOUT_ELSE, NO_ELSE_IN_WHEN!>when<!> (s) { // should be error, because actual sealed class may add more implementations
+    return <!NO_ELSE_IN_WHEN!>when<!> (s) { // should be error, because actual sealed class may add more implementations
         is SealedClass.Nested.NestedDeeper -> 7
         is SealedClass.Nested -> 8
     }
@@ -27,3 +29,6 @@ fun whenForSealed(s: SealedClass): Int {
         is SealedClass.Nested -> 8
     }
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, integerLiteral, isExpression, nestedClass,
+primaryConstructor, sealed, smartcast, whenExpression, whenWithSubject */

@@ -5,8 +5,9 @@
 
 package org.jetbrains.kotlin.fir.analysis.wasm.checkers.declaration
 
-import org.jetbrains.kotlin.KtFakeSourceElement
+import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.FirFunctionTypeParameter
@@ -18,13 +19,16 @@ import org.jetbrains.kotlin.fir.analysis.wasm.checkers.hasValidJsCodeBody
 import org.jetbrains.kotlin.fir.analysis.wasm.checkers.isJsExportedDeclaration
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.isEffectivelyExternal
+import org.jetbrains.kotlin.fir.declarations.utils.isExpect
+import org.jetbrains.kotlin.fir.isEnabled
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.WasmStandardClassIds
 
 object FirWasmJsInteropTypesChecker : FirBasicDeclarationChecker(MppCheckerKind.Platform) {
-    override fun check(declaration: FirDeclaration, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirDeclaration) {
         val session = context.session
 
         fun isExternalJsInteropDeclaration(): Boolean {
@@ -35,7 +39,7 @@ object FirWasmJsInteropTypesChecker : FirBasicDeclarationChecker(MppCheckerKind.
 
         fun isJsCodeDeclaration(): Boolean {
             return when (declaration) {
-                is FirSimpleFunction -> declaration.hasValidJsCodeBody()
+                is FirNamedFunction -> declaration.hasValidJsCodeBody()
                 is FirProperty -> declaration.hasValidJsCodeBody()
                 else -> false
             }
@@ -50,12 +54,20 @@ object FirWasmJsInteropTypesChecker : FirBasicDeclarationChecker(MppCheckerKind.
             return
         }
 
+        if (declaration is FirFunction && isJsExportedDeclaration(declaration, session)) {
+            if (LanguageFeature.ContextParameters.isEnabled()) {
+                if (declaration.contextParameters.isNotEmpty()) {
+                    reporter.reportOn(declaration.source, FirWasmErrors.EXPORT_DECLARATION_WITH_CONTEXT_PARAMETERS)
+                }
+            }
+        }
+
         // filter out compiler-generated declarations (data/enum methods, property accessors, primary constructors, etc.) to prevent
         // 1) reporting excessive diagnostics
         //    (e.g. on generated methods of external enum classes (which are handled by another checker))
         // 2) reporting duplicate diagnostics
         //    (e.g. on properties with generated accessors and type parameters of classes with generated primary constructors)
-        if (declaration.source is KtFakeSourceElement) return
+        if (declaration.source?.kind is KtFakeSourceElementKind) return
 
         fun ConeKotlinType.isSupportedInJsInterop(position: Position): Boolean {
             if (isUnit || isNothing) {
@@ -75,14 +87,18 @@ object FirWasmJsInteropTypesChecker : FirBasicDeclarationChecker(MppCheckerKind.
             // (and their parameter and return types should be checked separately)
             if (isBasicFunctionType(session)) return true
 
+            val classSymbol = this.toRegularClassSymbol() ?: return false
+            // if type is expect then it could be actualized to an acceptable type at the platform
+            if (classSymbol.isExpect) return true
+
             // aside from the aforementioned cases, only external types are supported
-            return toRegularClassSymbol(session)?.isEffectivelyExternal(session) == true
+            return classSymbol.isEffectivelyExternal(session)
         }
 
         fun FirTypeRef.checkSupportInJsInterop(position: Position, fallbackSource: KtSourceElement?) {
             val type = coneType.let {
                 val unexpandedType = if (position == Position.VARARG_VALUE_PARAMETER_TYPE) it.varargElementType() else it
-                unexpandedType.fullyExpandedType(session)
+                unexpandedType.fullyExpandedType()
             }
 
             if (!type.isSupportedInJsInterop(position)) {
@@ -90,8 +106,7 @@ object FirWasmJsInteropTypesChecker : FirBasicDeclarationChecker(MppCheckerKind.
                     source ?: fallbackSource,
                     FirWasmErrors.WRONG_JS_INTEROP_TYPE,
                     type,
-                    position.description,
-                    context
+                    position.description
                 )
                 return
             }

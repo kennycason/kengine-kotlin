@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 
 /**
  * KDoc for Foo1
@@ -46,3 +45,6 @@ public class WithNested {
 
 enum class Foo { A, B }
 public enum class Bar { A, B }
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, enumDeclaration, enumEntry, functionDeclaration, inner, integerLiteral,
+nestedClass, primaryConstructor, propertyDeclaration */

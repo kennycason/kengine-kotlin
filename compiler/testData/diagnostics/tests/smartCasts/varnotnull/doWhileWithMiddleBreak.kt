@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun x(): Boolean { return true }
 
 public fun foo(pp: String?): Int {
@@ -11,3 +11,6 @@ public fun foo(pp: String?): Int {
     // Smart cast is NOT possible here
     return p<!UNSAFE_CALL!>.<!>length
 }
+
+/* GENERATED_FIR_TAGS: assignment, break, checkNotNullCall, doWhileLoop, equalityExpression, functionDeclaration,
+ifExpression, localProperty, nullableType, propertyDeclaration, smartcast, stringLiteral */

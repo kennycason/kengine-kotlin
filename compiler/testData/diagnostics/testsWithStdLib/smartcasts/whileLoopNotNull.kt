@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 
 fun Int?.swap(): Int = 1
@@ -17,6 +18,9 @@ fun test() {
             val tmp = x.swap()
             x = tmp
         }
-        x<!UNSAFE_CALL!>.<!>plus(1)
+        x.plus(1)
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, equalityExpression, funWithExtensionReceiver, functionDeclaration, ifExpression,
+integerLiteral, localProperty, nullableType, propertyDeclaration, smartcast, whileLoop */

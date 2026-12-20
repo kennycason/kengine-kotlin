@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 interface IBase {
@@ -15,3 +15,6 @@ object Test : IBase by Impl
 
 fun Test.<!EXTENSION_SHADOWED_BY_MEMBER!>foo<!>() {}
 val Test.<!EXTENSION_SHADOWED_BY_MEMBER!>bar<!>: Int get() = 42
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, getter, inheritanceDelegation, integerLiteral,
+interfaceDeclaration, objectDeclaration, override, propertyDeclaration, propertyWithExtensionReceiver */

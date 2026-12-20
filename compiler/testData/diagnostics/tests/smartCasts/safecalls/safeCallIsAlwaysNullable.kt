@@ -1,4 +1,4 @@
-// LANGUAGE: +SafeCallsAreAlwaysNullable
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-46860
 
 interface A {
@@ -9,12 +9,15 @@ fun takeInt(x: Int) {}
 
 fun test_1(a: A) {
     val x = <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.Int?")!>a<!UNNECESSARY_SAFE_CALL!>?.<!>foo()<!>
-    takeInt(<!TYPE_MISMATCH!>x<!>) // should be an error
+    takeInt(<!ARGUMENT_TYPE_MISMATCH!>x<!>) // should be an error
 }
 
 fun test_2(a: A?) {
     if (a != null) {
         val x = <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.Int?")!>a<!UNNECESSARY_SAFE_CALL!>?.<!>foo()<!>
-        takeInt(<!TYPE_MISMATCH!>x<!>) // should be an error
+        takeInt(<!ARGUMENT_TYPE_MISMATCH!>x<!>) // should be an error
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, ifExpression, interfaceDeclaration, localProperty,
+nullableType, propertyDeclaration, safeCall, smartcast */

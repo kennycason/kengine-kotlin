@@ -1,17 +1,21 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-69632
 // MODULE: common
-expect class <!NO_ACTUAL_FOR_EXPECT!>A<!>
-expect class <!NO_ACTUAL_FOR_EXPECT, NO_ACTUAL_FOR_EXPECT{JVM}!>B<!>
+expect class A
+expect class B
 
-expect fun <!NO_ACTUAL_FOR_EXPECT, NO_ACTUAL_FOR_EXPECT{JVM}, NO_ACTUAL_FOR_EXPECT{JVM}!>commonFun<!><!NO_ACTUAL_FOR_EXPECT{JVM}!>(a: <!RECURSIVE_TYPEALIAS_EXPANSION{JVM}, RECURSIVE_TYPEALIAS_EXPANSION{JVM}!>A<!>)<!>
+expect fun commonFun(a: A)
 
 // MODULE: intermediate1()()(common)
-actual typealias A = <!RECURSIVE_TYPEALIAS_EXPANSION{JVM}, RECURSIVE_TYPEALIAS_EXPANSION{JVM}!>B<!>
+actual typealias A = B
 
 // MODULE: intermediate2()()(intermediate1)
-actual typealias B = <!RECURSIVE_TYPEALIAS_EXPANSION, RECURSIVE_TYPEALIAS_EXPANSION{JVM}!>A<!>
+actual typealias B = <!RECURSIVE_TYPEALIAS_EXPANSION!>A<!>
 
 // MODULE: main()()(intermediate2)
-actual fun commonFun<!ACTUAL_WITHOUT_EXPECT!>(a: <!RECURSIVE_TYPEALIAS_EXPANSION!>A<!>)<!> {}
+actual fun commonFun(a: A) {}
 
 fun test() { <!UNRESOLVED_REFERENCE!>A<!>(); <!UNRESOLVED_REFERENCE!>B<!>(); }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, typeAliasDeclaration */

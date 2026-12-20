@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // WITH_STDLIB
 
@@ -24,3 +23,6 @@ fun main() {
         listOf("")
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, interfaceDeclaration, javaFunction, lambdaLiteral,
+localProperty, propertyDeclaration, stringLiteral */

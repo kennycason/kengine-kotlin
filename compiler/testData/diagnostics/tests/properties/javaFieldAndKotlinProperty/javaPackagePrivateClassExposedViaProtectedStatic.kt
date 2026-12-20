@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: -ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty
 // ISSUE: KT-56386
 
@@ -20,12 +21,15 @@ import p.JavaWrapper
 
 class KotlinWrapper : JavaWrapper() {
     protected class KotlinDerived : JavaDerived() {
-        private val foo = "FAIL"
+        private val <!PROPERTY_HIDES_JAVA_FIELD!>foo<!> = "FAIL"
     }
 
-    fun bar() = KotlinDerived().foo
+    fun bar() = KotlinDerived().<!JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY!>foo<!>
 }
 
 fun box(): String {
     return KotlinWrapper().bar()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, javaProperty, javaType, nestedClass,
+propertyDeclaration, stringLiteral */

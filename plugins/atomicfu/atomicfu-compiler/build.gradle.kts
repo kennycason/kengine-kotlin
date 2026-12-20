@@ -1,3 +1,4 @@
+import org.gradle.kotlin.dsl.support.serviceOf
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
@@ -5,43 +6,48 @@ import org.jetbrains.kotlin.gradle.targets.js.KotlinJsCompilerAttribute
 import org.jetbrains.kotlin.konan.target.HostManager
 
 description = "Atomicfu Compiler Plugin"
+val buildFeatures = serviceOf<BuildFeatures>()
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("d8-configuration")
+    id("test-inputs-check")
+    id("java-test-fixtures")
 }
 
-// WARNING: Native target is host-dependent. Re-running the same build on another host OS may bring to a different result.
+// WARNING: Native target is host-dependent. Re-running the same build on another host OS may give a different result.
 val nativeTargetName = HostManager.host.name
 
-val antLauncherJar by configurations.creating
-val testJsRuntime by configurations.creating {
+val antLauncherJar = configurations.create("antLauncherJar")
+val testJsRuntime = configurations.create("testJsRuntime") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_RUNTIME))
         attribute(KotlinPlatformType.attribute, KotlinPlatformType.js)
     }
 }
 
-val atomicfuJsClasspath by configurations.creating {
+val atomicfuJsClasspath = configurations.create("atomicfuJsClasspath") {
     attributes {
         attribute(KotlinPlatformType.attribute, KotlinPlatformType.js)
         attribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
     }
 }
 
-val atomicfuJvmClasspath by configurations.creating
+val atomicfuJvmClasspath = configurations.create("atomicfuJvmClasspath")
 
-val atomicfuNativeKlib by configurations.creating {
+val atomicfuNativeKlib = configurations.create("atomicfuNativeKlib") {
     attributes {
         attribute(KotlinPlatformType.attribute, KotlinPlatformType.native)
-        // WARNING: Native target is host-dependent. Re-running the same build on another host OS may bring to a different result.
+        // WARNING: Native target is host-dependent. Re-running the same build on another host OS may give a different result.
         attribute(KotlinNativeTarget.konanTargetAttribute, nativeTargetName)
         attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_API))
         attribute(KotlinPlatformType.attribute, KotlinPlatformType.native)
     }
 }
 
-val atomicfuJsIrRuntimeForTests by configurations.creating {
+val atomicfuJsIrRuntimeForTests = configurations.create("atomicfuJsIrRuntimeForTests") {
     attributes {
         attribute(KotlinPlatformType.attribute, KotlinPlatformType.js)
         attribute(KotlinJsCompilerAttribute.jsCompilerAttribute, KotlinJsCompilerAttribute.ir)
@@ -49,11 +55,7 @@ val atomicfuJsIrRuntimeForTests by configurations.creating {
     }
 }
 
-val atomicfuCompilerPluginForTests by configurations.creating
-
-repositories {
-    mavenCentral()
-}
+val atomicfuCompilerPluginForTests = configurations.create("atomicfuCompilerPluginForTests")
 
 dependencies {
     compileOnly(intellijCore())
@@ -68,61 +70,63 @@ dependencies {
     compileOnly(project(":compiler:fir:entrypoint"))
 
     compileOnly(project(":compiler:plugin-api"))
-    compileOnly(project(":compiler:cli-common"))
+    compileOnly(project(":compiler:cli-base"))
     compileOnly(project(":compiler:frontend"))
     compileOnly(project(":compiler:backend"))
     compileOnly(project(":compiler:ir.backend.common"))
 
-    compileOnly(project(":js:js.frontend"))
-    compileOnly(project(":js:js.translator"))
     compileOnly(project(":compiler:backend.js"))
 
     compileOnly(project(":compiler:backend.jvm"))
     compileOnly(project(":compiler:ir.tree"))
+    compileOnly(project(":native:native.config"))
+
+    compileOnly(project(":core:descriptors"))
+    compileOnly(project(":core:language.targets.jvm"))
 
     compileOnly(kotlinStdlib())
 
-    testApi(projectTests(":compiler:tests-common"))
-    testApi(projectTests(":compiler:test-infrastructure"))
-    testApi(projectTests(":compiler:test-infrastructure-utils"))
-    testApi(projectTests(":compiler:tests-compiler-utils"))
-    testApi(projectTests(":compiler:tests-common-new"))
-    testImplementation(projectTests(":generators:test-generator"))
-    testApi(project(":plugins:plugin-sandbox"))
-    testApi(project(":compiler:incremental-compilation-impl"))
-    testApi(projectTests(":compiler:incremental-compilation-impl"))
+    testFixturesApi(testFixtures(project(":compiler:tests-common")))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure")))
+    testFixturesApi(testFixtures(project(":compiler:test-infrastructure-utils")))
+    testFixturesApi(testFixtures(project(":compiler:tests-compiler-utils")))
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesApi(testFixtures(project(":generators:test-generator")))
+    testFixturesApi(project(":plugins:plugin-sandbox"))
+    testFixturesApi(project(":compiler:incremental-compilation-impl"))
+    testFixturesApi(testFixtures(project(":compiler:incremental-compilation-impl")))
 
-    testImplementation(projectTests(":js:js.tests"))
-    testImplementation(libs.junit4)
-    testApi(kotlinTest())
+    testFixturesApi(testFixtures(project(":js:js.tests")))
+    testFixturesApi(kotlinTest())
 
     // Dependencies for Kotlin/Native test infra:
-    if (!kotlinBuildProperties.isInIdeaSync) {
-        testImplementation(projectTests(":native:native.tests"))
+    if (!kotlinBuildProperties.isInIdeaSync.get()) {
+        testFixturesApi(testFixtures(project(":native:native.tests")))
     }
-    testImplementation(project(":native:kotlin-native-utils"))
-    testImplementation(commonDependency("org.jetbrains.teamcity:serviceMessages"))
+    testFixturesApi(project(":compiler:ir.backend.native"))
+    testFixturesApi(project(":native:kotlin-native-utils"))
+    testFixturesApi(testFixtures(project(":native:native.tests:klib-ir-inliner")))
+    testFixturesApi(project(":kotlin-util-klib-abi"))
+    testFixturesApi(commonDependency("org.jetbrains.teamcity:serviceMessages"))
 
     // todo: remove unnecessary dependencies
-    testImplementation(project(":kotlin-compiler-runner-unshaded"))
+    testFixturesApi(project(":kotlin-compiler-runner-unshaded"))
 
-    testImplementation(commonDependency("commons-lang:commons-lang"))
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(projectTests(":compiler:tests-common-new"))
-    testImplementation(projectTests(":compiler:test-infrastructure"))
-    testCompileOnly("org.jetbrains.kotlinx:atomicfu:0.25.0")
+    testFixturesApi(commonDependency("org.apache.commons:commons-lang3"))
+    testFixturesCompileOnly("org.jetbrains.kotlinx:atomicfu:0.25.0")
 
-    testApi(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter.api)
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testImplementation(kotlinStdlib())
+    testImplementation(testFixtures(project(":compiler:tests-compiler-utils")))
     testRuntimeOnly(libs.junit.jupiter.engine)
 
     testRuntimeOnly(kotlinStdlib())
     testRuntimeOnly(project(":kotlin-preloader")) // it's required for ant tests
-    testRuntimeOnly(project(":compiler:backend-common"))
     testRuntimeOnly(commonDependency("org.fusesource.jansi", "jansi"))
 
     atomicfuJsClasspath("org.jetbrains.kotlinx:atomicfu-js:0.25.0") { isTransitive = false }
-    atomicfuJsIrRuntimeForTests(project(":kotlinx-atomicfu-runtime"))  { isTransitive = false }
+    atomicfuJsIrRuntimeForTests(project(":kotlinx-atomicfu-runtime")) { isTransitive = false }
     atomicfuJvmClasspath("org.jetbrains.kotlinx:atomicfu:0.25.0") { isTransitive = false }
     atomicfuNativeKlib("org.jetbrains.kotlinx:atomicfu:0.25.0") { isTransitive = false }
     atomicfuCompilerPluginForTests(project(":kotlin-atomicfu-compiler-plugin"))
@@ -142,6 +146,11 @@ dependencies {
             attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_API))
         }
     }
+    implicitDependencies("org.jetbrains.kotlinx:atomicfu-iossimulatorarm64:0.25.0"){
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_API))
+        }
+    }
     implicitDependencies("org.jetbrains.kotlinx:atomicfu-mingwx64:0.25.0"){
         attributes {
             attribute(Usage.USAGE_ATTRIBUTE, objects.named(KotlinUsages.KOTLIN_API))
@@ -157,66 +166,81 @@ dependencies {
         isTransitive = false
     }
 
-    testImplementation("org.jetbrains.kotlinx:atomicfu:0.25.0")
-
-    testRuntimeOnly(libs.junit.vintage.engine)
+    testFixturesImplementation("org.jetbrains.kotlinx:atomicfu:0.25.0")
 }
 
 optInToExperimentalCompilerApi()
 optInToUnsafeDuringIrConstructionAPI()
 
-val generationRoot = projectDir.resolve("tests-gen")
-
 sourceSets {
     "main" { projectDefault() }
+    "testFixtures" { projectDefault() }
     "test" {
         projectDefault()
-        this.java.srcDir(generationRoot.name)
+        generatedTestDir()
     }
 }
 
-testsJar()
-useD8Plugin()
+optInToK1Deprecation()
 
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    useJUnitPlatform {
-        // Exclude all tests with the "atomicfu-native" tag. They should be launched by another test task.
-        excludeTags("atomicfu-native")
+projectTests {
+    testTask {
+        useJUnitPlatform {
+            // Exclude all tests with the "atomicfu-native" tag. They should be launched by another test task.
+            excludeTags("atomicfu-native")
+        }
+        useJsIrBoxTests(buildDir = layout.buildDirectory)
+
+        addClasspathProperty(atomicfuJsIrRuntimeForTests, "atomicfuJsIrRuntimeForTests.classpath")
+        addClasspathProperty(atomicfuJsClasspath, "atomicfuJs.classpath")
+        addClasspathProperty(atomicfuJvmClasspath, "atomicfuJvm.classpath")
+        addClasspathProperty(atomicfuCompilerPluginForTests, "atomicfu.compiler.plugin")
+
+        // IncrementalK2JVMWithAtomicfuRunnerTestGenerated needs the compiler distribution.
+        @OptIn(KotlinCompilerDistUsage::class)
+        withDist()
     }
-    useJsIrBoxTests(version = version, buildDir = layout.buildDirectory)
 
-    workingDir = rootDir
+    nativeTestTask(
+        taskName = "nativeTest",
+        tag = "atomicfu-native",
+        requirePlatformLibs = true,
+        customCompilerDependencies = listOf(atomicfuJvmClasspath),
+        customTestDependencies = listOf(atomicfuNativeKlib),
+        compilerPluginDependencies = listOf(atomicfuCompilerPluginForTests)
+    ) {
+        addClasspathProperty(atomicfuNativeKlib, "atomicfuNative.classpath")
 
-    dependsOn(":dist")
-    dependsOn(atomicfuJsIrRuntimeForTests)
-
-    val localAtomicfuJsIrRuntimeForTests: FileCollection = atomicfuJsIrRuntimeForTests
-    val localAtomicfuJsClasspath: FileCollection = atomicfuJsClasspath
-    val localAtomicfuJvmClasspath: FileCollection = atomicfuJvmClasspath
-
-    doFirst {
-        systemProperty("atomicfuJsIrRuntimeForTests.classpath", localAtomicfuJsIrRuntimeForTests.asPath)
-        systemProperty("atomicfuJs.classpath", localAtomicfuJsClasspath.asPath)
-        systemProperty("atomicfuJvm.classpath", localAtomicfuJvmClasspath.asPath)
+        // To workaround KTI-2421, we make these tests run on JDK 11 instead of the project-default JDK 8.
+        // Kotlin test infra uses reflection to access JDK internals.
+        // With JDK 11, some JVM args are required to silence the warnings caused by that:
+        jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
     }
+
+    testGenerator("org.jetbrains.kotlin.generators.tests.GenerateAtomicfuTestsKt") {
+        javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_11_0))
+    }
+
+    testData(project.isolated, "testData")
+    // For test task only
+    testData(project(":js:js.translator").isolated, "testData/_commonFiles")
+
+    withJvmStdlibAndReflect()
+    withTestJar()
+    withJsRuntime()
+    withMockJdkAnnotationsJar()
+    withMockJdkRuntime()
+
+    withMockJDKModifiedRuntime()
 }
 
 publish()
 standardPublicJars()
 
-val nativeTest = nativeTest(
-    taskName = "nativeTest",
-    tag = "atomicfu-native", // Include all tests with the "atomicfu-native" tag.
-    requirePlatformLibs = true,
-    customCompilerDependencies = listOf(atomicfuJvmClasspath),
-    customTestDependencies = listOf(atomicfuNativeKlib),
-    compilerPluginDependencies = listOf(atomicfuCompilerPluginForTests)
-)
-
 tasks.named("check") {
     // Depend on the test task that launches Native tests so that it will also run together with tests
     // for all other targets if K/N is enabled
-    if (kotlinBuildProperties.isKotlinNativeEnabled) {
-        dependsOn(nativeTest)
+    if (kotlinBuildProperties.isKotlinNativeEnabled.get()) {
+        dependsOn(tasks.named("nativeTest"))
     }
 }

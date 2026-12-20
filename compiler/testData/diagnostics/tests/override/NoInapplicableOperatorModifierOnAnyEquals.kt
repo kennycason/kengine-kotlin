@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
+// IGNORE_DEXING
 // ALLOW_KOTLIN_PACKAGE
 
 package kotlin
@@ -10,3 +11,5 @@ open class Any() {
 
     public open fun toString(): String = TODO()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, nullableType, operator, primaryConstructor */

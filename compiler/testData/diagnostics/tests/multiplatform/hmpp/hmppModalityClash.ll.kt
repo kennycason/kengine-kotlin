@@ -1,5 +1,6 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: FIR2IR
 // MODULE: common
-// TARGET_PLATFORM: Common
 expect abstract class Foo() {
     abstract fun foo()
 }
@@ -11,7 +12,6 @@ fun common() {
 }
 
 // MODULE: intermediate()()(common)
-// TARGET_PLATFORM: Common
 interface I {
     fun foo()
 }
@@ -28,3 +28,5 @@ actual abstract class Foo : Base(), I {
 actual open class Base {
     fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, interfaceDeclaration, primaryConstructor */

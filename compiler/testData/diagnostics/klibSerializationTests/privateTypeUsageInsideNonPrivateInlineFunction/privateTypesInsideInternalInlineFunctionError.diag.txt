@@ -1,45 +1,101 @@
-/privateTypesInsideInternalInlineFunctionError.kt:32:5: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:47:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:32:13: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:47:13: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:33:5: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:47:13: error: The signature of 'fun makeA(): A' contains 'private-in-file' type 'A', but is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:34:5: error: Inline function accesses a declaration with narrower visibility: internal final class Nested defined in A
+/privateTypesInsideInternalInlineFunctionError.kt:48:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:35:5: error: Inline function accesses a declaration with narrower visibility: local final class `<no name provided>` defined in makeLocal
+/privateTypesInsideInternalInlineFunctionError.kt:48:7: error: The signature of 'fun toString(): String' contains 'private-in-file' type 'A', but is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:36:5: error: Inline function accesses a declaration with narrower visibility: local final inner class Inner defined in makeEffectivelyPrivateLocal.`<no name provided>`
+/privateTypesInsideInternalInlineFunctionError.kt:49:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:39:19: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:49:5: error: The signature of 'fun makeNested(): A.Nested' contains 'private-in-file' type 'A.Nested', but is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:40:5: error: Inline function accesses a declaration with narrower visibility: context(kotlin.Int) private final class WithContext defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:50:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:40:23: error: Inline function accesses a declaration with narrower visibility: context(kotlin.Int) private final class WithContext defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:50:5: error: The signature of 'fun makeLocal(): <anonymous>' contains 'local' type '<anonymous>', but is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:41:5: error: Inline function accesses a declaration with narrower visibility: context(kotlin.Int) private final class WithContext defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:51:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:42:5: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:51:5: error: The signature of 'fun makeEffectivelyPrivateLocal(): <anonymous>.Inner' contains 'local' type '<anonymous>.Inner', but is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:43:5: error: Inline function accesses a declaration with narrower visibility: internal final class Nested defined in A
+/privateTypesInsideInternalInlineFunctionError.kt:55:5: error: Public-API internal inline function accesses a non Public-API interface.
 
-/privateTypesInsideInternalInlineFunctionError.kt:44:5: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:55:5: error: The signature of 'fun privateInlineI(): I' contains 'private-in-file' type 'I', but is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:50:13: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:58:5: error: Local classes are not yet supported in inline functions.
 
-/privateTypesInsideInternalInlineFunctionError.kt:50:21: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:58:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:51:13: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:58:19: error: 'private-in-file' type 'Generic<A>' is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:52:13: error: Inline function accesses a declaration with narrower visibility: internal final class Nested defined in A
+/privateTypesInsideInternalInlineFunctionError.kt:58:19: error: Non-private inline function 'fun internalInline(): Unit' cannot access members of private class 'constructor<T>(): Generic<T>'.
 
-/privateTypesInsideInternalInlineFunctionError.kt:53:13: error: Inline function accesses a declaration with narrower visibility: local final class `<no name provided>` defined in makeLocal
+/privateTypesInsideInternalInlineFunctionError.kt:58:27: error: 'private-in-file' type 'A' is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:55:13: error: Inline function accesses a declaration with narrower visibility: local final inner class Inner defined in makeEffectivelyPrivateLocal.`<no name provided>`
+/privateTypesInsideInternalInlineFunctionError.kt:59:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:57:27: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:59:13: error: 'private-in-file' type 'A' is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:58:13: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:60:5: error: Public-API internal inline function accesses a non Public-API class.
 
-/privateTypesInsideInternalInlineFunctionError.kt:59:13: error: Inline function accesses a declaration with narrower visibility: internal final class Nested defined in A
+/privateTypesInsideInternalInlineFunctionError.kt:60:13: error: 'private-in-file' type 'A.Nested' is accessed from 'internal' inline declaration.
 
-/privateTypesInsideInternalInlineFunctionError.kt:60:13: error: Inline function accesses a declaration with narrower visibility: private final class A defined in root package
+/privateTypesInsideInternalInlineFunctionError.kt:61:5: error: 'private-in-file' type 'A' is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:61:5: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:67:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:67:21: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:67:21: error: The signature of 'fun makeA(): A' contains 'private-in-file' type 'A', but is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:68:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:68:15: error: The signature of 'fun toString(): String' contains 'private-in-file' type 'A', but is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:69:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:69:13: error: The signature of 'fun makeNested(): A.Nested' contains 'private-in-file' type 'A.Nested', but is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:70:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:70:13: error: The signature of 'fun makeLocal(): <anonymous>' contains 'local' type '<anonymous>', but is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:72:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:72:13: error: The signature of 'fun makeEffectivelyPrivateLocal(): <anonymous>.Inner' contains 'local' type '<anonymous>.Inner', but is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:74:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:74:27: error: 'private-in-file' type 'Generic<A>' is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:74:27: error: Non-private inline function 'fun referencePrivateInsideAnonymousObject(): Unit' cannot access members of private class 'constructor<T>(): Generic<T>'.
+
+/privateTypesInsideInternalInlineFunctionError.kt:74:35: error: 'private-in-file' type 'A' is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:75:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:75:21: error: 'private-in-file' type 'A' is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:76:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:76:21: error: 'private-in-file' type 'A.Nested' is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:77:13: error: 'private-in-file' type 'A' is accessed from 'internal' inline declaration.
+
+/privateTypesInsideInternalInlineFunctionError.kt:77:13: error: Public-API internal inline function accesses a non Public-API class.
+
+/privateTypesInsideInternalInlineFunctionError.kt:90:9: error: Local classes are not yet supported in inline functions.
+
+/privateTypesInsideInternalInlineFunctionError.kt:109:17: error: Local classes are not yet supported in inline functions.
+
+/privateTypesInsideInternalInlineFunctionError.kt:138:13: error: Local classes are not yet supported in inline functions.
+
+/privateTypesInsideInternalInlineFunctionError.kt:138:27: error: Non-private inline function 'fun foo(): Unit' cannot access members of private class 'constructor<T>(): Generic<T>'.
+
+/privateTypesInsideInternalInlineFunctionError.kt:139:22: error: Non-private inline function 'fun foo(): Unit' cannot access members of private class 'constructor<T>(): Generic<T>'.
+
+/privateTypesInsideInternalInlineFunctionError.kt:151:16: error: 'private-in-class' type 'PrivateOuter.PrivateNested?' is accessed from 'private-in-file' inline declaration.

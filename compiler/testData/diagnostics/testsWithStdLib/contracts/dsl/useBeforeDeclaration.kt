@@ -1,4 +1,4 @@
-// LANGUAGE: +AllowContractsForCustomFunctions +UseReturnsEffect
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -INVISIBLE_REFERENCE -INVISIBLE_MEMBER
 // OPT_IN: kotlin.contracts.ExperimentalContracts
 
@@ -6,7 +6,7 @@ import kotlin.contracts.*
 
 fun test(x: Any?) {
     if (isString(x)) {
-        <!DEBUG_INFO_SMARTCAST!>x<!>.length
+        x.length
     }
 }
 
@@ -17,4 +17,5 @@ fun isString(x: Any?): Boolean {
     return x is String
 }
 
-
+/* GENERATED_FIR_TAGS: contractConditionalEffect, contracts, functionDeclaration, ifExpression, isExpression,
+lambdaLiteral, nullableType, smartcast */

@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
-// WITH_EXTRA_CHECKERS
 //KT-2606 Filter java.util.* import
 package n
 
@@ -12,3 +11,5 @@ fun bar() : Iterator<Int>? {
     val a : Annotation
     return null
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, localProperty, nullableType, propertyDeclaration */

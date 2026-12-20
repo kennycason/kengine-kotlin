@@ -8,8 +8,10 @@ package org.jetbrains.kotlin.resolve
 import com.intellij.lang.ASTNode
 import com.intellij.psi.PsiElement
 import com.intellij.psi.tree.TokenSet
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.KotlinTarget
 import org.jetbrains.kotlin.diagnostics.Errors
@@ -21,6 +23,7 @@ import org.jetbrains.kotlin.psi.KtModifierList
 import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.resolve.calls.checkers.checkCoroutinesFeature
 
+@K1Deprecation
 object ModifierCheckerCore {
     fun check(
         listOwner: KtModifierListOwner,
@@ -99,7 +102,7 @@ object ModifierCheckerCore {
                 trace.report(Errors.DEPRECATED_MODIFIER_PAIR.on(firstNode.psi, firstModifier, secondModifier))
                 trace.report(Errors.DEPRECATED_MODIFIER_PAIR.on(secondNode.psi, secondModifier, firstModifier))
             }
-            Compatibility.COMPATIBLE_FOR_CLASSES_ONLY, Compatibility.INCOMPATIBLE -> {
+            Compatibility.COMPATIBLE_FOR_CLASSES_ONLY, Compatibility.INCOMPATIBLE, Compatibility.INLINE_VALUE_ALLOWED -> {
                 if (compatibility == Compatibility.COMPATIBLE_FOR_CLASSES_ONLY) {
                     if (owner is KtClassOrObject) return
                 }
@@ -117,22 +120,13 @@ object ModifierCheckerCore {
     private fun checkTarget(trace: BindingTrace, node: ASTNode, actualTargets: List<KotlinTarget>): Boolean {
         val modifier = node.elementType as KtModifierKeywordToken
 
-        val possibleTargets = possibleTargetMap[modifier] ?: emptySet()
-        if (!actualTargets.any { it in possibleTargets }) {
+        val possibleTargets = possibleTargetPredicateMap[modifier]
+        if (actualTargets.none { possibleTargets?.isAllowed(it, LanguageVersionSettingsImpl.DEFAULT) == true }) {
             trace.report(Errors.WRONG_MODIFIER_TARGET.on(node.psi, modifier, actualTargets.firstOrNull()?.description ?: "this"))
             return false
         }
-        val deprecatedTargets = deprecatedTargetMap[modifier] ?: emptySet()
         val redundantTargets = redundantTargetMap[modifier] ?: emptySet()
         when {
-            actualTargets.any { it in deprecatedTargets } ->
-                trace.report(
-                    Errors.DEPRECATED_MODIFIER_FOR_TARGET.on(
-                        node.psi,
-                        modifier,
-                        actualTargets.firstOrNull()?.description ?: "this"
-                    )
-                )
             actualTargets.any { it in redundantTargets } ->
                 trace.report(
                     Errors.REDUNDANT_MODIFIER_FOR_TARGET.on(
@@ -234,9 +228,6 @@ object ModifierCheckerCore {
 
             val diagnosticData = dependency to languageVersionSettings
             when (featureSupport) {
-                LanguageFeature.State.ENABLED_WITH_WARNING -> {
-                    trace.report(Errors.EXPERIMENTAL_FEATURE_WARNING.on(node.psi, diagnosticData))
-                }
                 LanguageFeature.State.DISABLED -> {
                     trace.report(Errors.UNSUPPORTED_FEATURE.on(node.psi, diagnosticData))
                     return false

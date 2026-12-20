@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -7,3 +8,5 @@
 class FooImpl
 
 actual typealias <!ACTUAL_WITHOUT_EXPECT!>Foo<!> = FooImpl
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, typeAliasDeclaration */

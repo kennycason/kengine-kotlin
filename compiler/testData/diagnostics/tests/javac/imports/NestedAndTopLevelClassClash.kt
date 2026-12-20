@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: a/B.java
 package a;
 
@@ -37,3 +36,5 @@ package b
 
 fun test() = A1().getB()
 fun test2() = A2().<!MISSING_DEPENDENCY_CLASS!>getB<!>()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

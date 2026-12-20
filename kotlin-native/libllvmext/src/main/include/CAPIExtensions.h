@@ -1,35 +1,41 @@
-//
-// Created by Sergey.Bogolepov on 24.03.2022.
-//
+// Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language
+// contributors. Use of this source code is governed by the Apache 2.0 license
+// that can be found in the license/LICENSE.txt file.
 
-#ifndef LIBLLVMEXT_EXTENSIONS_H
-#define LIBLLVMEXT_EXTENSIONS_H
+#ifndef LIBLLVMEXT_C_API_EXTENSIONS_H
+#define LIBLLVMEXT_C_API_EXTENSIONS_H
 
-#include <llvm-c/Core.h>
-#include <llvm-c/Target.h>
+#include "PassesProfile.h"
 
+#include "llvm-c/Error.h"
+#include "llvm-c/ExternC.h"
+#include "llvm-c/TargetMachine.h"
+#include "llvm-c/Types.h"
 
-# ifdef __cplusplus
-extern "C" {
-# endif
+LLVM_C_EXTERN_C_BEGIN
 
-void LLVMKotlinInitializeTargets();
+/// Initialize all needed targets.
+///
+/// Thread-safe. And makes sure that they are initialized at most once.
+void LLVMKotlinInitializeTargets(void);
 
-void LLVMSetNoTailCall(LLVMValueRef Call);
+void LLVMKotlinSetNoTailCall(LLVMValueRef Call);
 
-int LLVMInlineCall(LLVMValueRef call);
+/// Run `Passes` on module `M`.
+/// When `Profile` is not `NULL` also collect profiling data and store the
+/// result in it.
+///
+/// NOTE: This function is not thread-safe, because it may write
+///       into global variables by modifying CLI-defined options.
+///       Currently these arguments affect the global environment:
+///       - SaveIRAfterPasses
+///       - SaveIRDirectory
+LLVMErrorRef LLVMKotlinRunPasses(LLVMModuleRef M, const char *Passes,
+                                 LLVMTargetMachineRef TM, int InlinerThreshold,
+                                 LLVMKotlinPassesProfileRef *Profile,
+                                 const char *SaveIRAfterPasses,
+                                 const char *SaveIRDirectory);
 
-/// Control LLVM -time-passes flag.
-void LLVMSetTimePasses(int enabled);
+LLVM_C_EXTERN_C_END
 
-/// Print timing results. Useful in combination with LLVMSetTimePasses.
-void LLVMPrintAllTimersToStdOut();
-
-/// Clear all LLVM timers. Allows avoiding automatic printing on shutdown
-void LLVMClearAllTimers();
-
-# ifdef __cplusplus
-}
-# endif
-
-#endif //LIBLLVMEXT_EXTENSIONS_H
+#endif

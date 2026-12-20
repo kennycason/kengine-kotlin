@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-66717
 
 interface IVar {
@@ -9,12 +10,15 @@ abstract class WithVarPrivateSet {
         private set
 }
 
-class G2 : WithVarPrivateSet(), IVar {
+class <!CANNOT_WEAKEN_ACCESS_PRIVILEGE_WARNING!>G2<!> : WithVarPrivateSet(), IVar {
     fun foo() {
-        z = 5
+        <!INVISIBLE_SETTER!>z<!> = 5
     }
 }
 
 fun main() {
     G2().foo()
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, interfaceDeclaration,
+propertyDeclaration */

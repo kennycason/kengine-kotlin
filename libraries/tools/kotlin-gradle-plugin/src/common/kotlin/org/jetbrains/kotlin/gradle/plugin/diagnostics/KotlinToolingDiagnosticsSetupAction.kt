@@ -11,13 +11,14 @@ import org.jetbrains.kotlin.gradle.plugin.launch
 
 internal val KotlinToolingDiagnosticsSetupAction = KotlinProjectSetupAction {
     val collectorProvider = kotlinToolingDiagnosticsCollectorProvider
-    val diagnosticRenderingOptions = ToolingDiagnosticRenderingOptions.forProject(this)
+    val reporterProvider = collectorProvider.flatMap { it.parameters.problemsReporterFactory }.map { it.getInstance(objects) }
+    val diagnosticsContext = toolingDiagnosticsContext
 
     // Setup reporting from tasks
     tasks.withType(UsesKotlinToolingDiagnostics::class.java).configureEach {
         it.usesService(collectorProvider)
         it.toolingDiagnosticsCollector.value(collectorProvider)
-        it.diagnosticRenderingOptions.set(diagnosticRenderingOptions)
+        it.toolingDiagnosticsContext.set(diagnosticsContext)
     }
 
     // Launch checkers. Note that they are invoked eagerly to give them a fine-grained
@@ -25,16 +26,13 @@ internal val KotlinToolingDiagnosticsSetupAction = KotlinProjectSetupAction {
     launchKotlinGradleProjectCheckers()
 
     // Setup a task that will abort the build if errors will be reported. This task should be the first in the taskgraph
-    project.locateOrRegisterCheckKotlinGradlePluginErrorsTask()
+    project.locateOrRegisterCheckKotlinGradlePluginErrorsTask(diagnosticsContext)
 
     // Schedule diagnostics rendering
-    launch {
+    project.launch {
         configurationResult.await()
-        renderReportedDiagnostics(
-            collectorProvider.get().getDiagnosticsForProject(project),
-            logger,
-            diagnosticRenderingOptions
-        )
+        val diagnostics = collectorProvider.map { it.getDiagnosticsForProject(project.path) }.get()
+        diagnostics.reportProblems(reporterProvider.get(), diagnosticsContext.renderingOptions)
     }
 
     // Schedule switching of Collector to transparent mode, so that any diagnostics reported

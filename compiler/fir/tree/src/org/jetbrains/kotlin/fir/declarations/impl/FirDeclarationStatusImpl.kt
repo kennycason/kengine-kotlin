@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl.Modifier.*
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
+import org.jetbrains.kotlin.resolve.ReturnValueStatus
 
 open class FirDeclarationStatusImpl(
     override val visibility: Visibility,
@@ -71,6 +72,12 @@ open class FirDeclarationStatusImpl(
         get() = this[INLINE]
         set(value) {
             this[INLINE] = value
+        }
+
+    override var isValue: Boolean
+        get() = this[VALUE]
+        set(value) {
+            this[VALUE] = value
         }
 
     override var isTailRec: Boolean
@@ -145,10 +152,29 @@ open class FirDeclarationStatusImpl(
             this[FUN] = value
         }
 
+    override var isRichError: Boolean
+        get() = this[RICH_ERROR]
+        set(value) {
+            this[RICH_ERROR] = value
+        }
+
     override var hasStableParameterNames: Boolean
         get() = this[HAS_STABLE_PARAMETER_NAMES]
         set(value) {
             this[HAS_STABLE_PARAMETER_NAMES] = value
+        }
+
+    override var returnValueStatus: ReturnValueStatus
+        get() = ReturnValueStatus.fromBitFlags(this[HAS_MUST_USE_RETURN_VALUE], this[HAS_IGNORABLE_RETURN_VALUE])
+        set(value) {
+            flags = flags and (HAS_MUST_USE_RETURN_VALUE.mask or HAS_IGNORABLE_RETURN_VALUE.mask).inv()
+            when (value) {
+                ReturnValueStatus.MustUse ->
+                    this[HAS_MUST_USE_RETURN_VALUE] = true
+                ReturnValueStatus.ExplicitlyIgnorable ->
+                    this[HAS_IGNORABLE_RETURN_VALUE] = true
+                else -> Unit // flags are already cleared
+            }
         }
 
     enum class Modifier(val mask: Int) {
@@ -171,6 +197,11 @@ open class FirDeclarationStatusImpl(
         FROM_ENUM(0x10000),
         FUN(0x20000),
         HAS_STABLE_PARAMETER_NAMES(0x40000),
+        VALUE(0x80000),
+        HAS_MUST_USE_RETURN_VALUE(0x100000),
+        HAS_IGNORABLE_RETURN_VALUE(0x200000),
+        RICH_ERROR(0x400000)
+        ;
     }
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {}
@@ -227,7 +258,7 @@ class FirDeclarationStatusWithAlteredDefaults(
 }
 
 @OptIn(FirImplementationDetail::class)
-val FirDeclarationStatus.modifiersRepresentation: Any
+val FirDeclarationStatus.modifiersRepresentation: Int
     get() = when (this) {
         is FirDeclarationStatusImpl -> rawFlags
         else -> error("Generating modifier representations for ${this::class.simpleName} is not supported")

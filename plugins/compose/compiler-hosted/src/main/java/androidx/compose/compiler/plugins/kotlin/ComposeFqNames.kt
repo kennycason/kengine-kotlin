@@ -17,12 +17,10 @@
 package androidx.compose.compiler.plugins.kotlin
 
 import org.jetbrains.kotlin.ir.declarations.IrAnnotationContainer
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
-import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.types.IrType
-import org.jetbrains.kotlin.ir.util.constructedClass
+import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.hasAnnotation
-import org.jetbrains.kotlin.ir.util.hasEqualFqName
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
@@ -32,6 +30,7 @@ private const val root = "androidx.compose.runtime"
 private const val internalRoot = "$root.internal"
 private val rootFqName = FqName(root)
 private val internalRootFqName = FqName(internalRoot)
+private val toolingFqName = FqName("$root.tooling")
 
 object ComposeClassIds {
     private fun classIdFor(cname: String) =
@@ -40,11 +39,16 @@ object ComposeClassIds {
     internal fun internalClassIdFor(cname: String) =
         ClassId(internalRootFqName, Name.identifier(cname))
 
+    internal fun toolingClassIdFor(cname: String) =
+        ClassId(toolingFqName, Name.identifier(cname))
+
     val Composable = classIdFor("Composable")
     val ComposableInferredTarget = classIdFor("ComposableInferredTarget")
+    val ComposableInferredTargetConstraints = classIdFor("ComposableInferredTargetConstraints")
     val ComposableLambda = internalClassIdFor("ComposableLambda")
     val ComposableOpenTarget = classIdFor("ComposableOpenTarget")
     val ComposableTarget = classIdFor("ComposableTarget")
+    val ComposableTargetMarker = classIdFor("ComposableTargetMarker")
     val ComposeVersion = classIdFor("ComposeVersion")
     val Composer = classIdFor("Composer")
     val DisallowComposableCalls = classIdFor("DisallowComposableCalls")
@@ -56,6 +60,7 @@ object ComposeClassIds {
     val ReadOnlyComposable = classIdFor("ReadOnlyComposable")
     val State = classIdFor("State")
     val StabilityInferred = internalClassIdFor("StabilityInferred")
+    val SourceInformation = toolingClassIdFor("SourceInformation")
 }
 
 object ComposeCallableIds {
@@ -66,6 +71,7 @@ object ComposeCallableIds {
         CallableId(internalRootFqName, Name.identifier(name))
 
     val cache = topLevelCallableId("cache")
+    val key = topLevelCallableId("key")
     val composableLambda = internalTopLevelCallableId("composableLambda")
     val composableLambdaInstance =
         internalTopLevelCallableId("composableLambdaInstance")
@@ -76,22 +82,22 @@ object ComposeCallableIds {
     val isLiveLiteralsEnabled =
         internalTopLevelCallableId("isLiveLiteralsEnabled")
     val isTraceInProgress =
-        topLevelCallableId(ComposeNames.IS_TRACE_IN_PROGRESS)
+        topLevelCallableId(ComposeNames.IsTraceInProgress)
     val liveLiteral = internalTopLevelCallableId("liveLiteral")
     val remember = topLevelCallableId("remember")
     val sourceInformation =
-        topLevelCallableId(ComposeNames.SOURCEINFORMATION)
+        topLevelCallableId(ComposeNames.SourceInformation)
     val sourceInformationMarkerEnd =
-        topLevelCallableId(ComposeNames.SOURCEINFORMATIONMARKEREND)
+        topLevelCallableId(ComposeNames.SourceInformationMarkerEnd)
     val sourceInformationMarkerStart =
-        topLevelCallableId(ComposeNames.SOURCEINFORMATIONMARKERSTART)
-    val traceEventEnd = topLevelCallableId(ComposeNames.TRACE_EVENT_END)
-    val traceEventStart = topLevelCallableId(ComposeNames.TRACE_EVENT_START)
-    val updateChangedFlags = topLevelCallableId(ComposeNames.UPDATE_CHANGED_FLAGS)
+        topLevelCallableId(ComposeNames.SourceInformationMarkerStart)
+    val traceEventEnd = topLevelCallableId(ComposeNames.TraceEventEnd)
+    val traceEventStart = topLevelCallableId(ComposeNames.TraceEventStart)
+    val updateChangedFlags = topLevelCallableId(ComposeNames.UpdateChangedFlags)
     val rememberComposableLambda =
-        internalTopLevelCallableId(ComposeNames.REMEMBER_COMPOSABLE_LAMBDA)
+        internalTopLevelCallableId(ComposeNames.RememberComposableLambda)
     val rememberComposableLambdaN =
-        internalTopLevelCallableId(ComposeNames.REMEMBER_COMPOSABLE_LAMBDAN)
+        internalTopLevelCallableId(ComposeNames.RememberComposableLambdaN)
 }
 
 object ComposeFqNames {
@@ -104,11 +110,14 @@ object ComposeFqNames {
     val ComposableTarget = ComposeClassIds.ComposableTarget.asSingleFqName()
     val ComposableTargetMarker = fqNameFor("ComposableTargetMarker")
     val ComposableTargetMarkerDescription = "description"
+    val ComposableTargetMarkerDescriptionName = Name.identifier(ComposableTargetMarkerDescription)
     val ComposableTargetApplierArgument = Name.identifier("applier")
     val ComposableOpenTarget = ComposeClassIds.ComposableOpenTarget.asSingleFqName()
     val ComposableOpenTargetIndexArgument = Name.identifier("index")
     val ComposableInferredTarget = ComposeClassIds.ComposableInferredTarget.asSingleFqName()
     val ComposableInferredTargetSchemeArgument = Name.identifier("scheme")
+    val ComposableInferredTargetConstraintsPositionalArgument = Name.identifier("positional")
+    val ComposableInferredTargetConstraintsIndexedArgument = Name.identifier("indexed")
     val CurrentComposerIntrinsic = fqNameFor("<get-currentComposer>")
     val getCurrentComposerFullName = composablesFqNameFor("<get-currentComposer>")
     val DisallowComposableCalls = ComposeClassIds.DisallowComposableCalls.asSingleFqName()
@@ -124,7 +133,7 @@ object ComposeFqNames {
         internalFqNameFor("ComposableLambdaKt.composableLambda")
     val remember = ComposeCallableIds.remember.asSingleFqName()
     val cache = ComposeCallableIds.cache.asSingleFqName()
-    val key = fqNameFor("key")
+    val key = ComposeCallableIds.key.asSingleFqName()
     val StableMarker = fqNameFor("StableMarker")
     val Stable = fqNameFor("Stable")
     val Immutable = fqNameFor("Immutable")
@@ -138,6 +147,5 @@ fun IrType.hasComposableAnnotation(): Boolean =
 fun IrAnnotationContainer.hasComposableAnnotation(): Boolean =
     hasAnnotation(ComposeFqNames.Composable)
 
-@UnsafeDuringIrConstructionAPI
-fun IrConstructorCall.isComposableAnnotation() =
-    symbol.owner.constructedClass.hasEqualFqName(ComposeFqNames.Composable)
+fun IrAnnotation.isComposableAnnotation() =
+    classId == ComposeClassIds.Composable

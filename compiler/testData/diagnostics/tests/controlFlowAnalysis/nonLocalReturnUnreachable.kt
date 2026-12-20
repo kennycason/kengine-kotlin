@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // See also KT-5198 / KT-10186
 
 inline fun doCall(f: () -> Unit) = f()
@@ -24,3 +24,6 @@ fun test3(x: Any?): Boolean =
     x?.let {
         return true
     } ?: false
+
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, functionalType, inline, lambdaLiteral, localFunction,
+localProperty, nullableType, propertyDeclaration, safeCall, stringLiteral */

@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// JVM_DEFAULT_MODE: all
+// RUN_PIPELINE_TILL: CODEGEN
+// JVM_DEFAULT_MODE: no-compatibility
 // JVM_TARGET: 1.8
 
 public interface KInterface {
@@ -164,3 +164,6 @@ fun test() {
     KotlinClass().test()
     KotlinClass().property
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, getter, interfaceDeclaration,
+propertyDeclaration, stringLiteral, superExpression */

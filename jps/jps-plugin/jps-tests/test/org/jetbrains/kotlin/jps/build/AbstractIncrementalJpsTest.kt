@@ -10,9 +10,6 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.io.FileUtilRt
 import com.intellij.testFramework.RunAll
 import com.intellij.testFramework.TestLoggerFactory
-import com.intellij.testFramework.UsefulTestCase
-import com.intellij.util.ThrowableRunnable
-import junit.framework.TestCase
 import org.apache.log4j.ConsoleAppender
 import org.apache.log4j.Level
 import org.apache.log4j.Logger
@@ -33,6 +30,7 @@ import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2MetadataCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.parseCommandLineArguments
+import org.jetbrains.kotlin.codegen.forTestCompile.ForTestCompileRuntime
 import org.jetbrains.kotlin.incremental.LookupSymbol
 import org.jetbrains.kotlin.incremental.testingUtils.*
 import org.jetbrains.kotlin.incremental.utils.TestLookupTracker
@@ -52,21 +50,25 @@ import org.jetbrains.kotlin.platform.idePlatformKind
 import org.jetbrains.kotlin.platform.impl.isJavaScript
 import org.jetbrains.kotlin.platform.impl.isJvm
 import org.jetbrains.kotlin.platform.jvm.JvmPlatforms
-import org.jetbrains.kotlin.test.KotlinTestUtils
+import org.jetbrains.kotlin.test.testFramework.KtUsefulTestCase
+import org.jetbrains.kotlin.test.testFramework.KtUsefulTestCase.assertSameLinesWithFile
 import org.jetbrains.kotlin.utils.Printer
-import java.io.ByteArrayInputStream
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.BeforeEach
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
-import java.util.*
 import kotlin.reflect.jvm.javaField
 
+@Suppress("UnstableApiUsage")
 abstract class AbstractIncrementalJpsTest(
     private val allowNoFilesWithSuffixInTestData: Boolean = false,
     private val checkDumpsCaseInsensitively: Boolean = false
 ) : BaseKotlinJpsBuildTestCase() {
     companion object {
-        private val COMPILATION_FAILED = "COMPILATION FAILED"
+        private const val COMPILATION_FAILED = "COMPILATION FAILED"
 
         // change to "/tmp" or anything when default is too long (for easier debugging)
         private val TEMP_DIRECTORY_TO_USE = File(FileUtilRt.getTempDirectory())
@@ -92,8 +94,6 @@ abstract class AbstractIncrementalJpsTest(
 
     // is used to compare lookup dumps in a human readable way (lookup symbols are hashed in an actual lookup storage)
     protected lateinit var lookupsDuringTest: MutableSet<LookupSymbol>
-    private var isJvmICEnabledBackup: Boolean = false
-    private var isJsICEnabledBackup: Boolean = false
 
     protected var mapWorkingToOriginalFile: MutableMap<File, File> = hashMapOf()
 
@@ -102,6 +102,7 @@ abstract class AbstractIncrementalJpsTest(
     protected open val buildLogFinder: BuildLogFinder
         get() = BuildLogFinder(isJpsBuild = true)
 
+    @Suppress("deprecation")
     private fun enableDebugLogging() {
         com.intellij.openapi.diagnostic.Logger.setFactory(TestLoggerFactory::class.java)
         TestLoggerFactory.dumpLogToStdout("")
@@ -114,22 +115,9 @@ abstract class AbstractIncrementalJpsTest(
         Logger.getRootLogger().addAppender(console)
     }
 
-    private var systemPropertiesBackup = run {
-        val props = System.getProperties()
-        val output = ByteArrayOutputStream()
-        props.store(output, "System properties backup")
-        output.toByteArray()
-    }
-
-    private fun restoreSystemProperties() {
-        val input = ByteArrayInputStream(systemPropertiesBackup)
-        val props = Properties()
-        props.load(input)
-        System.setProperties(props)
-    }
-
     private val enableICFixture = EnableICFixture()
 
+    @BeforeEach
     override fun setUp() {
         super.setUp()
 
@@ -139,29 +127,26 @@ abstract class AbstractIncrementalJpsTest(
         if (DEBUG_LOGGING_ENABLED) {
             enableDebugLogging()
         }
-        System.getProperties()
-            .setProperty("kotlin.jps.classPrefixesToLoadByParent", "kotlin.") // for debugging tests with in-process compiler
     }
 
+    @AfterEach
     override fun tearDown() {
         try {
-            restoreSystemProperties()
-
             (AbstractIncrementalJpsTest::myProject).javaField!![this] = null
             (AbstractIncrementalJpsTest::projectDescriptor).javaField!![this] = null
-            (AbstractIncrementalJpsTest::systemPropertiesBackup).javaField!![this] = null
         } finally {
             RunAll(
-                ThrowableRunnable { lookupsDuringTest.clear() },
-                ThrowableRunnable { enableICFixture.tearDown() },
-                ThrowableRunnable { super.tearDown() }
+                { lookupsDuringTest.clear() },
+                { enableICFixture.tearDown() },
+                { super.tearDown() }
             ).run()
         }
     }
 
     private fun build(
         name: String?,
-        scope: CompileScopeTestBuilder = CompileScopeTestBuilder.make().allModules()
+        needUpdateArguments: Boolean,
+        scope: CompileScopeTestBuilder = CompileScopeTestBuilder.make().allModules(),
     ): MakeResult {
         val workDirPath = FileUtil.toSystemIndependentName(workDir.absolutePath)
 
@@ -183,8 +168,10 @@ abstract class AbstractIncrementalJpsTest(
             val buildResult = BuildResult()
             builder.addMessageHandler(buildResult)
             val finalScope = scope.build()
-            projectDescriptor.project.kotlinCommonCompilerArguments = projectDescriptor.project.kotlinCommonCompilerArguments.apply {
-                updateCommandLineArguments(this)
+            if (needUpdateArguments) {
+                projectDescriptor.project.kotlinCommonCompilerArguments = projectDescriptor.project.kotlinCommonCompilerArguments.apply {
+                    updateCommandLineArguments(this)
+                }
             }
 
             builder.build(finalScope, false)
@@ -222,24 +209,24 @@ abstract class AbstractIncrementalJpsTest(
     }
 
     private fun initialMake(): MakeResult {
-        val makeResult = build(null)
+        val makeResult = build(null, needUpdateArguments = true)
 
         val initBuildLogFile = File(testDataDir, "init-build.log")
         if (initBuildLogFile.exists()) {
-            UsefulTestCase.assertSameLinesWithFile(initBuildLogFile.absolutePath, makeResult.log)
+            assertSameLinesWithFile(initBuildLogFile.absolutePath, makeResult.log)
         } else {
-            assertFalse("Initial make failed:\n$makeResult", makeResult.makeFailed)
+            assertFalse(makeResult.makeFailed, "Initial make failed:\n$makeResult")
         }
 
         return makeResult
     }
 
-    private fun make(name: String?): MakeResult {
-        return build(name)
+    private fun incrementallyMake(name: String?): MakeResult {
+        return build(name, needUpdateArguments = false)
     }
 
     private fun rebuild(): MakeResult {
-        return build(null, CompileScopeTestBuilder.rebuild().allModules())
+        return build(null, needUpdateArguments = true, CompileScopeTestBuilder.rebuild().allModules())
     }
 
     protected open fun updateCommandLineArguments(arguments: CommonCompilerArguments) {
@@ -256,8 +243,8 @@ abstract class AbstractIncrementalJpsTest(
 
         val rebuildResult = rebuild()
         assertEquals(
+            rebuildResult.makeFailed, makeOverallResult.makeFailed,
             "Rebuild failed: ${rebuildResult.makeFailed}, last make failed: ${makeOverallResult.makeFailed}. Rebuild result: $rebuildResult",
-            rebuildResult.makeFailed, makeOverallResult.makeFailed
         )
 
         if (!outAfterMake.exists()) {
@@ -270,7 +257,7 @@ abstract class AbstractIncrementalJpsTest(
             if (checkDumpsCaseInsensitively && rebuildResult.mappingsDump.equals(makeOverallResult.mappingsDump, ignoreCase = true)) {
                 // do nothing
             } else {
-                TestCase.assertEquals(rebuildResult.mappingsDump, makeOverallResult.mappingsDump)
+                assertEquals(rebuildResult.mappingsDump, makeOverallResult.mappingsDump)
             }
         }
 
@@ -278,7 +265,10 @@ abstract class AbstractIncrementalJpsTest(
     }
 
     private fun clearCachesRebuildAndCheckOutput(makeOverallResult: MakeResult) {
-        FileUtil.delete(BuildDataPathsImpl(myDataStorageRoot).dataStorageRoot)
+        @Suppress("UnstableApiUsage") // KT-81463
+        FileUtil.delete(
+            BuildDataPathsImpl(myDataStorageRoot.toPath()).dataStorageDir.toFile()
+        )
 
         rebuildAndCheckOutput(makeOverallResult)
     }
@@ -298,7 +288,7 @@ abstract class AbstractIncrementalJpsTest(
         return ModulesTxtBuilder().readFile(actualModulesTxtFile)
     }
 
-    protected open fun createBuildLog(incrementalMakeResults: List<AbstractIncrementalJpsTest.MakeResult>): String =
+    protected open fun createBuildLog(incrementalMakeResults: List<MakeResult>): String =
         buildString {
             incrementalMakeResults.forEachIndexed { i, makeResult ->
                 if (i > 0) append("\n")
@@ -311,8 +301,8 @@ abstract class AbstractIncrementalJpsTest(
             }
         }
 
-    protected open fun doTest(testDataPath: String) {
-        KotlinTestUtils.runTest(this::executeTest, this, testDataPath)
+    protected open fun runTest(testDataPath: String) {
+        executeTest(ForTestCompileRuntime.transformTestDataPath(testDataPath).absolutePath)
     }
 
     private fun executeTest(testDataPath: String) {
@@ -338,7 +328,7 @@ abstract class AbstractIncrementalJpsTest(
             val expected = excludeCompilerErrorMessagesFromLog(buildLog)
             val actual = excludeCompilerErrorMessagesFromLog(logs)
 
-            if(expected.trimEnd() != actual.trimEnd()) {
+            if (expected.trimEnd() != actual.trimEnd()) {
                 assertSameLinesWithFile(it.absolutePath, logs)
             }
             val lastMakeResult = otherMakeResults.last()
@@ -350,7 +340,7 @@ abstract class AbstractIncrementalJpsTest(
         return if (!log.contains("COMPILATION FAILED")) log
         else log.split("COMPILATION FAILED").mapIndexed { index, s ->
             if (index == 0) return@mapIndexed s
-            return@mapIndexed if(s.indexOf("=") > 0) s.substring(s.indexOf("=")) else ""
+            return@mapIndexed if (s.indexOf("=") > 0) s.substring(s.indexOf("=")) else ""
         }.joinToString("COMPILATION FAILED\n\n")
     }
 
@@ -396,7 +386,7 @@ abstract class AbstractIncrementalJpsTest(
             }
 
             val name = modificationNames?.getOrNull(index)
-            val makeResult = make(name)
+            val makeResult = incrementallyMake(name)
             results.add(makeResult)
         }
         return results
@@ -404,8 +394,6 @@ abstract class AbstractIncrementalJpsTest(
 
     protected open fun performAdditionalModifications(modifications: List<Modification>) {
     }
-
-    protected open fun generateModuleSources(modulesTxt: ModulesTxt) = Unit
 
     // null means one module
     private fun configureModules(): ModulesTxt? {
@@ -429,7 +417,7 @@ abstract class AbstractIncrementalJpsTest(
     }
 
     private fun configureSingleModuleProject(jdk: JpsSdk<JpsDummyElement>?) {
-        addModule("module", arrayOf(getAbsolutePath("src")), null, null, jdk)
+        addModule("module", srcPaths = arrayOf(getAbsolutePath("src")), outputPath = null, sdk = jdk)
 
         val sourceDestinationDir = File(workDir, "src")
         val sourcesMapping = copyTestSources(testDataDir, File(workDir, "src"), "")
@@ -448,16 +436,15 @@ abstract class AbstractIncrementalJpsTest(
         modulesTxt.modules.forEach { module ->
             module.jpsModule = addModule(
                 module.name,
-                arrayOf(getAbsolutePath("${module.name}/src")),
-                null,
-                null,
+                srcPaths = arrayOf(getAbsolutePath("${module.name}/src")),
+                outputPath = null,
                 jdk
-            )!!
+            )
 
             val kotlinFacetSettings = module.kotlinFacetSettings
             if (kotlinFacetSettings != null) {
                 val compilerArguments = kotlinFacetSettings.compilerArguments
-                if(compilerArguments != null) {
+                if (compilerArguments != null) {
                     updateCommandLineArguments(compilerArguments)
                 }
                 if (compilerArguments is K2MetadataCompilerArguments) {
@@ -483,7 +470,6 @@ abstract class AbstractIncrementalJpsTest(
         }
 
         // configure module contents
-        generateModuleSources(modulesTxt)
         modulesTxt.modules.forEach { module ->
             val sourceDirName = "${module.name}/src"
             val sourceDestinationDir = File(workDir, sourceDirName)
@@ -673,7 +659,7 @@ private fun createCommonMappingsDump(project: ProjectDescriptor): String {
         result.pushIndent()
 
         val mapping = project.dataManager.getSourceToOutputMap(target)
-        mapping.sources.sorted().forEach {
+        mapping.sourcesIterator.asSequence().toList().sorted().forEach {
             val outputs = mapping.getOutputs(it)!!.sorted()
             if (outputs.isNotEmpty()) {
                 result.println("source $it -> $outputs")
@@ -699,5 +685,3 @@ private fun createJavaMappingsDump(project: ProjectDescriptor): String {
 
 internal val ProjectDescriptor.allModuleTargets: Collection<ModuleBuildTarget>
     get() = buildTargetIndex.allTargets.filterIsInstance<ModuleBuildTarget>()
-
-private val EXPORTED_SUFFIX = "[exported]"

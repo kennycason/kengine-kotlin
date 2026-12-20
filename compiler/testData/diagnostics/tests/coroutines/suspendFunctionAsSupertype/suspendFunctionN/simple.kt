@@ -1,7 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendFunctionAsSupertype
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 import kotlin.coroutines.*
 
@@ -20,3 +17,6 @@ object O: SuspendFunction0<Unit> {
     override suspend fun invoke() {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funInterface, functionDeclaration, interfaceDeclaration, objectDeclaration,
+operator, override, suspend */

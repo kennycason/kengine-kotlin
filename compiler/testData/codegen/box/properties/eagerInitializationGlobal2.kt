@@ -1,5 +1,5 @@
-// TARGET_BACKEND: JS_IR, JS_IR_ES6
-// IGNORE_BACKEND: WASM
+// DONT_TARGET_EXACT_BACKEND: JVM
+// ^EagerInitialization is not supported
 // PROPERTY_LAZY_INITIALIZATION
 
 // FILE: lib.kt

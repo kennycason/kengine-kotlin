@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // OPT_IN: kotlin.RequiresOptIn
 
 @RequiresOptIn
@@ -21,3 +21,6 @@ val field = object : MyInterface {
     @OptIn(MyAnn::class)
     override fun bar() {}
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, anonymousObjectExpression, classReference, functionDeclaration,
+interfaceDeclaration, override, propertyDeclaration */

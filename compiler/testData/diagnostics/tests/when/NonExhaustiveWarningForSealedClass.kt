@@ -1,4 +1,4 @@
-// LANGUAGE: +WarnAboutNonExhaustiveWhenOnAlgebraicTypes
+// RUN_PIPELINE_TILL: FRONTEND
 /*
  * KOTLIN DIAGNOSTICS SPEC TEST (NEGATIVE)
  *
@@ -25,6 +25,9 @@ fun use(s: String) = s
 fun foo(s: S) {
     <!NO_ELSE_IN_WHEN!>when<!> (s) {
         First -> {}
-        is Derived -> use(<!DEBUG_INFO_SMARTCAST!>s<!>.s)
+        is Derived -> use(s.s)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, equalityExpression, functionDeclaration, isExpression, objectDeclaration,
+primaryConstructor, propertyDeclaration, sealed, smartcast, whenExpression, whenWithSubject */

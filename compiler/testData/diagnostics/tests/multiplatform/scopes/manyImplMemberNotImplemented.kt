@@ -1,3 +1,5 @@
+// IGNORE_FIR_DIAGNOSTICS
+// RUN_PIPELINE_TILL: CODEGEN
 // TARGET_BACKEND: JVM
 // LANGUAGE: +MultiPlatformProjects
 // MODULE: m1-common
@@ -6,11 +8,11 @@
 expect open class C1()
 expect interface I1
 
-open <!MANY_IMPL_MEMBER_NOT_IMPLEMENTED{JVM}!>class Common1_1<!> : C1(), I1
-open <!MANY_IMPL_MEMBER_NOT_IMPLEMENTED{JVM}!>class Common1_2<!> : I1, C1()
+open <!MANY_IMPL_MEMBER_NOT_IMPLEMENTED!>class Common1_1<!> : C1(), I1
+open <!MANY_IMPL_MEMBER_NOT_IMPLEMENTED!>class Common1_2<!> : I1, C1()
 
-expect open <!MANY_IMPL_MEMBER_NOT_IMPLEMENTED{JVM}!>class Expect1_1<!> : C1, I1
-expect open <!MANY_IMPL_MEMBER_NOT_IMPLEMENTED{JVM}!>class Expect1_2<!> : I1, C1
+expect open class Expect1_1 : C1, I1
+expect open class Expect1_2 : I1, C1
 
 
 expect abstract class C2()
@@ -47,3 +49,5 @@ actual interface I2 {
 
 actual open class Expect2_1 : C2(), I2
 actual open class Expect2_2 : I2, C2()
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, interfaceDeclaration, primaryConstructor */

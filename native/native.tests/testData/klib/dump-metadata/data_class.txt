@@ -1,5 +1,5 @@
 library {
-  // module name: <data_class.kt>
+  // module name: <main>
 
   library fragment {
     // package name: test
@@ -17,19 +17,22 @@ library {
 
       public final /* synthesized */ fun copy(intProp: kotlin/Int /* = ... */, stringProp: kotlin/String /* = ... */): test/DataClass
 
+      // must-use return value
       public open /* synthesized */ operator fun equals(other: kotlin/Any?): kotlin/Boolean
 
+      // must-use return value
       public open /* synthesized */ fun hashCode(): kotlin/Int
 
+      // must-use return value
       public open /* synthesized */ fun toString(): kotlin/String
 
       public final val intProp: kotlin/Int
         public final get
 
-      public final val nonConstructorProp: kotlin/Int /* = ... */
+      public final val stringProp: kotlin/String
         public final get
 
-      public final val stringProp: kotlin/String
+      public final val nonConstructorProp: kotlin/Int /* = ... */
         public final get
     }
 
@@ -37,11 +40,17 @@ library {
 
       private constructor()
 
+      // must-use return value
       public open /* synthesized */ operator fun equals(other: kotlin/Any?): kotlin/Boolean
 
+      // must-use return value
       public open /* synthesized */ fun hashCode(): kotlin/Int
 
+      // must-use return value
       public open /* synthesized */ fun toString(): kotlin/String
+    }
+
+    package {
     }
   }
 }

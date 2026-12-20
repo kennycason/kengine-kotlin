@@ -942,8 +942,7 @@ class CollectionTest {
         assertEquals(result, resultOrNull)
 
         assertEquals(null, emptyList<Int>().minOfWithOrNull(naturalOrder()) { it })
-        // TODO: investigate why no unit-coercion happens here and an explicit 'Unit' is required
-        assertFailsWith<NoSuchElementException> { emptyList<Int>().minOfWith(naturalOrder()) { it }; Unit }
+        assertFailsWith<NoSuchElementException> { emptyList<Int>().minOfWith(naturalOrder()) { it } }
     }
 
     @Test fun maxOf() {
@@ -970,8 +969,7 @@ class CollectionTest {
         assertEquals(result, resultOrNull)
 
         assertEquals(null, emptyList<Int>().maxOfWithOrNull(naturalOrder()) { it })
-        // TODO: investigate why no unit-coercion happens here and an explicit 'Unit' is required
-        assertFailsWith<NoSuchElementException> { emptyList<Int>().maxOfWith(naturalOrder()) { it }; Unit }
+        assertFailsWith<NoSuchElementException> { emptyList<Int>().maxOfWith(naturalOrder()) { it } }
     }
 
 
@@ -985,16 +983,17 @@ class CollectionTest {
     }
 
     @Test fun sumOf() {
-        assertEquals(0, emptyList<Nothing>().sumOf { 1.toInt() })
+        assertEquals(0, emptyList<Nothing>().sumOf { 1 })
         assertEquals(0L, emptyList<Nothing>().sumOf { 1L })
-        assertEquals(0U, emptyList<Nothing>().sumOf { 1U.toUInt() })
+        assertEquals(0U, emptyList<Nothing>().sumOf { 1U })
         assertEquals(0UL, emptyList<Nothing>().sumOf { 1UL })
         assertEquals(0.0, emptyList<Nothing>().sumOf { 1.0 })
 
         val items = listOf("", "a", "bc", "de", "fgh", "klmnop")
         assertEquals(items.size + 14, items.sumOf { it.length + 1 })
         assertEquals(14L, items.sumOf { it.length.toLong() })
-        assertEquals(items.size.toUInt(), items.sumOf { 1U.toUInt() })
+        assertEquals(0, items.sumOf { if (it.any { c -> c in "aeiou" }) 1 else -1 })
+        assertEquals(items.size.toUInt(), items.sumOf { 1U })
         assertEquals(14UL, items.sumOf { it.length.toULong() })
         assertEquals(14.0, items.sumOf { it.length.toDouble() })
         assertEquals(Double.NaN, items.sumOf { 0.0 / it.length })
@@ -1152,18 +1151,18 @@ class CollectionTest {
     }
 
     @Test fun decomposeFirst() {
-        val (first) = listOf(1, 2)
+        val [first] = listOf(1, 2)
         assertEquals(first, 1)
     }
 
     @Test fun decomposeSplit() {
-        val (key, value) = "key = value".split("=").map { it.trim() }
+        val [key, value] = "key = value".split("=").map { it.trim() }
         assertEquals(key, "key")
         assertEquals(value, "value")
     }
 
     @Test fun decomposeList() {
-        val (a, b, c, d, e) = listOf(1, 2, 3, 4, 5)
+        val [a, b, c, d, e] = listOf(1, 2, 3, 4, 5)
         assertEquals(a, 1)
         assertEquals(b, 2)
         assertEquals(c, 3)
@@ -1172,7 +1171,7 @@ class CollectionTest {
     }
 
     @Test fun decomposeArray() {
-        val (a, b, c, d, e) = arrayOf(1, 2, 3, 4, 5)
+        val [a, b, c, d, e] = arrayOf(1, 2, 3, 4, 5)
         assertEquals(a, 1)
         assertEquals(b, 2)
         assertEquals(c, 3)
@@ -1181,7 +1180,7 @@ class CollectionTest {
     }
 
     @Test fun decomposeIntArray() {
-        val (a, b, c, d, e) = intArrayOf(1, 2, 3, 4, 5)
+        val [a, b, c, d, e] = intArrayOf(1, 2, 3, 4, 5)
         assertEquals(a, 1)
         assertEquals(b, 2)
         assertEquals(c, 3)
@@ -1191,14 +1190,14 @@ class CollectionTest {
 
     @Test fun unzipList() {
         val list = listOf(1 to 'a', 2 to 'b', 3 to 'c')
-        val (ints, chars) = list.unzip()
+        val [ints, chars] = list.unzip()
         assertEquals(listOf(1, 2, 3), ints)
         assertEquals(listOf('a', 'b', 'c'), chars)
     }
 
     @Test fun unzipArray() {
         val array = arrayOf(1 to 'a', 2 to 'b', 3 to 'c')
-        val (ints, chars) = array.unzip()
+        val [ints, chars] = array.unzip()
         assertEquals(listOf(1, 2, 3), ints)
         assertEquals(listOf('a', 'b', 'c'), chars)
     }
@@ -1232,7 +1231,7 @@ class CollectionTest {
 
     @Test fun toStringContainingThis() = testExceptOn(TestPlatform.Js) {
         // resulting string is platform-dependent, but shouldn't throw
-        arrayOf<Any>("a", "b", "c").apply { this[1] = this }.toString()
+        val _ = arrayOf<Any>("a", "b", "c").apply { this[1] = this }.toString()
 
         assertEquals(
             "[a, (this Collection), c]",

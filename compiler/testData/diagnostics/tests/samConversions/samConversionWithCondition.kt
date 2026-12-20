@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 fun main(arg: Nothing?) {
     val flag = true
     consumeTicker(
@@ -10,7 +11,7 @@ fun main(arg: Nothing?) {
         try { { num -> num.dec() } } catch (e: Exception) { null }
     )
     consumeTicker(
-        <!DEBUG_INFO_CONSTANT!>arg<!> ?: { num -> num.dec() }
+        arg ?: { num -> num.dec() }
     )
     consumeTicker(
         if (!flag) ::tick else null
@@ -29,7 +30,7 @@ fun main(arg: Nothing?) {
         try { null } catch (e: Exception) { null } catch (e: Throwable) { ::tick }
     )
     consumeTicker(
-        <!DEBUG_INFO_CONSTANT!>arg<!> ?: ::tick
+        arg ?: ::tick
     )
 }
 
@@ -44,3 +45,7 @@ fun consumeTicker(ticker: Ticker?) {
 fun interface Ticker {
     fun tick(num: Int)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, elvisExpression, funInterface, functionDeclaration, ifExpression,
+interfaceDeclaration, lambdaLiteral, localProperty, nullableType, propertyDeclaration, samConversion, tryExpression,
+typeParameter */

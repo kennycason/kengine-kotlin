@@ -1,6 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +SuspendFunctionAsSupertype
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -CONFLICTING_INHERITED_MEMBERS, -CONFLICTING_OVERLOADS, -ABSTRACT_MEMBER_NOT_IMPLEMENTED, -ABSTRACT_CLASS_MEMBER_NOT_IMPLEMENTED
 
 import kotlin.reflect.*
@@ -47,3 +45,6 @@ object O2: <!MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES!>SISuper, ISuper<!> {
     override suspend fun invoke() {
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, interfaceDeclaration, objectDeclaration,
+operator, override, suspend */

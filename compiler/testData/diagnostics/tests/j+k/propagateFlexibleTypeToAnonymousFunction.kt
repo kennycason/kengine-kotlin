@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: usage.kt
 val propertyToResolve: String
     get() = JavaClass.function()?.let { " ($it)" } ?: ""
@@ -20,3 +20,6 @@ public class JavaClass {
         return null;
     }
 }
+
+/* GENERATED_FIR_TAGS: elvisExpression, flexibleType, getter, javaFunction, lambdaLiteral, nullableType,
+propertyDeclaration, safeCall, stringLiteral */

@@ -5,22 +5,17 @@
 
 package org.jetbrains.kotlin.backend.common.extensions
 
-import org.jetbrains.kotlin.backend.common.ir.BuiltinSymbolsBase
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.config.LanguageVersionSettings
-import org.jetbrains.kotlin.descriptors.ModuleDescriptor
+import org.jetbrains.kotlin.ir.IrDiagnosticReporter
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.builders.IrGeneratorContext
-import org.jetbrains.kotlin.ir.linkage.IrDeserializer
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
+import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.symbols.*
-import org.jetbrains.kotlin.ir.util.IdSignature
 import org.jetbrains.kotlin.ir.util.ReferenceSymbolTable
-import org.jetbrains.kotlin.ir.util.TypeTranslator
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
-import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.platform.TargetPlatform
-import org.jetbrains.kotlin.resolve.BindingContext
 
 /**
  * Indicates methods and properties that are not available in backend after K2 compiler release
@@ -31,6 +26,8 @@ import org.jetbrains.kotlin.resolve.BindingContext
 @RequiresOptIn("This API is deprecated. It will be removed after the release of K2 compiler")
 annotation class FirIncompatiblePluginAPI(val hint: String = "")
 
+private const val OLD_REFERENCE_API_DEPRECATION_MESSAGE = "Please use `finderForBuiltins()` or `finderForSource(fromFile)` instead."
+
 interface IrPluginContext : IrGeneratorContext {
     val languageVersionSettings: LanguageVersionSettings
 
@@ -39,23 +36,12 @@ interface IrPluginContext : IrGeneratorContext {
      */
     val afterK2: Boolean
 
-    @ObsoleteDescriptorBasedAPI
-    val moduleDescriptor: ModuleDescriptor
-
-    @ObsoleteDescriptorBasedAPI
-    @FirIncompatiblePluginAPI
-    val bindingContext: BindingContext
-
-    @ObsoleteDescriptorBasedAPI
-    val symbolTable: ReferenceSymbolTable
-
-    @ObsoleteDescriptorBasedAPI
-    @FirIncompatiblePluginAPI
-    val typeTranslator: TypeTranslator
-
-    val symbols: BuiltinSymbolsBase
-
     val platform: TargetPlatform?
+
+    /**
+     * Returns a diagnostic reporter instance to report IR diagnostics from plugin
+     */
+    val diagnosticReporter: IrDiagnosticReporter
 
     /**
      * Use this service to:
@@ -65,33 +51,106 @@ interface IrPluginContext : IrGeneratorContext {
      */
     val metadataDeclarationRegistrar: IrGeneratedDeclarationsRegistrar
 
+
+    // ------------------------------------ Reference API (IC compatible) ------------------------------------
+
     /**
-     * Returns a logger instance to post diagnostic messages from plugin
+     * Creates a [DeclarationFinder] that can be used to reference declarations which are
+     * "builtin" for the particular compiler plugin. It could be either kotlin builtin declarations
+     * from stdlib or declarations from the library which is required for plugin to work
+     * (like `kotlinx.serialization.Serializable` annotation for kotlinx.serialization plugin).
      *
-     * @param pluginId the unique plugin ID to make it easy to distinguish in log
-     * @return         the logger associated with specified ID
+     * Reference to a declaration will be recorded to the incremental compilation as if this
+     *   declaration was referenced from all compiled files.
      */
-    fun createDiagnosticReporter(pluginId: String): MessageCollector
+    fun finderForBuiltins(): DeclarationFinder
 
-    // The following API is experimental
-    @FirIncompatiblePluginAPI("Use classId overload instead")
-    fun referenceClass(fqName: FqName): IrClassSymbol?
-    @FirIncompatiblePluginAPI("Use classId overload instead")
-    fun referenceTypeAlias(fqName: FqName): IrTypeAliasSymbol?
-    @FirIncompatiblePluginAPI("Use classId overload instead")
-    fun referenceConstructors(classFqn: FqName): Collection<IrConstructorSymbol>
-    @FirIncompatiblePluginAPI("Use callableId overload instead")
-    fun referenceFunctions(fqName: FqName): Collection<IrSimpleFunctionSymbol>
-    @FirIncompatiblePluginAPI("Use callableId overload instead")
-    fun referenceProperties(fqName: FqName): Collection<IrPropertySymbol>
+    /**
+     * Creates a [DeclarationFinder] that can be used to reference declarations from compiled sources.
+     * Reference to a declaration will be recorded to the incremental compilation
+     *   as reference from [fromFile] file
+     */
+    fun finderForSource(fromFile: IrFile): DeclarationFinder
 
-    // This one is experimental too
+    // ------------------------------------ Reference API (IC incompatible) ------------------------------------
+
+    /**
+     * Returns a class associated with given [classId].
+     * If there is a typealias with the [classId], this function returns its expansion.
+     *
+     * If you need to access a not-expanded typealias, use [referenceClassifier] instead.
+     */
+    @Deprecated(level = DeprecationLevel.WARNING, message = OLD_REFERENCE_API_DEPRECATION_MESSAGE)
     fun referenceClass(classId: ClassId): IrClassSymbol?
-    fun referenceTypeAlias(classId: ClassId): IrTypeAliasSymbol?
+
+    /**
+     * Returns a class or typealias associated with given [classId].
+     */
+    @Deprecated(level = DeprecationLevel.WARNING, message = OLD_REFERENCE_API_DEPRECATION_MESSAGE)
+    fun referenceClassifier(classId: ClassId): IrSymbol?
+
+    /**
+     * Returns constructors of a class associated with given [classId].
+     * If there is a typealias with the [classId], this function returns constructors of its expansion.
+     */
+    @Deprecated(level = DeprecationLevel.WARNING, message = OLD_REFERENCE_API_DEPRECATION_MESSAGE)
     fun referenceConstructors(classId: ClassId): Collection<IrConstructorSymbol>
+
+    /**
+     * Returns functions with given [callableId].
+     */
+    @Deprecated(level = DeprecationLevel.WARNING, message = OLD_REFERENCE_API_DEPRECATION_MESSAGE)
     fun referenceFunctions(callableId: CallableId): Collection<IrSimpleFunctionSymbol>
+
+    /**
+     * Returns properties with given [callableId].
+     */
+    @Deprecated(level = DeprecationLevel.WARNING, message = OLD_REFERENCE_API_DEPRECATION_MESSAGE)
     fun referenceProperties(callableId: CallableId): Collection<IrPropertySymbol>
 
-    // temporary solution to load synthetic top-level declaration
-    fun referenceTopLevel(signature: IdSignature, kind: IrDeserializer.TopLevelSymbolKind, moduleDescriptor: ModuleDescriptor): IrSymbol?
+    // ------------------------------------ IC API ------------------------------------
+
+    /**
+     * Records information that [declaration] was referenced during modification of file [fromFile].
+     * This information later will be used by the Incremental compilation to correctly invalidate
+     * compiled files on source changes.
+     */
+    fun recordLookup(declaration: IrDeclarationWithName, fromFile: IrFile)
+
+    // ------------------------------------ Deprecated API ------------------------------------
+
+    @ObsoleteDescriptorBasedAPI
+    val symbolTable: ReferenceSymbolTable
+
+}
+
+interface DeclarationFinder {
+    /**
+     * Returns a class associated with given [classId].
+     * If there is a typealias with the [classId], this function returns its expansion.
+     *
+     * If you need to access a not-expanded typealias, use [findClassifier] instead.
+     */
+    fun findClass(classId: ClassId): IrClassSymbol?
+
+    /**
+     * Returns a class or typealias associated with given [classId].
+     */
+    fun findClassifier(classId: ClassId): IrSymbol?
+
+    /**
+     * Returns constructors of a class associated with given [classId].
+     * If there is a typealias with the [classId], this function returns constructors of its expansion.
+     */
+    fun findConstructors(classId: ClassId): Collection<IrConstructorSymbol>
+
+    /**
+     * Returns functions with given [callableId].
+     */
+    fun findFunctions(callableId: CallableId): Collection<IrSimpleFunctionSymbol>
+
+    /**
+     * Returns properties with given [callableId].
+     */
+    fun findProperties(callableId: CallableId): Collection<IrPropertySymbol>
 }

@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // FIR_DUMP
 
 abstract class InlineCompletionSessionManager {
@@ -11,7 +11,10 @@ fun checkCannotAccess() {
     object : InlineCompletionSessionManager() {
         fun chch() {
             val b: Proto = Proto()
-            if (b is <!INCOMPATIBLE_TYPES!>Proto.Some<!>) return
+            if (<!IMPOSSIBLE_IS_CHECK_ERROR!>b is Proto.Some<!>) return
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, ifExpression, isExpression,
+localProperty, nestedClass, propertyDeclaration */

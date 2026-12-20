@@ -6,13 +6,20 @@
 package org.jetbrains.kotlin.gradle.targets.js.npm
 
 import org.gradle.api.logging.Logger
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.Provider
 import org.gradle.internal.service.ServiceRegistry
+import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.internal.execWithProgress
+import org.jetbrains.kotlin.gradle.internal.newBuildOpLogger
 import org.jetbrains.kotlin.gradle.targets.js.npm.resolved.PreparedKotlinCompilationNpmResolution
 import org.jetbrains.kotlin.gradle.utils.getFile
 import java.io.File
 
-class Npm : NpmApiExecution<NpmEnvironment> {
+class Npm internal constructor(
+    private val execOps: ExecOperations,
+    private val objects: ObjectFactory,
+) : NpmApiExecution<NpmEnvironment> {
 
     override fun preparedFiles(nodeJs: NodeJsEnvironment): Collection<File> {
         return listOf(
@@ -59,60 +66,67 @@ class Npm : NpmApiExecution<NpmEnvironment> {
     }
 
     override fun resolveRootProject(
-        services: ServiceRegistry,
         logger: Logger,
         nodeJs: NodeJsEnvironment,
         packageManagerEnvironment: NpmEnvironment,
         cliArgs: List<String>,
     ) {
-        val nodeJsWorldDir = nodeJs.rootPackageDir.getFile()
-
-        npmExec(
-            services,
-            logger,
-            nodeJs,
-            packageManagerEnvironment,
-            nodeJsWorldDir,
-            NpmApiExecution.resolveOperationDescription("npm"),
-            cliArgs
+        packageManagerExec(
+            logger = logger,
+            nodeJs = nodeJs,
+            environment = packageManagerEnvironment,
+            dir = nodeJs.rootPackageDir.map { it.asFile },
+            description = NpmApiExecution.resolveOperationDescription("npm"),
+            args = cliArgs,
         )
     }
 
-    fun npmExec(
-        services: ServiceRegistry,
+    override fun prepareTooling(
+        dir: File,
+    ) {
+        dir.resolve("package-lock.json")
+            .outputStream()
+            .use { out ->
+                Npm::class.java.getResourceAsStream("/org/jetbrains/kotlin/gradle/targets/js/npm/package-lock.json")
+                    ?.copyTo(out)
+            }
+    }
+
+    override fun packageManagerExec(
         logger: Logger,
         nodeJs: NodeJsEnvironment,
         environment: NpmEnvironment,
-        dir: File,
+        dir: Provider<File>,
         description: String,
         args: List<String>,
     ) {
-        services.execWithProgress(description) { exec ->
-            val arguments = listOf("install") + args
-                .plus(
-                    if (logger.isDebugEnabled) "--verbose" else ""
-                )
-                .plus(
-                    if (environment.ignoreScripts) "--ignore-scripts" else ""
-                ).filter { it.isNotEmpty() }
+        val progressLogger = objects.newBuildOpLogger()
+        execWithProgress(progressLogger, description, execOps = execOps) { execSpec ->
+            val arguments = buildList {
+                add("install")
+                addAll(args.filter(String::isNotEmpty))
+                if (logger.isDebugEnabled) add("--verbose")
+                if (environment.ignoreScripts) add("--ignore-scripts")
+            }
 
+            val nodeExecutable = nodeJs.nodeExecutable
             if (!environment.standalone) {
-                val nodeExecutable = nodeJs.nodeExecutable
                 val nodePath = File(nodeExecutable).parent
-                exec.environment(
-                    "PATH",
+                execSpec.environment["PATH"] =
                     "$nodePath${File.pathSeparator}${System.getenv("PATH")}"
-                )
             }
 
             val command = environment.executable
+            if (environment.standalone) {
+                execSpec.executable = command
+                execSpec.setArgs(arguments)
+            } else {
+                execSpec.executable = nodeExecutable
+                execSpec.setArgs(listOf(command) + arguments)
+            }
 
-            exec.executable = command
-            exec.args = arguments
-
-            exec.workingDir = dir
+            execSpec.workingDir = dir.get()
         }
-
     }
 
     private fun saveRootProjectWorkspacesPackageJson(

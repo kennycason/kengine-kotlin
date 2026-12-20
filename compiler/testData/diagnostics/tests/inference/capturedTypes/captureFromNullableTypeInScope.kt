@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57958
 
 fun ListVM<*>.foo() {
@@ -16,3 +16,6 @@ interface ListItemVM<out TItem> {
 interface ListVM<TItemVM : ListItemVM<*>> {
     val currentItem: MutableProperty<TItemVM?>
 }
+
+/* GENERATED_FIR_TAGS: capturedType, funWithExtensionReceiver, functionDeclaration, interfaceDeclaration, localProperty,
+nullableType, out, outProjection, propertyDeclaration, starProjection, typeConstraint, typeParameter */

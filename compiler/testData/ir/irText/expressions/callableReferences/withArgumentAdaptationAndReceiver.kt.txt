@@ -6,55 +6,55 @@ class Host {
   }
 
   fun testBoundReceiverExpression() {
-    use(fn = { // BLOCK
-      local fun Host.withVararg(p0: Int) {
-        receiver.withVararg(xs = [p0]) /*~> Unit */
+    use(fn = Function1<Int, Unit>(
+      /* bound = */ [Host()],
+      /* invoke = */      local fun(receiver: Host, p0: Int) {
+        return receiver.withVararg(xs = [p0]) /*~> Unit */
       }
-
-      Host()::withVararg
-    })
+    )
+)
   }
 
   fun testBoundReceiverLocalVal() {
     val h: Host = Host()
-    use(fn = { // BLOCK
-      local fun Host.withVararg(p0: Int) {
-        receiver.withVararg(xs = [p0]) /*~> Unit */
+    use(fn = Function1<Int, Unit>(
+      /* bound = */ [h],
+      /* invoke = */      local fun(receiver: Host, p0: Int) {
+        return receiver.withVararg(xs = [p0]) /*~> Unit */
       }
-
-      h::withVararg
-    })
+    )
+)
   }
 
   fun testBoundReceiverLocalVar() {
     var h: Host = Host()
-    use(fn = { // BLOCK
-      local fun Host.withVararg(p0: Int) {
-        receiver.withVararg(xs = [p0]) /*~> Unit */
+    use(fn = Function1<Int, Unit>(
+      /* bound = */ [h],
+      /* invoke = */      local fun(receiver: Host, p0: Int) {
+        return receiver.withVararg(xs = [p0]) /*~> Unit */
       }
-
-      h::withVararg
-    })
+    )
+)
   }
 
   fun testBoundReceiverParameter(h: Host) {
-    use(fn = { // BLOCK
-      local fun Host.withVararg(p0: Int) {
-        receiver.withVararg(xs = [p0]) /*~> Unit */
+    use(fn = Function1<Int, Unit>(
+      /* bound = */ [h],
+      /* invoke = */      local fun(receiver: Host, p0: Int) {
+        return receiver.withVararg(xs = [p0]) /*~> Unit */
       }
-
-      h::withVararg
-    })
+    )
+)
   }
 
   fun testImplicitThis() {
-    use(fn = { // BLOCK
-      local fun Host.withVararg(p0: Int) {
-        receiver.withVararg(xs = [p0]) /*~> Unit */
+    use(fn = Function1<Int, Unit>(
+      /* bound = */ [<this>],
+      /* invoke = */      local fun(receiver: Host, p0: Int) {
+        return receiver.withVararg(xs = [p0]) /*~> Unit */
       }
-
-      <this>::withVararg
-    })
+    )
+)
   }
 
   fun withVararg(vararg xs: Int): String {

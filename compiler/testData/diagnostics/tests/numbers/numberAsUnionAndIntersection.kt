@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 fun test(numbers: List<Number>) {
@@ -20,3 +20,6 @@ fun <R> shortExpected(f: () -> R) {}
 fun <R : Comparable<R>> shortComparable(f: () -> R) {}
 
 fun getShort(): Short? = 1
+
+/* GENERATED_FIR_TAGS: elvisExpression, functionDeclaration, functionalType, lambdaLiteral, nullableType, typeConstraint,
+typeParameter */

@@ -21,7 +21,13 @@ object NativeDeclarationCheckers : DeclarationCheckers() {
 
     override val functionCheckers: Set<FirFunctionChecker>
         get() = setOf(
-            FirNativeObjcOverrideApplicabilityChecker
+            FirNativeObjcOverrideApplicabilityChecker,
+            FirNativeObjCVariadicMethodOverrideChecker,
+        )
+
+    override val propertyCheckers: Set<FirPropertyChecker>
+        get() = setOf(
+            FirNativeEagerInitializationChecker,
         )
 
     override val callableDeclarationCheckers: Set<FirCallableDeclarationChecker>

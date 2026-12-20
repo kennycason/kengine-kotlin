@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: base
 // FILE: Base.kt
 package base
@@ -22,3 +22,5 @@ fun foo() {
     Impl().foo()
     Impl().internalFoo()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration */

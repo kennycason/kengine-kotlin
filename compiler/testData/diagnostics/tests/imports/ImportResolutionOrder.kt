@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: a.kt
 // KT-355 Resolve imports after all symbols are built
 
@@ -22,3 +22,5 @@ package d
   class X() {
 
   }
+
+/* GENERATED_FIR_TAGS: classDeclaration, primaryConstructor, propertyDeclaration */

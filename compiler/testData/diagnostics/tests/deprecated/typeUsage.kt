@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 @Deprecated("Class")
 open class Obsolete {
     fun use() {}
@@ -41,3 +41,7 @@ fun <!DEPRECATION!>Obsolete<!>.receiver() {}
 fun retVal(): <!DEPRECATION!>Obsolete<!> = <!DEPRECATION!>Obsolete<!>()
 
 fun nullableRetVal(): <!DEPRECATION!>Obsolete<!>? = null
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, getter,
+interfaceDeclaration, nullableType, objectDeclaration, primaryConstructor, propertyDeclaration, setter, stringLiteral,
+typeConstraint, typeParameter, typeWithExtension */

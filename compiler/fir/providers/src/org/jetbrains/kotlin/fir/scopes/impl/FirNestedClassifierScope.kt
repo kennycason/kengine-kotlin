@@ -11,20 +11,18 @@ import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 import org.jetbrains.kotlin.fir.declarations.FirTypeAlias
 import org.jetbrains.kotlin.fir.declarations.FirTypeParameterRef
 import org.jetbrains.kotlin.fir.declarations.utils.classId
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.substitution.substitutorByMap
 import org.jetbrains.kotlin.fir.scopes.DelicateScopeAPI
 import org.jetbrains.kotlin.fir.scopes.FirContainingNamesAwareScope
 import org.jetbrains.kotlin.fir.scopes.withReplacedSessionOrNull
-import org.jetbrains.kotlin.fir.symbols.ConeTypeParameterLookupTag
+import org.jetbrains.kotlin.fir.types.ConeTypeParameterLookupTag
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassifierSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
 import org.jetbrains.kotlin.fir.types.ConeTypeParameterType
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.utils.SmartList
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
@@ -61,7 +59,16 @@ abstract class FirNestedClassifierScope(val klass: FirClass, val useSiteSession:
 }
 
 class FirNestedClassifierScopeImpl(klass: FirClass, useSiteSession: FirSession) : FirNestedClassifierScope(klass, useSiteSession) {
-    private val classIndex: Map<Name, FirClassLikeSymbol<*>> = run {
+    /**
+     * This index should be lazily calculated as [FirClass.declarations] may lead to indefinite recursion
+     * at least for Java classes as their resolution is not under control.
+     *
+     * Additionally, this index might not be used in the Analysis API mode, so its instant calculation
+     * may be redundant.
+     *
+     * Issue: KT-74097
+     */
+    private val classIndex: Map<Name, FirClassLikeSymbol<*>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val result = mutableMapOf<Name, FirClassLikeSymbol<*>>()
         for (declaration in klass.declarations) {
             when (declaration) {
@@ -70,6 +77,7 @@ class FirNestedClassifierScopeImpl(klass: FirClass, useSiteSession: FirSession) 
                 else -> {}
             }
         }
+
         result
     }
 
@@ -120,4 +128,4 @@ fun FirTypeParameterRef.toConeType(): ConeTypeParameterType = symbol.toConeType(
 fun FirTypeParameterSymbol.toConeType(): ConeTypeParameterType = toConeType(false)
 
 fun FirTypeParameterSymbol.toConeType(isNullable: Boolean): ConeTypeParameterType =
-    ConeTypeParameterTypeImpl(ConeTypeParameterLookupTag(this), isNullable)
+    ConeTypeParameterType(ConeTypeParameterLookupTag(this), isNullable)

@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 // ISSUE: KT-61691
 
@@ -16,7 +17,9 @@ annotation class FixCatchClass
 fun main() {
     try {
 
-    } catch (@FixCatchLocalVariable @FixCatchValueParameter @FixCatchClass e: Throwable) {
+    } catch (@FixCatchLocalVariable @FixCatchValueParameter <!WRONG_ANNOTATION_TARGET!>@FixCatchClass<!> e: Throwable) {
 
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, functionDeclaration, localProperty, propertyDeclaration, tryExpression */

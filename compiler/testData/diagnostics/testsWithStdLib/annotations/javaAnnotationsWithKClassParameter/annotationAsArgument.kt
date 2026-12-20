@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 public @interface A {
     Class<?> arg() default Integer.class;
@@ -18,3 +18,5 @@ public @interface B {
 @A(b = B(y = 3)) class MyClass2
 
 @A(arg = String::class, b = B(arg = Boolean::class)) class MyClass3
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, integerLiteral, javaFunction, javaType */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 open class A {
     private fun foo() {}
 
@@ -10,3 +10,5 @@ open class A {
 class C : A() {
     private fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inner */

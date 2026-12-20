@@ -1,10 +1,11 @@
-// DIAGNOSTICS: -CONTEXT_RECEIVERS_DEPRECATED
-// LANGUAGE: +ContextReceivers
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: +ContextParameters
+// ISSUE: KT-61447
 // MODULE: m1-common
 // FILE: common.kt
 
 expect open class Foo {
-    fun <!AMBIGUOUS_ACTUALS{JVM}!>foo<!>()
+    fun foo()
 }
 
 // MODULE: m2-jvm()()(m1-common)
@@ -13,8 +14,8 @@ expect open class Foo {
 actual open class Foo {
     actual fun foo() {}
 
-    // Expected: AMBIGUOUS_ACTUALS.
-    // But it doesn't work because context receivers are not yet supported in expect actual matcher KT-61447
-    context(Int)
-    fun <!ACTUAL_MISSING!>foo<!>() {}
+    context(_: Int)
+    <!CONTEXTUAL_OVERLOAD_SHADOWED!>fun foo()<!> {}
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, functionDeclarationWithContext */

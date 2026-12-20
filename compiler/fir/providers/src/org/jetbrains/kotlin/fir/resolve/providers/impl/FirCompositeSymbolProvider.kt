@@ -46,11 +46,16 @@ class FirCompositeSymbolProvider(session: FirSession, val providers: List<FirSym
         }
     }
 
-    override fun getPackage(fqName: FqName): FqName? {
-        return providers.firstNotNullOfOrNull { it.getPackage(fqName) }
+    override fun hasPackage(fqName: FqName): Boolean {
+        return providers.any { it.hasPackage(fqName) }
     }
 
     override fun getClassLikeSymbolByClassId(classId: ClassId): FirClassLikeSymbol<*>? {
         return providers.firstNotNullOfOrNull { it.getClassLikeSymbolByClassId(classId) }
+    }
+
+    @FirSymbolProviderInternals
+    override fun clearInsignificantCaches() {
+        providers.forEach { it.clearInsignificantCaches() }
     }
 }

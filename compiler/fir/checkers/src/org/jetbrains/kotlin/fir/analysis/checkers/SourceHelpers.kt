@@ -5,12 +5,12 @@
 
 package org.jetbrains.kotlin.fir.analysis.checkers
 
-import org.jetbrains.kotlin.*
+import org.jetbrains.kotlin.KtFakeSourceElementKind
+import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.descriptors.Visibility
-import org.jetbrains.kotlin.diagnostics.findDescendantByType
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
-import org.jetbrains.kotlin.fir.declarations.FirProperty
+import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
 import org.jetbrains.kotlin.lexer.KtModifierKeywordToken
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.utils.addToStdlib.lastIsInstanceOrNull
@@ -29,24 +29,13 @@ fun KtModifierKeywordToken.toVisibilityOrNull(): Visibility? {
     }
 }
 
-/**
- * Locates first [CONTEXT_RECEIVER_LIST] and returns position in source.
- */
-fun KtSourceElement.findContextReceiverListSource(): KtLightSourceElement? {
-    if (this.lighterASTNode.tokenType == KtNodeTypes.CONTEXT_RECEIVER_LIST)
-        return this.lighterASTNode.toKtLightSourceElement(treeStructure)
-
-    return treeStructure.findDescendantByType(
-        lighterASTNode,
-        KtNodeTypes.CONTEXT_RECEIVER_LIST,
-        false
-    )?.toKtLightSourceElement(treeStructure)
-}
-
-internal fun KtSourceElement.delegatedPropertySourceOrThis(context: CheckerContext): KtSourceElement {
-    if (kind == KtFakeSourceElementKind.DelegatedPropertyAccessor) {
-        val property = context.containingDeclarations.lastIsInstanceOrNull<FirProperty>()
-        property?.delegate?.source?.fakeElement(KtFakeSourceElementKind.DelegatedPropertyAccessor)?.let { return it }
+context(context: CheckerContext)
+internal fun KtSourceElement.delegatedPropertySourceOrThis(): KtSourceElement {
+    if (kind is KtFakeSourceElementKind.DelegatedPropertyAccessor) {
+        val property = context.containingDeclarations.lastIsInstanceOrNull<FirPropertySymbol>()
+        property?.delegate?.source
+            ?.fakeElement(KtFakeSourceElementKind.DelegatedPropertyAccessor.DelegateExpression)
+            ?.let { return it }
     }
 
     return this

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 @file:OptIn(ExperimentalContracts::class)
 
@@ -21,3 +21,6 @@ fun Result.isSuccess2(arg: Result): Boolean {
     }
     return arg is <!UNRESOLVED_REFERENCE!>Success<!>
 }
+
+/* GENERATED_FIR_TAGS: annotationUseSiteTargetFile, classDeclaration, classReference, contractConditionalEffect,
+contracts, funWithExtensionReceiver, functionDeclaration, isExpression, lambdaLiteral, nestedClass */

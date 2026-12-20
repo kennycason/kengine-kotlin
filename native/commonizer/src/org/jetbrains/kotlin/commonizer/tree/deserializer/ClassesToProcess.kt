@@ -6,12 +6,14 @@
 package org.jetbrains.kotlin.commonizer.tree.deserializer
 
 import com.intellij.util.containers.FactoryMap
-import kotlin.metadata.*
-import kotlin.metadata.internal.common.KmModuleFragment
-import kotlinx.metadata.klib.klibEnumEntries
 import org.jetbrains.kotlin.commonizer.cir.CirEntityId
 import org.jetbrains.kotlin.commonizer.cir.CirName
 import org.jetbrains.kotlin.commonizer.utils.NON_EXISTING_CLASSIFIER_ID
+import kotlin.metadata.ClassKind
+import kotlin.metadata.KmAnnotation
+import kotlin.metadata.KmClass
+import kotlin.metadata.internal.common.KmModuleFragment
+import kotlin.metadata.kind
 
 internal class ClassesToProcess {
     sealed class ClassEntry {
@@ -43,7 +45,7 @@ internal class ClassesToProcess {
             val parentClassId: CirEntityId = classId.getParentEntityId() ?: NON_EXISTING_CLASSIFIER_ID
 
             if (clazz.kind == ClassKind.ENUM_CLASS) {
-                clazz.klibEnumEntries.forEach { entry ->
+                clazz.kmEnumEntries.forEach { entry ->
                     val enumEntryId = classId.createNestedEntityId(CirName.create(entry.name))
                     klibEnumEntries[enumEntryId] = ClassEntry.EnumEntry(enumEntryId, entry.annotations, classId, clazz)
                 }
@@ -54,7 +56,7 @@ internal class ClassesToProcess {
         }
 
         // add enum entries that are not stored in module as KmClass records
-        klibEnumEntries.forEach { (enumEntryId, enumEntry) ->
+        klibEnumEntries.forEach { [enumEntryId, enumEntry] ->
             if (enumEntryId !in regularClassIds) {
                 groupedByParentClassId.getValue(enumEntry.enumClassId) += enumEntry
             }

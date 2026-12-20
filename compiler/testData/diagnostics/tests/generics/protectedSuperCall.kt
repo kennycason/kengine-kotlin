@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: GA.kt
 
@@ -20,3 +20,6 @@ class C : GA<Any>() {
 fun main(args: Array<String>) {
     C.bar()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, companionObject, functionDeclaration, nullableType, objectDeclaration,
+primaryConstructor, typeParameter */

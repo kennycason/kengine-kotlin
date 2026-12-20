@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun <T> runBlocking(block: suspend () -> T): T = TODO()
 
@@ -8,3 +7,6 @@ fun foo() = runBlocking<Unit> {
         it.length
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, suspend, typeParameter */

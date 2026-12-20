@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // MODULE: m1-common
 // FILE: common.kt
 expect enum class E {
@@ -25,3 +26,6 @@ public enum EJava {
 public @interface AJava {
     EJava e() default EJava.FOO;
 }
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, enumDeclaration, enumEntry, expect, javaType, primaryConstructor,
+propertyDeclaration, typeAliasDeclaration */

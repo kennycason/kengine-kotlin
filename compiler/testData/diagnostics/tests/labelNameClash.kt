@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun String.foo(count: Int) {
     val x = false
@@ -15,3 +15,6 @@ fun String.foo(count: Int) {
 }
 
 fun block(block: Long.() -> Unit) = 5L.block()
+
+/* GENERATED_FIR_TAGS: additiveExpression, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral,
+localProperty, propertyDeclaration, thisExpression, typeWithExtension */

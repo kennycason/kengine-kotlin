@@ -11,14 +11,14 @@ import org.jetbrains.kotlin.backend.konan.ir.*
 import org.jetbrains.kotlin.backend.konan.ir.isArray
 import org.jetbrains.kotlin.backend.konan.llvm.objcexport.WritableTypeInfoPointer
 import org.jetbrains.kotlin.backend.konan.llvm.objcexport.generateWritableTypeInfoForSyntheticInterface
-import org.jetbrains.kotlin.backend.konan.lower.FunctionReferenceLowering.Companion.isLoweredFunctionReference
+import org.jetbrains.kotlin.backend.konan.llvm.runtime.RuntimeModule
+import org.jetbrains.kotlin.backend.konan.lower.hasSyntheticNameToBeHiddenInReflection
 import org.jetbrains.kotlin.backend.konan.lower.getObjectClassInstanceFunction
 import org.jetbrains.kotlin.builtins.PrimitiveType
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.objcinterop.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.name.NativeRuntimeNames
 
 internal class RTTIGenerator(
         override val generationState: NativeGenerationState,
@@ -32,8 +32,8 @@ internal class RTTIGenerator(
             context.irBuiltIns.byteClass, context.irBuiltIns.shortClass, context.irBuiltIns.intClass,
             context.irBuiltIns.longClass,
             context.irBuiltIns.floatClass, context.irBuiltIns.doubleClass) +
-            context.ir.symbols.primitiveTypesToPrimitiveArrays.values +
-            context.ir.symbols.unsignedTypesToUnsignedArrays.values
+            context.irBuiltIns.primitiveTypesToPrimitiveArrays.values +
+            context.irBuiltIns.unsignedTypesToUnsignedArrays.values
 
     // TODO: extend logic here by taking into account final acyclic classes.
     private fun checkAcyclicFieldType(type: IrType): Boolean = acyclicCache.getOrPut(type) {
@@ -48,7 +48,7 @@ internal class RTTIGenerator(
     }
 
     private fun checkAcyclicClass(irClass: IrClass): Boolean = when {
-        irClass.symbol == context.ir.symbols.array -> false
+        irClass.symbol == context.irBuiltIns.arrayClass -> false
         irClass.isArray -> true
         context.getLayoutBuilder(irClass).getFields(llvm).all { checkAcyclicFieldType(it.type) } -> true
         else -> false
@@ -69,7 +69,7 @@ internal class RTTIGenerator(
             result = result or TF_SUSPEND_FUNCTION
         }
 
-        if (irClass.hasAnnotation(NativeRuntimeNames.Annotations.HasFinalizer)) {
+        if (irClass.hasFinalizer) {
             result = result or TF_HAS_FINALIZER
         }
 
@@ -139,7 +139,7 @@ internal class RTTIGenerator(
     )
 
     private fun kotlinStringLiteral(string: String?): ConstPointer = if (string == null) {
-        NullPointer(runtime.objHeaderType)
+        llvm.nullPointer
     } else {
         staticData.kotlinStringLiteral(string)
     }
@@ -147,15 +147,15 @@ internal class RTTIGenerator(
     private fun exportTypeInfoIfRequired(irClass: IrClass, typeInfoGlobal: LLVMValueRef?) {
         val annotation = irClass.annotations.findAnnotation(RuntimeNames.exportTypeInfoAnnotation)
         if (annotation != null) {
-            val name = annotation.getAnnotationStringValue()!!
+            val name = annotation.getConstArgument<String>("name")!!
             // TODO: use LLVMAddAlias.
-            val global = addGlobal(name, pointerType(runtime.typeInfoType), isExported = true)
+            val global = addGlobal(name, llvm.pointerType, isExported = true)
             LLVMSetInitializer(global, typeInfoGlobal)
         }
     }
 
     private val arrayClasses = mapOf(
-            IdSignatureValues.array to llvm.kObjHeaderPtr,
+            IdSignatureValues.array to llvm.pointerType,
             primitiveArrayTypesSignatures[PrimitiveType.BYTE] to llvm.int8Type,
             primitiveArrayTypesSignatures[PrimitiveType.CHAR] to llvm.int16Type,
             primitiveArrayTypesSignatures[PrimitiveType.SHORT] to llvm.int16Type,
@@ -166,7 +166,7 @@ internal class RTTIGenerator(
             primitiveArrayTypesSignatures[PrimitiveType.BOOLEAN] to llvm.int8Type,
             IdSignatureValues.string to llvm.int16Type,
             getPublicSignature(KonanFqNames.packageName, "ImmutableBlob") to llvm.int8Type,
-            getPublicSignature(KonanFqNames.internalPackageName, "NativePtrArray") to llvm.int8PtrType
+            getPublicSignature(KonanFqNames.internalPackageName, "NativePtrArray") to llvm.pointerType
     )
 
     // Keep in sync with Konan_RuntimeType.
@@ -178,7 +178,7 @@ internal class RTTIGenerator(
             llvm.int64Type to 5,
             llvm.floatType to 6,
             llvm.doubleType to 7,
-            llvm.int8PtrType to 8,
+            llvm.pointerType to 8,
             llvm.int1Type to 9,
             llvm.vector128Type to 10
     )
@@ -206,10 +206,10 @@ internal class RTTIGenerator(
         val instanceSize = getInstanceSize(bodyType, irClass)
 
         val superType = when {
-            irClass.isAny() -> NullPointer(runtime.typeInfoType)
-            irClass.isKotlinObjCClass() -> context.ir.symbols.any.owner.typeInfoPtr
+            irClass.isAny() -> llvm.nullPointer
+            irClass.isKotlinObjCClass() -> context.irBuiltIns.anyClass.owner.typeInfoPtr
             else -> {
-                val superTypeOrAny = irClass.getSuperClassNotAny() ?: context.ir.symbols.any.owner
+                val superTypeOrAny = irClass.getSuperClassNotAny() ?: context.irBuiltIns.anyClass.owner
                 superTypeOrAny.typeInfoPtr
             }
         }
@@ -218,7 +218,7 @@ internal class RTTIGenerator(
 
         val interfaces = implementedInterfaces.map { it.typeInfoPtr }
         val interfacesPtr = staticData.placeGlobalConstArray("kintf:$className",
-                pointerType(runtime.typeInfoType), interfaces)
+                llvm.pointerType, interfaces)
 
         val objOffsets = getObjOffsets(llvmDeclarations.bodyType)
 
@@ -231,7 +231,7 @@ internal class RTTIGenerator(
         }
 
         val needInterfaceTable = !irClass.isInterface && !irClass.isAbstract() && !irClass.isObjCClass()
-        val (interfaceTable, interfaceTableSize) = if (needInterfaceTable) {
+        val [interfaceTable, interfaceTableSize] = if (needInterfaceTable) {
             interfaceTableRecords(irClass)
         } else {
             Pair(emptyList(), -1)
@@ -256,7 +256,7 @@ internal class RTTIGenerator(
                 llvmDeclarations.writableTypeInfoGlobal,
                 associatedObjects = genAssociatedObjects(irClass),
                 processObjectInMark = when {
-                    irClass.symbol == context.ir.symbols.array -> llvm.Kotlin_processArrayInMark.toConstPointer()
+                    irClass.symbol == context.irBuiltIns.arrayClass -> llvm.Kotlin_processArrayInMark.toConstPointer()
                     else -> genProcessObjectInMark(llvmDeclarations.bodyType)
                 },
                 requiredAlignment = llvmDeclarations.alignment
@@ -285,18 +285,18 @@ internal class RTTIGenerator(
         val vtableEntries = context.getLayoutBuilder(irClass).vtableEntries.map {
             val implementation = it.implementation
             if (implementation == null || implementation.isExternalObjCClassMethod() || referencedFunctions?.contains(implementation) == false) {
-                NullPointer(llvm.int8Type)
+                llvm.nullPointer
             } else {
                 implementation.entryPointAddress
             }
         }
-        return ConstArray(llvm.int8PtrType, vtableEntries)
+        return ConstArray(llvm.pointerType, vtableEntries)
     }
 
     fun interfaceTableRecords(irClass: IrClass): Pair<List<InterfaceTableRecord>, Int> {
         // The details are in ClassLayoutBuilder.
         val interfaces = irClass.implementedInterfaces
-        val (interfaceTableSkeleton, interfaceTableSize) = interfaceTableSkeleton(interfaces)
+        val [interfaceTableSkeleton, interfaceTableSize] = interfaceTableSkeleton(interfaces)
 
         val interfaceTableEntries = interfaceTableRecords(irClass, interfaceTableSkeleton)
         return Pair(interfaceTableEntries, interfaceTableSize)
@@ -361,17 +361,17 @@ internal class RTTIGenerator(
                     llvm.constInt32(interfaceId),
                     llvm.constInt32(iface?.interfaceVTableEntries?.size ?: 0),
                     if (iface == null)
-                        NullPointer(llvm.int8PtrType)
+                        llvm.nullPointer
                     else {
                         val vtableEntries = iface.interfaceVTableEntries.map { ifaceFunction ->
                             val impl = layoutBuilder.overridingOf(ifaceFunction)
                             if (impl == null || referencedFunctions?.contains(impl) == false)
-                                NullPointer(llvm.int8Type)
+                                llvm.nullPointer
                             else impl.entryPointAddress
                         }
 
                         staticData.placeGlobalConstArray("kifacevtable:${className}_$interfaceId",
-                                llvm.int8PtrType, vtableEntries
+                                llvm.pointerType, vtableEntries
                         )
                     }
             )
@@ -380,26 +380,29 @@ internal class RTTIGenerator(
 
     private fun mapRuntimeType(type: LLVMTypeRef, isObjectType: Boolean): Int {
         if (isObjectType) {
-            require(type == llvm.kObjHeaderPtr) { "Expected object type, got ${llvmtype2string(type)}" }
+            require(type == llvm.pointerType) { "Expected object type, got ${type.toTypeString()}" }
             return RT_OBJECT
         }
 
-        return primitiveRuntimeTypeMap[type] ?: throw Error("Unmapped type: ${llvmtype2string(type)}")
+        return primitiveRuntimeTypeMap[type] ?: throw Error("Unmapped type: ${type.toTypeString()}")
     }
 
     private val debugRuntimeOrNull: LLVMModuleRef? by lazy {
-        context.config.runtimeNativeLibraries.singleOrNull { it.endsWith("debug.bc")}?.let {
-            parseBitcodeFile(context, context.messageCollector, llvm.llvmContext, it)
+        if (generationState.runtimeModulesConfig.containsDebuggingRuntime) {
+            val path = generationState.runtimeModulesConfig.absolutePathFor(RuntimeModule.DEBUG)
+            parseBitcodeFile(context, context.diagnosticReporter, llvm.llvmContext, path)
+        } else {
+            null
         }
     }
 
     private val debugOperations: ConstValue by lazy {
-        if (debugRuntimeOrNull != null) {
+        if (debugRuntimeOrNull == null) {
+            llvm.nullPointer
+        } else {
             val external = LLVMGetNamedGlobal(debugRuntimeOrNull, "Konan_debugOperationsList")!!
             val local = LLVMAddGlobal(llvm.module, LLVMGlobalGetValueType(external),"Konan_debugOperationsList")!!
-            constPointer(LLVMConstBitCast(local, llvm.int8PtrPtrType)!!)
-        } else {
-            Zero(llvm.int8PtrPtrType)
+            constPointer(local)
         }
     }
 
@@ -414,7 +417,7 @@ internal class RTTIGenerator(
     private fun makeExtendedInfo(irClass: IrClass): ConstPointer {
         // TODO: shall we actually do that?
         if (context.shouldOptimize())
-            return NullPointer(runtime.extendedTypeInfoType)
+            return llvm.nullPointer
 
         val className = irClass.fqNameForIrSerialization.toString()
         val llvmDeclarations = generationState.llvmDeclarations.forClass(irClass)
@@ -427,7 +430,7 @@ internal class RTTIGenerator(
             val runtimeElementType = mapRuntimeType(elementType, isElementTypeObject)
             Struct(runtime.extendedTypeInfoType,
                     llvm.constInt32(-runtimeElementType),
-                    NullPointer(llvm.int32Type), NullPointer(llvm.int8Type), NullPointer(llvm.int8PtrType),
+                    llvm.nullPointer, llvm.nullPointer, llvm.nullPointer,
                     debugOperationsSize, debugOperations)
         } else {
             class FieldRecord(val offset: Int, val type: Int, val name: String)
@@ -446,7 +449,7 @@ internal class RTTIGenerator(
                     fields.map { llvm.constInt32(it.offset) })
             val typesPtr = staticData.placeGlobalConstArray("kexttype:$className", llvm.int8Type,
                     fields.map { llvm.constInt8(it.type.toByte()) })
-            val namesPtr = staticData.placeGlobalConstArray("kextname:$className", llvm.int8PtrType,
+            val namesPtr = staticData.placeGlobalConstArray("kextname:$className", llvm.pointerType,
                     fields.map { staticData.placeCStringLiteral(it.name) })
 
             Struct(runtime.extendedTypeInfoType, llvm.constInt32(fields.size), offsetsPtr, typesPtr, namesPtr,
@@ -464,7 +467,7 @@ internal class RTTIGenerator(
             return null
         }
 
-        val associatedObjectTableRecords = associatedObjects.map { (key, value) ->
+        val associatedObjectTableRecords = associatedObjects.map { [key, value] ->
             val function = context.getObjectClassInstanceFunction(value)
 
             Struct(runtime.associatedObjectTableRecordType, key.typeInfoPtr, function.llvmFunction.toConstPointer())
@@ -502,12 +505,12 @@ internal class RTTIGenerator(
 
         val size = LLVMStoreSizeOfType(llvmTargetData, bodyType.llvmBodyType).toInt()
 
-        val superClass = context.ir.symbols.any.owner
+        val superClass = context.irBuiltIns.anyClass.owner
 
         assert(superClass.implementedInterfaces.isEmpty())
         val interfaces = (listOf(irClass) + irClass.implementedInterfaces)
         val interfacesPtr = staticData.placeGlobalConstArray("",
-                pointerType(runtime.typeInfoType), interfaces.map { it.typeInfoPtr })
+                llvm.pointerType, interfaces.map { it.typeInfoPtr })
 
         assert(superClass.declarations.all { it !is IrProperty && it !is IrField })
 
@@ -526,15 +529,15 @@ internal class RTTIGenerator(
             ClassGlobalHierarchyInfo(-1, -1, 0)
 
         // TODO: interfaces (e.g. FunctionN and Function) should have different colors.
-        val (interfaceTableSkeleton, interfaceTableSize) = interfaceTableSkeleton(interfaces)
+        val [interfaceTableSkeleton, interfaceTableSize] = interfaceTableSkeleton(interfaces)
 
         val interfaceTable = interfaceTableSkeleton.map { layoutBuilder ->
             if (layoutBuilder == null) {
                 InterfaceTableRecord(llvm.constInt32(0), llvm.constInt32(0), null)
             } else {
-                val vtableEntries = layoutBuilder.interfaceVTableEntries.map { methodImpls[it]!!.bitcast(llvm.int8PtrType) }
-                val interfaceVTable = staticData.placeGlobalArray("", llvm.int8PtrType, vtableEntries)
-                val interfaceVTableType = LLVMArrayType(llvm.int8PtrType, vtableEntries.size)!!
+                val vtableEntries = layoutBuilder.interfaceVTableEntries.map { methodImpls[it]!! }
+                val interfaceVTable = staticData.placeGlobalArray("", llvm.pointerType, vtableEntries)
+                val interfaceVTableType = LLVMArrayType(llvm.pointerType, vtableEntries.size)!!
                 InterfaceTableRecord(
                         llvm.constInt32(layoutBuilder.classId),
                         llvm.constInt32(layoutBuilder.interfaceVTableEntries.size),
@@ -546,7 +549,7 @@ internal class RTTIGenerator(
 
         val typeInfoWithVtable = llvm.struct(TypeInfo(
                 selfPtr = result,
-                extendedInfo = NullPointer(runtime.extendedTypeInfoType),
+                extendedInfo = llvm.nullPointer,
                 size = size,
                 superType = superClass.typeInfoPtr,
                 objOffsets = objOffsetsPtr, objOffsetsCount = objOffsetsCount,
@@ -578,29 +581,19 @@ internal class RTTIGenerator(
 
     private fun getReflectionInfo(irClass: IrClass): ReflectionInfo {
         val packageFragment = irClass.getPackageFragment()
-        val reflectionPackageName = if (packageFragment is IrFile) {
-            // This annotation is used by test infrastructure.
-            packageFragment.annotations.findAnnotation(KonanFqNames.reflectionPackageName)?.getAnnotationStringValue()
-        } else {
-            null
-        }
-
+        // `@kotlin.internal.ReflectionPackageName` is used by test infrastructure.
+        val reflectionPackageName = (packageFragment as? IrFile)?.reflectionPackageName
         val packageName: String = reflectionPackageName ?: packageFragment.packageFqName.asString() // Compute and store package name in TypeInfo anyways.
         val relativeName: String?
         val flags: Int
 
         when {
-            isLoweredFunctionReference(irClass) -> {
-                // TODO: might return null so use fallback here, to be fixed in KT-47194
-                relativeName = generationState.getLocalClassName(irClass) ?: generateDefaultRelativeName(irClass)
+            irClass.hasSyntheticNameToBeHiddenInReflection -> {
+                relativeName = irClass.name.asString()
                 flags = 0 // Forbid to use package and relative names in KClass.[simpleName|qualifiedName].
             }
-            irClass.isAnonymousObject -> {
-                relativeName = generationState.getLocalClassName(irClass)
-                flags = 0 // Forbid to use package and relative names in KClass.[simpleName|qualifiedName].
-            }
-            irClass.isLocal -> {
-                relativeName = generationState.getLocalClassName(irClass)
+            irClass.isOriginallyLocal -> {
+                relativeName = irClass.name.asString()
                 flags = TF_REFLECTION_SHOW_REL_NAME // Only allow relative name to be used in KClass.simpleName.
             }
             else -> {

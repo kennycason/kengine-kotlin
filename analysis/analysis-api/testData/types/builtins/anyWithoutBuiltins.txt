@@ -3,16 +3,18 @@ KaClassErrorType:
   annotations: []
   candidateSymbols: []
   errorMessage: Symbol not found for kotlin/Any
-  nullability: NON_NULLABLE
   presentableText: kotlin.Any
   qualifiers: [
-    qualifier:
+    KaUnresolvedClassTypeQualifier:
       name: kotlin
       typeArguments: []
-    qualifier:
+    KaUnresolvedClassTypeQualifier:
       name: Any
       typeArguments: []
   ]
+  isMarkedNullable: false
+  isNullable: false
+  hasFlexibleNullability: false
 
 Rendered type:
 kotlin.Any

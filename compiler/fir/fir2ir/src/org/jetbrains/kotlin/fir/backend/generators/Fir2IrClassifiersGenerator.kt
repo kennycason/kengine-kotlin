@@ -1,23 +1,30 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.backend.generators
 
 import org.jetbrains.kotlin.descriptors.*
-import org.jetbrains.kotlin.fir.backend.*
+import org.jetbrains.kotlin.fir.backend.Fir2IrComponents
+import org.jetbrains.kotlin.fir.backend.FirMetadataSource
+import org.jetbrains.kotlin.fir.backend.toIrType
 import org.jetbrains.kotlin.fir.backend.utils.*
-import org.jetbrains.kotlin.fir.backend.utils.convertWithOffsets
-import org.jetbrains.kotlin.fir.backend.utils.declareThisReceiverParameter
 import org.jetbrains.kotlin.fir.containingClassForLocalAttr
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.builder.buildRegularClass
+import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.expressions.FirAnonymousObjectExpression
 import org.jetbrains.kotlin.fir.hasEnumEntries
 import org.jetbrains.kotlin.fir.lazy.Fir2IrLazyClass
 import org.jetbrains.kotlin.fir.moduleData
+import org.jetbrains.kotlin.fir.resolve.bindSymbolToLookupTag
 import org.jetbrains.kotlin.fir.resolve.toClassSymbol
+import org.jetbrains.kotlin.fir.scopes.kotlinScopeProvider
+import org.jetbrains.kotlin.fir.symbols.impl.ConeClassLikeLookupTagImpl
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.LookupTagInternals
 import org.jetbrains.kotlin.fir.types.ConeClassLikeLookupTag
 import org.jetbrains.kotlin.fir.types.toLookupTag
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
@@ -28,7 +35,8 @@ import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.symbols.impl.IrClassSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrExternalPackageFragmentSymbolImpl
 import org.jetbrains.kotlin.ir.symbols.impl.IrSimpleFunctionSymbolImpl
-import org.jetbrains.kotlin.ir.types.impl.IrSimpleTypeImpl
+import org.jetbrains.kotlin.ir.util.IrErrorModuleFragment
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
@@ -60,7 +68,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
     }
 
     fun initializeTypeParameterBounds(typeParameter: FirTypeParameter, irTypeParameter: IrTypeParameter) {
-        irTypeParameter.superTypes = typeParameter.bounds.map { it.toIrType(c) }
+        irTypeParameter.superTypes = typeParameter.bounds.map { it.toIrType() }
     }
 
     // ------------------------------------ classes ------------------------------------
@@ -91,7 +99,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
                 isCompanion = regularClass.isCompanion,
                 isInner = regularClass.isInner,
                 isData = regularClass.isData,
-                isValue = regularClass.isInline,
+                isValue = regularClass.isInlineOrValue,
                 isExpect = regularClass.isExpect,
                 isFun = regularClass.isFun,
                 hasEnumEntries = regularClass.hasEnumEntries,
@@ -101,10 +109,10 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
         }
         /*
          * `regularClass.isLocal` indicates that either class itsef is local or it is a nested class in some other class
-         * Check for parentClassId allows to distinguish between those cases
+         * Check for outerClassId allows to distinguish between those cases
          */
         irClass.setParent(parent)
-        if (!(regularClass.isLocal && regularClass.classId.parentClassId == null)) {
+        if (!(regularClass.isLocal && regularClass.classId.outerClassId == null)) {
             addDeclarationToParent(irClass, parent)
         }
         return irClass
@@ -125,26 +133,10 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
     private fun IrClass.declareTypeParameters(klass: FirClass) {
         classifierStorage.preCacheTypeParameters(klass)
         setTypeParameters(this, klass)
-        if (klass is FirRegularClass) {
-            val fieldsForContextReceiversOfCurrentClass = classifierStorage.getFieldsWithContextReceiversForClass(this, klass)
-            declarations.addAll(fieldsForContextReceiversOfCurrentClass)
-        }
-    }
-
-    private fun IrClass.setThisReceiver(typeParameters: List<FirTypeParameterRef>) {
-        val typeArguments = typeParameters.map {
-            val typeParameter = classifierStorage.getIrTypeParameterSymbol(it.symbol, ConversionTypeOrigin.DEFAULT)
-            IrSimpleTypeImpl(typeParameter, hasQuestionMark = false, emptyList(), emptyList())
-        }
-        thisReceiver = declareThisReceiverParameter(
-            c,
-            thisType = IrSimpleTypeImpl(symbol, hasQuestionMark = false, typeArguments, emptyList()),
-            thisOrigin = IrDeclarationOrigin.INSTANCE_RECEIVER
-        )
     }
 
     private fun IrClass.declareSupertypes(klass: FirClass) {
-        superTypes = klass.superTypeRefs.map { superTypeRef -> superTypeRef.toIrType(c) }
+        superTypes = klass.superTypeRefs.map { superTypeRef -> superTypeRef.toIrType() }
     }
 
     private fun IrClass.declareValueClassRepresentation(klass: FirRegularClass) {
@@ -173,7 +165,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
     }
 
     private fun FirRegularClass.hasAbstractMembersInScope(): Boolean {
-        val scope = unsubstitutedScope(c)
+        val scope = unsubstitutedScope()
         val names = scope.getCallableNames()
         var hasAbstract = false
         for (name in names) {
@@ -206,8 +198,8 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
     fun createLocalIrClassOnTheFly(klass: FirClass, processMembersOfClassesOnTheFlyImmediately: Boolean): LocalIrClassInfo {
         // finding the parent class that actually contains the [klass] in the tree - it is the root one that should be created on the fly
         val classOrLocalParent = generateSequence(klass) { c ->
-            (c as? FirRegularClass)?.containingClassForLocalAttr?.let { lookupTag ->
-                (lookupTag.toClassSymbol(session)?.fir)?.takeIf {
+            c.containingClassForLocalAttr?.let { lookupTag ->
+                (lookupTag.toClassSymbol()?.fir)?.takeIf {
                     it.declarations.contains(c)
                 }
             }
@@ -245,7 +237,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
             isInfix = false,
             isExternal = false,
         ).apply {
-            parent = IrExternalPackageFragmentImpl(IrExternalPackageFragmentSymbolImpl(), FqName.ROOT)
+            parent = IrExternalPackageFragmentImpl(IrExternalPackageFragmentSymbolImpl(), FqName.ROOT, IrErrorModuleFragment)
         }
     }
 
@@ -295,7 +287,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
             visibility = c.visibilityConverter.convertToDescriptorVisibility(typeAlias.visibility),
             symbol = symbol,
             isActual = typeAlias.isActual,
-            expandedType = typeAlias.expandedTypeRef.toIrType(c),
+            expandedType = typeAlias.expandedTypeRef.toIrType(),
         ).apply {
             this.parent = parent
             this.metadata = FirMetadataSource.TypeAlias(typeAlias)
@@ -308,7 +300,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
     // ------------------------------------ code fragments ------------------------------------
 
     fun createCodeFragmentClass(codeFragment: FirCodeFragment, containingFile: IrFile, symbol: IrClassSymbol): IrClass {
-        val conversionData = codeFragment.conversionData
+        val conversionData = extensions.codeFragmentConversionData(codeFragment)
 
         val irClass = codeFragment.convertWithOffsets { startOffset, endOffset ->
             IrFactoryImpl.createClass(
@@ -333,15 +325,36 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
                 setParent(containingFile)
                 addDeclarationToParent(this, containingFile)
                 typeParameters = emptyList()
-                thisReceiver = declareThisReceiverParameter(
-                    c,
-                    thisType = IrSimpleTypeImpl(symbol, false, emptyList(), emptyList()),
-                    thisOrigin = IrDeclarationOrigin.INSTANCE_RECEIVER
-                )
+                setThisReceiver(emptyList())
                 superTypes = listOf(builtins.anyType)
             }
         }
         return irClass
+    }
+
+    // ------------------------------------ REPL snippets ------------------------------------
+
+    @OptIn(LookupTagInternals::class)
+    fun createEarlierSnippetClass(snippet: FirReplSnippet, containingPackageFragment: IrPackageFragment, symbol: IrClassSymbol): IrClass {
+        val name = snippet.snippetClass.name
+        val firSnippetClassSymbol = FirRegularClassSymbol(ClassId(containingPackageFragment.packageFqName, name))
+        val firSnippetClass = buildRegularClass {
+            moduleData = snippet.moduleData
+            origin = FirDeclarationOrigin.FromOtherReplSnippet
+            this.name = name
+            status = FirResolvedDeclarationStatusImpl(
+                Visibilities.Public,
+                Modality.FINAL,
+                EffectiveVisibility.Public
+            )
+            classKind = ClassKind.CLASS
+            this.symbol = firSnippetClassSymbol
+            superTypeRefs += session.builtinTypes.anyType
+            resolvePhase = FirResolvePhase.ANALYZED_DEPENDENCIES
+            scopeProvider = session.kotlinScopeProvider
+        }
+        (firSnippetClass.symbol.toLookupTag() as? ConeClassLikeLookupTagImpl)?.bindSymbolToLookupTag(session, firSnippetClassSymbol)
+        return lazyDeclarationsGenerator.createIrLazyClass(firSnippetClass, containingPackageFragment, symbol)
     }
 
     // ------------------------------------ enum entries ------------------------------------
@@ -402,7 +415,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
             classifierStorage.getIrTypeParameter(typeParameter, index, typeOrigin).apply {
                 parent = irOwner
                 if (superTypes.isEmpty()) {
-                    superTypes = typeParameter.bounds.map { it.toIrType(c, typeOrigin) }
+                    superTypes = typeParameter.bounds.map { it.toIrType(typeOrigin) }
                 }
             }
         }
@@ -429,11 +442,7 @@ class Fir2IrClassifiersGenerator(private val c: Fir2IrComponents) : Fir2IrCompon
             setParent(irParent)
             addDeclarationToParent(this, irParent)
             typeParameters = emptyList()
-            thisReceiver = declareThisReceiverParameter(
-                c,
-                thisType = IrSimpleTypeImpl(symbol, false, emptyList(), emptyList()),
-                thisOrigin = IrDeclarationOrigin.INSTANCE_RECEIVER,
-            )
+            setThisReceiver(emptyList())
             superTypes = listOf(builtins.anyType)
         }
     }

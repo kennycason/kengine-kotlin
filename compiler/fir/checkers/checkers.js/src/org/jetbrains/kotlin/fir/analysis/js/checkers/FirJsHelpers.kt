@@ -9,7 +9,6 @@ package org.jetbrains.kotlin.fir.analysis.js.checkers
 
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.*
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
@@ -18,13 +17,14 @@ import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.declarations.utils.isActual
 import org.jetbrains.kotlin.fir.declarations.utils.isExpect
 import org.jetbrains.kotlin.fir.isSubstitutionOrIntersectionOverride
-import org.jetbrains.kotlin.fir.resolve.providers.firProvider
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.SymbolInternals
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.isAny
 import org.jetbrains.kotlin.fir.types.isNullableAny
 import org.jetbrains.kotlin.fir.resolve.toSymbol
+import org.jetbrains.kotlin.fir.types.ConeClassLikeType
 import org.jetbrains.kotlin.js.PredefinedAnnotation
 import org.jetbrains.kotlin.js.common.isES5IdentifierPart
 import org.jetbrains.kotlin.js.common.isES5IdentifierStart
@@ -34,14 +34,16 @@ fun FirBasedSymbol<*>.isEffectivelyExternalMember(session: FirSession): Boolean 
     return fir is FirMemberDeclaration && isEffectivelyExternal(session)
 }
 
-fun FirBasedSymbol<*>.isEffectivelyExternal(context: CheckerContext) = isEffectivelyExternal(context.session)
+context(context: CheckerContext)
+fun FirBasedSymbol<*>.isEffectivelyExternal(): Boolean = isEffectivelyExternal(context.session)
 
-fun FirFunctionSymbol<*>.isOverridingExternalWithOptionalParams(context: CheckerContext): Boolean {
+context(context: CheckerContext)
+fun FirFunctionSymbol<*>.isOverridingExternalWithOptionalParams(): Boolean {
     if (!isSubstitutionOrIntersectionOverride && modality == Modality.ABSTRACT) return false
 
-    val overridden = (this as? FirNamedFunctionSymbol)?.directOverriddenFunctions(context) ?: return false
+    val overridden = (this as? FirNamedFunctionSymbol)?.directOverriddenFunctionsSafe() ?: return false
 
-    for (overriddenFunction in overridden.filter { it.isEffectivelyExternal(context) }) {
+    for (overriddenFunction in overridden.filter { it.isEffectivelyExternal() }) {
         if (overriddenFunction.valueParameterSymbols.any { it.hasDefaultValue }) return true
     }
 
@@ -59,28 +61,16 @@ fun sanitizeName(name: String): String {
     return first.toString() + name.drop(1).map { if (it.isES5IdentifierPart()) it else '_' }.joinToString("")
 }
 
-fun FirBasedSymbol<*>.isNativeObject(session: FirSession): Boolean {
-    if (hasAnnotationOrInsideAnnotatedClass(JsStandardClassIds.Annotations.JsNative, session) || isEffectivelyExternal(session)) {
-        return true
-    }
-
-    if (this is FirPropertyAccessorSymbol) {
-        val property = propertySymbol
-        return property.hasAnnotationOrInsideAnnotatedClass(JsStandardClassIds.Annotations.JsNative, session)
-    }
-
-    return false
-}
-
-fun FirBasedSymbol<*>.isNativeInterface(session: FirSession): Boolean {
-    return isNativeObject(session) && (fir as? FirClass)?.isInterface == true
+internal fun FirBasedSymbol<*>.isEitherModuleOrNonModule(session: FirSession): Boolean {
+    return hasAnnotation(JsStandardClassIds.Annotations.JsModule, session) ||
+            hasAnnotation(JsStandardClassIds.Annotations.JsNonModule, session)
 }
 
 fun FirBasedSymbol<*>.isLibraryObject(session: FirSession): Boolean {
     return hasAnnotationOrInsideAnnotatedClass(JsStandardClassIds.Annotations.JsLibrary, session)
 }
 
-fun FirBasedSymbol<*>.isPresentInGeneratedCode(session: FirSession) = !isNativeObject(session) && !isLibraryObject(session)
+fun FirBasedSymbol<*>.isPresentInGeneratedCode(session: FirSession): Boolean = !isNativeObject(session) && !isLibraryObject(session)
 
 internal val FirBasedSymbol<*>.isExpect
     get() = when (this) {
@@ -109,42 +99,19 @@ fun FirBasedSymbol<*>.isPredefinedObject(session: FirSession): Boolean {
     return false
 }
 
-fun FirBasedSymbol<*>.isExportedObject(session: FirSession): Boolean {
-    val declaration = fir
+context(context: CheckerContext)
+fun FirBasedSymbol<*>.isNativeObject(): Boolean = isNativeObject(context.session)
 
-    if (declaration is FirMemberDeclaration) {
-        val visibility = declaration.visibility
-        if (visibility != Visibilities.Public && visibility != Visibilities.Protected) {
-            return false
-        }
-    }
+context(context: CheckerContext)
+fun FirBasedSymbol<*>.isNativeInterface(): Boolean = isNativeInterface(context.session)
 
-    return when {
-        hasAnnotationOrInsideAnnotatedClass(JsStandardClassIds.Annotations.JsExportIgnore, session) -> false
-        hasAnnotationOrInsideAnnotatedClass(JsStandardClassIds.Annotations.JsExport, session) -> true
-        else -> getContainingFile()?.symbol?.hasAnnotation(JsStandardClassIds.Annotations.JsExport, session) ?: false
-    }
-}
+context(context: CheckerContext)
+fun FirBasedSymbol<*>.isPredefinedObject(): Boolean = isPredefinedObject(context.session)
 
-internal fun FirBasedSymbol<*>.getContainingFile(): FirFile? {
-    return when (this) {
-        is FirCallableSymbol<*> -> moduleData.session.firProvider.getFirCallableContainerFile(this)
-        is FirClassLikeSymbol<*> -> moduleData.session.firProvider.getFirClassifierContainerFileIfAny(this)
-        else -> return null
-    }
-}
+context(context: CheckerContext)
+fun FirBasedSymbol<*>.isLibraryObject(): Boolean = isLibraryObject(context.session)
 
-fun FirBasedSymbol<*>.isNativeObject(context: CheckerContext) = isNativeObject(context.session)
-
-fun FirBasedSymbol<*>.isNativeInterface(context: CheckerContext) = isNativeInterface(context.session)
-
-fun FirBasedSymbol<*>.isPredefinedObject(context: CheckerContext) = isPredefinedObject(context.session)
-
-fun FirBasedSymbol<*>.isExportedObject(context: CheckerContext) = isExportedObject(context.session)
-
-fun FirBasedSymbol<*>.isLibraryObject(context: CheckerContext) = isLibraryObject(context.session)
-
-internal fun FirClass.superClassNotAny(session: FirSession) = superConeTypes
+internal fun FirClass.superClassNotAny(session: FirSession): ConeClassLikeType? = superConeTypes
     .filterNot { it.isAny || it.isNullableAny }
     .find { it.toSymbol(session)?.classKind == ClassKind.CLASS }
 

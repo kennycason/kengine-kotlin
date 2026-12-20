@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: A.java
 public class A {
@@ -15,3 +15,5 @@ fun baz(x: (String) -> Unit) {}
 fun bar() {
     baz(A::foo)
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, functionalType, javaCallableReference */

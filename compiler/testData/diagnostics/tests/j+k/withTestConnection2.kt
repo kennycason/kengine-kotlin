@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // JVM_TARGET: 1.8
 
@@ -25,3 +25,6 @@ public class C {
         return null;
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, flexibleType, functionDeclaration, javaFunction, nullableType,
+starProjection, typeParameter */

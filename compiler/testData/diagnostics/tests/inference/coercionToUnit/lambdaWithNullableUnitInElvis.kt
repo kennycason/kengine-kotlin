@@ -1,8 +1,10 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun nullableF(): (() -> Unit)?= null
 
 fun String.unit() {}
 
 fun foo(x: String?): () -> Unit = nullableF() ?: { x?.unit() }
+
+/* GENERATED_FIR_TAGS: elvisExpression, funWithExtensionReceiver, functionDeclaration, functionalType, lambdaLiteral,
+nullableType, safeCall */

@@ -13,14 +13,28 @@ import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirModuleData
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
 import org.jetbrains.kotlin.fir.expressions.FirStatement
+import org.jetbrains.kotlin.fir.scopes.FirScopeProvider
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
 
 /**
+ * Represents a common base for all class-like declarations in FIR.
+ * This includes named and anonymous classes (see [FirClass] and its inheritors
+ * [FirRegularClass] and [FirAnonymousObject]) as well as type aliases (see [FirTypeAlias]).
+ *
+ * Notable properties:
+ * - [symbol] — the symbol which serves as a pointer to this class-like declaration.
+ * - [typeParameters] — type parameter references declared for this class-like declaration, if any.
+ * - [scopeProvider] — a provider used to get different kind of scopes, like a use-site scope, a static scope, or a nested classifier scope
+ * (see [FirScopeProvider], [org.jetbrains.kotlin.fir.scopes.FirScope]) for names resolution. There are two main providers used (Kotlin and Java ones).
+ * - [isLocal] — the class-like is non-local (isLocal = false) iff all its ancestors (containing declarations) are
+ * either files (see [FirFile]) or classes. With any callable or anonymous initializer among ancestors, the class-like is local (isLocal = true).
+ * In particular, it means that any class-like declared inside a local class is also local. 
+ *
  * Generated from: [org.jetbrains.kotlin.fir.tree.generator.FirTree.classLikeDeclaration]
  */
-sealed class FirClassLikeDeclaration : FirMemberDeclaration(), FirStatement {
+sealed class FirClassLikeDeclaration : FirMemberDeclaration(), FirStatement, FirTypeParameterRefsOwner {
     abstract override val source: KtSourceElement?
     abstract override val annotations: List<FirAnnotation>
     abstract override val moduleData: FirModuleData
@@ -28,8 +42,10 @@ sealed class FirClassLikeDeclaration : FirMemberDeclaration(), FirStatement {
     abstract override val attributes: FirDeclarationAttributes
     abstract override val typeParameters: List<FirTypeParameterRef>
     abstract override val status: FirDeclarationStatus
+    abstract override val isLocal: Boolean
     abstract override val symbol: FirClassLikeSymbol<FirClassLikeDeclaration>
     abstract val deprecationsProvider: DeprecationsProvider
+    abstract val scopeProvider: FirScopeProvider
 
     override fun <R, D> accept(visitor: FirVisitor<R, D>, data: D): R =
         visitor.visitClassLikeDeclaration(this, data)

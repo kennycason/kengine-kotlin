@@ -1,12 +1,16 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.low.level.api.fir.util
 
-import org.jetbrains.kotlin.KtFakeSourceElement
+import org.jetbrains.kotlin.KtFakePsiSourceElement
 import org.jetbrains.kotlin.KtFakeSourceElementKind
+import org.jetbrains.kotlin.SuspiciousFakeSourceCheck
+import org.jetbrains.kotlin.fir.contracts.FirContractDescription
+import org.jetbrains.kotlin.fir.contracts.FirRawContractDescription
+import org.jetbrains.kotlin.fir.contracts.builder.buildRawContractDescription
 import org.jetbrains.kotlin.fir.declarations.FirCallableDeclaration
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.builder.buildLazyBlock
@@ -21,7 +25,8 @@ internal fun blockGuard(fir: FirBlock): FirBlock {
 }
 
 internal fun expressionGuard(fir: FirExpression): FirExpression {
-    if (isLazyStatement(fir)) {
+    // Expression references shouldn't be replaced since they belong to the snippet
+    if (isLazyStatement(fir) || fir is FirReplExpressionReference) {
         return fir
     }
 
@@ -30,19 +35,32 @@ internal fun expressionGuard(fir: FirExpression): FirExpression {
     }
 }
 
+internal fun contractDescriptionGuard(fir: FirContractDescription): FirContractDescription = when (fir) {
+    is FirRawContractDescription -> buildRawContractDescription {
+        source = fir.source
+        fir.rawEffects.mapTo(rawEffects) {
+            buildLazyExpression { source = it.source }
+        }
+    }
+
+    else -> fir
+}
+
 private fun isLazyStatement(fir: FirStatement): Boolean {
     return fir is FirLazyExpression || fir is FirLazyBlock
 }
 
-private val SPECIAL_BODY_CALLABLE_SOURCE_KINDS = setOf(
-    KtFakeSourceElementKind.DefaultAccessor,
-    KtFakeSourceElementKind.ImplicitConstructor,
-    KtFakeSourceElementKind.PropertyFromParameter,
-    KtFakeSourceElementKind.DataClassGeneratedMembers,
-    KtFakeSourceElementKind.EnumGeneratedDeclaration,
-)
-
+@OptIn(SuspiciousFakeSourceCheck::class)
 internal fun isCallableWithSpecialBody(fir: FirCallableDeclaration): Boolean {
-    val source = fir.source as? KtFakeSourceElement ?: return false
-    return source.kind in SPECIAL_BODY_CALLABLE_SOURCE_KINDS
+    val sourceKind = (fir.source as? KtFakePsiSourceElement)?.kind ?: return false
+    return when (sourceKind) {
+        is KtFakeSourceElementKind.EnumGeneratedDeclaration,
+        is KtFakeSourceElementKind.DefaultAccessor,
+        KtFakeSourceElementKind.ImplicitConstructor,
+        KtFakeSourceElementKind.PropertyFromParameter,
+        is KtFakeSourceElementKind.DataClassGeneratedMembers
+            -> true
+
+        else -> false
+    }
 }

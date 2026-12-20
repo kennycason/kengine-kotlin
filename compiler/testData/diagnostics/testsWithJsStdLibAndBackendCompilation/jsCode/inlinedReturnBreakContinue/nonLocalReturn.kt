@@ -1,7 +1,8 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68975
-// See same test for codegen: compiler/testData/codegen/box/js/inlinedReturnBreakContinue/nonLocalReturn.kt
-inline fun foo(<!UNUSED_PARAMETER!>makeInt<!>: () -> Int): Int {
-    return js("makeInt()")
+// LANGUAGE: +IrIntraModuleInlinerBeforeKlibSerialization +IrCrossModuleInlinerBeforeKlibSerialization
+inline fun foo(makeInt: () -> Int): Int {
+    return js(<!JS_CODE_CAPTURES_INLINABLE_FUNCTION_ERROR!>"makeInt()"<!>)
 }
 
 fun box(): String {

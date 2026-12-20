@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.fir.analysis.checkers.extra
 
+import com.intellij.psi.TokenType
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.analysis.checkers.cfa.FirControlFlowChecker
@@ -18,9 +19,10 @@ import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
 
 object UnreachableCodeChecker : FirControlFlowChecker(MppCheckerKind.Common) {
 
-    override fun analyze(graph: ControlFlowGraph, reporter: DiagnosticReporter, context: CheckerContext) {
+    context(reporter: DiagnosticReporter, context: CheckerContext)
+    override fun analyze(graph: ControlFlowGraph) {
         val nodes = graph.allNodes()
-        val (unreachableNodes, reachableNodes) = nodes.filterNot { it.skipNode() }.partition { it.isDead }
+        val [unreachableNodes, reachableNodes] = nodes.filterNot { it.skipNode() }.partition { it.isDead }
         if (unreachableNodes.isEmpty()) return
         val unreachableSources = unreachableNodes.mapNotNull { it.fir.source }.toSet()
         val reachableSources = reachableNodes.mapNotNull { it.fir.source }.toSet()
@@ -29,7 +31,7 @@ object UnreachableCodeChecker : FirControlFlowChecker(MppCheckerKind.Common) {
         unreachableElements.forEach { it.collectInnerNodes(innerNodes) }
         unreachableElements.distinctBy { it.source }.forEach { element ->
             if (element !in innerNodes) {
-                reporter.reportOn(element.source, FirErrors.UNREACHABLE_CODE, reachableSources, unreachableSources, context)
+                reporter.reportOn(element.source, FirErrors.UNREACHABLE_CODE, reachableSources, unreachableSources)
             }
         }
     }
@@ -47,22 +49,11 @@ object UnreachableCodeChecker : FirControlFlowChecker(MppCheckerKind.Common) {
     )
 
     private fun CFGNode<*>.skipNode(): Boolean {
-        val skipType = this is ExitNodeMarker ||
-                this is EnterNodeMarker ||
-                this is StubNode ||
-                this is SplitPostponedLambdasNode ||
-                this is PostponedLambdaExitNode ||
-                this is MergePostponedLambdaExitsNode ||
-                this is FunctionCallExitNode ||
-                this is BooleanOperatorExitLeftOperandNode ||
-                this is BooleanOperatorEnterRightOperandNode ||
-                this is WhenSyntheticElseBranchNode ||
-                this is WhenBranchResultEnterNode ||
-                this is WhenBranchResultExitNode
-        val allowType = this is LoopEnterNode ||
-                this is LoopBlockEnterNode ||
-                this is TryExpressionEnterNode
-        return !allowType && (skipType || sourceKindsToSkip.contains(this.fir.source?.kind))
+        // Nodes which must be reachable, regardless of source key or element type.
+        return this !is MustBeReachableNodeMarker &&
+                (this is AlwaysReachableNodeMarker ||
+                        sourceKindsToSkip.contains(this.fir.source?.kind) ||
+                        this.fir.source?.elementType == TokenType.ERROR_ELEMENT)
     }
 
 

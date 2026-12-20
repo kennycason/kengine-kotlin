@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 class Outer<E> {
@@ -8,7 +9,7 @@ class Outer<E> {
 
     fun foo(x: InnerBase<String>, y: Any?, z: Outer<*>.InnerBase<String>) {
         if (x is Inner) {
-            <!DEBUG_INFO_SMARTCAST!>x<!>.prop.checkType { _<E>() }
+            x.prop.checkType { _<E>() }
         }
 
         if (y is <!NO_TYPE_ARGUMENTS_ON_RHS!>Inner<!>) return
@@ -19,7 +20,7 @@ class Outer<E> {
         }
 
         if (y is Outer<*>.Inner<*>) {
-            <!DEBUG_INFO_SMARTCAST!>y<!>.prop.checkType { _<Any?>() }
+            y.prop.checkType { _<Any?>() }
         }
     }
 
@@ -29,3 +30,7 @@ class Outer<E> {
         z as Inner
     }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, capturedType, checkNotNullCall, classDeclaration, funWithExtensionReceiver,
+functionDeclaration, functionalType, ifExpression, infix, inner, isExpression, lambdaLiteral, nullableType,
+propertyDeclaration, smartcast, starProjection, typeParameter, typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 //KT-6081 Chained generic method calls: wrong type inference
 
@@ -13,3 +13,6 @@ class Foo {
 fun doesNotWork(bi: Bar<Int>, bs: Bar<String>) {
     Foo().add(bi).add(bs)
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, functionDeclaration, nullableType, thisExpression,
+typeParameter */

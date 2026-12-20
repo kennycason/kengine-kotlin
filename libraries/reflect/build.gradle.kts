@@ -1,47 +1,83 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import com.github.jengelman.gradle.plugins.shadow.transformers.CacheableTransformer
-import com.github.jengelman.gradle.plugins.shadow.transformers.Transformer
+import com.github.jengelman.gradle.plugins.shadow.transformers.ResourceTransformer
 import com.github.jengelman.gradle.plugins.shadow.transformers.TransformerContext
-import kotlinx.metadata.jvm.KotlinModuleMetadata
-import kotlinx.metadata.jvm.UnstableMetadataApi
+import kotlin.metadata.jvm.KotlinModuleMetadata
+import kotlin.metadata.jvm.UnstableMetadataApi
 import org.apache.tools.zip.ZipEntry
 import org.apache.tools.zip.ZipOutputStream
 import org.gradle.kotlin.dsl.support.serviceOf
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 description = "Kotlin Full Reflection Library"
 
-buildscript {
-    dependencies {
-        classpath(libs.kotlinx.metadataJvm)
+plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
+    kotlin("jvm")
+}
+
+jvmToolchains {
+    targetBytecodeVersion = JdkMajorVersion.JDK_1_8
+}
+
+sourceSets {
+    "main" {
+        java.srcDir("$rootDir/core/reflection.jvm/src")
+        resources.srcDir("$rootDir/core/reflection.jvm/resources")
+    }
+    if (kotlinBuildProperties.includeJava9) {
+        "java9" {
+            java.srcDir("$rootDir/libraries/reflect/api/src/java9/java")
+        }
     }
 }
 
-plugins {
-    `java-library`
-}
-
-configureJavaOnlyToolchain(JdkMajorVersion.JDK_1_8)
+optInToK1Deprecation()
 
 publish()
 
 val core = "$rootDir/core"
 val relocatedCoreSrc = "${layout.buildDirectory.get().asFile}/core-relocated"
 
-val proguardDeps by configurations.creating
-val proguardAdditionalInJars by configurations.creating
+val proguardDeps = configurations.create("proguardDeps")
+val proguardAdditionalInJars = configurations.create("proguardAdditionalInJars")
 
-val embedded by configurations
+val embedded = configurations.embedded.get()
 embedded.isTransitive = false
 
-configurations.getByName("compileOnly").extendsFrom(embedded)
+configurations.compileOnly.get().extendsFrom(embedded)
 
+val bundle = configurations.dependencyScope("bundle")
+configurations {
+    resolvable("bundleClasses") {
+        extendsFrom(bundle)
+        attributes {
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.CLASSES))
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        }
+        isTransitive = false
+    }
+    resolvable("bundleResources") {
+        extendsFrom(bundle)
+        attributes {
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.RESOURCES))
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        }
+        isTransitive = false
+    }
+}
 dependencies {
     api(kotlinStdlib())
 
     proguardDeps(kotlinStdlib())
     proguardAdditionalInJars(project(":kotlin-annotations-jvm"))
 
-    embedded(project(":kotlin-reflect-api")) { isTransitive = false }
+    embedded(project(":core:names")) { isTransitive = false }
+    embedded(project(":core:language.model")) { isTransitive = false }
+    embedded(project(":core:language.targets")) { isTransitive = false }
     embedded(project(":core:metadata")) { isTransitive = false }
     embedded(project(":core:metadata.jvm")) { isTransitive = false }
     embedded(project(":core:compiler.common")) { isTransitive = false }
@@ -52,16 +88,52 @@ dependencies {
     embedded(project(":core:descriptors.jvm")) { isTransitive = false }
     embedded(project(":core:deserialization")) { isTransitive = false }
     embedded(project(":core:descriptors.runtime")) { isTransitive = false }
+    embedded(project(":core:reflection.common.jvm")) { isTransitive = false }
     embedded(project(":core:util.runtime")) { isTransitive = false }
     embedded("javax.inject:javax.inject:1") { isTransitive = false }
     embedded(protobufLite()) { isTransitive = false }
 
     compileOnly("org.jetbrains:annotations:13.0")
+
+    // Declaring kotlin-metadata-jvm dependency as `embedded` is undesirable because it leads to protobuf-generated classes packed twice in
+    // the resulting jar. So we declare it as `compileOnly` and pack its output manually in the shadow configuration.
+    // Also, we need to compile against the unshaded configuration to avoid having incompatible (located in different packages)
+    // protobuf-generated classes because then we would not be able to pass protobuf obtained from descriptors to kotlin-metadata.
+    compileOnly(project(":kotlin-metadata-jvm", "unshaded"))
+    compileOnly(project(":kotlin-metadata"))
+    bundle(project(":kotlin-metadata"))
+    bundle(project(":kotlin-metadata-jvm"))
+}
+
+if (kotlinBuildProperties.includeJava9) {
+    val java9PatchModule = configurations.register("java9PatchModule") {
+        extendsFrom(configurations.compileOnly.get())
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+        isCanBeResolved = true
+    }
+    configureJava9Compilation(
+        "kotlin.reflect",
+        listOf(sourceSets["main"].output, java9PatchModule.get()),
+    )
+}
+
+tasks.withType<KotlinJvmCompile>().configureEach {
+    compilerOptions {
+        freeCompilerArgs.set(
+            listOf(
+                "-opt-in=kotlin.ExperimentalContextParameters",
+                "-Xallow-kotlin-package",
+                "-Xno-new-java-annotation-targets",
+                "-Xdont-warn-on-error-suppression",
+            )
+        )
+        moduleName.set("kotlin-reflection")
+    }
 }
 
 @CacheableTransformer
 @OptIn(UnstableMetadataApi::class)
-class KotlinModuleShadowTransformer(private val logger: Logger) : Transformer {
+class KotlinModuleShadowTransformer(private val logger: Logger) : ResourceTransformer {
     @Suppress("ArrayInDataClass")
     private data class Entry(val path: String, val bytes: ByteArray)
 
@@ -77,7 +149,8 @@ class KotlinModuleShadowTransformer(private val logger: Logger) : Transformer {
             context.relocators.fold(content) { acc, relocator -> relocator.applyToSourceContent(acc) }
 
         logger.info("Transforming ${context.path}")
-        val metadata = KotlinModuleMetadata.read(context.`is`.readBytes())
+        @Suppress("DEPRECATION") // KT-88445
+        val metadata = KotlinModuleMetadata.read(context.inputStream.readBytes())
         val module = metadata.kmModule
 
         val packageParts = module.packageParts.toMap()
@@ -110,22 +183,36 @@ class KotlinModuleShadowTransformer(private val logger: Logger) : Transformer {
     }
 }
 
-val reflectShadowJar by task<ShadowJar> {
+val reflectShadowJar = tasks.register<ShadowJar>("reflectShadowJar") {
     archiveClassifier.set("shadow")
     configurations = listOf(embedded)
 
+    from(sourceSets["main"].output)
+    if (kotlinBuildProperties.includeJava9) {
+        from(sourceSets["java9"].output)
+    }
+    from(project.configurations.named("bundleClasses")) {
+        exclude("META-INF/metadata.kotlin_module")
+        exclude("META-INF/metadata.jvm.kotlin_module")
+    }
+    from(project.configurations.named("bundleResources").get())
     exclude("**/*.proto")
     exclude("org/jetbrains/annotations/Nls*.class")
 
     if (kotlinBuildProperties.relocation) {
+        /*
+        Disable Kotlin Module remapping to allow our own 'KotlinModuleMetadataVersionBasedSkippingTransformer' to run
+        */
+        enableKotlinModuleRemapping = false
         mergeServiceFiles()
         transform(KotlinModuleShadowTransformer(logger))
+        relocate("kotlin.metadata", "kotlin.reflect.jvm.internal.impl.km")
         relocate("org.jetbrains.kotlin", "kotlin.reflect.jvm.internal.impl")
         relocate("javax.inject", "kotlin.reflect.jvm.internal.impl.javax.inject")
     }
 }
 
-val stripMetadata by tasks.registering {
+val stripMetadata = tasks.register("stripMetadata") {
     dependsOn(reflectShadowJar)
     val inputJar = provider { reflectShadowJar.get().outputs.files.singleFile }
     val outputJar = fileFrom(base.libsDirectory.asFile.get(), "${base.archivesName.get()}-$version-stripped.jar")
@@ -146,14 +233,14 @@ val stripMetadata by tasks.registering {
     }
 }
 
-val proguard by task<CacheableProguardTask> {
+val proguard = tasks.register<CacheableProguardTask>("proguard") {
     dependsOn(stripMetadata)
 
     injars(mapOf("filter" to "!META-INF/versions/**"), stripMetadata.get().outputs.files)
     injars(mapOf("filter" to "!META-INF/**,!**/*.kotlin_builtins"), proguardAdditionalInJars)
     outjars(fileFrom(base.libsDirectory.asFile.get(), "${base.archivesName.get()}-$version-proguard.jar"))
 
-    javaLauncher.set(project.getToolchainLauncherFor(chooseJdk_1_8ForJpsBuild(JdkMajorVersion.JDK_1_8)))
+    javaLauncher.set(project.getToolchainLauncherFor(JdkMajorVersion.JDK_1_8))
     libraryjars(mapOf("filter" to "!META-INF/versions/**"), proguardDeps)
     libraryjars(
         project.files(
@@ -170,7 +257,7 @@ val proguard by task<CacheableProguardTask> {
     configuration("$core/reflection.jvm/reflection.pro")
 }
 
-val relocateCoreSources by task<Copy> {
+val relocateCoreSources = tasks.register<Copy>("relocateCoreSources") {
     val relocatedCoreSrc = relocatedCoreSrc
     val fs = serviceOf<FileSystemOperations>()
     doFirst {
@@ -183,6 +270,7 @@ val relocateCoreSources by task<Copy> {
     from("$core/descriptors.common/src")
     from("$core/descriptors.jvm/src")
     from("$core/descriptors.runtime/src")
+    from("$core/reflection.common.jvm/src")
     from("$core/deserialization/src")
     from("$core/deserialization/deserialization.common/src")
     from("$core/util.runtime/src")
@@ -217,12 +305,14 @@ configurePublishedComponent {
 val sourcesJar = tasks.named<Jar>("sourcesJar") {
     archiveClassifier.set("sources")
 
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
     dependsOn(relocateCoreSources)
     from(relocatedCoreSrc)
     from("$core/reflection.jvm/src")
 }
 
-addArtifact("archives", sourcesJar)
+tasks.named("assemble").configure { dependsOn(sourcesJar) }
 addArtifact("sources", sourcesJar)
 
 val intermediate = when {
@@ -231,14 +321,16 @@ val intermediate = when {
     else -> reflectShadowJar
 }
 
-val result by task<Jar> {
+val result = tasks.register<Jar>("result") {
     dependsOn(intermediate)
     from {
         zipTree(intermediate.get().singleOutputFile(layout))
     }
     from(zipTree(provider { reflectShadowJar.get().archiveFile.get().asFile })) {
         include("META-INF/versions/**")
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     }
+    includeEmptyDirs = false
     manifestAttributes(
         manifest,
         component = "Main",
@@ -253,8 +345,10 @@ dexMethodCount {
     ownPackages.set(listOf("kotlin.reflect"))
 }
 
+tasks.named("assemble").configure { dependsOn(result) }
+
+val shadowConfig = configurations.consumable("shadowJar")
 artifacts {
-    listOf("archives", "runtimeElements").forEach { configurationName ->
-        add(configurationName, result.map { it.outputs.files.singleFile })
-    }
+    add("runtimeElements", result.map { it.outputs.files.singleFile })
+    add(shadowConfig.name, reflectShadowJar.map { it.outputs.files.singleFile })
 }

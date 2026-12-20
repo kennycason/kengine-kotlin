@@ -1,6 +1,8 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("test-inputs-check")
 }
 
 description = "Printer for SIR"
@@ -13,16 +15,15 @@ dependencies {
     compileOnly(kotlinStdlib())
 
     api(project(":native:swift:sir"))
-    api(project(":native:swift:sir-providers"))
 
     implementation(project(":core:util.runtime"))
 
-    testApi(platform(libs.junit.bom))
+    testImplementation(platform(libs.junit.bom))
     testRuntimeOnly(libs.junit.jupiter.engine)
     testImplementation(libs.junit.jupiter.api)
 
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(projectTests(":compiler:tests-common-new"))
+    testImplementation(testFixtures(project(":compiler:tests-common")))
+    testImplementation(testFixtures(project(":compiler:tests-common-new")))
 }
 
 sourceSets {
@@ -30,14 +31,11 @@ sourceSets {
     "test" { projectDefault() }
 }
 
-val testDataDir = projectDir.resolve("testData")
+projectTests {
+    testData(isolated, "testData")
 
-projectTest(jUnitMode = JUnitMode.JUnit5) {
-    inputs.dir(testDataDir)
-    useJUnitPlatform { }
+    testTask()
 }
-
-testsJar()
 
 publish()
 

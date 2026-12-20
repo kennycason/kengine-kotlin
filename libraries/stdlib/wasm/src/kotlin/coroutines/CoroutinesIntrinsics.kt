@@ -20,13 +20,10 @@ import kotlin.wasm.internal.*
  * This function is designed to be used from inside of [suspendCoroutineUninterceptedOrReturn] to resume the execution of the suspended
  * coroutine using a reference to the suspending function.
  */
-@Suppress("UNCHECKED_CAST")
 @kotlin.internal.InlineOnly
 public actual inline fun <T> (suspend () -> T).startCoroutineUninterceptedOrReturn(
     completion: Continuation<T>
-): Any? = startCoroutineUninterceptedOrReturnIntrinsic0(
-    this, if (this !is CoroutineImpl) createSimpleCoroutineFromSuspendFunction(completion) else completion
-)
+): Any? = startCoroutineUninterceptedOrReturnImpl(completion)
 
 /**
  * Starts an unintercepted coroutine with receiver type [R] and result type [T] and executes it until its first suspension.
@@ -40,24 +37,18 @@ public actual inline fun <T> (suspend () -> T).startCoroutineUninterceptedOrRetu
  * This function is designed to be used from inside of [suspendCoroutineUninterceptedOrReturn] to resume the execution of the suspended
  * coroutine using a reference to the suspending function.
  */
-@Suppress("UNCHECKED_CAST")
 @kotlin.internal.InlineOnly
 public actual inline fun <R, T> (suspend R.() -> T).startCoroutineUninterceptedOrReturn(
     receiver: R,
     completion: Continuation<T>
-): Any? = startCoroutineUninterceptedOrReturnIntrinsic1(
-    this, receiver, if (this !is CoroutineImpl) createSimpleCoroutineFromSuspendFunction(completion) else completion
-)
+): Any? = startCoroutineUninterceptedOrReturnImpl(receiver, completion)
 
-@Suppress("UNCHECKED_CAST")
 @kotlin.internal.InlineOnly
 internal actual inline fun <R, P, T> (suspend R.(P) -> T).startCoroutineUninterceptedOrReturn(
     receiver: R,
     param: P,
     completion: Continuation<T>
-): Any? = startCoroutineUninterceptedOrReturnIntrinsic2(
-    this, receiver, param, if (this !is CoroutineImpl) createSimpleCoroutineFromSuspendFunction(completion) else completion
-)
+): Any? = startCoroutineUninterceptedOrReturnImpl(receiver, param, completion)
 
 /**
  * Creates unintercepted coroutine without receiver and with result type [T].
@@ -80,14 +71,9 @@ internal actual inline fun <R, P, T> (suspend R.(P) -> T).startCoroutineUninterc
  * Repeated invocation of any resume function on the resulting continuation corrupts the
  * state machine of the coroutine and may result in arbitrary behaviour or exception.
  */
-@Suppress("UNCHECKED_CAST")
 public actual fun <T> (suspend () -> T).createCoroutineUnintercepted(
     completion: Continuation<T>
-): Continuation<Unit> {
-    return createCoroutineFromSuspendFunction(completion) {
-        this.startCoroutineUninterceptedOrReturn(completion)
-    }
-}
+): Continuation<Unit> = createCoroutineUninterceptedIntrinsic0(this, completion)
 
 /**
  * Creates unintercepted coroutine with receiver type [R] and result type [T].
@@ -110,15 +96,10 @@ public actual fun <T> (suspend () -> T).createCoroutineUnintercepted(
  * Repeated invocation of any resume function on the resulting continuation corrupts the
  * state machine of the coroutine and may result in arbitrary behaviour or exception.
  */
-@Suppress("UNCHECKED_CAST")
 public actual fun <R, T> (suspend R.() -> T).createCoroutineUnintercepted(
     receiver: R,
     completion: Continuation<T>
-): Continuation<Unit> {
-    return createCoroutineFromSuspendFunction(completion) {
-        this.startCoroutineUninterceptedOrReturn(receiver, completion)
-    }
-}
+): Continuation<Unit> = createCoroutineUninterceptedIntrinsic1(this, receiver, completion)
 
 /**
  * Intercepts this continuation with [ContinuationInterceptor].
@@ -130,28 +111,4 @@ public actual fun <R, T> (suspend R.() -> T).createCoroutineUnintercepted(
  * If this function is invoked on other [Continuation] instances it returns `this` continuation unchanged.
  */
 public actual fun <T> Continuation<T>.intercepted(): Continuation<T> =
-    (this as? CoroutineImpl)?.intercepted() ?: this
-
-@Suppress("UNCHECKED_CAST")
-private inline fun <T> createCoroutineFromSuspendFunction(
-    completion: Continuation<T>,
-    crossinline block: () -> Any?
-): Continuation<Unit> {
-    return object : CoroutineImpl(completion as Continuation<Any?>) {
-        override fun doResume(): Any? {
-            exception?.let { throw it }
-            return block()
-        }
-    }
-}
-
-@PublishedApi
-@Suppress("UNCHECKED_CAST")
-internal fun <T> createSimpleCoroutineFromSuspendFunction(
-    completion: Continuation<T>
-): CoroutineImpl = object : CoroutineImpl(completion as Continuation<Any?>) {
-    override fun doResume(): Any? {
-        if (exception != null) throw exception as Throwable
-        return result
-    }
-}
+    interceptedIntrinsic(this)

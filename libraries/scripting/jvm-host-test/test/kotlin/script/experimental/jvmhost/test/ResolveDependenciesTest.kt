@@ -5,17 +5,20 @@
 
 package kotlin.script.experimental.jvmhost.test
 
-import junit.framework.TestCase
-import org.junit.Test
-import java.io.File
+import org.jetbrains.kotlin.codegen.forTestCompile.ForTestCompileRuntime
+import org.junit.jupiter.api.Disabled
 import kotlin.script.experimental.api.*
 import kotlin.script.experimental.host.toScriptSource
-import kotlin.script.experimental.jvm.*
+import kotlin.script.experimental.jvm.JvmDependencyFromClassLoader
+import kotlin.script.experimental.jvm.baseClassLoader
+import kotlin.script.experimental.jvm.jvm
+import kotlin.script.experimental.jvm.updateClasspath
 import kotlin.script.experimental.jvm.util.classpathFromClass
 import kotlin.script.experimental.jvmhost.BasicJvmScriptingHost
-import kotlin.script.experimental.jvmhost.test.ReplTest.Companion.checkEvaluateInRepl
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
-class ResolveDependenciesTest : TestCase() {
+class ResolveDependenciesTest {
 
     private val configurationWithDependenciesFromClassloader = ScriptCompilationConfiguration {
         dependencies(JvmDependencyFromClassLoader { ShouldBeVisibleFromScript::class.java.classLoader })
@@ -43,7 +46,8 @@ class ResolveDependenciesTest : TestCase() {
 
     // All tests with dependencies from classloader are expected to fail until the KT-60443 is implemented
     @Test
-    fun testResolveClassFromClassloader() = expectTestToFailOnK2 {
+    @Disabled("KT-60443")
+    fun testResolveClassFromClassloader() {
         runScriptAndCheckResult(classAccessScript, configurationWithDependenciesFromClassloader, null, 42)
         runScriptAndCheckResult(classImportScript, configurationWithDependenciesFromClassloader, null, 42)
     }
@@ -55,23 +59,9 @@ class ResolveDependenciesTest : TestCase() {
     }
 
     @Test
-    fun testResolveFunAndValFromClassloader() = expectTestToFailOnK2 {
+    @Disabled("KT-60443")
+    fun testResolveFunAndValFromClassloader() {
         runScriptAndCheckResult(funAndValAccessScript, configurationWithDependenciesFromClassloader, null, 42)
-        runScriptAndCheckResult(funAndValImportScript, configurationWithDependenciesFromClassloader, null, 42)
-    }
-
-    @Test
-    fun testReplResolveFunAndValFromClassloader() = expectTestToFailOnK2 {
-        checkEvaluateInRepl(
-            sequenceOf(funAndValAccessScriptText, funAndValAccessScriptText), sequenceOf(42, 42),
-            configurationWithDependenciesFromClassloader,
-            null
-        )
-        checkEvaluateInRepl(
-            funAndValImportScriptText.split('\n').asSequence(), sequenceOf(null, null, 42),
-            configurationWithDependenciesFromClassloader,
-            null
-        )
         runScriptAndCheckResult(funAndValImportScript, configurationWithDependenciesFromClassloader, null, 42)
     }
 
@@ -82,7 +72,8 @@ class ResolveDependenciesTest : TestCase() {
     }
 
     @Test
-    fun testResolveClassFromClassloaderIsolated() = expectTestToFailOnK2 {
+    @Disabled("KT-60443")
+    fun testResolveClassFromClassloaderIsolated() {
         val evaluationConfiguration = ScriptEvaluationConfiguration {
             jvm {
                 baseClassLoader(null)
@@ -92,15 +83,14 @@ class ResolveDependenciesTest : TestCase() {
     }
 
     @Test
-    fun testResolveClassesFromClassloaderAndClassPath() = expectTestToFailOnK2 {
+    @Disabled("KT-60443")
+    fun testResolveClassesFromClassloaderAndClassPath() {
         val script = """
             org.jetbrains.kotlin.mainKts.MainKtsConfigurator()
             ${thisPackage}.ShouldBeVisibleFromScript().x
         """.trimIndent().toScriptSource()
         val classpath = listOf(
-            File("dist/kotlinc/lib/kotlin-main-kts.jar").also {
-                assertTrue("kotlin-main-kts.jar not found, run dist task: ${it.absolutePath}", it.exists())
-            }
+            ForTestCompileRuntime.mainKtsJar(),
         )
         val compilationConfiguration = configurationWithDependenciesFromClassloader.with {
             updateClasspath(classpath)
@@ -114,7 +104,8 @@ class ResolveDependenciesTest : TestCase() {
         evaluationConfiguration: ScriptEvaluationConfiguration?,
         expectedResult: T
     ) {
-        val res = BasicJvmScriptingHost().eval(script, compilationConfiguration, evaluationConfiguration).valueOrThrow().returnValue
+        val host = BasicJvmScriptingHost()
+        val res = host.eval(script, compilationConfiguration, evaluationConfiguration).valueOrThrow().returnValue
         when (res) {
             is ResultValue.Value -> assertEquals(expectedResult, res.value)
             is ResultValue.Error -> throw res.error

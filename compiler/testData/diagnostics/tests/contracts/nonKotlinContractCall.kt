@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-68820
 
 class MyBuilder {
@@ -24,3 +24,5 @@ fun test_2() {
         this@apply.contract("")
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, lambdaLiteral, stringLiteral, thisExpression */

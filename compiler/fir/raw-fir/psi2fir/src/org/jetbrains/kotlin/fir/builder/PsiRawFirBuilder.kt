@@ -1,21 +1,41 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.builder
 
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiErrorElement
+import com.intellij.psi.StubBasedPsiElement
 import com.intellij.psi.tree.IElementType
+import com.intellij.psi.util.childrenOfType
 import com.intellij.util.AstLoadingFilter
 import org.jetbrains.kotlin.*
+import org.jetbrains.kotlin.KtNodeTypes.ANNOTATED_EXPRESSION
+import org.jetbrains.kotlin.KtNodeTypes.ARRAY_ACCESS_EXPRESSION
+import org.jetbrains.kotlin.KtNodeTypes.BOOLEAN_CONSTANT
+import org.jetbrains.kotlin.KtNodeTypes.CHARACTER_CONSTANT
+import org.jetbrains.kotlin.KtNodeTypes.ESCAPE_STRING_TEMPLATE_ENTRY
+import org.jetbrains.kotlin.KtNodeTypes.FLOAT_CONSTANT
+import org.jetbrains.kotlin.KtNodeTypes.INTEGER_CONSTANT
+import org.jetbrains.kotlin.KtNodeTypes.LABELED_EXPRESSION
+import org.jetbrains.kotlin.KtNodeTypes.LITERAL_STRING_TEMPLATE_ENTRY
+import org.jetbrains.kotlin.KtNodeTypes.LONG_STRING_TEMPLATE_ENTRY
+import org.jetbrains.kotlin.KtNodeTypes.NULL
+import org.jetbrains.kotlin.KtNodeTypes.PARENTHESIZED
+import org.jetbrains.kotlin.KtNodeTypes.SAFE_ACCESS_EXPRESSION
+import org.jetbrains.kotlin.KtNodeTypes.SHORT_STRING_TEMPLATE_ENTRY
+import org.jetbrains.kotlin.KtNodeTypes.STRING_INTERPOLATION_PREFIX
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.builtins.StandardNames.BACKING_FIELD
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationUseSiteTarget.*
 import org.jetbrains.kotlin.fir.*
-import org.jetbrains.kotlin.fir.analysis.isCallTheFirstStatement
+import org.jetbrains.kotlin.fir.analysis.firstFunctionCallInBlockHasLambdaArgumentWithLabelForPsi
+import org.jetbrains.kotlin.fir.analysis.isCallTheFirstStatementForPsi
 import org.jetbrains.kotlin.fir.contracts.FirContractDescription
+import org.jetbrains.kotlin.fir.contracts.builder.buildLazyContractDescription
 import org.jetbrains.kotlin.fir.contracts.builder.buildRawContractDescription
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.builder.*
@@ -25,42 +45,38 @@ import org.jetbrains.kotlin.fir.diagnostics.*
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.builder.*
 import org.jetbrains.kotlin.fir.expressions.impl.FirSingleExpressionBlock
-import org.jetbrains.kotlin.fir.extensions.extensionService
-import org.jetbrains.kotlin.fir.references.FirSuperReference
-import org.jetbrains.kotlin.fir.references.builder.*
+import org.jetbrains.kotlin.fir.references.buildErrorNamedReferenceWithNoName
+import org.jetbrains.kotlin.fir.references.builder.buildExplicitSuperReference
+import org.jetbrains.kotlin.fir.references.builder.buildExplicitThisReference
+import org.jetbrains.kotlin.fir.references.builder.buildPropertyFromParameterResolvedNamedReference
+import org.jetbrains.kotlin.fir.references.builder.buildSimpleNamedReference
 import org.jetbrains.kotlin.fir.scopes.FirScopeProvider
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.*
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
-import org.jetbrains.kotlin.fir.types.impl.FirImplicitTypeRefImplWithoutSource
-import org.jetbrains.kotlin.fir.types.impl.FirQualifierPartImpl
-import org.jetbrains.kotlin.fir.types.impl.FirTypeArgumentListImpl
+import org.jetbrains.kotlin.fir.types.impl.*
 import org.jetbrains.kotlin.lexer.KtTokens.*
 import org.jetbrains.kotlin.name.*
 import org.jetbrains.kotlin.psi.*
 import org.jetbrains.kotlin.psi.psiUtil.*
-import org.jetbrains.kotlin.psi.stubs.elements.KtStubElementTypes
+import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.expressions.OperatorConventions
 import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstanceOrNull
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlin.utils.addToStdlib.runUnless
 import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
-import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 
 open class PsiRawFirBuilder(
     session: FirSession,
     val baseScopeProvider: FirScopeProvider,
     bodyBuildingMode: BodyBuildingMode = BodyBuildingMode.NORMAL,
-) : AbstractRawFirBuilder<PsiElement>(session) {
-    protected open fun bindFunctionTarget(target: FirFunctionTarget, function: FirFunction) {
-        target.bind(function)
-    }
-
+    context: Context<PsiElement> = Context(),
+) : AbstractRawFirBuilder<PsiElement, IElementType>(session, context) {
     var mode: BodyBuildingMode = bodyBuildingMode
         private set
 
@@ -78,7 +94,7 @@ open class PsiRawFirBuilder(
     }
 
     fun buildAnnotationCall(annotation: KtAnnotationEntry, containerSymbol: FirBasedSymbol<*>): FirAnnotationCall {
-        return withContainerSymbol(containerSymbol) {
+        return context.withContainerSymbol(containerSymbol) {
             Visitor().visitAnnotationEntry(annotation, null) as FirAnnotationCall
         }
     }
@@ -93,20 +109,82 @@ open class PsiRawFirBuilder(
     }
 
     override val PsiElement.elementType: IElementType
-        get() = node.elementType
+        get() {
+            val stubBasedElement = this as? StubBasedPsiElement<*>
+            return stubBasedElement?.iElementType ?: node.elementType
+        }
+
+    override fun PsiElement.isArrayAccessExpression(): Boolean = elementType == ARRAY_ACCESS_EXPRESSION
+
+    override fun PsiElement.isSafeAccessExpression(): Boolean = elementType == SAFE_ACCESS_EXPRESSION
+
+    override fun PsiElement.isStringInterpolationPrefixOrQuote(): Boolean = when (elementType) {
+        STRING_INTERPOLATION_PREFIX, OPEN_QUOTE, CLOSING_QUOTE -> true
+        else -> false
+    }
+
+    override fun PsiElement.isLiteralStringTemplateEntry(): Boolean =
+        elementType == LITERAL_STRING_TEMPLATE_ENTRY
+
+    override fun PsiElement.isEscapeStringTemplateEntry(): Boolean =
+        elementType == ESCAPE_STRING_TEMPLATE_ENTRY
+
+    override fun PsiElement.isShortOrLongStringTemplateEntry(): Boolean = when (elementType) {
+        SHORT_STRING_TEMPLATE_ENTRY, LONG_STRING_TEMPLATE_ENTRY -> true
+        else -> false
+    }
+
+    override fun IElementType.toConstantValueKind(): ConstantValueKind? {
+        return when (this) {
+            INTEGER_CONSTANT -> ConstantValueKind.Int
+            FLOAT_CONSTANT -> ConstantValueKind.Float
+            BOOLEAN_CONSTANT -> ConstantValueKind.Boolean
+            CHARACTER_CONSTANT -> ConstantValueKind.Char
+            NULL -> ConstantValueKind.Null
+            else -> null
+        }
+    }
+
+    private fun IElementType.toUnaryPlusOrMinusName(): Name? {
+        return when (this) {
+            PLUS -> OperatorNameConventions.UNARY_PLUS
+            MINUS -> OperatorNameConventions.UNARY_MINUS
+            else -> null
+        }
+    }
+
+    private fun IElementType.toFirComparisonOperation(): FirOperation {
+        return when (this) {
+            LT -> FirOperation.LT
+            GT -> FirOperation.GT
+            LTEQ -> FirOperation.LT_EQ
+            GTEQ -> FirOperation.GT_EQ
+            else -> error("Unknown element type: $this")
+        }
+    }
+
+    /**
+     * See [UNWRAPPABLE_TOKEN_TYPES][org.jetbrains.kotlin.psi.psiUtil.UNWRAPPABLE_TOKEN_TYPES]
+     */
+    override fun PsiElement.unwrap(): PsiElement? {
+        // NOTE: By removing surrounding parentheses and labels, FirLabels will NOT be created for those labels.
+        // This should be fine since the label is meaningless and unusable for a ++/-- argument or assignment LHS.
+        var unwrapped: PsiElement? = this
+        while (true) {
+            unwrapped = when (unwrapped?.elementType) {
+                PARENTHESIZED -> unwrapped.getExpressionInParentheses()
+                LABELED_EXPRESSION -> unwrapped.getLabeledExpression()
+                ANNOTATED_EXPRESSION -> unwrapped.getAnnotatedExpression()
+                else -> return unwrapped
+            }
+        }
+    }
 
     override val PsiElement.asText: String
         get() = text
 
-    override val PsiElement.unescapedValue: String
-        get() = (this as KtEscapeStringTemplateEntry).unescapedValue
-
-    override fun PsiElement.getChildNodeByType(type: IElementType): PsiElement? {
+    private fun PsiElement.getChildNodeByType(type: IElementType): PsiElement? {
         return children.firstOrNull { it.node.elementType == type }
-    }
-
-    override fun PsiElement.getReferencedNameAsName(): Name {
-        return (this as KtSimpleNameExpression).getReferencedNameAsName()
     }
 
     override fun PsiElement.getLabelName(): String? {
@@ -129,16 +207,16 @@ open class PsiRawFirBuilder(
         return (this as KtLabeledExpression).baseExpression
     }
 
-    override val PsiElement?.receiverExpression: PsiElement?
+    override val PsiElement.receiverExpression: PsiElement?
         get() = (this as? KtQualifiedExpression)?.receiverExpression
 
-    override val PsiElement?.selectorExpression: PsiElement?
+    override val PsiElement.selectorExpression: PsiElement?
         get() = (this as? KtQualifiedExpression)?.selectorExpression
 
-    override val PsiElement?.arrayExpression: PsiElement?
+    override val PsiElement.arrayExpression: PsiElement?
         get() = (this as? KtArrayAccessExpression)?.arrayExpression
 
-    override val PsiElement?.indexExpressions: List<PsiElement>?
+    override val PsiElement.indexExpressions: List<PsiElement>?
         get() = (this as? KtArrayAccessExpression)?.indexExpressions
 
     override val PsiElement.isVararg: Boolean
@@ -177,6 +255,44 @@ open class PsiRawFirBuilder(
             }
         }
 
+    @OptIn(KtExperimentalApi::class)
+    override fun isReplSnippet(
+        script: PsiElement,
+        sourceFile: KtSourceFile,
+    ): Boolean {
+        // TODO(KT-84387): reintroduce call to `FirReplSnippetConfiguratorExtension.isReplSnippetSource`?
+        //  The lack of this call is a requirement from AA; make sure they agree with any redesign.
+        return (script as? KtScript)?.isReplSnippet == true
+    }
+
+    override fun convertScript(
+        script: PsiElement,
+        scriptSource: KtSourceElement,
+        fileName: String,
+        setup: FirScriptBuilder.() -> Unit,
+    ): FirScript = Visitor().convertScript(
+        script = script as KtScript,
+        scriptSource = scriptSource as KtPsiSourceElement,
+        fileName = fileName,
+        setup = setup,
+    )
+
+    override fun convertReplSnippet(
+        script: PsiElement,
+        scriptSource: KtSourceElement,
+        fileName: String,
+        snippetSetup: FirReplSnippetBuilder.() -> Unit,
+        functionBodySetup: FirBlockBuilder.() -> Unit,
+        statementsSetup: MutableList<FirElement>.() -> Unit,
+    ): FirReplSnippet = Visitor().convertReplSnippet(
+        script = script as KtScript,
+        scriptSource = scriptSource as KtPsiSourceElement,
+        fileName = fileName,
+        snippetSetup = snippetSetup,
+        functionBodySetup = functionBodySetup,
+        statementsSetup = statementsSetup,
+    )
+
     protected open inner class Visitor : KtVisitor<FirElement, FirElement?>(), DestructuringContext<KtDestructuringDeclarationEntry> {
 
         override val KtDestructuringDeclarationEntry.returnTypeRef: FirTypeRef
@@ -190,8 +306,17 @@ open class PsiRawFirBuilder(
                 nameAsSafeName
             }
 
+        override val KtDestructuringDeclarationEntry.initializerName: Name?
+            get() = initializer?.getReferencedNameAsName()
+
+        override val KtDestructuringDeclarationEntry.isVar: Boolean
+            get() = isVar
+
         override val KtDestructuringDeclarationEntry.source: KtSourceElement
             get() = toKtPsiSourceElement()
+
+        override val KtDestructuringDeclarationEntry.initializerSource: KtSourceElement?
+            get() = initializer?.toKtPsiSourceElement()
 
         override fun KtDestructuringDeclarationEntry.extractAnnotationsTo(
             target: FirAnnotationContainerBuilder,
@@ -200,16 +325,9 @@ open class PsiRawFirBuilder(
             (this as KtAnnotated).extractAnnotationsTo(target)
         }
 
-        override fun createComponentCall(
-            container: FirVariable,
-            entrySource: KtSourceElement?,
-            index: Int,
-        ): FirExpression = buildOrLazyExpression(entrySource) {
-            super.createComponentCall(container, entrySource, index)
+        override fun interceptExpressionBuilding(sourceElement: KtSourceElement?, buildExpression: () -> FirExpression): FirExpression {
+            return buildOrLazyExpression(sourceElement, buildExpression)
         }
-
-        private inline fun <reified R : FirElement> KtElement?.convertSafe(): R? =
-            this?.let { convertElement(it, null) } as? R
 
         private inline fun <reified R : FirElement> KtElement.convert(): R =
             convertElement(this, null) as R
@@ -267,7 +385,7 @@ open class PsiRawFirBuilder(
             ownerRegularOrAnonymousObjectSymbol: FirClassSymbol<*>?,
         ): FirProperty = property.toFirProperty(
             ownerRegularOrAnonymousObjectSymbol,
-            context
+            context,
         )
 
         private fun KtTypeReference?.toFirOrImplicitType(): FirTypeRef =
@@ -285,23 +403,41 @@ open class PsiRawFirBuilder(
                 this@toFirOrErrorType?.extractAnnotationsTo(this)
             }
 
-        // Here we accept lambda as receiver to prevent expression calculation in stub mode
-        private fun (() -> KtExpression?).toFirExpression(errorReason: String): FirExpression =
-            this().toFirExpression(errorReason)
-
         private fun KtElement?.toFirExpression(
             errorReason: String,
-            kind: DiagnosticKind = DiagnosticKind.ExpressionExpected,
-        ): FirExpression = toFirExpression { ConeSimpleDiagnostic(errorReason, kind) }
+            sourceWhenInvalidExpression: KtElement,
+        ): FirExpression {
+            return toFirExpression(sourceWhenInvalidExpression = sourceWhenInvalidExpression) { missing ->
+                if (missing) {
+                    ConeSyntaxDiagnostic(errorReason)
+                } else {
+                    ConeSimpleDiagnostic(errorReason, DiagnosticKind.ExpressionExpected)
+                }
+            }
+        }
+
+        private fun KtElement.toFirExpression(
+            errorReason: String,
+        ): FirExpression {
+            return toFirExpression(sourceWhenInvalidExpression = this) { missing ->
+                if (missing) {
+                    ConeSyntaxDiagnostic(errorReason)
+                } else {
+                    ConeSimpleDiagnostic(errorReason, DiagnosticKind.ExpressionExpected)
+                }
+            }
+        }
 
         private inline fun KtElement?.toFirExpression(
-            sourceWhenThisIsNull: KtElement? = null,
-            sourceWhenInvalidExpression: KtElement? = this,
+            sourceWhenInvalidExpression: KtElement,
             isValidExpression: (FirExpression) -> Boolean = { !it.isStatementLikeExpression },
-            diagnosticFn: () -> ConeDiagnostic,
+            diagnosticFn: (missing: Boolean) -> ConeDiagnostic,
         ): FirExpression {
             if (this == null) {
-                return buildErrorExpression(source = sourceWhenThisIsNull?.toFirSourceElement(), diagnosticFn())
+                return buildErrorExpression(
+                    source = sourceWhenInvalidExpression.toFirSourceElement(kind = KtFakeSourceElementKind.ErrorExpression),
+                    diagnosticFn(true)
+                )
             }
 
             return when (val fir = convertElement(this, null)) {
@@ -309,13 +445,14 @@ open class PsiRawFirBuilder(
                     isValidExpression(fir) -> checkSelectorInvariant(fir)
                     else -> buildErrorExpression {
                         nonExpressionElement = fir
-                        diagnostic = diagnosticFn()
-                        source = sourceWhenInvalidExpression?.toFirSourceElement()
+                        diagnostic = diagnosticFn(false)
+                        source = fir.source?.realElement()
+                            ?: sourceWhenInvalidExpression.toFirSourceElement(kind = KtFakeSourceElementKind.ErrorExpression)
                     }
                 }
                 else -> buildErrorExpression {
                     nonExpressionElement = fir
-                    diagnostic = diagnosticFn()
+                    diagnostic = diagnosticFn(fir == null)
                     source = fir?.source?.realElement() ?: toFirSourceElement()
                 }
             }
@@ -370,7 +507,11 @@ open class PsiRawFirBuilder(
                         delegatedSelfType,
                         owner,
                         ownerTypeParameters,
-                    )
+                    ).apply {
+                        if (isDirectlyInsideCompanionBlock) {
+                            isIllegalCompanionBlockMember = true
+                        }
+                    }
                 }
                 is KtEnumEntry -> {
                     val primaryConstructor = owner.primaryConstructor
@@ -386,11 +527,14 @@ open class PsiRawFirBuilder(
                         ownerClassBuilder.ownerRegularOrAnonymousObjectSymbol
                     )
                 }
-                is KtDestructuringDeclaration -> {
-                    buildErrorTopLevelDestructuringDeclaration(toFirSourceElement())
-                }
+                is KtDestructuringDeclaration -> buildErrorNonLocalDestructuringDeclaration(this)
                 is KtClassInitializer -> {
                     buildAnonymousInitializer(this, ownerClassBuilder.ownerRegularOrAnonymousObjectSymbol)
+                        .apply {
+                            if (isDirectlyInsideCompanionBlock) {
+                                isIllegalCompanionBlockMember = true
+                            }
+                        }
                 }
                 else -> convert()
             }
@@ -415,42 +559,54 @@ open class PsiRawFirBuilder(
                 }
             }
 
-        private fun KtDeclarationWithBody.buildFirBody(): Pair<FirBlock?, FirContractDescription?> =
-            if (hasBody()) {
-                buildOrLazyBlock {
-                    if (hasBlockBody()) {
-                        val block = bodyBlockExpression?.accept(this@Visitor, null) as? FirBlock
-                        val contractDescription = when {
-                            !hasContractEffectList() -> block?.let {
-                                val blockSourcePsi = it.source?.psi
-                                val diagnostic = when {
-                                    blockSourcePsi == null || !isCallTheFirstStatement(blockSourcePsi) -> ConeContractShouldBeFirstStatement
-                                    else -> null
-                                }
-                                processLegacyContractDescription(block, diagnostic)
-                            }
-                            else -> null
-                        }
-                        return@buildFirBody block to contractDescription
-                    } else {
-                        val result = { bodyExpression }.toFirExpression("Function has no body (but should)")
-                        FirSingleExpressionBlock(result.toReturn(baseSource = result.source))
-                    }
-                } to null
-            } else {
-                null to null
+        private fun KtDeclarationWithBody.buildFirBody(): Pair<FirBlock?, FirContractDescription?> = when {
+            // No psi body -> no fir body
+            !hasBody() -> null to null
+
+            // No block body -> expression body and no contract
+            !hasBlockBody() -> {
+                val block = buildOrLazyBlock {
+                    val result = bodyExpression.toFirExpression("Function has no body (but should)", this)
+                    FirSingleExpressionBlock(result.toReturn(baseSource = result.source))
+                }
+
+                block to null
             }
+
+            else -> {
+                val block = buildOrLazyBlock {
+                    bodyBlockExpression?.accept(this@Visitor, null) as? FirBlock ?: return null to null
+                }
+
+                val contractDescription = if (!hasContractEffectList() && mayHaveContract()) {
+                    buildOrLazy(
+                        build = {
+                            val blockSourcePsi = block.source?.psi
+                            val diagnostic = when {
+                                blockSourcePsi == null || !isCallTheFirstStatement(blockSourcePsi) -> ConeContractShouldBeFirstStatement
+                                functionCallHasLabel(blockSourcePsi) -> ConeContractMayNotHaveLabel
+                                else -> null
+                            }
+
+                            processLegacyContractDescription(block, diagnostic)
+                        },
+                        lazy = ::buildLazyContractDescription,
+                    )
+                } else {
+                    null
+                }
+
+                block to contractDescription
+            }
+        }
 
         private fun isCallTheFirstStatement(psi: PsiElement): Boolean =
-            isCallTheFirstStatement(psi, { it.elementType }, { it.allChildren.toList() })
+            isCallTheFirstStatementForPsi(psi, { it.elementType }, { it.allChildren.toList() })
 
-        private fun ValueArgument?.toFirExpression(): FirExpression {
-            if (this == null) {
-                return buildErrorExpression(
-                    source = null,
-                    ConeSyntaxDiagnostic("No argument given"),
-                )
-            }
+        private fun functionCallHasLabel(psi: PsiElement): Boolean =
+            firstFunctionCallInBlockHasLambdaArgumentWithLabelForPsi(psi, { it.elementType }, { it.allChildren.toList() })
+
+        private fun ValueArgument.toFirExpression(): FirExpression {
             val name = this.getArgumentName()?.asName
             val firExpression = when (val expression = this.getArgumentExpression()) {
                 is KtConstantExpression, is KtStringTemplateExpression -> {
@@ -458,10 +614,11 @@ open class PsiRawFirBuilder(
                 }
 
                 else -> {
-                    { expression }.toFirExpression("Argument is absent")
+                    expression.toFirExpression("Argument is absent", sourceWhenInvalidExpression = this.asElement())
                 }
             }
-            val isSpread = getSpreadElement() != null
+
+            val isSpread = isSpread
             return when {
                 name != null -> buildNamedArgumentExpression {
                     source = (this@toFirExpression as? PsiElement)?.toFirSourceElement()
@@ -484,6 +641,7 @@ open class PsiRawFirBuilder(
             isGetter: Boolean,
             accessorAnnotationsFromProperty: List<FirAnnotation>,
             parameterAnnotationsFromProperty: List<FirAnnotation>,
+            isCompanionBlockMember: Boolean,
         ): FirPropertyAccessor? {
             val defaultVisibility = this?.getVisibility()
             val accessorVisibility =
@@ -497,12 +655,13 @@ open class PsiRawFirBuilder(
                             this@toFirPropertyAccessor?.hasModifier(EXTERNAL_KEYWORD) == true
                     isExpect = property.hasModifier(EXPECT_KEYWORD) ||
                             this@toFirPropertyAccessor?.hasModifier(EXPECT_KEYWORD) == true
+                    isStatic = property.hasModifier(COMPANION_KEYWORD) || isCompanionBlockMember
                 }
             val propertyTypeRefToUse = propertyTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.ImplicitTypeRef)
             return when {
                 this != null && hasBody() -> {
                     // Property has a non-default getter or setter.
-                    // NOTE: We still need the setter even for a val property so we can report errors (e.g., VAL_WITH_SETTER).
+                    // NOTE: We still need the setter even for a val property, so we can report errors (e.g., VAL_WITH_SETTER).
                     val source = this.toFirSourceElement()
                     val accessorTarget = FirFunctionTarget(labelName = null, isLambda = false)
                     buildPropertyAccessor {
@@ -510,9 +669,9 @@ open class PsiRawFirBuilder(
                         moduleData = baseModuleData
                         origin = FirDeclarationOrigin.Source
                         returnTypeRef = if (isGetter) {
-                            returnTypeReference?.toFirType() ?: propertyTypeRefToUse
+                            typeReference?.toFirType() ?: propertyTypeRefToUse
                         } else {
-                            returnTypeReference.toFirOrUnitType()
+                            typeReference.toFirOrUnitType()
                         }
                         this.isGetter = isGetter
                         this.status = status
@@ -525,16 +684,16 @@ open class PsiRawFirBuilder(
                         )
                         if (!isGetter && valueParameters.isEmpty()) {
                             valueParameters += buildDefaultSetterValueParameter {
-                                this.source = source.fakeElement(KtFakeSourceElementKind.DefaultAccessor)
+                                this.source = source.fakeElement(KtFakeSourceElementKind.DefaultAccessor.Setter.ValueParameter)
                                 moduleData = baseModuleData
                                 origin = FirDeclarationOrigin.Source
                                 returnTypeRef = propertyTypeRefToUse
-                                symbol = FirValueParameterSymbol(StandardNames.DEFAULT_VALUE_PARAMETER)
+                                symbol = FirValueParameterSymbol()
                                 annotations += parameterAnnotationsFromProperty
                             }
                         }
                         val outerContractDescription = this@toFirPropertyAccessor.obtainContractDescription()
-                        val (body, innerContractDescription) = withForcedLocalContext {
+                        val [body, innerContractDescription] = this@PsiRawFirBuilder.context.withForcedLocalContext {
                             this@toFirPropertyAccessor.buildFirBody()
                         }
                         this.body = body
@@ -549,10 +708,16 @@ open class PsiRawFirBuilder(
                         this@PsiRawFirBuilder.context.firFunctionTargets.removeLast()
                     }
                 }
-                isGetter || property.isVar -> {
-                    // Default getter for val/var properties, and default setter for var properties.
-                    val propertySource =
-                        this?.toFirSourceElement() ?: property.toKtPsiSourceElement(KtFakeSourceElementKind.DefaultAccessor)
+
+                this != null || isGetter || property.isVar -> {
+                    // Default getter for val/var properties, default setter for var properties,
+                    // and a default setter without body for val properties.
+                    val propertySource = this?.toFirSourceElement() ?: run {
+                        val kind =
+                            if (isGetter) KtFakeSourceElementKind.DefaultAccessor.Getter
+                            else KtFakeSourceElementKind.DefaultAccessor.Setter
+                        property.toKtPsiSourceElement(kind)
+                    }
                     val valueParameter = this?.valueParameters?.firstOrNull()
 
                     FirDefaultPropertyAccessor
@@ -591,6 +756,7 @@ open class PsiRawFirBuilder(
             componentVisibility: Visibility,
             declaration: KtDeclaration?,
             property: KtProperty,
+            isStatic: Boolean,
         ): FirDeclarationStatus {
             return FirDeclarationStatusImpl(componentVisibility, declaration?.modality).apply {
                 isInline = property.hasModifier(INLINE_KEYWORD) ||
@@ -598,6 +764,7 @@ open class PsiRawFirBuilder(
                 isExternal = property.hasModifier(EXTERNAL_KEYWORD) ||
                         declaration?.hasModifier(EXTERNAL_KEYWORD) == true
                 isLateInit = declaration?.hasModifier(LATEINIT_KEYWORD) == true
+                this.isStatic = isStatic
             }
         }
 
@@ -606,16 +773,11 @@ open class PsiRawFirBuilder(
             propertySymbol: FirPropertySymbol,
             propertyReturnType: FirTypeRef,
             annotationsFromProperty: List<FirAnnotationCall>,
+            isStatic: Boolean,
         ): FirBackingField {
-            val defaultVisibility = this?.getVisibility()
-            val componentVisibility = if (defaultVisibility != null && defaultVisibility != Visibilities.Unknown) {
-                defaultVisibility
-            } else {
-                Visibilities.Private
-            }
-            val status = obtainPropertyComponentStatus(componentVisibility, this, property)
+            val status = obtainPropertyComponentStatus(Visibilities.Private, this, property, isStatic)
             val backingFieldInitializer = this?.toInitializerExpression()
-            val returnType = this?.returnTypeReference.toFirOrImplicitType()
+            val returnType = this?.typeReference.toFirOrImplicitType()
             val source = this?.toFirSourceElement()
             return if (this != null) {
                 buildBackingField {
@@ -627,7 +789,7 @@ open class PsiRawFirBuilder(
                     extractAnnotationsTo(this)
                     this.annotations += annotationsFromProperty
                     name = BACKING_FIELD
-                    symbol = FirBackingFieldSymbol(CallableId(name))
+                    symbol = FirBackingFieldSymbol()
                     this.propertySymbol = propertySymbol
                     this.initializer = backingFieldInitializer
                     this.isVar = property.isVar
@@ -637,9 +799,9 @@ open class PsiRawFirBuilder(
                 FirDefaultPropertyBackingField(
                     moduleData = baseModuleData,
                     origin = FirDeclarationOrigin.Source,
-                    source = property.toFirSourceElement(KtFakeSourceElementKind.DefaultAccessor),
+                    source = property.toFirSourceElement(KtFakeSourceElementKind.DefaultAccessor.BackingField),
                     annotations = annotationsFromProperty.toMutableList(),
-                    returnTypeRef = propertyReturnType.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor),
+                    returnTypeRef = propertyReturnType.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor.BackingField),
                     isVar = property.isVar,
                     propertySymbol = propertySymbol,
                     status = status,
@@ -649,7 +811,7 @@ open class PsiRawFirBuilder(
 
         private fun KtParameter.toFirValueParameter(
             defaultTypeRef: FirTypeRef?,
-            functionSymbol: FirFunctionSymbol<*>,
+            containingDeclarationSymbol: FirBasedSymbol<*>,
             valueParameterDeclaration: ValueParameterDeclaration,
             additionalAnnotations: List<FirAnnotation> = emptyList(),
         ): FirValueParameter {
@@ -661,8 +823,8 @@ open class PsiRawFirBuilder(
                 origin = FirDeclarationOrigin.Source
                 isVararg = isVarArg
                 this.name = name
-                symbol = FirValueParameterSymbol(name)
-                withContainerSymbol(symbol, isLocal = valueParameterDeclaration != ValueParameterDeclaration.FUNCTION) {
+                symbol = FirValueParameterSymbol()
+                this@PsiRawFirBuilder.context.withContainerSymbol(symbol, isLocal = !valueParameterDeclaration.isAnnotationOwner) {
                     returnTypeRef = when {
                         typeReference != null -> typeReference.toFirOrErrorType()
                         defaultTypeRef != null -> defaultTypeRef
@@ -683,11 +845,28 @@ open class PsiRawFirBuilder(
                 }
 
                 defaultValue = if (hasDefaultValue()) {
-                    buildOrLazyExpression(null) { { this@toFirValueParameter.defaultValue }.toFirExpression("Should have default value") }
+                    if (valueParameterDeclaration == ValueParameterDeclaration.CONTEXT_PARAMETER) {
+                        buildErrorExpression {
+                            source = this@toFirValueParameter.toFirSourceElement(KtFakeSourceElementKind.ContextParameterDefaultValue)
+                            diagnostic = ConeContextParameterWithDefaultValue
+                        }
+                    } else {
+                        buildOrLazyExpression(null) {
+                            this@toFirValueParameter.defaultValue.toFirExpression(
+                                "Should have default value",
+                                sourceWhenInvalidExpression = this@toFirValueParameter
+                            )
+                        }
+                    }
                 } else null
                 isCrossinline = hasModifier(CROSSINLINE_KEYWORD)
                 isNoinline = hasModifier(NOINLINE_KEYWORD)
-                containingFunctionSymbol = functionSymbol
+                valueParameterKind = if (valueParameterDeclaration == ValueParameterDeclaration.CONTEXT_PARAMETER) {
+                    FirValueParameterKind.ContextParameter
+                } else {
+                    FirValueParameterKind.Regular
+                }
+                this.containingDeclarationSymbol = containingDeclarationSymbol
                 annotations += additionalAnnotations
             }
         }
@@ -710,15 +889,21 @@ open class PsiRawFirBuilder(
                 isOverride = hasModifier(OVERRIDE_KEYWORD)
                 isConst = hasModifier(CONST_KEYWORD)
                 isLateInit = hasModifier(LATEINIT_KEYWORD)
+                isExternal = hasModifier(EXTERNAL_KEYWORD)
             }
 
             val propertyName = nameAsSafeName
-            val propertySymbol = FirPropertySymbol(callableIdForName(propertyName))
-            withContainerSymbol(propertySymbol) {
+            val propertySymbol = FirRegularPropertySymbol(callableIdForName(propertyName))
+            this@PsiRawFirBuilder.context.withContainerSymbol(propertySymbol) {
                 val propertySource = toFirSourceElement(KtFakeSourceElementKind.PropertyFromParameter)
                 val parameterAnnotations = mutableListOf<FirAnnotationCall>()
                 for (annotationEntry in annotationEntries) {
-                    parameterAnnotations += annotationEntry.convert<FirAnnotationCall>()
+                    parameterAnnotations += annotationEntry.convert<FirAnnotationCall>().let {
+                        // Filter error annotation calls to avoid double-reporting of INAPPLICABLE_ALL_TARGET_IN_MULTI_ANNOTATION
+                        // (it's already reported on a value parameter)
+                        // It also duplicates LT behavior, see ValueParameter.toFirPropertyFromPrimaryConstructor
+                        if (it !is FirErrorAnnotationCall) it else buildAnnotationCallCopy(it) {}
+                    }
                 }
 
                 return buildProperty {
@@ -737,47 +922,57 @@ open class PsiRawFirBuilder(
                     }
                     isVar = isMutable
                     symbol = propertySymbol
-                    isLocal = false
-                    val defaultAccessorSource = propertySource.fakeElement(KtFakeSourceElementKind.DefaultAccessor)
+
+                    val defaultBackingFieldSource = propertySource.fakeElement(KtFakeSourceElementKind.DefaultAccessor.BackingField)
                     backingField = FirDefaultPropertyBackingField(
                         moduleData = baseModuleData,
                         origin = FirDeclarationOrigin.Source,
-                        source = defaultAccessorSource,
+                        source = defaultBackingFieldSource,
                         annotations = parameterAnnotations.filter {
                             it.useSiteTarget == FIELD || it.useSiteTarget == PROPERTY_DELEGATE_FIELD
                         }.toMutableList(),
-                        returnTypeRef = returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor),
+                        returnTypeRef = returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor.BackingField),
                         isVar = isVar,
                         propertySymbol = symbol,
                         status = status.copy(isLateInit = false),
-                    )
+                    ).also {
+                        it.initContainingClassAttr()
+                    }
 
                     this.status = status
+                    isLocal = this@PsiRawFirBuilder.context.inLocalContext
+
+                    val defaultGetterSource = propertySource.fakeElement(KtFakeSourceElementKind.DefaultAccessor.Getter)
                     getter = FirDefaultPropertyGetter(
-                        defaultAccessorSource,
-                        baseModuleData,
-                        FirDeclarationOrigin.Source,
-                        returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor),
-                        getVisibility(),
-                        symbol,
+                        source = defaultGetterSource,
+                        moduleData = baseModuleData,
+                        origin = FirDeclarationOrigin.Source,
+                        propertyTypeRef = returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor.Getter),
+                        visibility = status.visibility,
+                        propertySymbol = symbol,
+                        modality = status.modality,
                         isInline = hasModifier(INLINE_KEYWORD),
                     ).also { getter ->
                         getter.initContainingClassAttr()
                         getter.replaceAnnotations(parameterAnnotations.filterUseSiteTarget(PROPERTY_GETTER))
                     }
+
+                    val defaultSetterSource = propertySource.fakeElement(KtFakeSourceElementKind.DefaultAccessor.Setter)
                     setter = if (isMutable) FirDefaultPropertySetter(
-                        defaultAccessorSource,
-                        baseModuleData,
-                        FirDeclarationOrigin.Source,
-                        returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor),
-                        getVisibility(),
-                        symbol,
+                        source = defaultSetterSource,
+                        moduleData = baseModuleData,
+                        origin = FirDeclarationOrigin.Source,
+                        propertyTypeRef = returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DefaultAccessor.Setter),
+                        visibility = status.visibility,
+                        propertySymbol = symbol,
+                        modality = status.modality,
                         parameterAnnotations = parameterAnnotations.filterUseSiteTarget(SETTER_PARAMETER),
                         isInline = hasModifier(INLINE_KEYWORD),
                     ).also { setter ->
                         setter.initContainingClassAttr()
                         setter.replaceAnnotations(parameterAnnotations.filterUseSiteTarget(PROPERTY_SETTER))
                     } else null
+
                     annotations += parameterAnnotations.filterConstructorPropertyRelevantAnnotations(isMutable)
 
                     dispatchReceiverType = currentDispatchReceiverType()
@@ -812,12 +1007,9 @@ open class PsiRawFirBuilder(
             }
         }
 
-        private fun KtTypeParameterListOwner.extractTypeParametersTo(
-            container: FirTypeParameterRefsOwnerBuilder,
-            declarationSymbol: FirBasedSymbol<*>,
-        ) {
-            for (typeParameter in typeParameters) {
-                container.typeParameters += extractTypeParameter(typeParameter, declarationSymbol)
+        private fun KtTypeParameterListOwner.convertTypeParameters(declarationSymbol: FirBasedSymbol<*>): MutableList<FirTypeParameterRef> {
+            return typeParameters.mapTo(mutableListOf()) { typeParameter ->
+                extractTypeParameter(typeParameter, declarationSymbol)
             }
         }
 
@@ -934,34 +1126,33 @@ open class PsiRawFirBuilder(
         }
 
         /**
-         * @param type the return type for new field.
-         * In the case of null will be calculated inside [withContainerSymbol],
+         * @param type the return type for the new field.
+         * In the case of null will be calculated inside [Context.withContainerSymbol],
          * so it is crucial to decide to whom type annotation will be belonged
          */
         protected fun buildFieldForSupertypeDelegate(
             entry: KtDelegatedSuperTypeEntry,
-            type: FirTypeRef?,
+            type: FirTypeRef,
             fieldOrd: Int,
         ): FirField {
             val delegateSource = entry.toFirSourceElement(KtFakeSourceElementKind.ClassDelegationField)
 
-            val delegateExpression = buildOrLazyExpression(delegateSource) {
-                { entry.delegateExpression }
-                    .toFirExpression("Should have delegate")
-            }
             return buildField {
                 source = delegateSource
                 moduleData = baseModuleData
                 origin = FirDeclarationOrigin.Synthetic.DelegateField
                 name = NameUtils.delegateFieldName(fieldOrd)
                 symbol = FirFieldSymbol(CallableId(this@PsiRawFirBuilder.context.currentClassId, name))
-                returnTypeRef = type ?: withContainerSymbol(symbol) {
-                    entry.typeReference.toFirOrErrorType()
+                returnTypeRef = type
+                this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
+                    initializer = buildOrLazyExpression(delegateSource) {
+                        entry.delegateExpression.toFirExpression("Should have delegate", sourceWhenInvalidExpression = entry)
+                    }
                 }
 
                 isVar = false
                 status = FirDeclarationStatusImpl(Visibilities.Private, Modality.FINAL)
-                initializer = delegateExpression
+                isLocal = context.inLocalContext
                 dispatchReceiverType = currentDispatchReceiverType()
             }
         }
@@ -985,25 +1176,24 @@ open class PsiRawFirBuilder(
                     }
                     is KtSuperTypeCallEntry -> {
                         delegatedSuperTypeRef = superTypeListEntry.calleeExpression.typeReference.toFirOrErrorType()
-                        container.superTypeRefs += delegatedSuperTypeRef!!
+                        container.superTypeRefs += delegatedSuperTypeRef
                         superTypeCallEntry = superTypeListEntry
-                        allSuperTypeCallEntries.add(superTypeListEntry to delegatedSuperTypeRef!!)
+                        allSuperTypeCallEntries.add(superTypeListEntry to delegatedSuperTypeRef)
                     }
                     is KtDelegatedSuperTypeEntry -> {
                         val type = superTypeListEntry.typeReference.toFirOrErrorType()
                         container.superTypeRefs += type
 
-                        /**
-                         * [FirAnnotationCall.containingDeclarationSymbol] have to be from [container], so we should calculate it here
-                         */
-                        val delegateField = buildFieldForSupertypeDelegate(superTypeListEntry, type, delegateFieldsMap.size)
+                        val delegateField = buildFieldForSupertypeDelegate(
+                            superTypeListEntry, type, delegateFieldsMap.size
+                        )
                         delegateFieldsMap[index] = delegateField.symbol
                     }
                 }
             }
 
-            when {
-                this is KtClass && classKind == ClassKind.ENUM_CLASS && superTypeCallEntry == null -> {
+            when (this) {
+                is KtClass if classKind == ClassKind.ENUM_CLASS && superTypeCallEntry == null -> {
                     /*
                      * kotlin.Enum constructor has (name: String, ordinal: Int) signature,
                      *   so we should generate non-trivial constructors for enum and it's entry
@@ -1018,20 +1208,25 @@ open class PsiRawFirBuilder(
                         )
                         source = container.source?.fakeElement(KtFakeSourceElementKind.EnumSuperTypeRef)
                     }
-                    container.superTypeRefs += delegatedSuperTypeRef!!
+                    container.superTypeRefs += delegatedSuperTypeRef
                 }
-                this is KtClass && classKind == ClassKind.ANNOTATION_CLASS -> {
+                is KtClass if classKind == ClassKind.ANNOTATION_CLASS -> {
                     container.superTypeRefs += implicitAnnotationType
-                    delegatedSuperTypeRef = implicitAnyType
+                    // A written super call is kept for red code to be resolved as written
+                    delegatedSuperTypeRef = delegatedSuperTypeRef ?: implicitAnyType
                 }
             }
 
             val constructedClassId = this@PsiRawFirBuilder.context.currentClassId
             val isKotlinAny = constructedClassId == StandardClassIds.Any
+            val defaultSuperTypeRef = when {
+                this.modifierList?.hasModifier(ERROR_KEYWORD) == true -> implicitRichErrorType
+                else -> implicitAnyType
+            }
             val defaultDelegatedSuperTypeRef =
                 when {
                     classKind == ClassKind.ENUM_ENTRY && this is KtClass -> delegatedEnumSuperTypeRef ?: implicitAnyType
-                    container.superTypeRefs.isEmpty() && !isKotlinAny -> implicitAnyType
+                    container.superTypeRefs.isEmpty() && !isKotlinAny -> defaultSuperTypeRef
                     else -> FirImplicitTypeRefImplWithoutSource
                 }
 
@@ -1039,16 +1234,16 @@ open class PsiRawFirBuilder(
                 val classIsKotlinNothing = constructedClassId == StandardClassIds.Nothing
                 // kotlin.Nothing doesn't have `Any` supertype, but does have delegating constructor call to Any
                 if (!classIsKotlinNothing) {
-                    container.superTypeRefs += implicitAnyType
+                    container.superTypeRefs += defaultSuperTypeRef
                 }
-                delegatedSuperTypeRef = implicitAnyType
+                delegatedSuperTypeRef = defaultSuperTypeRef
             }
 
             // TODO: in case we have no primary constructor,
             // it may be not possible to determine delegated super type right here
             delegatedSuperTypeRef = delegatedSuperTypeRef ?: defaultDelegatedSuperTypeRef
 
-            // We are never here as part of enum entry
+            // We are never here as part of an enum entry
             val shouldGenerateImplicitPrimaryConstructor =
                 !hasSecondaryConstructors() &&
                         !containingClassIsExpectClass &&
@@ -1059,21 +1254,21 @@ open class PsiRawFirBuilder(
                 val firPrimaryConstructor = primaryConstructor.toFirConstructor(
                     superTypeCallEntry,
                     delegatedSuperTypeRef,
-                    delegatedSelfTypeRef ?: delegatedSuperTypeRef!!,
+                    delegatedSelfTypeRef ?: delegatedSuperTypeRef,
                     owner = this,
                     containerTypeParameters,
                     allSuperTypeCallEntries,
                     containingClassIsExpectClass,
                     copyConstructedTypeRefWithImplicitSource = true,
                     isErrorConstructor = !hasPrimaryConstructor,
-                    isImplicitlyActual = container.status.isActual && (container.status.isInline || classKind == ClassKind.ANNOTATION_CLASS),
+                    isImplicitlyActual = isImplicitlyActual(container.status, classKind),
                     isKotlinAny = isKotlinAny,
                 )
                 container.declarations += firPrimaryConstructor
             }
 
             delegateFieldsMap.values.mapTo(container.declarations) { it.fir }
-            return delegatedSuperTypeRef!! to delegateFieldsMap.takeIf { it.isNotEmpty() }
+            return delegatedSuperTypeRef to delegateFieldsMap.takeIf { it.isNotEmpty() }
         }
 
         /**
@@ -1093,7 +1288,7 @@ open class PsiRawFirBuilder(
             isKotlinAny: Boolean = false,
         ): FirConstructor {
             val constructorSymbol = FirConstructorSymbol(callableIdForClassConstructor())
-            withContainerSymbol(constructorSymbol) {
+            this@PsiRawFirBuilder.context.withContainerSymbol(constructorSymbol) {
                 val constructorSource = this?.toFirSourceElement()
                     ?: owner.toKtPsiSourceElement(KtFakeSourceElementKind.ImplicitConstructor)
 
@@ -1135,7 +1330,7 @@ open class PsiRawFirBuilder(
                         buildDelegatedCall(superTypeCallEntry, delegatedSuperTypeRef!!)
                     } else {
                         buildMultiDelegatedConstructorCall {
-                            allSuperTypeCallEntries.mapTo(delegatedConstructorCalls) { (superTypeCallEntry, delegatedTypeRef) ->
+                            allSuperTypeCallEntries.mapTo(delegatedConstructorCalls) { [superTypeCallEntry, delegatedTypeRef] ->
                                 buildDelegatedCall(superTypeCallEntry, delegatedTypeRef)!!
                             }
                         }
@@ -1147,8 +1342,8 @@ open class PsiRawFirBuilder(
                     isExpect = this@toFirConstructor?.hasExpectModifier() == true || this@PsiRawFirBuilder.context.containerIsExpect
                     isActual = this@toFirConstructor?.hasActualModifier() == true || isImplicitlyActual
 
-                    // a warning about inner script class is reported on the class itself
-                    isInner = owner.parent.parent !is KtScript && owner.hasModifier(INNER_KEYWORD)
+                    // a warning about an inner script class is reported on the class itself
+                    isInner = !owner.isScriptMember && owner.hasInnerModifier()
                     isFromSealedClass = owner.hasModifier(SEALED_KEYWORD) && explicitVisibility !== Visibilities.Private
                     isFromEnumClass = owner.hasModifier(ENUM_KEYWORD)
                 }
@@ -1164,11 +1359,15 @@ open class PsiRawFirBuilder(
                     origin = FirDeclarationOrigin.Source
                     returnTypeRef = delegatedSelfTypeRef
                     this.status = status
+                    isLocal = context.inLocalContext
                     dispatchReceiverType = owner.obtainDispatchReceiverForConstructor()
                     symbol = constructorSymbol
                     delegatedConstructor = firDelegatedCall
                     typeParameters += constructorTypeParametersFromConstructedClass(ownerTypeParameters)
-                    this.contextReceivers.addAll(convertContextReceivers(owner.contextReceivers))
+                    this@toFirConstructor?.modifierList?.contextParameterLists?.let {
+                        this.contextParameters.addContextParameters(it, constructorSymbol)
+                    }
+
                     this@toFirConstructor?.extractAnnotationsTo(this)
                     this@toFirConstructor?.extractValueParametersTo(this, symbol, ValueParameterDeclaration.PRIMARY_CONSTRUCTOR)
                     this.body = null
@@ -1181,19 +1380,22 @@ open class PsiRawFirBuilder(
         }
 
         private fun KtClassOrObject.obtainDispatchReceiverForConstructor(): ConeClassLikeType? =
-            if (hasModifier(INNER_KEYWORD)) dispatchReceiverForInnerClassConstructor() else null
+            if (hasInnerModifier()) dispatchReceiverForInnerClassConstructor() else null
 
         override fun visitKtFile(file: KtFile, data: FirElement?): FirElement {
+            @OptIn(KtIdeApi::class)
             context.packageFqName = when (mode) {
                 BodyBuildingMode.NORMAL -> file.properPackageFqName
                 BodyBuildingMode.LAZY_BODIES -> file.stub?.getPackageFqName() ?: file.properPackageFqName
             }
+
+            val psiSourceFile = KtPsiSourceFile(file)
             return buildFile {
                 source = file.toFirSourceElement()
                 moduleData = baseModuleData
                 origin = FirDeclarationOrigin.Source
                 name = file.name
-                sourceFile = KtPsiSourceFile(file)
+                sourceFile = psiSourceFile
                 sourceFileLinesMapping = KtPsiSourceFileLinesMapping(file)
                 packageDirective = buildPackageDirective {
                     packageFqName = context.packageFqName
@@ -1201,7 +1403,7 @@ open class PsiRawFirBuilder(
                 }
 
                 file.fileAnnotationList?.let {
-                    withContainerSymbol(symbol) {
+                    this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
                         for (annotationEntry in it.annotationEntries) {
                             annotations += annotationEntry.convert<FirAnnotation>()
                         }
@@ -1214,7 +1416,7 @@ open class PsiRawFirBuilder(
                         importedFqName = importDirective.importedFqName
                         isAllUnder = importDirective.isAllUnder
                         aliasName = importDirective.aliasName?.let { Name.identifier(it) }
-                        aliasSource = importDirective.alias?.nameIdentifier?.toFirSourceElement()
+                        aliasSource = importDirective.alias?.toFirSourceElement()
                     }
                 }
 
@@ -1223,27 +1425,14 @@ open class PsiRawFirBuilder(
                 } else {
                     for (declaration in file.declarations) {
                         declarations += when (declaration) {
-                            is KtScript -> {
-                                requireWithAttachment(
-                                    file.declarations.size == 1,
-                                    message = { "Expect the script to be the only declaration in the file" },
-                                ) {
-                                    withEntry("fileName", file.name)
-                                }
-
-                                convertScript(declaration, name, sourceFile) {
-                                    for (configurator in baseSession.extensionService.scriptConfigurators) {
-                                        with(configurator) { configureContainingFile(this@buildFile) }
-                                    }
-                                }
-                            }
-                            is KtDestructuringDeclaration -> buildErrorTopLevelDestructuringDeclaration(declaration.toFirSourceElement())
+                            is KtScript -> convertScriptOrSnippets(declaration, psiSourceFile, this@buildFile)
+                            is KtDestructuringDeclaration -> buildErrorNonLocalDestructuringDeclaration(declaration)
                             else -> declaration.convert()
                         }
                     }
 
                     for (danglingModifierList in file.danglingModifierLists) {
-                        declarations += buildErrorTopLevelDeclarationForDanglingModifierList(danglingModifierList)
+                        declarations += buildErrorNonLocalDeclarationForDanglingModifierList(danglingModifierList)
                     }
                 }
             }
@@ -1263,14 +1452,32 @@ open class PsiRawFirBuilder(
             return packageName
         }
 
-        protected fun configureScriptDestructuringDeclarationEntry(declaration: FirVariable, container: FirVariable) {
-            (declaration as FirProperty).destructuringDeclarationContainerVariable = container.symbol
+        protected fun buildErrorNonLocalDestructuringDeclaration(destructuringDeclaration: KtDestructuringDeclaration): FirErrorProperty {
+            val initializer = destructuringDeclaration.toInitializerExpression()
+            return this@PsiRawFirBuilder.buildErrorNonLocalDestructuringDeclaration(
+                destructuringDeclaration.toFirSourceElement(),
+                initializer,
+                baseModuleData,
+            ) { destructuringDeclaration.extractAnnotationsTo(it) }
         }
 
         protected fun buildScriptDestructuringDeclaration(destructuringDeclaration: KtDestructuringDeclaration): FirVariable {
+            return buildDestructuringDeclaration(
+                destructuringDeclaration,
+                FirDeclarationOrigin.Synthetic.ScriptTopLevelDestructuringDeclarationContainer,
+            )
+        }
+
+        protected fun buildDestructuringDeclaration(
+            destructuringDeclaration: KtDestructuringDeclaration,
+            origin: FirDeclarationOrigin,
+        ): FirVariable {
             val initializer = destructuringDeclaration.initializer
             val firInitializer = buildOrLazyExpression(initializer?.toFirSourceElement()) {
-                initializer.toFirExpression { ConeSyntaxDiagnostic("Initializer required for destructuring declaration") }
+                initializer.toFirExpression(
+                    "Initializer required for destructuring declaration",
+                    sourceWhenInvalidExpression = destructuringDeclaration
+                )
             }
 
             val destructuringContainerVar = generateTemporaryVariable(
@@ -1278,7 +1485,7 @@ open class PsiRawFirBuilder(
                 source = destructuringDeclaration.toFirSourceElement(),
                 specialName = "destruct",
                 initializer = firInitializer,
-                origin = FirDeclarationOrigin.Synthetic.ScriptTopLevelDestructuringDeclarationContainer,
+                origin = origin,
                 extractAnnotationsTo = { extractAnnotationsTo(it) },
             ).apply {
                 isDestructuringDeclarationContainerVariable = true
@@ -1287,24 +1494,25 @@ open class PsiRawFirBuilder(
             return destructuringContainerVar
         }
 
-        private fun convertScript(
+        fun convertScript(
             script: KtScript,
+            scriptSource: KtPsiSourceElement,
             fileName: String,
-            sourceFile: KtSourceFile?,
-            setup: FirScriptBuilder.() -> Unit = {},
+            setup: FirScriptBuilder.() -> Unit,
         ): FirScript {
-            val scriptName = Name.special("<script-$fileName>")
+            val scriptName = firScriptName(fileName)
             val scriptSymbol = FirScriptSymbol(context.packageFqName.child(scriptName))
 
+
             return buildScript {
-                source = script.toFirSourceElement()
+                source = scriptSource
                 moduleData = baseModuleData
                 origin = FirDeclarationOrigin.Source
                 name = scriptName
                 symbol = scriptSymbol
 
                 val scriptDeclarationsIter = script.declarations.listIterator()
-                withContainerScriptSymbol(symbol) {
+                context.withContainerScriptSymbol(symbol) {
                     while (scriptDeclarationsIter.hasNext()) {
                         val declaration = scriptDeclarationsIter.next()
                         val isLast = !scriptDeclarationsIter.hasNext()
@@ -1313,23 +1521,24 @@ open class PsiRawFirBuilder(
                                 val initializer = buildAnonymousInitializer(
                                     initializer = declaration,
                                     containingDeclarationSymbol = scriptSymbol,
-                                    // the last one need to be analyzed in script configurator to decide on result property
+                                    // the last one needs to be analyzed in script configurator to decide on result property
                                     // therefore no lazy conversion in this case
                                     allowLazyBody = !isLast,
-                                    // the last anonymous initializer could be converted to a property and its symbol will be dropped
+                                    // the last anonymous initializer could be converted to a property, and its symbol will be dropped
                                     // therefore we should not rely on it as a containing declaration symbol, and use the parent one instead
                                     isLocal = isLast,
                                 )
 
+                                initializer.isScriptTopLevelDeclaration = true
                                 declarations.add(initializer)
                             }
                             is KtDestructuringDeclaration -> {
                                 val destructuringContainerVar = buildScriptDestructuringDeclaration(declaration)
+                                destructuringContainerVar.isScriptTopLevelDeclaration = true
                                 declarations.add(destructuringContainerVar)
 
                                 addDestructuringVariables(
                                     declarations,
-                                    this@Visitor,
                                     moduleData,
                                     declaration,
                                     destructuringContainerVar,
@@ -1337,11 +1546,13 @@ open class PsiRawFirBuilder(
                                     forceLocal = false,
                                 ) {
                                     configureScriptDestructuringDeclarationEntry(it, destructuringContainerVar)
+                                    it.isScriptTopLevelDeclaration = true
                                 }
                             }
                             else -> {
                                 val firStatement = declaration.toFirStatement()
                                 if (firStatement is FirDeclaration) {
+                                    firStatement.isScriptTopLevelDeclaration = true
                                     declarations.add(firStatement)
                                 } else {
                                     error("unexpected declaration type in script")
@@ -1350,9 +1561,92 @@ open class PsiRawFirBuilder(
                         }
                     }
                     setup()
-                    if (sourceFile != null) {
-                        for (configurator in baseSession.extensionService.scriptConfigurators) {
-                            with(configurator) { configure(sourceFile, context) }
+                }
+            }
+        }
+
+        fun convertReplSnippet(
+            script: KtScript,
+            scriptSource: KtPsiSourceElement,
+            fileName: String,
+            snippetSetup: FirReplSnippetBuilder.() -> Unit,
+            functionBodySetup: FirBlockBuilder.() -> Unit,
+            statementsSetup: MutableList<FirElement>.() -> Unit,
+        ): FirReplSnippet = convertReplSnippetImpl(
+            script = script,
+            scriptSource = scriptSource,
+            fileName = fileName,
+            scopeProvider = baseScopeProvider,
+            snippetSetup = snippetSetup,
+            functionBodySetup = functionBodySetup,
+            statementsSetup = statementsSetup,
+            extractReplElements = { containingDeclarationSymbol, copiedDelegatedProperties ->
+                extractReplElements(script, containingDeclarationSymbol, copiedDelegatedProperties)
+            },
+            buildEvalBody = { buildOrLazyBlock(it) },
+        )
+
+        private fun extractReplElements(
+            script: KtScript,
+            containingDeclarationSymbol: FirRegularClassSymbol,
+            copiedDelegatedProperties: MutableMap<FirPropertySymbol, FirProperty>,
+        ): List<FirElement> = buildList {
+            val iter = script.declarations.iterator()
+            while (iter.hasNext()) {
+                when (val declaration = iter.next()) {
+                    is KtScriptInitializer -> {
+                        val initializer = buildAnonymousInitializer(
+                            initializer = declaration,
+                            containingDeclarationSymbol = containingDeclarationSymbol,
+                            // The last one needs to be analyzed in repl configurator to decide on a result property.
+                            // Therefore, no lazy conversion in this case.
+                            allowLazyBody = iter.hasNext(),
+                            isLocal = true,
+                        )
+
+                        add(initializer)
+                    }
+                    is KtDestructuringDeclaration -> {
+                        val destructuringContainerVar = buildDestructuringDeclaration(declaration, origin = FirDeclarationOrigin.Source)
+                        add(destructuringContainerVar)
+
+                        this@PsiRawFirBuilder.addDestructuringVariables(
+                            destination = this,
+                            moduleData = baseModuleData,
+                            multiDeclaration = declaration,
+                            container = destructuringContainerVar,
+                            tmpVariable = false,
+                            forceLocal = false,
+                        ) {
+                            configureScriptDestructuringDeclarationEntry(it, destructuringContainerVar)
+                        }
+                    }
+                    is KtProperty -> {
+                        val firProperty = declaration.toFirProperty(
+                            ownerRegularOrAnonymousObjectSymbol = containingDeclarationSymbol,
+                            context,
+                        )
+
+                        // See documentation on `replSnippetDelegatedPropertyCopies` attribute for why this is needed.
+                        if (firProperty.delegate != null) {
+                            val firPropertyCopy = declaration.toFirProperty(
+                                ownerRegularOrAnonymousObjectSymbol = containingDeclarationSymbol,
+                                context,
+                            )
+
+                            @OptIn(FirImplementationDetail::class)
+                            firPropertyCopy.isCopiedDelegatedProperty = true
+                            copiedDelegatedProperties[firProperty.symbol] = firPropertyCopy
+                        }
+
+                        add(firProperty)
+                    }
+                    else -> {
+                        val firStatement = declaration.toFirStatement()
+                        if (firStatement is FirDeclaration) {
+                            add(firStatement)
+                        } else {
+                            error("unexpected declaration type in script")
                         }
                     }
                 }
@@ -1361,16 +1655,16 @@ open class PsiRawFirBuilder(
 
         private fun convertCodeFragment(
             file: KtCodeFragment,
-            // We ask to pass the fileBuilder explicitly despite it's not in use: FirFile should be always a parent
-            @Suppress("unused") fileBuilder: FirFileBuilder
+            // We ask to pass the fileBuilder explicitly despite it's not in use: FirFile should always be a parent
+            @Suppress("unused") fileBuilder: FirFileBuilder,
         ): FirCodeFragment = buildCodeFragment {
-            source = file.toFirSourceElement()
+            source = file.toFirSourceElement(KtFakeSourceElementKind.CodeFragment.CodeFragmentDeclaration)
             moduleData = baseModuleData
             origin = FirDeclarationOrigin.Source
             symbol = FirCodeFragmentSymbol()
-            withContainerSymbol(symbol) {
+            this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
                 block = buildOrLazyBlock {
-                    withForcedLocalContext {
+                    this@PsiRawFirBuilder.context.withForcedLocalContext {
                         when (file) {
                             is KtExpressionCodeFragment -> file.getContentElement()?.toFirBlock() ?: buildEmptyExpressionBlock()
                             is KtBlockCodeFragment -> configureBlockWithoutBuilding(file.getContentElement()).build()
@@ -1384,12 +1678,17 @@ open class PsiRawFirBuilder(
 
         private fun convertTypeCodeFragmentBlock(file: KtTypeCodeFragment): FirBlock {
             return buildBlock {
+                source = file.toFirSourceElement(KtFakeSourceElementKind.CodeFragment.TypeCodeFragment.Block)
+
                 val functionSymbol = FirAnonymousFunctionSymbol()
 
                 statements += buildAnonymousFunctionExpression {
+                    source = file.toFirSourceElement(KtFakeSourceElementKind.CodeFragment.TypeCodeFragment.AnonymousFunctionExpression)
+
                     anonymousFunction = buildAnonymousFunction {
                         moduleData = baseModuleData
                         origin = FirDeclarationOrigin.Source
+                        source = file.toFirSourceElement(KtFakeSourceElementKind.CodeFragment.TypeCodeFragment.AnonymousFunction)
                         symbol = functionSymbol
 
                         hasExplicitParameterList = true
@@ -1400,10 +1699,13 @@ open class PsiRawFirBuilder(
                         valueParameters += buildValueParameter {
                             moduleData = baseModuleData
                             origin = FirDeclarationOrigin.Source
+                            source = file.toFirSourceElement(
+                                KtFakeSourceElementKind.CodeFragment.TypeCodeFragment.AnonymousFunction.Parameter,
+                            )
                             name = StandardNames.DEFAULT_VALUE_PARAMETER
 
-                            symbol = FirValueParameterSymbol(name)
-                            containingFunctionSymbol = functionSymbol
+                            symbol = FirValueParameterSymbol()
+                            containingDeclarationSymbol = functionSymbol
 
                             returnTypeRef = file.getContentElement().toFirOrErrorType()
                             isCrossinline = false
@@ -1419,13 +1721,6 @@ open class PsiRawFirBuilder(
             }
         }
 
-        override fun visitScript(script: KtScript, data: FirElement?): FirElement {
-            val ktFile = script.containingKtFile
-            val fileName = ktFile.name
-            val fileForSource = (data as? FirScript)?.psi?.containingFile as? KtFile ?: ktFile
-            return convertScript(script, fileName, KtPsiSourceFile(fileForSource))
-        }
-
         protected fun KtEnumEntry.toFirEnumEntry(
             delegatedEnumSelfTypeRef: FirResolvedTypeRef,
             ownerClassHasDefaultConstructor: Boolean,
@@ -1433,7 +1728,7 @@ open class PsiRawFirBuilder(
             val ktEnumEntry = this@toFirEnumEntry
             val containingClassIsExpectClass = hasExpectModifier() || this@PsiRawFirBuilder.context.containerIsExpect
             val enumSymbol = FirEnumEntrySymbol(callableIdForName(nameAsSafeName))
-            return withContainerSymbol(enumSymbol) {
+            return this@PsiRawFirBuilder.context.withContainerSymbol(enumSymbol) {
                 buildEnumEntry {
                     source = toFirSourceElement()
                     moduleData = baseModuleData
@@ -1445,6 +1740,7 @@ open class PsiRawFirBuilder(
                         isExpect = containingClassIsExpectClass
                     }
                     symbol = enumSymbol
+                    isLocal = this@PsiRawFirBuilder.context.inLocalContext
                     if (ownerClassHasDefaultConstructor && ktEnumEntry.initializerList == null &&
                         ktEnumEntry.annotationEntries.isEmpty() && ktEnumEntry.body == null
                     ) {
@@ -1452,10 +1748,11 @@ open class PsiRawFirBuilder(
                     }
                     extractAnnotationsTo(this)
                     initializer = buildOrLazyExpression(toFirSourceElement(KtFakeSourceElementKind.EnumInitializer)) {
-                        withChildClassName(nameAsSafeName, isExpect = false) {
+                        this@PsiRawFirBuilder.context.withChildClassName(nameAsSafeName, isExpect = false) {
                             buildAnonymousObjectExpression {
                                 val enumEntrySource = toFirSourceElement(KtFakeSourceElementKind.EnumInitializer)
                                 source = enumEntrySource
+                                val companionBlockCollector = CompanionBlockCollector()
                                 anonymousObject = buildAnonymousObject {
                                     source = enumEntrySource
                                     moduleData = baseModuleData
@@ -1472,6 +1769,7 @@ open class PsiRawFirBuilder(
                                                 emptyArray(),
                                                 isMarkedNullable = false
                                             )
+                                        source = toFirSourceElement(KtFakeSourceElementKind.ClassSelfTypeRef)
                                     }
                                     registerSelfType(delegatedEntrySelfType)
 
@@ -1479,6 +1777,7 @@ open class PsiRawFirBuilder(
                                     val superTypeCallEntry = superTypeListEntries.firstIsInstanceOrNull<KtSuperTypeCallEntry>()
                                     val correctedEnumSelfTypeRef = buildResolvedTypeRef {
                                         source = superTypeCallEntry?.calleeExpression?.typeReference?.toFirSourceElement()
+                                            ?: delegatedEntrySelfType.source
                                         coneType = delegatedEnumSelfTypeRef.coneType
                                     }
                                     declarations += primaryConstructor.toFirConstructor(
@@ -1492,17 +1791,21 @@ open class PsiRawFirBuilder(
                                         copyConstructedTypeRefWithImplicitSource = true,
                                     )
                                     // Use ANONYMOUS_OBJECT_NAME for the owner class id for enum entry declarations (see KT-42351)
-                                    withChildClassName(SpecialNames.ANONYMOUS, forceLocalContext = true, isExpect = false) {
-                                        for (declaration in ktEnumEntry.declarations) {
-                                            declarations += declaration.toFirDeclaration(
-                                                correctedEnumSelfTypeRef,
-                                                delegatedSelfType = delegatedEntrySelfType,
-                                                ktEnumEntry,
-                                                ownerClassBuilder = this,
-                                                ownerTypeParameters = emptyList()
-                                            )
+                                    this@PsiRawFirBuilder.context.withChildClassName(SpecialNames.ANONYMOUS, forceLocalContext = true, isExpect = false) {
+                                        addDeclarations(
+                                            classBody = body,
+                                            delegatedSuperType = correctedEnumSelfTypeRef,
+                                            delegatedSelfType = delegatedEntrySelfType,
+                                            owner = ktEnumEntry,
+                                            companionBlockCollector,
+                                        )
+
+                                        for (danglingModifier in ktEnumEntry.body?.danglingModifierLists.orEmpty()) {
+                                            declarations += buildErrorNonLocalDeclarationForDanglingModifierList(danglingModifier)
                                         }
                                     }
+                                }.apply {
+                                    companionBlockCollector.toCompanionBlockInfoOrNull()?.let { companionBlocks = it }
                                 }
                             }
                         }
@@ -1513,31 +1816,53 @@ open class PsiRawFirBuilder(
             }
         }
 
-        private fun convertContextReceivers(receivers: List<KtContextReceiver>): List<FirContextReceiver> {
-            return receivers.map { contextReceiverElement ->
-                buildContextReceiver {
-                    this.source = contextReceiverElement.toFirSourceElement()
-                    this.customLabelName = contextReceiverElement.labelNameAsName()
-                    this.labelNameFromTypeRef = contextReceiverElement.typeReference()?.nameForReceiverLabel()?.let(Name::identifier)
+        private fun MutableList<FirValueParameter>.addContextParameters(
+            contextLists: List<KtContextParameterList>,
+            containingDeclarationSymbol: FirBasedSymbol<*>,
+        ) {
+            for (contextList in contextLists) {
+                contextList.contextParameters.mapTo(this) { contextParameterElement ->
+                    contextParameterElement.toFirValueParameter(
+                        defaultTypeRef = null,
+                        containingDeclarationSymbol = containingDeclarationSymbol,
+                        valueParameterDeclaration = ValueParameterDeclaration.CONTEXT_PARAMETER,
+                    )
+                }
 
-                    contextReceiverElement.typeReference()?.toFirType()?.let {
-                        this.typeRef = it
+                contextList.contextReceivers().mapTo(this) { contextReceiverElement ->
+                    buildValueParameter {
+                        this.source = contextReceiverElement.toFirSourceElement()
+                        this.moduleData = baseModuleData
+                        this.origin = FirDeclarationOrigin.Source
+
+                        val customLabelName = contextReceiverElement.labelNameAsName()
+                        val labelNameFromTypeRef = contextReceiverElement.typeReference()?.nameForReceiverLabel()?.let(Name::identifier)
+
+                        // We're abusing the value parameter name for the label/type name of legacy context receivers.
+                        // Luckily, legacy context receivers are getting removed soon.
+                        this.name = customLabelName ?: labelNameFromTypeRef ?: SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
+                        this.symbol = FirValueParameterSymbol()
+                        this@PsiRawFirBuilder.context.withContainerSymbol(this.symbol) {
+                            this.returnTypeRef = contextReceiverElement.typeReference().toFirOrErrorType()
+                        }
+                        this.containingDeclarationSymbol = containingDeclarationSymbol
+                        this.valueParameterKind = FirValueParameterKind.LegacyContextReceiver
                     }
                 }
             }
         }
 
         override fun visitClassOrObject(classOrObject: KtClassOrObject, data: FirElement?): FirElement {
-            val isLocalWithinParent = classOrObject.parent !is KtClassBody && classOrObject.isLocal
+            val isLocalWithinParent = !classOrObject.isClassBodyMember && classOrObject.isLocal
             val classIsExpect = classOrObject.hasExpectModifier() || context.containerIsExpect
             val sourceElement = classOrObject.toFirSourceElement()
-            return withChildClassName(
+            return this@PsiRawFirBuilder.context.withChildClassName(
                 classOrObject.nameAsSafeName,
                 isExpect = classIsExpect,
                 forceLocalContext = isLocalWithinParent,
             ) {
                 val classSymbol = FirRegularClassSymbol(context.currentClassId)
-                withContainerSymbol(classSymbol) {
+                this@PsiRawFirBuilder.context.withContainerSymbol(classSymbol) {
                     val isLocal = context.inLocalContext
                     val classKind = when (classOrObject) {
                         is KtObjectDeclaration -> ClassKind.OBJECT
@@ -1555,16 +1880,24 @@ open class PsiRawFirBuilder(
                     ).apply {
                         isExpect = classIsExpect
                         isActual = classOrObject.hasActualModifier()
-                        isInner = classOrObject.hasModifier(INNER_KEYWORD) && classOrObject.parent.parent !is KtScript
+                        isInner = classOrObject.hasInnerModifier() && !classOrObject.isScriptMember
                         isCompanion = (classOrObject as? KtObjectDeclaration)?.isCompanion() == true
                         isData = classOrObject.hasModifier(DATA_KEYWORD)
-                        isInline = classOrObject.hasModifier(INLINE_KEYWORD) || classOrObject.hasModifier(VALUE_KEYWORD)
+                        isInline = classOrObject.hasModifier(INLINE_KEYWORD)
+                        isValue = classOrObject.hasModifier(VALUE_KEYWORD)
                         isFun = classOrObject.hasModifier(FUN_KEYWORD)
                         isExternal = classOrObject.hasModifier(EXTERNAL_KEYWORD)
+                        isRichError = classOrObject.hasModifier(ERROR_KEYWORD)
                     }
+                    val firTypeParameters = classOrObject.convertTypeParameters(classSymbol)
 
-                    withCapturedTypeParameters(status.isInner || isLocal, sourceElement, listOf()) {
+                    context.withCapturedTypeParameters(
+                        status = status.isInner || isLocal,
+                        declarationSource = sourceElement,
+                        currentFirTypeParameters = firTypeParameters,
+                    ) {
                         var delegatedFieldsMap: Map<Int, FirFieldSymbol>?
+                        val companionBlockCollector = CompanionBlockCollector()
                         buildRegularClass {
                             source = sourceElement
                             moduleData = baseModuleData
@@ -1574,20 +1907,15 @@ open class PsiRawFirBuilder(
                             this.classKind = classKind
                             scopeProvider = baseScopeProvider
                             symbol = classSymbol
+                            typeParameters += firTypeParameters
 
                             classOrObject.extractAnnotationsTo(this)
-                            classOrObject.extractTypeParametersTo(this, symbol)
-
                             context.appendOuterTypeParameters(ignoreLastLevel = true, typeParameters)
-                            context.pushFirTypeParameters(
-                                status.isInner || isLocal,
-                                typeParameters.subList(0, classOrObject.typeParameters.size)
-                            )
 
                             val delegatedSelfType = classOrObject.toDelegatedSelfType(this)
                             registerSelfType(delegatedSelfType)
 
-                            val (delegatedSuperType, extractedDelegatedFieldsMap) = classOrObject.extractSuperTypeListEntriesTo(
+                            val [delegatedSuperType, extractedDelegatedFieldsMap] = classOrObject.extractSuperTypeListEntriesTo(
                                 this,
                                 delegatedSelfType,
                                 null,
@@ -1602,29 +1930,24 @@ open class PsiRawFirBuilder(
                             if (primaryConstructor != null && firPrimaryConstructor != null) {
                                 primaryConstructor.valueParameters.zip(
                                     firPrimaryConstructor.valueParameters
-                                ).forEach { (ktParameter, firParameter) ->
+                                ).forEach { [ktParameter, firParameter] ->
                                     if (ktParameter.hasValOrVar()) {
                                         addDeclaration(ktParameter.toFirProperty(firParameter))
                                     }
                                 }
                             }
 
-                            for (declaration in classOrObject.declarations) {
-                                addDeclaration(
-                                    declaration.toFirDeclaration(
-                                        delegatedSuperType,
-                                        delegatedSelfType,
-                                        classOrObject,
-                                        this,
-                                        typeParameters
-                                    )
-                                )
-                            }
+                            addDeclarations(
+                                classOrObject.body,
+                                delegatedSuperType,
+                                delegatedSelfType,
+                                classOrObject,
+                                companionBlockCollector,
+                            )
+
                             for (danglingModifier in classOrObject.body?.danglingModifierLists ?: emptyList()) {
                                 addDeclaration(
-                                    buildErrorTopLevelDeclarationForDanglingModifierList(danglingModifier).apply {
-                                        containingClassAttr = currentDispatchReceiverType()?.lookupTag
-                                    }
+                                    buildErrorNonLocalDeclarationForDanglingModifierList(danglingModifier)
                                 )
                             }
 
@@ -1632,20 +1955,19 @@ open class PsiRawFirBuilder(
                                 val zippedParameters =
                                     classOrObject.primaryConstructorParameters.filter { it.hasValOrVar() } zip declarations.filterIsInstance<FirProperty>()
                                 DataClassMembersGenerator(
-                                    classOrObject,
+                                    classOrObject.primaryConstructor ?: classOrObject,
                                     this,
+                                    firPrimaryConstructor,
                                     zippedParameters,
                                     context.packageFqName,
                                     context.className,
-                                    createClassTypeRefWithSourceKind = { firPrimaryConstructor.returnTypeRef.copyWithNewSourceKind(it) },
-                                    createParameterTypeRefWithSourceKind = { property, newKind ->
-                                        property.returnTypeRef.copyWithNewSourceKind(newKind)
-                                    },
                                     addValueParameterAnnotations = {
-                                        addAnnotationsFrom(
-                                            it as KtParameter,
-                                            isFromPrimaryConstructor = true,
-                                        )
+                                        this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
+                                            addAnnotationsFrom(
+                                                it as KtParameter,
+                                                isFromPrimaryConstructor = true,
+                                            )
+                                        }
                                     },
                                 ).generate()
                             }
@@ -1669,70 +1991,109 @@ open class PsiRawFirBuilder(
 
                             initCompanionObjectSymbolAttr()
 
-                            context.popFirTypeParameters()
-                            contextReceivers.addAll(convertContextReceivers(classOrObject.contextReceivers))
-                        }.also {
-                            it.delegateFieldsMap = delegatedFieldsMap
+                            contextParameters.addContextParameters(classOrObject.modifierList?.contextParameterLists.orEmpty(), classSymbol)
+                        }.apply {
+                            companionBlockCollector.toCompanionBlockInfoOrNull()?.let { companionBlocks = it }
+                            this.delegateFieldsMap = delegatedFieldsMap
                         }
                     }.also {
                         classOrObject.fillDanglingConstraintsTo(it)
                     }
                 }
             }.also {
-                if (classOrObject.parent is KtClassBody) {
+                if (classOrObject.isClassBodyMember) {
                     it.initContainingClassForLocalAttr()
                 }
-                context.containingScriptSymbol?.let { script ->
-                    it.containingScriptSymbolAttr = script
+                it.initContainingScriptOrReplAttr()
+                if (isDirectlyInsideCompanionBlock) {
+                    it.isIllegalCompanionBlockMember = true
+                }
+            }
+        }
+
+        @OptIn(KtExperimentalApi::class)
+        private fun FirClassBuilder.addDeclarations(
+            classBody: KtClassBody?,
+            delegatedSuperType: FirTypeRef,
+            delegatedSelfType: FirResolvedTypeRef,
+            owner: KtClassOrObject,
+            companionBlockCollector: CompanionBlockCollector,
+        ) {
+            classBody?.declarationsAndCompanionBlocks?.forEach {
+                when (it) {
+                    is KtDeclaration -> {
+                        declarations += it.toFirDeclaration(
+                            delegatedSuperType,
+                            delegatedSelfType,
+                            owner,
+                            this,
+                            typeParameters
+                        )
+                    }
+                    is KtCompanionBlock -> {
+                        companionBlockCollector.collect(it.toFirSourceElement(), isNested = isDirectlyInsideCompanionBlock)
+                        context.withCompanionBlock {
+                            val classBody = it.body
+                            addDeclarations(classBody, delegatedSuperType, delegatedSelfType, owner, companionBlockCollector)
+                            for (danglingModifier in classBody.danglingModifierLists) {
+                                declarations += buildErrorNonLocalDeclarationForDanglingModifierList(danglingModifier)
+                            }
+                        }
+                    }
                 }
             }
         }
 
         override fun visitObjectLiteralExpression(expression: KtObjectLiteralExpression, data: FirElement?): FirElement {
-            return withChildClassName(SpecialNames.ANONYMOUS, forceLocalContext = true, isExpect = false) {
+            return this@PsiRawFirBuilder.context.withChildClassName(SpecialNames.ANONYMOUS, forceLocalContext = true, isExpect = false) {
                 var delegatedFieldsMap: Map<Int, FirFieldSymbol>?
-                buildAnonymousObjectExpression {
-                    source = expression.toFirSourceElement()
-                    anonymousObject = buildAnonymousObject {
-                        val objectDeclaration = expression.objectDeclaration
-                        source = objectDeclaration.toFirSourceElement()
-                        moduleData = baseModuleData
-                        origin = FirDeclarationOrigin.Source
-                        classKind = ClassKind.CLASS
-                        scopeProvider = baseScopeProvider
-                        symbol = FirAnonymousObjectSymbol(context.packageFqName)
-                        status = FirDeclarationStatusImpl(Visibilities.Local, Modality.FINAL)
-                        context.appendOuterTypeParameters(ignoreLastLevel = false, typeParameters)
-                        val delegatedSelfType = objectDeclaration.toDelegatedSelfType(this)
-                        registerSelfType(delegatedSelfType)
-                        objectDeclaration.extractAnnotationsTo(this)
-                        val (delegatedSuperType, extractedDelegatedFieldsMap) = objectDeclaration.extractSuperTypeListEntriesTo(
-                            this,
-                            delegatedSelfType,
-                            null,
-                            ClassKind.CLASS,
-                            containerTypeParameters = emptyList(),
-                            containingClassIsExpectClass = false
-                        )
-                        delegatedFieldsMap = extractedDelegatedFieldsMap
+                val objectDeclaration = expression.objectDeclaration
+                val objectSource = objectDeclaration.toFirSourceElement()
+                val anonymousObjectSymbol = FirAnonymousObjectSymbol(context.packageFqName)
+                // Type parameters are prohibited for objects, but they are kept for the FIR checker and the Analysis API
+                val firTypeParameters = objectDeclaration.convertTypeParameters(anonymousObjectSymbol)
+                context.withCapturedTypeParameters(status = true, objectSource, firTypeParameters) {
+                    buildAnonymousObjectExpression {
+                        source = expression.toFirSourceElement()
+                        val companionBlockCollector = CompanionBlockCollector()
+                        anonymousObject = buildAnonymousObject {
+                            source = objectSource
+                            moduleData = baseModuleData
+                            origin = FirDeclarationOrigin.Source
+                            classKind = ClassKind.CLASS
+                            scopeProvider = baseScopeProvider
+                            symbol = anonymousObjectSymbol
+                            status = FirDeclarationStatusImpl(Visibilities.Local, Modality.FINAL)
+                            typeParameters += firTypeParameters
+                            context.appendOuterTypeParameters(ignoreLastLevel = true, typeParameters)
+                            val delegatedSelfType = objectDeclaration.toDelegatedSelfType(this)
+                            registerSelfType(delegatedSelfType)
+                            objectDeclaration.extractAnnotationsTo(this)
+                            val [delegatedSuperType, extractedDelegatedFieldsMap] = objectDeclaration.extractSuperTypeListEntriesTo(
+                                this,
+                                delegatedSelfType,
+                                null,
+                                ClassKind.CLASS,
+                                containerTypeParameters = typeParameters,
+                                containingClassIsExpectClass = false
+                            )
+                            delegatedFieldsMap = extractedDelegatedFieldsMap
 
-                        for (declaration in objectDeclaration.declarations) {
-                            declarations += declaration.toFirDeclaration(
+                            addDeclarations(
+                                classBody = objectDeclaration.body,
                                 delegatedSuperType,
                                 delegatedSelfType,
                                 owner = objectDeclaration,
-                                ownerClassBuilder = this,
-                                ownerTypeParameters = emptyList()
+                                companionBlockCollector,
                             )
-                        }
 
-                        for (danglingModifier in objectDeclaration.body?.danglingModifierLists ?: emptyList()) {
-                            declarations += buildErrorTopLevelDeclarationForDanglingModifierList(danglingModifier).apply {
-                                containingClassAttr = currentDispatchReceiverType()?.lookupTag
+                            for (danglingModifier in objectDeclaration.body?.danglingModifierLists ?: emptyList()) {
+                                declarations += buildErrorNonLocalDeclarationForDanglingModifierList(danglingModifier)
                             }
+                        }.apply {
+                            this.delegateFieldsMap = delegatedFieldsMap
+                            companionBlockCollector.toCompanionBlockInfoOrNull()?.let { companionBlocks = it }
                         }
-                    }.also {
-                        it.delegateFieldsMap = delegatedFieldsMap
                     }
                 }
             }
@@ -1740,13 +2101,15 @@ open class PsiRawFirBuilder(
 
         override fun visitTypeAlias(typeAlias: KtTypeAlias, data: FirElement?): FirElement {
             val typeAliasIsExpect = typeAlias.hasExpectModifier() || context.containerIsExpect
-            return withChildClassName(typeAlias.nameAsSafeName, isExpect = typeAliasIsExpect) {
+            return this@PsiRawFirBuilder.context.withChildClassName(typeAlias.nameAsSafeName, isExpect = typeAliasIsExpect) {
                 buildTypeAlias {
                     symbol = FirTypeAliasSymbol(context.currentClassId)
-                    withContainerSymbol(symbol) {
+                    val isInner = typeAlias.hasInnerModifier()
+                    this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
                         source = typeAlias.toFirSourceElement()
                         moduleData = baseModuleData
                         origin = FirDeclarationOrigin.Source
+                        scopeProvider = this@PsiRawFirBuilder.baseScopeProvider
                         name = typeAlias.nameAsSafeName
                         val isLocal = context.inLocalContext
                         status = FirDeclarationStatusImpl(
@@ -1755,11 +2118,23 @@ open class PsiRawFirBuilder(
                         ).apply {
                             isExpect = typeAliasIsExpect
                             isActual = typeAlias.hasActualModifier()
+                            this.isInner = isInner
                         }
                         expandedTypeRef = typeAlias.getTypeReference().toFirOrErrorType()
                         typeAlias.extractAnnotationsTo(this)
-                        typeAlias.extractTypeParametersTo(this, symbol)
+                        typeParameters += typeAlias.convertTypeParameters(symbol)
+
+                        if (isInner || isLocal) {
+                            context.appendOuterTypeParameters(ignoreLastLevel = false, typeParameters)
+                        }
                     }
+                }
+            }.also {
+                if (typeAlias.isClassBodyMember) {
+                    it.initContainingClassForLocalAttr()
+                }
+                if (isDirectlyInsideCompanionBlock) {
+                    it.isIllegalCompanionBlockMember = true
                 }
             }
         }
@@ -1773,7 +2148,9 @@ open class PsiRawFirBuilder(
                 FirNamedFunctionSymbol(callableIdForName(function.nameAsSafeName))
             }
 
-            withContainerSymbol(functionSymbol, isLocalFunction) {
+            val isCompanionBlockMember = isDirectlyInsideCompanionBlock
+
+            this@PsiRawFirBuilder.context.withContainerSymbol(functionSymbol, isLocalFunction) {
                 val typeReference = function.typeReference
                 val returnType = if (function.hasBlockBody()) {
                     typeReference.toFirOrUnitType()
@@ -1781,28 +2158,63 @@ open class PsiRawFirBuilder(
                     typeReference.toFirOrImplicitType()
                 }
 
-                val receiverType = function.receiverTypeReference?.toFirType()
+                val receiverTypeCalculator: (() -> FirTypeRef)? = function.receiverTypeReference?.let {
+                    { it.toFirType() }
+                }
+
                 val labelName: String?
 
                 val functionBuilder = if (isAnonymousFunction) {
                     FirAnonymousFunctionBuilder().apply {
-                        receiverParameter = receiverType?.convertToReceiverParameter()
+                        receiverParameter = receiverTypeCalculator?.let { createReceiverParameter(
+                            it,
+                            context,
+                            baseModuleData,
+                            functionSymbol
+                        ) }
                         symbol = functionSymbol as FirAnonymousFunctionSymbol
                         isLambda = false
                         hasExplicitParameterList = true
                         label = context.getLastLabel(function)
                         labelName = label?.name ?: context.calleeNamesForLambda.lastOrNull()?.identifier
-                        if (function.hasModifier(SUSPEND_KEYWORD)) {
-                            status = FirResolvedDeclarationStatusImpl.DEFAULT_STATUS_FOR_SUSPEND_FUNCTION_EXPRESSION
+
+                        val isExpect = function.hasExpectModifier() || context.containerIsExpect
+                        val isActual = function.hasActualModifier()
+                        val isOverride = function.hasModifier(OVERRIDE_KEYWORD)
+                        val isOperator = function.hasModifier(OPERATOR_KEYWORD)
+                        val isInfix = function.hasModifier(INFIX_KEYWORD)
+                        val isInline = function.hasModifier(INLINE_KEYWORD)
+                        val isTailRec = function.hasModifier(TAILREC_KEYWORD)
+                        val isExternal = function.hasModifier(EXTERNAL_KEYWORD)
+                        val isSuspend = function.hasModifier(SUSPEND_KEYWORD)
+
+                        if (isExpect || isActual || isOverride || isOperator || isInfix || isInline || isTailRec || isExternal || isSuspend) {
+                            status = FirResolvedDeclarationStatusImpl.DEFAULT_STATUS_FOR_STATUSLESS_DECLARATIONS.copy(
+                                isExpect = isExpect,
+                                isActual = isActual,
+                                isOverride = isOverride,
+                                isOperator = isOperator,
+                                isInfix = isInfix,
+                                isInline = isInline,
+                                isTailRec = isTailRec,
+                                isExternal = isExternal,
+                                isSuspend = isSuspend,
+                            )
                         }
                     }
                 } else {
-                    FirSimpleFunctionBuilder().apply {
-                        receiverParameter = receiverType?.convertToReceiverParameter()
+                    FirNamedFunctionBuilder().apply {
+                        receiverParameter = receiverTypeCalculator?.let { createReceiverParameter(
+                            it,
+                            context,
+                            baseModuleData,
+                            functionSymbol
+                        ) }
                         name = function.nameAsSafeName
                         labelName = context.getLastLabel(function)?.name ?: runIf(!name.isSpecial) { name.identifier }
                         symbol = functionSymbol as FirNamedFunctionSymbol
-                        dispatchReceiverType = runIf(!isLocalFunction) { currentDispatchReceiverType() }
+                        dispatchReceiverType = runIf(!isLocalFunction && !isCompanionBlockMember) { currentDispatchReceiverType() }
+                        isLocal = context.inLocalContext
                         status = FirDeclarationStatusImpl(
                             if (isLocalFunction) Visibilities.Local else function.getVisibility(),
                             function.modality,
@@ -1816,9 +2228,8 @@ open class PsiRawFirBuilder(
                             isTailRec = function.hasModifier(TAILREC_KEYWORD)
                             isExternal = function.hasModifier(EXTERNAL_KEYWORD)
                             isSuspend = function.hasModifier(SUSPEND_KEYWORD)
+                            isStatic = function.hasModifier(COMPANION_KEYWORD) || isCompanionBlockMember
                         }
-
-                        contextReceivers.addAll(convertContextReceivers(function.contextReceivers))
                     }
                 }
 
@@ -1832,9 +2243,9 @@ open class PsiRawFirBuilder(
 
                     context.firFunctionTargets += target
                     function.extractAnnotationsTo(this)
-                    if (this is FirSimpleFunctionBuilder) {
-                        function.extractTypeParametersTo(this, symbol)
-                    }
+
+                    function.extractTypeParametersTo(this, functionSymbol)
+                    contextParameters.addContextParameters(function.modifierList?.contextParameterLists.orEmpty(), functionSymbol)
                     for (valueParameter in function.valueParameters) {
                         valueParameters += valueParameter.toFirValueParameter(
                             null,
@@ -1842,19 +2253,16 @@ open class PsiRawFirBuilder(
                             if (isAnonymousFunction) ValueParameterDeclaration.LAMBDA else ValueParameterDeclaration.FUNCTION,
                         )
                     }
-                    val actualTypeParameters = if (this is FirSimpleFunctionBuilder)
-                        this.typeParameters
-                    else
-                        listOf()
-                    withCapturedTypeParameters(true, functionSource, actualTypeParameters) {
+
+                    context.withCapturedTypeParameters(true, functionSource, typeParameters) {
                         val outerContractDescription = function.obtainContractDescription()
-                        val (body, innerContractDescription) = withForcedLocalContext {
+                        val [body, innerContractDescription] = this@PsiRawFirBuilder.context.withForcedLocalContext {
                             function.buildFirBody()
                         }
                         this.body = body
                         val contractDescription = outerContractDescription ?: innerContractDescription
                         contractDescription?.let {
-                            if (this is FirSimpleFunctionBuilder) {
+                            if (this is FirNamedFunctionBuilder) {
                                 this.contractDescription = it
                             } else if (this is FirAnonymousFunctionBuilder) {
                                 this.contractDescription = it
@@ -1864,8 +2272,10 @@ open class PsiRawFirBuilder(
                     context.firFunctionTargets.removeLast()
                 }.build().also {
                     bindFunctionTarget(target, it)
-                    if (it is FirSimpleFunction) {
-                        function.fillDanglingConstraintsTo(it)
+                    function.fillDanglingConstraintsTo(it)
+
+                    if (!isLocalFunction && isCompanionBlockMember) {
+                        it.initContainingClassAttr()
                     }
                 }
 
@@ -1908,8 +2318,8 @@ open class PsiRawFirBuilder(
                 moduleData = baseModuleData
                 origin = FirDeclarationOrigin.Source
                 returnTypeRef = FirImplicitTypeRefImplWithoutSource
-                receiverParameter = literalSource.asReceiverParameter()
                 symbol = FirAnonymousFunctionSymbol()
+                receiverParameter = literalSource.asReceiverParameter(moduleData, symbol)
                 isLambda = true
                 hasExplicitParameterList = expression.functionLiteral.arrow != null
 
@@ -1920,19 +2330,18 @@ open class PsiRawFirBuilder(
                         val name = SpecialNames.DESTRUCT
                         val multiParameter = buildValueParameter {
                             source = valueParameter.toFirSourceElement()
-                            containingFunctionSymbol = this@buildAnonymousFunction.symbol
+                            containingDeclarationSymbol = this@buildAnonymousFunction.symbol
                             moduleData = baseModuleData
                             origin = FirDeclarationOrigin.Source
                             returnTypeRef = valueParameter.typeReference.toFirOrImplicitType()
                             this.name = name
-                            symbol = FirValueParameterSymbol(name)
+                            symbol = FirValueParameterSymbol()
                             isCrossinline = false
                             isNoinline = false
                             isVararg = false
                         }
                         addDestructuringVariables(
                             destructuringVariables,
-                            this@Visitor,
                             baseModuleData,
                             multiDeclaration,
                             multiParameter,
@@ -1956,9 +2365,9 @@ open class PsiRawFirBuilder(
                     context.firFunctionTargets += it
                 }
                 val ktBody = literal.bodyExpression
-                body = withForcedLocalContext {
+                body = this@PsiRawFirBuilder.context.withForcedLocalContext {
                     if (ktBody == null) {
-                        val errorExpression = buildErrorExpression(source, ConeSyntaxDiagnostic("Lambda has no body"))
+                        val errorExpression = buildErrorExpression(literalSource, ConeSyntaxDiagnostic("Lambda has no body"))
                         FirSingleExpressionBlock(errorExpression.toReturn())
                     } else {
                         val kind = runIf(destructuringVariables.isNotEmpty()) {
@@ -2009,7 +2418,7 @@ open class PsiRawFirBuilder(
             val target = FirFunctionTarget(labelName = null, isLambda = false)
             return buildConstructor {
                 symbol = FirConstructorSymbol(callableIdForClassConstructor())
-                withContainerSymbol(symbol) {
+                this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
                     source = this@toFirConstructor.toFirSourceElement()
                     moduleData = baseModuleData
                     origin = FirDeclarationOrigin.Source
@@ -2018,12 +2427,13 @@ open class PsiRawFirBuilder(
                     status = FirDeclarationStatusImpl(explicitVisibility ?: constructorDefaultVisibility(owner), Modality.FINAL).apply {
                         isExpect = hasExpectModifier() || this@PsiRawFirBuilder.context.containerIsExpect
                         isActual = hasActualModifier()
-                        isInner = owner.hasModifier(INNER_KEYWORD)
+                        isInner = owner.hasInnerModifier()
                         isFromSealedClass = owner.hasModifier(SEALED_KEYWORD) && explicitVisibility !== Visibilities.Private
                         isFromEnumClass = owner.hasModifier(ENUM_KEYWORD)
                     }
+                    isLocal = this@PsiRawFirBuilder.context.inLocalContext
                     dispatchReceiverType = owner.obtainDispatchReceiverForConstructor()
-                    contextReceivers.addAll(convertContextReceivers(owner.contextReceivers))
+                    contextParameters.addContextParameters(this@toFirConstructor.modifierList?.contextParameterLists.orEmpty(), symbol)
                     if (!owner.hasModifier(EXTERNAL_KEYWORD) && !status.isExpect || isExplicitDelegationCall()) {
                         delegatedConstructor = buildOrLazyDelegatedConstructorCall(
                             isThis = isDelegatedCallToThis(),
@@ -2037,7 +2447,7 @@ open class PsiRawFirBuilder(
                     typeParameters += constructorTypeParametersFromConstructedClass(ownerTypeParameters)
                     extractValueParametersTo(this, symbol, ValueParameterDeclaration.FUNCTION)
 
-                    val (body, contractDescription) = withForcedLocalContext {
+                    val [body, contractDescription] = this@PsiRawFirBuilder.context.withForcedLocalContext {
                         buildFirBody()
                     }
                     contractDescription?.let { this.contractDescription = it }
@@ -2081,13 +2491,13 @@ open class PsiRawFirBuilder(
             }
         }
 
-        private fun KtDeclarationWithInitializer.toInitializerExpression() =
+        protected fun KtDeclarationWithInitializer.toInitializerExpression(): FirExpression? =
             runIf(hasInitializer()) {
                 this@PsiRawFirBuilder.context.calleeNamesForLambda += null
 
                 val expression = buildOrLazyExpression(null) {
-                    withForcedLocalContext {
-                        initializer.toFirExpression("Should have initializer")
+                    this@PsiRawFirBuilder.context.withForcedLocalContext {
+                        initializer.toFirExpression("Should have initializer", sourceWhenInvalidExpression = this)
                     }
                 }
 
@@ -2099,14 +2509,22 @@ open class PsiRawFirBuilder(
             ownerRegularOrAnonymousObjectSymbol: FirClassSymbol<*>?,
             context: Context<T>,
         ): FirProperty {
-            val propertyName = nameAsSafeName
-            val propertySymbol = if (isLocal) {
-                FirPropertySymbol(propertyName)
-            } else {
-                FirPropertySymbol(callableIdForName(propertyName))
+            val isInsideScript = context.containingScriptSymbol != null && context.className == FqName.ROOT
+            val propertyName = when {
+                // The stub-based name goes first as the name identifier forces AST loading for script properties
+                (isLocal || isInsideScript) && name == "_" && nameIdentifier?.text == "_" -> SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
+                else -> nameAsSafeName
             }
+            val propertySymbol = if (isLocal) {
+                // TODO: KT-75301: consider setting some special visibility for isFromReplSnippet == true case
+                FirLocalPropertySymbol()
+            } else {
+                FirRegularPropertySymbol(callableIdForName(propertyName))
+            }
+            val isCompanionBlockMember = isDirectlyInsideCompanionBlock
+            val isStatic = hasModifier(COMPANION_KEYWORD) || isCompanionBlockMember
 
-            withContainerSymbol(propertySymbol, isLocal) {
+            this@PsiRawFirBuilder.context.withContainerSymbol(propertySymbol, isLocal) {
                 val propertyType = typeReference.toFirOrImplicitType()
                 val isVar = isVar
                 val propertyInitializer = toInitializerExpression()
@@ -2121,15 +2539,18 @@ open class PsiRawFirBuilder(
                     name = propertyName
                     this.isVar = isVar
 
-                    receiverParameter = receiverTypeReference?.toFirType()?.convertToReceiverParameter()
+                    receiverParameter = receiverTypeReference?.let {
+                        createReceiverParameter({ it.toFirType() }, context, moduleData, propertySymbol)
+                    }
+
                     initializer = propertyInitializer
+                    isLocal = context.inLocalContext
 
                     val propertyAnnotations = mutableListOf<FirAnnotationCall>()
                     for (annotationEntry in annotationEntries) {
                         propertyAnnotations += annotationEntry.convert<FirAnnotationCall>()
                     }
                     if (this@toFirProperty.isLocal) {
-                        isLocal = true
                         symbol = propertySymbol
 
                         extractTypeParametersTo(this, symbol)
@@ -2138,6 +2559,7 @@ open class PsiRawFirBuilder(
                             propertySymbol = symbol,
                             propertyType,
                             emptyList(),
+                            isStatic = false,
                         )
 
                         status = FirDeclarationStatusImpl(Visibilities.Local, Modality.FINAL).apply {
@@ -2146,7 +2568,10 @@ open class PsiRawFirBuilder(
 
                         if (hasDelegate()) {
                             fun extractDelegateExpression() =
-                                this@toFirProperty.delegate?.expression.toFirExpression("Incorrect delegate expression")
+                                this@toFirProperty.delegate?.expression.toFirExpression(
+                                    "Incorrect delegate expression",
+                                    sourceWhenInvalidExpression = this@toFirProperty
+                                )
 
                             val delegateBuilder = FirWrappedDelegateExpressionBuilder().apply {
                                 val delegateFirExpression = extractDelegateExpression()
@@ -2161,20 +2586,25 @@ open class PsiRawFirBuilder(
                                 ownerRegularOrAnonymousObjectSymbol = null,
                                 context = context,
                                 isExtension = false,
+                                explicitDeclarationSource = propertySource,
                             )
                         }
                     } else {
-                        isLocal = false
                         symbol = propertySymbol
-                        dispatchReceiverType = currentDispatchReceiverType()
+                        if (!isCompanionBlockMember) {
+                            dispatchReceiverType = currentDispatchReceiverType()
+                        }
                         extractTypeParametersTo(this, symbol)
-                        withCapturedTypeParameters(true, propertySource, this.typeParameters) {
+                        context.withCapturedTypeParameters(true, propertySource, this.typeParameters) {
                             backingField = this@toFirProperty.fieldDeclaration.toFirBackingField(
                                 this@toFirProperty,
                                 propertySymbol = symbol,
                                 propertyType,
                                 propertyAnnotations.filter { it.useSiteTarget == FIELD || it.useSiteTarget == PROPERTY_DELEGATE_FIELD },
-                            )
+                                isStatic,
+                            ).also {
+                                it.initContainingClassAttr()
+                            }
 
                             getter = this@toFirProperty.getter.toFirPropertyAccessor(
                                 this@toFirProperty,
@@ -2182,7 +2612,8 @@ open class PsiRawFirBuilder(
                                 propertySymbol = symbol,
                                 isGetter = true,
                                 accessorAnnotationsFromProperty = propertyAnnotations.filterUseSiteTarget(PROPERTY_GETTER),
-                                parameterAnnotationsFromProperty = emptyList()
+                                parameterAnnotationsFromProperty = emptyList(),
+                                isCompanionBlockMember,
                             )
 
                             setter = this@toFirProperty.setter.toFirPropertyAccessor(
@@ -2191,7 +2622,8 @@ open class PsiRawFirBuilder(
                                 propertySymbol = symbol,
                                 isGetter = false,
                                 accessorAnnotationsFromProperty = propertyAnnotations.filterUseSiteTarget(PROPERTY_SETTER),
-                                parameterAnnotationsFromProperty = propertyAnnotations.filterUseSiteTarget(SETTER_PARAMETER)
+                                parameterAnnotationsFromProperty = propertyAnnotations.filterUseSiteTarget(SETTER_PARAMETER),
+                                isCompanionBlockMember,
                             )
 
                             status = FirDeclarationStatusImpl(getVisibility(), modality).apply {
@@ -2201,27 +2633,34 @@ open class PsiRawFirBuilder(
                                 isConst = hasModifier(CONST_KEYWORD)
                                 isLateInit = hasModifier(LATEINIT_KEYWORD)
                                 isExternal = hasModifier(EXTERNAL_KEYWORD)
+                                this.isStatic = isStatic
                             }
 
-                            val psiPropertyDelegate = this@toFirProperty.delegate
-                            if (psiPropertyDelegate != null) {
-                                fun extractDelegateExpression(): FirExpression {
-                                    return buildOrLazyExpression(psiPropertyDelegate.expression?.toFirSourceElement(KtFakeSourceElementKind.WrappedDelegate)) {
-                                        psiPropertyDelegate.expression?.toFirExpression("Should have delegate") ?: buildErrorExpression {
-                                            diagnostic = ConeSimpleDiagnostic("Should have delegate", DiagnosticKind.ExpressionExpected)
-                                        }
-                                    }
+                            if (hasDelegate()) {
+                                val fakeDelegateSource = this@toFirProperty.toFirSourceElement(KtFakeSourceElementKind.WrappedDelegate)
+                                fun extractDelegateExpression(): FirExpression = buildOrLazyExpression(fakeDelegateSource) {
+                                    this@toFirProperty.delegate?.expression.toFirExpression(
+                                        "Should have delegate",
+                                        sourceWhenInvalidExpression = this@toFirProperty
+                                    )
                                 }
 
                                 val delegateBuilder = FirWrappedDelegateExpressionBuilder().apply {
                                     val delegateExpression = extractDelegateExpression()
-                                    source = (psiPropertyDelegate.expression ?: psiPropertyDelegate)
-                                        .toFirSourceElement(KtFakeSourceElementKind.WrappedDelegate)
+                                    source = buildOrLazy(
+                                        build = {
+                                            val psiPropertyDelegate = this@toFirProperty.delegate
+                                            (psiPropertyDelegate?.expression ?: psiPropertyDelegate)?.toFirSourceElement(
+                                                KtFakeSourceElementKind.WrappedDelegate
+                                            )
+                                        },
+                                        lazy = { fakeDelegateSource },
+                                    )
 
                                     expression = delegateExpression
                                 }
 
-                                val (lazyDelegateExpression: FirLazyExpression?, lazyBody: FirLazyBlock?) = buildOrLazy(
+                                val [lazyDelegateExpression: FirLazyExpression?, lazyBody: FirLazyBlock?] = buildOrLazy(
                                     build = { null to null },
                                     lazy = { buildLazyExpression { source = delegateBuilder.source } to buildLazyBlock() },
                                 )
@@ -2229,25 +2668,30 @@ open class PsiRawFirBuilder(
                                 generateAccessorsByDelegate(
                                     delegateBuilder,
                                     baseModuleData,
-                                    ownerRegularOrAnonymousObjectSymbol,
+                                    runUnless(isStatic) { ownerRegularOrAnonymousObjectSymbol },
                                     context,
-                                    isExtension = receiverTypeReference != null,
+                                    isExtension = receiverTypeReference != null && !isStatic,
+                                    explicitDeclarationSource = propertySource,
                                     lazyDelegateExpression = lazyDelegateExpression,
                                     lazyBodyForGeneratedAccessors = lazyBody,
-                                    ::bindFunctionTarget,
+                                    bindFunction = ::bindFunctionTarget,
                                 )
                             }
                         }
                     }
                     annotations += when {
-                        isLocal -> propertyAnnotations
+                        this@toFirProperty.isLocal -> propertyAnnotations
                         else -> propertyAnnotations.filterStandalonePropertyRelevantAnnotations(isVar)
                     }
 
-                    contextReceivers.addAll(convertContextReceivers(this@toFirProperty.contextReceivers))
+                    contextParameters.addContextParameters(this@toFirProperty.modifierList?.contextParameterLists.orEmpty(), propertySymbol)
                 }.also {
                     if (!isLocal) {
                         fillDanglingConstraintsTo(it)
+
+                        if (isCompanionBlockMember) {
+                            it.initContainingClassAttr()
+                        }
                     }
                 }
             }
@@ -2267,18 +2711,18 @@ open class PsiRawFirBuilder(
             allowLazyBody: Boolean = true,
             isLocal: Boolean = false,
         ): FirAnonymousInitializer = buildAnonymousInitializer {
-            withContainerSymbol(symbol, isLocal) {
+            this@PsiRawFirBuilder.context.withContainerSymbol(symbol, isLocal) {
                 source = initializer.toFirSourceElement()
                 moduleData = baseModuleData
                 origin = FirDeclarationOrigin.Source
                 body = if (allowLazyBody) {
                     buildOrLazyBlock {
-                        withForcedLocalContext {
+                        context.withForcedLocalContext {
                             initializer.body.toFirBlock()
                         }
                     }
                 } else {
-                    withForcedLocalContext {
+                    context.withForcedLocalContext {
                         initializer.body.toFirBlock()
                     }
                 }
@@ -2299,6 +2743,7 @@ open class PsiRawFirBuilder(
             return typeReference.toFirType()
         }
 
+        @OptIn(KtExperimentalApi::class)
         private fun KtTypeReference.toFirType(): FirTypeRef {
             val typeElement = typeElement
             val source = toFirSourceElement()
@@ -2315,19 +2760,15 @@ open class PsiRawFirBuilder(
             //
             // We need to examine all modifier lists for some cases:
             // 1. `@A Int?` and `(@A Int)?` are effectively the same, but in the latter, the modifier list is on the child KtNullableType
-            // 2. `(suspend @A () -> Int)?` is a nullable suspend function type but the modifier list is on the child KtNullableType
+            // 2. `(suspend @A () -> Int)?` is a nullable suspend function type, but the modifier list is on the child KtNullableType
             //
-            // `getModifierList()` only returns the first one so we have to get all modifier list children.
-            // TODO: Report MODIFIER_LIST_NOT_ALLOWED error when there are multiple modifier lists. How do we report on each of them?
-            fun KtElementImplStub<*>.getAllModifierLists(): Array<out KtDeclarationModifierList> =
-                getStubOrPsiChildren(KtStubElementTypes.MODIFIER_LIST, KtStubElementTypes.MODIFIER_LIST.arrayFactory)
-
-            val allModifierLists = mutableListOf<KtModifierList>(*getAllModifierLists())
+            // `getModifierList()` only returns the first one, so we have to get all modifier list children.
+            val allModifierLists = allModifierLists.toMutableList()
 
             fun KtTypeElement?.unwrapNullable(): KtTypeElement? =
                 when (this) {
                     is KtNullableType -> {
-                        allModifierLists += getAllModifierLists()
+                        allModifierLists += this.allModifierLists
                         this.innerType.unwrapNullable()
                     }
                     else -> this
@@ -2380,11 +2821,13 @@ open class PsiRawFirBuilder(
                             }
                         }
 
-                        contextReceiverTypeRefs.addAll(
-                            unwrappedElement.contextReceiversTypeReferences.mapNotNull {
-                                it.toFirType()
-                            }
-                        )
+                        val contextReceiverList = unwrappedElement.contextParameterList
+                        contextReceiverList?.contextReceivers()?.mapNotNullTo(contextParameterTypeRefs) {
+                            it.typeReference()?.toFirType()
+                        }
+                        contextReceiverList?.contextParameters?.mapNotNullTo(contextParameterTypeRefs) {
+                            it.typeReference?.toFirType()
+                        }
                     }
                 }
                 is KtIntersectionType -> FirIntersectionTypeRefBuilder().apply {
@@ -2392,6 +2835,11 @@ open class PsiRawFirBuilder(
                     isMarkedNullable = isNullable
                     leftType = unwrappedElement.getLeftTypeRef().toFirOrErrorType()
                     rightType = unwrappedElement.getRightTypeRef().toFirOrErrorType()
+                }
+                is KtUnionType -> FirUnionTypeRefBuilder().apply {
+                    this.source = source
+                    isMarkedNullable = isNullable
+                    unwrappedElement.types.mapTo(types) { it.toFirOrErrorType() }
                 }
                 null -> FirErrorTypeRefBuilder().apply {
                     this.source = source
@@ -2426,7 +2874,7 @@ open class PsiRawFirBuilder(
                 do {
                     val firQualifier = FirQualifierPartImpl(
                         referenceExpression!!.toFirSourceElement(),
-                        referenceExpression!!.getReferencedNameAsName(),
+                        referenceExpression.getReferencedNameAsName(),
                         FirTypeArgumentListImpl(ktQualifier?.typeArgumentList?.toKtPsiSourceElement() ?: source).apply {
                             typeArguments.appendTypeArguments(ktQualifier!!.typeArguments)
                         }
@@ -2441,19 +2889,44 @@ open class PsiRawFirBuilder(
             }
         }
 
-        override fun visitAnnotationEntry(annotationEntry: KtAnnotationEntry, data: FirElement?): FirElement {
-            return buildAnnotationCall {
-                source = annotationEntry.toFirSourceElement()
-                useSiteTarget = annotationEntry.useSiteTarget?.getAnnotationUseSiteTarget()
-                annotationTypeRef = annotationEntry.typeReference.toFirOrErrorType()
-                annotationEntry.extractArgumentsTo(this)
-                val name = (annotationTypeRef as? FirUserTypeRef)?.qualifier?.last()?.name ?: Name.special("<no-annotation-name>")
-                calleeReference = buildSimpleNamedReference {
-                    source = (annotationEntry.typeReference?.typeElement as? KtUserType)?.referenceExpression?.toFirSourceElement()
-                    this.name = name
+        override fun visitAnnotationEntry(
+            annotationEntry: KtAnnotationEntry, data: FirElement?
+        ): FirElement = context.withForcedLocalContext {
+            val annotationUseSiteTarget = annotationEntry.useSiteTarget?.getAnnotationUseSiteTarget()
+
+            if (annotationUseSiteTarget == ALL && annotationEntry.parent is KtAnnotation) {
+                buildErrorAnnotationCall {
+                    // Intentionally forbidden @all:[A1 A2] case
+                    source = annotationEntry.toFirSourceElement()
+                    useSiteTarget = annotationUseSiteTarget
+                    annotationTypeRef = annotationEntry.typeReference.toFirOrErrorType()
+                    annotationEntry.extractArgumentsTo(this)
+                    val name = (annotationTypeRef as? FirUserTypeRef)?.qualifier?.last()?.name ?: Name.special("<no-annotation-name>")
+                    calleeReference = buildSimpleNamedReference {
+                        source = (annotationEntry.typeReference?.typeElement as? KtUserType)?.referenceExpression?.toFirSourceElement()
+                        this.name = name
+                    }
+                    typeArguments.appendTypeArguments(annotationEntry.typeArguments)
+                    containingDeclarationSymbol = context.containerSymbol
+                    diagnostic = ConeSimpleDiagnostic(
+                        "Multiple annotation syntax with @all use-site target is forbidden",
+                        DiagnosticKind.MultipleAnnotationWithAllTarget
+                    )
                 }
-                typeArguments.appendTypeArguments(annotationEntry.typeArguments)
-                containingDeclarationSymbol = context.containerSymbol
+            } else {
+                buildAnnotationCall {
+                    source = annotationEntry.toFirSourceElement()
+                    useSiteTarget = annotationUseSiteTarget
+                    annotationTypeRef = annotationEntry.typeReference.toFirOrErrorType()
+                    annotationEntry.extractArgumentsTo(this)
+                    val name = (annotationTypeRef as? FirUserTypeRef)?.qualifier?.last()?.name ?: Name.special("<no-annotation-name>")
+                    calleeReference = buildSimpleNamedReference {
+                        source = (annotationEntry.typeReference?.typeElement as? KtUserType)?.referenceExpression?.toFirSourceElement()
+                        this.name = name
+                    }
+                    typeArguments.appendTypeArguments(annotationEntry.typeArguments)
+                    containingDeclarationSymbol = context.containerSymbol
+                }
             }
         }
 
@@ -2496,7 +2969,9 @@ open class PsiRawFirBuilder(
                     val firStatement = statement.toFirStatement { "Statement expected: ${statement.text}" }
                     val isForLoopBlock =
                         firStatement is FirBlock && firStatement.source?.kind == KtFakeSourceElementKind.DesugaredForLoop
-                    if (firStatement !is FirBlock || isForLoopBlock || firStatement.annotations.isNotEmpty()) {
+                    val isIncrementOrDecrement = firStatement is FirBlock
+                            && firStatement.source?.kind is KtFakeSourceElementKind.DesugaredIncrementOrDecrement
+                    if (firStatement !is FirBlock || isForLoopBlock || firStatement.annotations.isNotEmpty() || isIncrementOrDecrement) {
                         statements += firStatement
                     } else {
                         statements += firStatement.statements
@@ -2511,18 +2986,10 @@ open class PsiRawFirBuilder(
                 else -> expression
             }.toFirSourceElement()
 
-            val expressionSource = expression.toFirSourceElement()
-            var diagnostic: ConeDiagnostic? = null
-            val rawText = expression.getReferencedNameElement().node.text
-            if (rawText.isUnderscore) {
-                diagnostic = ConeUnderscoreUsageWithoutBackticks(expressionSource)
-            }
-
             return generateAccessExpression(
                 qualifiedSource,
-                expressionSource,
+                expression.toFirSourceElement(),
                 expression.getReferencedNameAsName(),
-                diagnostic
             )
         }
 
@@ -2530,21 +2997,10 @@ open class PsiRawFirBuilder(
             generateConstantExpressionByLiteral(expression)
 
         override fun visitStringTemplateExpression(expression: KtStringTemplateExpression, data: FirElement?): FirElement {
-            return expression.entries.toInterpolatingCall(
+            return expression.entries.asList().toInterpolatingCall(
                 expression,
-                getElementType = { element ->
-                    when (element) {
-                        is KtLiteralStringTemplateEntry -> KtNodeTypes.LITERAL_STRING_TEMPLATE_ENTRY
-                        is KtEscapeStringTemplateEntry -> KtNodeTypes.ESCAPE_STRING_TEMPLATE_ENTRY
-                        is KtSimpleNameStringTemplateEntry -> KtNodeTypes.SHORT_STRING_TEMPLATE_ENTRY
-                        is KtBlockStringTemplateEntry -> KtNodeTypes.LONG_STRING_TEMPLATE_ENTRY
-                        else -> errorWithAttachment("invalid node type ${element::class}") {
-                            withPsiEntry("element", element)
-                        }
-                    }
-                },
                 convertTemplateEntry = { errorReason ->
-                    (this as KtStringTemplateEntryWithExpression).getChildrenOfType<KtExpression>().map { it.toFirExpression(errorReason) }
+                    (this as KtStringTemplateEntryWithExpression).expressions.map { it.toFirExpression(errorReason) }
                 },
                 prefix = { expression.interpolationPrefix?.text ?: "" },
             )
@@ -2582,7 +3038,7 @@ open class PsiRawFirBuilder(
                             status = FirResolvedDeclarationStatusImpl(Visibilities.Local, Modality.FINAL, EffectiveVisibility.Local)
                             isLocal = true
                             this.name = name
-                            symbol = FirPropertySymbol(CallableId(name))
+                            symbol = FirLocalPropertySymbol()
                             for (annotationEntry in ktParameter.annotationEntries) {
                                 this.annotations += annotationEntry.convert<FirAnnotation>()
                             }
@@ -2606,7 +3062,7 @@ open class PsiRawFirBuilder(
                 val ktCondition = expression.condition
                 branches += buildRegularWhenBranch {
                     source = ktCondition?.toFirSourceElement(KtFakeSourceElementKind.WhenCondition)
-                    condition = ktCondition.toFirExpression("If statement should have condition")
+                    condition = ktCondition.toFirExpression("If statement should have condition", sourceWhenInvalidExpression = expression)
                     result = expression.then.toFirBlock()
                 }
 
@@ -2628,9 +3084,12 @@ open class PsiRawFirBuilder(
                 is KtVariableDeclaration -> ktSubjectExpression.initializer
                 else -> ktSubjectExpression
             }?.toFirExpression("Incorrect when subject expression: ${ktSubjectExpression?.text}")
-            val subjectVariable = when (ktSubjectExpression) {
+            var subjectVariable = when (ktSubjectExpression) {
                 is KtVariableDeclaration -> {
-                    val name = ktSubjectExpression.nameAsSafeName
+                    val name = when {
+                        ktSubjectExpression.nameIdentifier?.text == "_" -> SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
+                        else -> ktSubjectExpression.nameAsSafeName
+                    }
                     buildProperty {
                         source = ktSubjectExpression.toFirSourceElement()
                         moduleData = baseModuleData
@@ -2640,9 +3099,12 @@ open class PsiRawFirBuilder(
                         initializer = subjectExpression
                         delegate = null
                         isVar = false
-                        symbol = FirPropertySymbol(name)
-                        isLocal = true
+                        symbol = FirLocalPropertySymbol()
                         status = FirDeclarationStatusImpl(Visibilities.Local, Modality.FINAL)
+                        isLocal = true
+                        receiverParameter = ktSubjectExpression.receiverTypeReference?.let {
+                            createReceiverParameter({ it.toFirType() }, context, moduleData, symbol)
+                        }
                         ktSubjectExpression.extractAnnotationsTo(this)
                     }
                 }
@@ -2650,26 +3112,45 @@ open class PsiRawFirBuilder(
             }
             val hasSubject = subjectExpression != null
 
+            if (hasSubject && subjectVariable == null) {
+                val name = SpecialNames.WHEN_SUBJECT
+                subjectVariable = buildProperty {
+                    source = subjectExpression.source?.fakeElement(KtFakeSourceElementKind.WhenGeneratedSubject)
+                    moduleData = baseModuleData
+                    origin = FirDeclarationOrigin.Synthetic.ImplicitWhenSubject
+                    returnTypeRef = FirImplicitTypeRefImplWithoutSource
+                    this.name = name
+                    initializer = subjectExpression
+                    delegate = null
+                    isVar = false
+                    symbol = FirLocalPropertySymbol()
+                    status = FirDeclarationStatusImpl(Visibilities.Local, Modality.FINAL)
+                    isLocal = true
+                }
+            }
+
             @OptIn(FirContractViolation::class)
             val ref = FirExpressionRef<FirWhenExpression>()
             var shouldBind = hasSubject
             return buildWhenExpression {
                 source = expression.toFirSourceElement()
-                this.subject = subjectExpression
                 this.subjectVariable = subjectVariable
                 usedAsExpression = expression.usedAsExpression
 
                 for (entry in expression.entries) {
                     val entrySource = entry.toFirSourceElement()
-                    val entryGuard = entry.guard?.let { it.getExpression().toFirExpression("No expression in guard") }
+                    val entryGuard =
+                        entry.guard?.let { it.getExpression().toFirExpression("No expression in guard", sourceWhenInvalidExpression = it) }
                     val branchBody = entry.expression.toFirBlock()
                     branches += if (entry.elseKeyword == null) {
                         if (hasSubject) {
                             buildWhenBranch(hasGuard = entryGuard != null) {
                                 source = entrySource
                                 condition = entry.conditions.toFirWhenCondition(
-                                    ref,
-                                    { toFirExpression(it) },
+                                    subjectVariable,
+                                    { errorReason, fallbackSource ->
+                                        toFirExpression(errorReason, sourceWhenInvalidExpression = fallbackSource)
+                                    },
                                     { toFirOrErrorType() },
                                 ).guardedBy(entryGuard)
                                 result = branchBody
@@ -2680,31 +3161,33 @@ open class PsiRawFirBuilder(
                                 source = entrySource
                                 condition =
                                     if (entry.conditions.size == 1 && ktCondition is KtWhenConditionWithExpression) {
-                                        (ktCondition.expression ?: ktCondition).toFirExpression(
-                                            "No expression in condition with expression",
-                                            DiagnosticKind.ExpressionExpected,
-                                        )
+                                        (ktCondition.expression
+                                            ?: ktCondition).toFirExpression("No expression in condition with expression")
                                     } else {
                                         buildBalancedOrExpressionTree(entry.conditions.map { condition ->
                                             if (condition is KtWhenConditionWithExpression) {
                                                 condition.expression.toFirExpression(
                                                     "No expression in condition with expression",
-                                                    DiagnosticKind.ExpressionExpected
+                                                    sourceWhenInvalidExpression = condition
                                                 )
                                             } else {
                                                 shouldBind = true
-                                                buildErrorExpression {
-                                                    source = condition.toFirSourceElement()
-                                                    nonExpressionElement = condition.toFirWhenCondition(
-                                                        ref,
-                                                        { toFirExpression(it) },
-                                                        { toFirOrErrorType() },
-                                                    )
-                                                    diagnostic = ConeSimpleDiagnostic(
-                                                        "No expression in condition with expression",
-                                                        DiagnosticKind.ExpressionExpected,
-                                                    )
-                                                }
+                                                val convertedCondition = condition.toFirWhenCondition(
+                                                    subjectVariable,
+                                                    { errorReason, fallbackSource ->
+                                                        toFirExpression(errorReason, sourceWhenInvalidExpression = fallbackSource)
+                                                    },
+                                                    { toFirOrErrorType() },
+                                                )
+                                                convertedCondition.takeIf { subjectVariable != null }
+                                                    ?: buildErrorExpression {
+                                                        source = condition.toFirSourceElement()
+                                                        this.nonExpressionElement = convertedCondition
+                                                        diagnostic = ConeSimpleDiagnostic(
+                                                            "No expression in condition with expression",
+                                                            DiagnosticKind.ExpressionExpected,
+                                                        )
+                                                    }
                                             }
                                         })
                                     }.guardedBy(entryGuard)
@@ -2729,8 +3212,8 @@ open class PsiRawFirBuilder(
         private val KtExpression.usedAsExpression: Boolean
             get() {
                 var parent = parent
-                while (parent.elementType == KtNodeTypes.ANNOTATED_EXPRESSION ||
-                    parent.elementType == KtNodeTypes.LABELED_EXPRESSION
+                while (parent.elementType == ANNOTATED_EXPRESSION ||
+                    parent.elementType == LABELED_EXPRESSION
                 ) {
                     parent = parent.parent
                 }
@@ -2744,17 +3227,11 @@ open class PsiRawFirBuilder(
                 fun PsiElement.getLastChildExpression() = children.asList().asReversed().firstIsInstanceOrNull<KtExpression>()
 
                 return when (parent) {
-//                  todo KT-62472 Replace with the following when K2 is used in TeamCity
-//                    is KtBlockExpression, is KtTryExpression -> parent.getLastChildExpression() == this && parent.usedAsExpression
-                    is KtBlockExpression -> parent.getLastChildExpression() == this && parent.usedAsExpression
-                    is KtTryExpression -> parent.getLastChildExpression() == this && parent.usedAsExpression
+                    is KtBlockExpression, is KtTryExpression -> parent.getLastChildExpression() == this && parent.usedAsExpression
                     is KtCatchClause -> (parent.parent as? KtTryExpression)?.usedAsExpression == true
                     is KtClassInitializer, is KtScriptInitializer, is KtSecondaryConstructor, is KtFunctionLiteral, is KtFinallySection -> false
                     is KtDotQualifiedExpression -> parent.firstChild == this
-//                  todo KT-62472 Replace with the following when K2 is used in TeamCity
-//                    is KtFunction, is KtPropertyAccessor -> parent.hasBody() && !parent.hasBlockBody()
-                    is KtFunction -> parent.hasBody() && !parent.hasBlockBody()
-                    is KtPropertyAccessor -> parent.hasBody() && !parent.hasBlockBody()
+                    is KtFunction, is KtPropertyAccessor -> parent.hasBody() && !parent.hasBlockBody()
                     is KtContainerNodeForControlStructureBody -> when (parent.parent.elementType) {
                         KtNodeTypes.FOR, KtNodeTypes.WHILE, KtNodeTypes.DO_WHILE -> false
                         else -> true
@@ -2769,7 +3246,10 @@ open class PsiRawFirBuilder(
                 source = expression.toFirSourceElement()
                 // For break/continue in the do-while loop condition, prepare the loop target first so that it can refer to the same loop.
                 target = prepareTarget(expression)
-                condition = expression.condition.toFirExpression("No condition in do-while loop")
+                condition = expression.condition.toFirExpression(
+                    "No condition in do-while loop",
+                    sourceWhenInvalidExpression = expression.getChildNodeByType(KtNodeTypes.CONDITION) as? KtElement ?: expression
+                )
             }.configure(target) { expression.body.toFirBlock() }
         }
 
@@ -2777,7 +3257,10 @@ open class PsiRawFirBuilder(
             val target: FirLoopTarget
             return FirWhileLoopBuilder().apply {
                 source = expression.toFirSourceElement()
-                condition = expression.condition.toFirExpression("No condition in while loop")
+                condition = expression.condition.toFirExpression(
+                    "No condition in while loop",
+                    sourceWhenInvalidExpression = expression.getChildNodeByType(KtNodeTypes.CONDITION) as? KtElement ?: expression
+                )
                 // break/continue in the while loop condition will refer to an outer loop if any.
                 // So, prepare the loop target after building the condition.
                 target = prepareTarget(expression)
@@ -2785,7 +3268,10 @@ open class PsiRawFirBuilder(
         }
 
         override fun visitForExpression(expression: KtForExpression, data: FirElement?): FirElement {
-            val rangeExpression = expression.loopRange.toFirExpression("No range in for loop")
+            val rangeExpression = expression.loopRange.toFirExpression(
+                "No range in for loop",
+                sourceWhenInvalidExpression = expression.getChildNodeByType(KtNodeTypes.LOOP_RANGE) as? KtElement ?: expression
+            )
             val ktParameter = expression.loopParameter
             val fakeSource = expression.toKtPsiSourceElement(KtFakeSourceElementKind.DesugaredForLoop)
             val rangeSource = expression.loopRange?.toFirSourceElement(KtFakeSourceElementKind.DesugaredForLoop) ?: fakeSource
@@ -2830,7 +3316,11 @@ open class PsiRawFirBuilder(
                         val firLoopParameter = generateTemporaryVariable(
                             moduleData = baseModuleData,
                             source = ktParameter.toFirSourceElement(),
-                            name = if (multiDeclaration != null) SpecialNames.DESTRUCT else ktParameter.nameAsSafeName,
+                            name = when {
+                                multiDeclaration != null -> SpecialNames.DESTRUCT
+                                ktParameter.nameIdentifier?.asText == "_" -> SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
+                                else -> ktParameter.nameAsSafeName
+                            },
                             initializer = buildFunctionCall {
                                 source = rangeSource
                                 calleeReference = buildSimpleNamedReference {
@@ -2842,11 +3332,12 @@ open class PsiRawFirBuilder(
                             },
                             typeRef = ktParameter.typeReference.toFirOrImplicitType(),
                             extractedAnnotations = ktParameter.modifierList?.annotationEntries?.map { it.convert<FirAnnotation>() },
-                        )
+                        ).apply {
+                            isForLoopParameter = true
+                        }
                         if (multiDeclaration != null) {
                             addDestructuringVariables(
                                 blockBuilder.statements,
-                                this@Visitor,
                                 baseModuleData,
                                 multiDeclaration = multiDeclaration,
                                 container = firLoopParameter,
@@ -2876,6 +3367,26 @@ open class PsiRawFirBuilder(
         }
 
         override fun visitBinaryExpression(expression: KtBinaryExpression, data: FirElement?): FirElement {
+            @OptIn(KtImplementationDetail::class)
+            val foldingStringConcatenationArguments = expression.tryFlattenStringConcatenationArguments()
+
+            return if (foldingStringConcatenationArguments != null) {
+                buildStringConcatenationCall {
+                    val stringConcatenationSource = expression.toFirSourceElement()
+                    argumentList = buildArgumentList {
+                        foldingStringConcatenationArguments.mapTo(arguments) { it.convert() }
+                        source = stringConcatenationSource
+                    }
+                    source = stringConcatenationSource
+                    interpolationPrefix = ""
+                    isFoldedStrings = true
+                }
+            } else {
+                visitBinaryExpressionFallback(expression)
+            }
+        }
+
+        private fun visitBinaryExpressionFallback(expression: KtBinaryExpression): FirElement {
             val operationToken = expression.operationToken
 
             if (operationToken == IDENTIFIER) {
@@ -2884,8 +3395,8 @@ open class PsiRawFirBuilder(
                 context.calleeNamesForLambda += null
             }
 
-            val leftArgument = expression.left.toFirExpression("No left operand")
-            val rightArgument = expression.right.toFirExpression("No right operand")
+            val leftArgument = expression.left.toFirExpression("No left operand", sourceWhenInvalidExpression = expression)
+            val rightArgument = expression.right.toFirExpression("No right operand", sourceWhenInvalidExpression = expression)
 
             // No need for the callee name since arguments are already generated
             context.calleeNamesForLambda.removeLast()
@@ -2904,7 +3415,7 @@ open class PsiRawFirBuilder(
                     )
                 in OperatorConventions.COMPARISON_OPERATIONS ->
                     return leftArgument.generateComparisonExpression(
-                        rightArgument, operationToken, source,
+                        rightArgument, operationToken.toFirComparisonOperation(), source,
                         expression.operationReference.toFirSourceElement(),
                     )
             }
@@ -2923,22 +3434,25 @@ open class PsiRawFirBuilder(
             } else {
                 val firOperation = operationToken.toFirOperation()
                 if (firOperation in FirOperation.ASSIGNMENTS) {
-                    return expression.left.generateAssignment(
+                    expression.left.generateAssignment(
                         source,
                         expression.left?.toFirSourceElement(),
                         rightArgument,
                         firOperation,
                         leftArgument.annotations,
                         expression.right,
+                        expression.left?.elementType in UNWRAPPABLE_TOKEN_TYPES,
                     ) {
                         (this as KtExpression).toFirExpression(
                             sourceWhenInvalidExpression = expression,
                             isValidExpression = { !it.isStatementLikeExpression || it.isArraySet },
-                        ) {
-                            ConeSimpleDiagnostic(
-                                "Incorrect expression in assignment: ${expression.text}",
-                                DiagnosticKind.ExpressionExpected
-                            )
+                        ) { missing ->
+                            val message = "Incorrect expression in assignment"
+                            if (missing) {
+                                ConeSyntaxDiagnostic(message)
+                            } else {
+                                ConeSimpleDiagnostic(message, DiagnosticKind.ExpressionExpected)
+                            }
                         }
                     }
                 } else {
@@ -2977,7 +3491,8 @@ open class PsiRawFirBuilder(
                 operationToken == EXCLEXCL -> {
                     buildCheckNotNullCall {
                         source = expression.toFirSourceElement()
-                        argumentList = buildUnaryArgumentList(argument.toFirExpression("No operand"))
+                        argumentList =
+                            buildUnaryArgumentList(argument.toFirExpression("No operand", sourceWhenInvalidExpression = expression))
                     }
                 }
                 conventionCallName != null -> {
@@ -2989,9 +3504,11 @@ open class PsiRawFirBuilder(
                         ) { (this as KtExpression).toFirExpression("Incorrect expression inside inc/dec") }
                     }
 
-                    val receiver = argument.toFirExpression("No operand")
+                    val receiver = argument.toFirExpression("No operand", sourceWhenInvalidExpression = expression)
 
-                    convertUnaryPlusMinusCallOnIntegerLiteralIfNecessary(expression, receiver, operationToken)?.let { return it }
+                    convertUnaryPlusMinusCallOnIntegerLiteralIfNecessary(
+                        expression, receiver, operationToken.toUnaryPlusOrMinusName()
+                    )?.let { return it }
 
                     buildFunctionCall {
                         source = expression.toFirSourceElement()
@@ -3023,13 +3540,13 @@ open class PsiRawFirBuilder(
                         }
                     )
 
-                calleeExpression is KtSuperExpression || (parenthesizedArgument as? FirResolvable)?.calleeReference is FirSuperReference -> {
+                calleeExpression is KtSuperExpression || parenthesizedArgument is FirSuperReceiverExpression -> {
                     CalleeAndReceiver(
-                        buildErrorNamedReference {
+                        buildErrorNamedReferenceWithNoName(
                             source = (calleeExpression as? KtSuperExpression)?.toFirSourceElement()
-                                ?: (parenthesizedArgument as? FirResolvable)?.calleeReference?.source
-                            diagnostic = ConeSimpleDiagnostic("Super cannot be a callee", DiagnosticKind.SuperNotAllowed)
-                        }
+                                ?: (parenthesizedArgument as? FirResolvable)?.calleeReference?.source,
+                            diagnostic = ConeSimpleDiagnostic("Super cannot be a callee", DiagnosticKind.SuperNotAllowed),
+                        )
                     )
                 }
 
@@ -3045,10 +3562,10 @@ open class PsiRawFirBuilder(
 
                 calleeExpression == null -> {
                     CalleeAndReceiver(
-                        buildErrorNamedReference {
-                            source = defaultSource
-                            diagnostic = ConeSyntaxDiagnostic("Call has no callee")
-                        }
+                        buildErrorNamedReferenceWithNoName(
+                            source = defaultSource,
+                            diagnostic = ConeSyntaxDiagnostic("Call has no callee"),
+                        )
                     )
                 }
 
@@ -3066,8 +3583,29 @@ open class PsiRawFirBuilder(
 
         // In non-erroneous code, it's either `f()` (without explicit receiver) or `(expr)()` which is transformed to `expr.invoke()`
         override fun visitCallExpression(expression: KtCallExpression, data: FirElement?): FirElement {
+            // TODO(KT-22765) drop workaround when suspend modifier for lambdas is implemented
+            val calleeExpressionToCheck = expression.takeIf { imitateLambdaSuspendModifier }?.calleeExpression
+            if (calleeExpressionToCheck is KtNameReferenceExpression &&
+                calleeExpressionToCheck.getReferencedName() == StandardClassIds.Callables.suspend.callableName.identifier &&
+                !expression.parent.let { it.selectorExpression == expression && it.receiverExpression != null } &&
+                expression.valueArgumentList == null &&
+                expression.lambdaArguments.size == 1 &&
+                expression.typeArgumentList == null &&
+                // Additional name check as the name might be wrapped by backticks
+                calleeExpressionToCheck.getReferencedNameElement().text?.startsWith('`') == false
+            ) {
+                expression.lambdaArguments.single().let {
+                    return buildOrLazyExpression(it.toFirSourceElement()) {
+                        it.toFirExpression().apply {
+                            require(this is FirAnonymousFunctionExpression)
+                            anonymousFunction.replaceStatus(anonymousFunction.status.copy(isSuspend = true))
+                        }
+                    }
+                }
+            }
+
             val source = expression.toFirSourceElement()
-            val (calleeReference, receiverForInvoke) = splitToCalleeAndReceiver(expression.calleeExpression, source)
+            (val calleeReference = reference, val receiverForInvoke) = splitToCalleeAndReceiver(expression.calleeExpression, source)
 
             val result: FirQualifiedAccessExpressionBuilder =
                 if (expression.valueArgumentList == null && expression.lambdaArguments.isEmpty()) {
@@ -3102,7 +3640,7 @@ open class PsiRawFirBuilder(
                     source = expression.toFirSourceElement().fakeElement(KtFakeSourceElementKind.ArrayAccessNameReference)
                     name = if (isGet) OperatorNameConventions.GET else OperatorNameConventions.SET
                 }
-                explicitReceiver = arrayExpression.toFirExpression("No array expression")
+                explicitReceiver = arrayExpression.toFirExpression("No array expression", sourceWhenInvalidExpression = expression)
                 argumentList = buildArgumentList {
                     for (indexExpression in expression.indexExpressions) {
                         arguments += indexExpression.toFirExpression("Incorrect index expression")
@@ -3115,6 +3653,7 @@ open class PsiRawFirBuilder(
             }.pullUpSafeCallIfNecessary()
         }
 
+        @KtExperimentalApi
         override fun visitQualifiedExpression(expression: KtQualifiedExpression, data: FirElement?): FirElement {
             val receiver = expression.receiverExpression.toFirExpression("Incorrect receiver expression")
 
@@ -3128,27 +3667,37 @@ open class PsiRawFirBuilder(
                 }
 
             val firSelector = selector.toFirExpression("Incorrect selector expression")
-            if (firSelector is FirQualifiedAccessExpression) {
-                if (expression is KtSafeQualifiedExpression) {
-                    @OptIn(FirImplementationDetail::class)
-                    firSelector.replaceSource(expression.toFirSourceElement(KtFakeSourceElementKind.DesugaredSafeCallExpression))
-                    return firSelector.createSafeCall(
-                        receiver,
-                        expression.toFirSourceElement()
-                    )
-                }
+            return when (firSelector) {
+                is FirQualifiedAccessExpression -> {
+                    val kind = when (expression) {
+                        is KtSafeQualifiedExpression -> FirSafeCallKind.NullSafe
+                        is KtErrorSafeQualifiedExpression -> FirSafeCallKind.ErrorSafe
+                        else -> null
+                    }
+                    if (kind != null) {
+                        @OptIn(FirImplementationDetail::class)
+                        firSelector.replaceSource(expression.toFirSourceElement(KtFakeSourceElementKind.DesugaredSafeCallExpression))
+                        return firSelector.createSafeCall(
+                            receiver,
+                            expression.toFirSourceElement(),
+                            kind,
+                        )
+                    }
 
-                return convertFirSelector(firSelector, expression.toFirSourceElement(), receiver)
-            }
-            if (firSelector is FirErrorExpression) {
-                return buildQualifiedErrorAccessExpression {
-                    this.receiver = receiver
-                    this.selector = firSelector
-                    source = expression.toFirSourceElement()
-                    diagnostic = ConeSyntaxDiagnostic("Qualified expression with unexpected selector")
+                    convertFirSelector(firSelector, expression.toFirSourceElement(), receiver)
+                }
+                is FirErrorExpression -> {
+                    buildQualifiedErrorAccessExpression {
+                        this.receiver = receiver
+                        this.selector = firSelector
+                        source = expression.toFirSourceElement()
+                        diagnostic = ConeSyntaxDiagnostic("Qualified expression with unexpected selector")
+                    }
+                }
+                else -> {
+                    firSelector
                 }
             }
-            return firSelector
         }
 
         override fun visitThisExpression(expression: KtThisExpression, data: FirElement?): FirElement {
@@ -3165,7 +3714,7 @@ open class PsiRawFirBuilder(
         override fun visitSuperExpression(expression: KtSuperExpression, data: FirElement?): FirElement {
             val superType = expression.superTypeQualifier
             val theSource = expression.toFirSourceElement()
-            return buildPropertyAccessExpression {
+            return buildSuperReceiverExpression {
                 this.source = theSource
                 calleeReference = buildExplicitSuperReference {
                     source = theSource.fakeElement(KtFakeSourceElementKind.ReferenceInAtomicQualifiedAccess)
@@ -3177,7 +3726,7 @@ open class PsiRawFirBuilder(
 
         override fun visitParenthesizedExpression(expression: KtParenthesizedExpression, data: FirElement?): FirElement {
             context.forwardLabelUsagePermission(expression, expression.expression)
-            return expression.expression.toFirExpression("Empty parentheses")
+            return expression.expression.toFirExpression("Empty parentheses", sourceWhenInvalidExpression = expression)
         }
 
         override fun visitLabeledExpression(expression: KtLabeledExpression, data: FirElement?): FirElement {
@@ -3199,7 +3748,7 @@ open class PsiRawFirBuilder(
                 expression.baseExpression?.accept(this, data)
             }
 
-            return buildExpressionHandlingErrors(result, expression.toFirSourceElement(), forbiddenLabelKind, labelSource)
+            return buildExpressionHandlingLabelErrors(result, expression.toFirSourceElement(), forbiddenLabelKind, labelSource)
         }
 
         override fun visitAnnotatedExpression(expression: KtAnnotatedExpression, data: FirElement?): FirElement {
@@ -3218,7 +3767,7 @@ open class PsiRawFirBuilder(
         override fun visitThrowExpression(expression: KtThrowExpression, data: FirElement?): FirElement {
             return buildThrowExpression {
                 source = expression.toFirSourceElement()
-                exception = expression.thrownExpression.toFirExpression("Nothing to throw")
+                exception = expression.thrownExpression.toFirExpression("Nothing to throw", sourceWhenInvalidExpression = expression)
             }
         }
 
@@ -3227,11 +3776,13 @@ open class PsiRawFirBuilder(
                 baseModuleData,
                 multiDeclaration.toFirSourceElement(),
                 "destruct",
-                multiDeclaration.initializer.toFirExpression { ConeSyntaxDiagnostic("Initializer required for destructuring declaration") },
+                multiDeclaration.initializer.toFirExpression(
+                    "Initializer required for destructuring declaration",
+                    sourceWhenInvalidExpression = multiDeclaration
+                ),
                 extractAnnotationsTo = { extractAnnotationsTo(it) }
             )
             return generateDestructuringBlock(
-                this@Visitor,
                 baseModuleData,
                 multiDeclaration,
                 baseVariable,
@@ -3243,7 +3794,7 @@ open class PsiRawFirBuilder(
             return buildGetClassCall {
                 source = expression.toFirSourceElement()
                 argumentList = buildUnaryArgumentList(
-                    expression.receiverExpression.toFirExpression(sourceWhenThisIsNull = expression) {
+                    expression.receiverExpression.toFirExpression(sourceWhenInvalidExpression = expression) {
                         ConeUnsupportedClassLiteralsWithEmptyLhs
                     }
                 )
@@ -3258,18 +3809,42 @@ open class PsiRawFirBuilder(
                     name = expression.callableReference.getReferencedNameAsName()
                 }
                 explicitReceiver = expression.receiverExpression?.toFirExpression("Incorrect receiver expression")
-                hasQuestionMarkAtLHS = expression.hasQuestionMarks
+                hasQuestionMarkAtLhs = expression.hasQuestionMarks
+
+                expression.errorValueArgumentList?.let {
+                    errorArgumentList = buildArgumentList {
+                        source = it.toFirSourceElement()
+                        for (argument in it.arguments) {
+                            arguments += buildOrLazyExpression(argument.toFirSourceElement()) { argument.toFirExpression() }
+                        }
+                    }
+                }
             }
         }
 
-        override fun visitCollectionLiteralExpression(expression: KtCollectionLiteralExpression, data: FirElement?): FirElement {
-            return buildArrayLiteral {
-                source = expression.toFirSourceElement()
-                argumentList = buildArgumentList {
-                    for (innerExpression in expression.getInnerExpressions()) {
-                        arguments += innerExpression.toFirExpression("Incorrect collection literal argument")
+        /**
+         * Returns the erroneous value argument list that may be present after the callable reference.
+         * This syntax is invalid: `::foo(args)`.
+         */
+        private val KtCallableReferenceExpression.errorValueArgumentList: KtValueArgumentList?
+            get() {
+                for (errorElement in childrenOfType<PsiErrorElement>()) {
+                    errorElement.childrenOfType<KtValueArgumentList>().firstOrNull()?.let {
+                        return it
                     }
                 }
+                return null
+            }
+
+        override fun visitCollectionLiteralExpression(expression: KtCollectionLiteralExpression, data: FirElement?): FirElement {
+            val arguments = buildArgumentList {
+                for (innerExpression in expression.getInnerExpressions()) {
+                    arguments += innerExpression.toFirExpression("Incorrect collection literal argument")
+                }
+            }
+            return buildCollectionLiteral {
+                source = expression.toFirSourceElement()
+                argumentList = arguments
             }
         }
 
@@ -3285,18 +3860,23 @@ open class PsiRawFirBuilder(
             }
         }
 
-        private fun buildErrorTopLevelDeclarationForDanglingModifierList(modifierList: KtModifierList) = buildDanglingModifierList {
-            this.source = modifierList.toFirSourceElement(KtFakeSourceElementKind.DanglingModifierList)
-            moduleData = baseModuleData
-            origin = FirDeclarationOrigin.Source
-            diagnostic = ConeDanglingModifierOnTopLevel
-            symbol = FirDanglingModifierSymbol()
-            withContainerSymbol(symbol) {
-                for (annotationEntry in modifierList.getAnnotationEntries()) {
-                    annotations += annotationEntry.convert<FirAnnotation>()
+        private fun buildErrorNonLocalDeclarationForDanglingModifierList(modifierList: KtModifierList): FirDanglingModifierList =
+            buildDanglingModifierList {
+                this.source = modifierList.toFirSourceElement(KtFakeSourceElementKind.DanglingModifierList)
+                moduleData = baseModuleData
+                origin = FirDeclarationOrigin.Source
+                diagnostic = ConeDanglingModifierOnTopLevel
+                symbol = FirDanglingModifierSymbol()
+                this@PsiRawFirBuilder.context.withContainerSymbol(symbol) {
+                    for (annotationEntry in modifierList.annotationEntries) {
+                        annotations += annotationEntry.convert<FirAnnotation>()
+                    }
+
+                    contextParameters.addContextParameters(modifierList.contextParameterLists, symbol)
                 }
+            }.apply {
+                containingClassAttr = currentDispatchReceiverType()?.lookupTag
             }
-        }
     }
 }
 
@@ -3307,12 +3887,8 @@ enum class BodyBuildingMode {
     NORMAL,
 
     /**
-     * Build [FirLazyBlock] for function bodies, constructors & getters/setters
+     * Build [FirLazyBlock] for function bodies, constructors and getters/setters
      * Build [FirLazyExpression] for property initializers
      */
     LAZY_BODIES;
-
-    companion object {
-        fun lazyBodies(lazyBodies: Boolean): BodyBuildingMode = if (lazyBodies) LAZY_BODIES else NORMAL
-    }
 }

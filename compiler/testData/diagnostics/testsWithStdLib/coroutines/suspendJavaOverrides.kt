@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: I.kt
 
 interface I {
@@ -49,3 +49,6 @@ fun main(x: Continuation<String>) {
         K3().foo(8, x)
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, integerLiteral, interfaceDeclaration,
+javaFunction, javaType, lambdaLiteral, nullableType, override, stringLiteral, suspend */

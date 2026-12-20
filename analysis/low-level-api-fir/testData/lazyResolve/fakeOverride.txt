@@ -304,16 +304,7 @@ FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
 
 CONTRACTS:
 FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
-    public final [ResolvedTo(CONTRACTS)] fun expression([ResolvedTo(CONTRACTS)] expression: R|IrConst<*>|): R|kotlin/Unit| {
-        when ([ResolvedTo(RAW_FIR)] lval kind: <implicit> = expression#.kind#) {
-            ($subj$ is Kind.Null) ->  {
-                kind#.valueOf#(expression#)
-            }
-            else ->  {
-            }
-        }
-
-    }
+    public final [ResolvedTo(CONTRACTS)] fun expression([ResolvedTo(CONTRACTS)] expression: R|IrConst<*>|): R|kotlin/Unit| { LAZY_BLOCK }
     public sealed [ResolvedTo(RAW_FIR)] class Kind<[ResolvedTo(RAW_FIR)] T> : R|kotlin/Any| {
         protected [ResolvedTo(RAW_FIR)] [ContainingClassKey=Kind] constructor<[ResolvedTo(RAW_FIR)] T>([ResolvedTo(RAW_FIR)] [CorrespondingProperty=/Kind.asString] asString: String): R|Kind<T>| {
             LAZY_super<R|kotlin/Any|>
@@ -351,16 +342,7 @@ FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
 
 IMPLICIT_TYPES_BODY_RESOLVE:
 FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
-    public final [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] fun expression([ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] expression: R|IrConst<*>|): R|kotlin/Unit| {
-        when ([ResolvedTo(RAW_FIR)] lval kind: <implicit> = expression#.kind#) {
-            ($subj$ is Kind.Null) ->  {
-                kind#.valueOf#(expression#)
-            }
-            else ->  {
-            }
-        }
-
-    }
+    public final [ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] fun expression([ResolvedTo(IMPLICIT_TYPES_BODY_RESOLVE)] expression: R|IrConst<*>|): R|kotlin/Unit| { LAZY_BLOCK }
     public sealed [ResolvedTo(RAW_FIR)] class Kind<[ResolvedTo(RAW_FIR)] T> : R|kotlin/Any| {
         protected [ResolvedTo(RAW_FIR)] [ContainingClassKey=Kind] constructor<[ResolvedTo(RAW_FIR)] T>([ResolvedTo(RAW_FIR)] [CorrespondingProperty=/Kind.asString] asString: String): R|Kind<T>| {
             LAZY_super<R|kotlin/Any|>
@@ -398,16 +380,7 @@ FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
 
 CONSTANT_EVALUATION:
 FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
-    public final [ResolvedTo(CONSTANT_EVALUATION)] fun expression([ResolvedTo(CONSTANT_EVALUATION)] expression: R|IrConst<*>|): R|kotlin/Unit| {
-        when ([ResolvedTo(RAW_FIR)] lval kind: <implicit> = expression#.kind#) {
-            ($subj$ is Kind.Null) ->  {
-                kind#.valueOf#(expression#)
-            }
-            else ->  {
-            }
-        }
-
-    }
+    public final [ResolvedTo(CONSTANT_EVALUATION)] fun expression([ResolvedTo(CONSTANT_EVALUATION)] expression: R|IrConst<*>|): R|kotlin/Unit| { LAZY_BLOCK }
     public sealed [ResolvedTo(RAW_FIR)] class Kind<[ResolvedTo(RAW_FIR)] T> : R|kotlin/Any| {
         protected [ResolvedTo(RAW_FIR)] [ContainingClassKey=Kind] constructor<[ResolvedTo(RAW_FIR)] T>([ResolvedTo(RAW_FIR)] [CorrespondingProperty=/Kind.asString] asString: String): R|Kind<T>| {
             LAZY_super<R|kotlin/Any|>
@@ -445,16 +418,7 @@ FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
 
 ANNOTATION_ARGUMENTS:
 FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
-    public final [ResolvedTo(ANNOTATION_ARGUMENTS)] fun expression([ResolvedTo(ANNOTATION_ARGUMENTS)] expression: R|IrConst<*>|): R|kotlin/Unit| {
-        when ([ResolvedTo(RAW_FIR)] lval kind: <implicit> = expression#.kind#) {
-            ($subj$ is Kind.Null) ->  {
-                kind#.valueOf#(expression#)
-            }
-            else ->  {
-            }
-        }
-
-    }
+    public final [ResolvedTo(ANNOTATION_ARGUMENTS)] fun expression([ResolvedTo(ANNOTATION_ARGUMENTS)] expression: R|IrConst<*>|): R|kotlin/Unit| { LAZY_BLOCK }
     public sealed [ResolvedTo(RAW_FIR)] class Kind<[ResolvedTo(RAW_FIR)] T> : R|kotlin/Any| {
         protected [ResolvedTo(RAW_FIR)] [ContainingClassKey=Kind] constructor<[ResolvedTo(RAW_FIR)] T>([ResolvedTo(RAW_FIR)] [CorrespondingProperty=/Kind.asString] asString: String): R|Kind<T>| {
             LAZY_super<R|kotlin/Any|>
@@ -529,13 +493,13 @@ FILE: [ResolvedTo(IMPORTS)] fakeOverride.kt
             LAZY_super<R|kotlin/Any|>
         }
 
-        public abstract [ResolvedTo(CONTRACTS)] var kind: R|Kind<T>|
-            public [ResolvedTo(CONTRACTS)] [ContainingClassKey=IrConst] get(): R|Kind<T>|
-            public [ResolvedTo(CONTRACTS)] [ContainingClassKey=IrConst] set([ResolvedTo(CONTRACTS)] value: R|Kind<T>|): R|kotlin/Unit|
+        public abstract [ResolvedTo(STATUS)] var kind: R|Kind<T>|
+            public [ResolvedTo(STATUS)] [ContainingClassKey=IrConst] get(): R|Kind<T>|
+            public [ResolvedTo(STATUS)] [ContainingClassKey=IrConst] set([ResolvedTo(STATUS)] value: R|Kind<T>|): R|kotlin/Unit|
 
-        public abstract [ResolvedTo(CONTRACTS)] var value: R|T|
-            public [ResolvedTo(CONTRACTS)] [ContainingClassKey=IrConst] get(): R|T|
-            public [ResolvedTo(CONTRACTS)] [ContainingClassKey=IrConst] set([ResolvedTo(CONTRACTS)] value: R|T|): R|kotlin/Unit|
+        public abstract [ResolvedTo(STATUS)] var value: R|T|
+            public [ResolvedTo(STATUS)] [ContainingClassKey=IrConst] get(): R|T|
+            public [ResolvedTo(STATUS)] [ContainingClassKey=IrConst] set([ResolvedTo(STATUS)] value: R|T|): R|kotlin/Unit|
 
     }
 
@@ -559,7 +523,7 @@ FILE: [ResolvedTo(BODY_RESOLVE)] fakeOverride.kt
         public final [ResolvedTo(BODY_RESOLVE)] [IsFromPrimaryConstructor=true] val asString: R|kotlin/String| = R|<local>/asString|
             public [ResolvedTo(BODY_RESOLVE)] [ContainingClassKey=Kind] get(): R|kotlin/String|
 
-        @R|kotlin/Suppress|[Types](names = vararg(String(UNCHECKED_CAST))) public final [ResolvedTo(BODY_RESOLVE)] fun valueOf([ResolvedTo(BODY_RESOLVE)] aConst: R|IrConst<*>|): R|T| {
+        @R|kotlin/Suppress|[Types](names = vararg(String(UNCHECKED_CAST)) [evaluated = vararg(String(UNCHECKED_CAST))]) public final [ResolvedTo(BODY_RESOLVE)] fun valueOf([ResolvedTo(BODY_RESOLVE)] aConst: R|IrConst<*>|): R|T| {
             ^valueOf (R|<local>/aConst| as R|IrConst<T>|).R|SubstitutionOverride</IrConst.value: R|T|>|
         }
 

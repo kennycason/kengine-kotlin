@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: Assert.java
 
 public class Assert {
@@ -17,3 +17,5 @@ public class Matcher<T> {
 fun test(x: List<String>) {
     Assert.assertThat(x, Matcher.hasItem("abc"))
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, starProjection, stringLiteral */

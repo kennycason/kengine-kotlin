@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: p/J.java
@@ -36,3 +36,5 @@ fun test(i: Int, ni: Int?) {
     J.foo(J.getInteger())
 }
 
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, integerLiteral, javaFunction, javaType, nullableType, typeParameter, typeWithExtension */

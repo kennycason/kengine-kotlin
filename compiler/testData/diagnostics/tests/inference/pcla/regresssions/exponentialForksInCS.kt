@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 class Controller<T> {
     fun yield(t: T): Boolean = true
 }
@@ -17,7 +18,7 @@ fun <F> Controller<F>.baz(a: A<F>, f: F) {}
 fun <T> bar(a: A<T>, w: T) {
     generate {
         if (a is B) {
-            baz(<!DEBUG_INFO_SMARTCAST!>a<!>, 1)
+            baz(a, 1)
         }
 
         foo()
@@ -67,3 +68,7 @@ fun <T> bar(a: A<T>, w: T) {
         foo()
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, ifExpression,
+integerLiteral, interfaceDeclaration, intersectionType, isExpression, lambdaLiteral, nullableType, smartcast,
+starProjection, suspend, typeParameter, typeWithExtension */

@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.storage.LockBasedStorageManager
 
 val JSPECIFY_OLD_ANNOTATIONS_PACKAGE = FqName("org.jspecify.nullness")
 val JSPECIFY_ANNOTATIONS_PACKAGE = FqName("org.jspecify.annotations")
+val CHROMIUM_ANNOTATIONS_PACKAGE = FqName("org.chromium.build.annotations")
 val RXJAVA3_ANNOTATIONS_PACKAGE = FqName("io.reactivex.rxjava3.annotations")
 val CHECKER_FRAMEWORK_COMPATQUAL_ANNOTATIONS_PACKAGE = FqName("org.checkerframework.checker.nullness.compatqual")
 
@@ -24,6 +25,7 @@ val RXJAVA3_ANNOTATIONS = arrayOf(
 val NULLABILITY_ANNOTATION_SETTINGS: NullabilityAnnotationStates<JavaNullabilityAnnotationsStatus> = NullabilityAnnotationStatesImpl(
     mapOf(
         FqName("org.jetbrains.annotations") to JavaNullabilityAnnotationsStatus.DEFAULT,
+        FqName("kotlin.annotations.jvm") to JavaNullabilityAnnotationsStatus.DEFAULT,
         FqName("androidx.annotation") to JavaNullabilityAnnotationsStatus.DEFAULT,
         FqName("android.support.annotation") to JavaNullabilityAnnotationsStatus.DEFAULT,
         FqName("android.annotation") to JavaNullabilityAnnotationsStatus.DEFAULT,
@@ -58,6 +60,31 @@ val NULLABILITY_ANNOTATION_SETTINGS: NullabilityAnnotationStates<JavaNullability
             sinceVersion = KotlinVersion(1, 8),
             reportLevelAfter = ReportLevel.STRICT
         ),
+        FqName("jakarta.annotation") to JavaNullabilityAnnotationsStatus(
+            reportLevelBefore = ReportLevel.WARN,
+            sinceVersion = KotlinVersion(2, 4),
+            reportLevelAfter = ReportLevel.STRICT
+        ),
+        JvmAnnotationNames.JETBRAINS_UNMODIFIABLE_ANNOTATION to JavaNullabilityAnnotationsStatus(
+            reportLevelBefore = ReportLevel.WARN,
+            sinceVersion = KotlinVersion(2, 5),
+            reportLevelAfter = ReportLevel.STRICT
+        ),
+        JvmAnnotationNames.JETBRAINS_UNMODIFIABLE_VIEW_ANNOTATION to JavaNullabilityAnnotationsStatus(
+            reportLevelBefore = ReportLevel.WARN,
+            sinceVersion = KotlinVersion(2, 5),
+            reportLevelAfter = ReportLevel.STRICT
+        ),
+        FqName("io.vertx.codegen.annotations") to JavaNullabilityAnnotationsStatus(
+            reportLevelBefore = ReportLevel.WARN,
+            sinceVersion = KotlinVersion(2, 5),
+            reportLevelAfter = ReportLevel.STRICT
+        ),
+        CHROMIUM_ANNOTATIONS_PACKAGE to JavaNullabilityAnnotationsStatus(
+            reportLevelBefore = ReportLevel.WARN,
+            sinceVersion = KotlinVersion(2, 7),
+            reportLevelAfter = ReportLevel.STRICT
+        ),
     )
 )
 
@@ -66,7 +93,7 @@ private val JSR_305_DEFAULT_SETTINGS = JavaNullabilityAnnotationsStatus(
     sinceVersion = null
 )
 
-fun getDefaultJsr305Settings(configuredKotlinVersion: KotlinVersion = KotlinVersion.CURRENT): Jsr305Settings {
+fun getDefaultJsr305Settings(configuredKotlinVersion: KotlinVersion): Jsr305Settings {
     val globalReportLevel =
         if (JSR_305_DEFAULT_SETTINGS.sinceVersion != null && JSR_305_DEFAULT_SETTINGS.sinceVersion <= configuredKotlinVersion) {
             JSR_305_DEFAULT_SETTINGS.reportLevelAfter
@@ -80,13 +107,13 @@ fun getDefaultJsr305Settings(configuredKotlinVersion: KotlinVersion = KotlinVers
 fun getDefaultMigrationJsr305ReportLevelForGivenGlobal(globalReportLevel: ReportLevel) =
     if (globalReportLevel == ReportLevel.WARN) null else globalReportLevel
 
-fun getDefaultReportLevelForAnnotation(annotationFqName: FqName) =
-    getReportLevelForAnnotation(annotationFqName, NullabilityAnnotationStates.EMPTY)
+fun getDefaultReportLevelForAnnotation(annotationFqName: FqName, configuredKotlinVersion: KotlinVersion) =
+    getReportLevelForAnnotation(annotationFqName, NullabilityAnnotationStates.EMPTY, configuredKotlinVersion)
 
 fun getReportLevelForAnnotation(
     annotation: FqName,
     configuredReportLevels: NullabilityAnnotationStates<ReportLevel>,
-    configuredKotlinVersion: KotlinVersion = KotlinVersion(1, 7, 20)
+    configuredKotlinVersion: KotlinVersion,
 ): ReportLevel {
     configuredReportLevels[annotation]?.let { return it }
 

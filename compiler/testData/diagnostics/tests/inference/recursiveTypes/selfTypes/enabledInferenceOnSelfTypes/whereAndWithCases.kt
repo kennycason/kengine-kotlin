@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-59012
-// LANGUAGE: +TypeInferenceOnCallsWithSelfTypes
 
 interface I1<G : I1<G>> {
     fun <T : G> foo() : T
@@ -38,3 +37,6 @@ fun withTest(a: I1<*>, b: I3<*>) {
         bar()
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, functionDeclaration, in, interfaceDeclaration, lambdaLiteral, localProperty,
+propertyDeclaration, starProjection, typeConstraint, typeParameter, vararg */

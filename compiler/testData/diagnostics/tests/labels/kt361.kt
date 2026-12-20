@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 fun nonlocals(b : Boolean) {
     a@{
         fun foo() {
@@ -10,3 +10,5 @@ fun nonlocals(b : Boolean) {
         return@a 5
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, integerLiteral, lambdaLiteral, localFunction */

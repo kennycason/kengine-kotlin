@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-67808
 
 open class Base<T> {
@@ -5,10 +6,13 @@ open class Base<T> {
     <!MUST_BE_INITIALIZED_OR_BE_ABSTRACT!>val y: T<!>
 
     init {
-        <!DEBUG_INFO_LEAKING_THIS!>this<!> as Derived
+        this as Derived
         x = "O"
-        <!VAL_REASSIGNMENT!><!DEBUG_INFO_SMARTCAST!>this<!>.y<!> = "O"
+        this.<!VAL_REASSIGNMENT!>y<!> <!ASSIGNMENT_TYPE_MISMATCH!>=<!> "O"
     }
 }
 
 class Derived: Base<String>()
+
+/* GENERATED_FIR_TAGS: asExpression, assignment, classDeclaration, init, intersectionType, nullableType,
+propertyDeclaration, smartcast, stringLiteral, thisExpression, typeParameter */

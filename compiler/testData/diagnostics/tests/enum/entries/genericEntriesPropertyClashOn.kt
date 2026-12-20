@@ -1,4 +1,5 @@
-// LANGUAGE: +EnumEntries -PrioritizedEnumEntries
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: -PrioritizedEnumEntries
 // WITH_STDLIB
 // FIR_DUMP
 
@@ -13,6 +14,9 @@ enum class A {
 val <T> T.entries: Int get() = 0
 
 fun test() {
-    A.<!DEBUG_INFO_CALL("fqName: pckg.entries; typeCall: variable"), DEPRECATED_ACCESS_TO_ENUM_ENTRY_COMPANION_PROPERTY!>entries<!>
-    A.Companion.<!DEBUG_INFO_CALL("fqName: pckg.entries; typeCall: variable")!>entries<!>
+    val i: Int = <!DEPRECATED_ACCESS_TO_ENUM_ENTRY_COMPANION_PROPERTY!>A.entries<!>
+    A.Companion.entries
 }
+
+/* GENERATED_FIR_TAGS: companionObject, enumDeclaration, functionDeclaration, getter, integerLiteral, localProperty,
+nullableType, objectDeclaration, propertyDeclaration, propertyWithExtensionReceiver, typeParameter */

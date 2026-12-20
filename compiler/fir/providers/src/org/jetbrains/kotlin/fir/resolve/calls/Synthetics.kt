@@ -5,7 +5,7 @@
 
 package org.jetbrains.kotlin.fir.resolve.calls
 
-import org.jetbrains.kotlin.config.LanguageFeature.ForbidSyntheticPropertiesWithoutBaseJavaGetter
+import org.jetbrains.kotlin.config.LanguageFeature.DontCreateSyntheticPropertiesWithoutBaseJavaGetter
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticProperty
@@ -118,7 +118,7 @@ class FirSyntheticPropertiesScope private constructor(
         if (getter.isStatic) return
 
         // Should have Java among overridden _and_ don't have isHiddenEverywhereBesideSuperCalls among them
-        val (getterCompatibility, deprecatedOverrideOfHidden) = getterSymbol.computeGetterCompatibility()
+        (val getterCompatibility = compatibility, val deprecatedOverrideOfHidden, val originalJavaGetter) = getterSymbol.computeGetterCompatibility()
         if (getterCompatibility == Incompatible) return
 
         var getterReturnType = (getter.returnTypeRef as? FirResolvedTypeRef)?.coneType
@@ -130,9 +130,10 @@ class FirSyntheticPropertiesScope private constructor(
 
         // `void` type is the only case when we've got not-nullable non-enhanced Unit from Java
         // And it doesn't make sense to make a synthetic property for `void` typed getters
-        if (getterReturnType?.isUnit == true && CompilerConeAttributes.EnhancedNullability !in getterReturnType.attributes) return
+        val getterReturnTypeForUnitCheck = originalJavaGetter?.fir?.returnTypeRef?.coneType ?: getterReturnType
+        if (getterReturnTypeForUnitCheck?.isUnit == true && !getterReturnTypeForUnitCheck.hasEnhancedNullability) return
 
-        var matchingSetter: FirSimpleFunction? = null
+        var matchingSetter: FirNamedFunction? = null
         if (needCheckForSetter && getterReturnType != null) {
             val setterName = syntheticNamesProvider.setterNameByGetterName(getterName)
             baseScope.processFunctionsByName(setterName, fun(setterSymbol: FirNamedFunctionSymbol) {
@@ -169,8 +170,8 @@ class FirSyntheticPropertiesScope private constructor(
 
     private fun buildSyntheticProperty(
         propertyName: Name,
-        getter: FirSimpleFunction,
-        setter: FirSimpleFunction?,
+        getter: FirNamedFunction,
+        setter: FirNamedFunction?,
         getterCompatibility: SyntheticGetterCompatibility,
         deprecatedOverrideOfHidden: Boolean,
     ): FirSyntheticProperty {
@@ -260,7 +261,11 @@ class FirSyntheticPropertiesScope private constructor(
         HasJavaOrigin
     }
 
-    private data class GetterCompatibilityResult(val compatibility: SyntheticGetterCompatibility, val deprecatedOverrideOfHidden: Boolean)
+    private data class GetterCompatibilityResult(
+        val compatibility: SyntheticGetterCompatibility,
+        val deprecatedOverrideOfHidden: Boolean,
+        val originalJavaGetter: FirNamedFunctionSymbol?,
+    )
     /**
      * This method computes if getter method can be used as base for synthetic property based on overridden hierarchy
      * There are three kinds of compatibility:
@@ -269,11 +274,12 @@ class FirSyntheticPropertiesScope private constructor(
      * - `HasKotlinOrigin` shows that there is no base java getter overridden. Property will be created only with some LV (KT-64358)
      */
     private fun FirNamedFunctionSymbol.computeGetterCompatibility(): GetterCompatibilityResult {
-        val kotlinBaseAllowed = !session.languageVersionSettings.supportsFeature(ForbidSyntheticPropertiesWithoutBaseJavaGetter)
+        val kotlinBaseAllowed = !session.languageVersionSettings.supportsFeature(DontCreateSyntheticPropertiesWithoutBaseJavaGetter)
 
         var isHiddenEverywhereBesideSuperCalls = false
         var isDeprecatedOverrideOfHidden = false
         var result = Incompatible
+        var originalJavaGetter: FirNamedFunctionSymbol? = null
 
         val visited = mutableSetOf<MemberWithBaseScope<FirNamedFunctionSymbol>>()
         fun checkJavaOrigin(symbol: FirNamedFunctionSymbol, scope: FirTypeScope, isOverridden: Boolean) {
@@ -284,6 +290,7 @@ class FirSyntheticPropertiesScope private constructor(
                 CallToPotentiallyHiddenSymbolResult.Visible -> {}
             }
 
+            @OptIn(ScopeFunctionRequiresPrewarm::class)
             val overriddenWithScope = scope.getDirectOverriddenFunctionsWithBaseScope(symbol)
 
             if (symbol.origin == FirDeclarationOrigin.Enhancement) {
@@ -292,7 +299,9 @@ class FirSyntheticPropertiesScope private constructor(
                  * Otherwise we are in the middle of the hierarchy, so leaf potentially can be from Kotlin
                  */
                 val potentialResult = when {
-                    overriddenWithScope.isEmpty() -> HasJavaOrigin
+                    overriddenWithScope.isEmpty() -> HasJavaOrigin.also {
+                        originalJavaGetter = symbol
+                    }
                     kotlinBaseAllowed -> HasKotlinOrigin
                     else -> Incompatible
                 }
@@ -315,7 +324,7 @@ class FirSyntheticPropertiesScope private constructor(
             isJavaTypeOnThePath(this.dispatchReceiverType) -> HasKotlinOrigin
             else -> Incompatible
         }
-        return GetterCompatibilityResult(syntheticGetterCompatibility, isDeprecatedOverrideOfHidden)
+        return GetterCompatibilityResult(syntheticGetterCompatibility, isDeprecatedOverrideOfHidden, originalJavaGetter)
     }
 
     /*

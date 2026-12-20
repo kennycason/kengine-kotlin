@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69773
 // WITH_STDLIB
 
@@ -13,3 +13,5 @@ fun main() {
 
     val workInBoth = array(intArrayOf(1, 2, 3))
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, localProperty, propertyDeclaration, stringLiteral, vararg */

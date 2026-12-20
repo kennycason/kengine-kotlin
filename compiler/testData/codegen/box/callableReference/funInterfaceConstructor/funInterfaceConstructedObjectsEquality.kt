@@ -1,13 +1,8 @@
-// LANGUAGE: +KotlinFunInterfaceConstructorReference
+// IGNORE_BACKEND_MULTI_MODULE: ANY
+// ^^^ Cannot split to two modules due to cyclic import
 
-// IGNORE_BACKEND: JVM
-//  ^ unsupported in old JVM BE
-
-// IGNORE_BACKEND: WASM
-//  ^ wasm-function[1893]:0x1cf8a: RuntimeError: dereferencing a null pointer
-
-// IGNORE_BACKEND: JS_IR, JS_IR_ES6
-//  ^ TypeError: tmp is not a function
+// IGNORE_KLIB_RUNTIME_ERRORS_WITH_CUSTOM_SECOND_STAGE: JS:2.3
+// ^^^ KT-15101 js: Same callable references are not equal
 
 // FILE: funInterfaceConstructedObjectsEquality.kt
 

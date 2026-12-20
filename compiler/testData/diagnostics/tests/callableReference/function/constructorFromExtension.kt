@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 import kotlin.reflect.KFunction0
@@ -13,3 +13,6 @@ fun A.ext() {
     checkSubtype<KFunction0<A>>(x)
     checkSubtype<KFunction0<B>>(y)
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, funWithExtensionReceiver, functionDeclaration,
+functionalType, infix, localProperty, nullableType, propertyDeclaration, typeParameter, typeWithExtension */

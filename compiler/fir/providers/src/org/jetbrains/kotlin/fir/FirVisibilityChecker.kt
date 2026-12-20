@@ -5,16 +5,14 @@
 
 package org.jetbrains.kotlin.fir
 
-import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.synthetic.FirSyntheticPropertyAccessor
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.expressions.FirExpression
-import org.jetbrains.kotlin.fir.expressions.FirPropertyAccessExpression
+import org.jetbrains.kotlin.fir.expressions.FirSuperReceiverExpression
 import org.jetbrains.kotlin.fir.expressions.FirThisReceiverExpression
-import org.jetbrains.kotlin.fir.references.FirSuperReference
 import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.providers.firProvider
 import org.jetbrains.kotlin.fir.resolve.providers.getContainingFile
@@ -25,6 +23,7 @@ import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.packageName
 import org.jetbrains.kotlin.types.AbstractTypeChecker
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
 
@@ -32,22 +31,21 @@ abstract class FirModuleVisibilityChecker : FirSessionComponent {
     abstract fun isInFriendModule(declaration: FirMemberDeclaration): Boolean
 
     class Standard(val session: FirSession) : FirModuleVisibilityChecker() {
-        private val useSiteModuleData = session.moduleData
-        private val allDependsOnDependencies = useSiteModuleData.allDependsOnDependencies
-
         override fun isInFriendModule(declaration: FirMemberDeclaration): Boolean {
-            return when (declaration.moduleData) {
-                useSiteModuleData,
-                in useSiteModuleData.friendDependencies,
-                in allDependsOnDependencies -> true
-
-                else -> false
-            }
+            return session.moduleData.canSeeInternalsOf(declaration.moduleData)
         }
     }
 }
 
-abstract class FirVisibilityChecker : FirSessionComponent {
+/**
+ * Extension to support cases where private declarations are visible despite the different module.
+ */
+abstract class FirPrivateVisibleFromDifferentModuleExtension : FirSessionComponent {
+    abstract fun canSeePrivateDeclarationsOfModule(otherModuleData: FirModuleData): Boolean
+    abstract fun canSeePrivateTopLevelDeclarationsFromFile(useSiteFile: FirFile, targetFile: FirFile): Boolean
+}
+
+abstract class FirVisibilityChecker : FirComposableSessionComponent<FirVisibilityChecker> {
     @NoMutableState
     object Default : FirVisibilityChecker() {
         override fun platformVisibilityCheck(
@@ -69,6 +67,53 @@ abstract class FirVisibilityChecker : FirSessionComponent {
             visibilityInBaseClass: Visibility,
         ): Boolean {
             return true
+        }
+    }
+
+    @SessionConfiguration
+    override fun createComposed(components: List<FirVisibilityChecker>): Composed {
+        return Composed(components)
+    }
+
+    class Composed(
+        override val components: List<FirVisibilityChecker>
+    ) : FirVisibilityChecker(), FirComposableSessionComponent.Composed<FirVisibilityChecker> {
+        override fun platformVisibilityCheck(
+            declarationVisibility: Visibility,
+            symbol: FirBasedSymbol<*>,
+            useSiteFile: FirFile,
+            containingDeclarations: List<FirDeclaration>,
+            dispatchReceiver: FirExpression?,
+            session: FirSession,
+            isCallToPropertySetter: Boolean,
+            supertypeSupplier: SupertypeSupplier,
+        ): Boolean {
+            return components.all {
+                it.platformVisibilityCheck(
+                    declarationVisibility,
+                    symbol,
+                    useSiteFile,
+                    containingDeclarations,
+                    dispatchReceiver,
+                    session,
+                    isCallToPropertySetter,
+                    supertypeSupplier
+                )
+            }
+        }
+
+        override fun platformOverrideVisibilityCheck(
+            packageNameOfDerivedClass: FqName,
+            symbolInBaseClass: FirBasedSymbol<*>,
+            visibilityInBaseClass: Visibility,
+        ): Boolean {
+            return components.all {
+                it.platformOverrideVisibilityCheck(
+                    packageNameOfDerivedClass,
+                    symbolInBaseClass,
+                    visibilityInBaseClass
+                )
+            }
         }
     }
 
@@ -201,7 +246,6 @@ abstract class FirVisibilityChecker : FirSessionComponent {
         supertypeSupplier: SupertypeSupplier
     ): Boolean {
         val symbol = declaration.symbol
-        val provider = session.firProvider
 
         return when (declaration.visibility) {
             Visibilities.Internal -> {
@@ -209,11 +253,11 @@ abstract class FirVisibilityChecker : FirSessionComponent {
             }
             Visibilities.Private, Visibilities.PrivateToThis -> {
                 val ownerLookupTag = symbol.getOwnerLookupTag()
-                if (declaration.moduleData == session.moduleData) {
+                if (canSeePrivateDeclarationsOfModule(session, declaration.moduleData)) {
                     when {
                         ownerLookupTag == null -> {
                             // Top-level: visible in file
-                            provider.getContainingFile(symbol) == useSiteFile
+                            canSeePrivateTopLevelDeclarationFromFile(session, useSiteFile, symbol)
                         }
                         else -> {
                             // Member: visible inside parent class, including all its member classes
@@ -228,16 +272,18 @@ abstract class FirVisibilityChecker : FirSessionComponent {
                         }
                     }
                 } else {
-                    declaration is FirSimpleFunction && declaration.isAllowedToBeAccessedFromOutside()
+                    declaration is FirNamedFunction && declaration.isAllowedToBeAccessedFromOutside()
                 }
             }
 
             Visibilities.Protected -> {
                 val ownerId = symbol.getOwnerLookupTag()
                 ownerId != null && canSeeProtectedMemberOf(
-                    symbol, containingDeclarations, dispatchReceiver, ownerId, session,
-                    isVariableOrNamedFunction = symbol.isVariableOrNamedFunction(),
-                    symbol.fir is FirSyntheticPropertyAccessor,
+                    symbol,
+                    containingDeclarations,
+                    dispatchReceiver,
+                    ownerId,
+                    session,
                     supertypeSupplier
                 )
             }
@@ -337,11 +383,11 @@ abstract class FirVisibilityChecker : FirSessionComponent {
     }
 
     private fun ConeClassLikeLookupTag.ownerIfCompanion(session: FirSession): ConeClassLikeLookupTag? {
-        if (classId.isLocal) return null
         val outerClassId = classId.outerClassId ?: return null
-        val ownerSymbol = toRegularClassSymbol(session)
+        val ownerSymbol = toSymbol(session)
+        if (ownerSymbol?.isLocal == true) return null
 
-        if (ownerSymbol?.fir?.isCompanion == true) {
+        if ((ownerSymbol as? FirRegularClassSymbol)?.fir?.isCompanion == true) {
             return outerClassId.toLookupTag()
         }
         return null
@@ -382,7 +428,7 @@ abstract class FirVisibilityChecker : FirSessionComponent {
     ): Boolean {
         if (dispatchReceiver == null) return true
         var dispatchReceiverType = dispatchReceiver.resolvedType
-        if (dispatchReceiver is FirPropertyAccessExpression && dispatchReceiver.calleeReference is FirSuperReference) {
+        if (dispatchReceiver is FirSuperReceiverExpression) {
             // Special 'super' case: type of this, not of super, should be taken for the check below
             dispatchReceiverType = dispatchReceiver.dispatchReceiver!!.resolvedType
         }
@@ -400,10 +446,7 @@ abstract class FirVisibilityChecker : FirSessionComponent {
         }
 
         if (isSyntheticProperty) {
-            return if (session.languageVersionSettings.supportsFeature(LanguageFeature.ImproveReportingDiagnosticsOnProtectedMembersOfBaseClass))
-                containingUseSiteClass.classId.packageFqName == ownerLookupTag.classId.packageFqName
-            else
-                true
+            return containingUseSiteClass.classId.packageFqName == ownerLookupTag.classId.packageFqName
         }
 
         return false
@@ -411,11 +454,11 @@ abstract class FirVisibilityChecker : FirSessionComponent {
 
     private fun FirExpression?.ownerIfCompanion(session: FirSession): ConeClassLikeLookupTag? =
         // TODO: what if there is an intersection type from smartcast?
-        (this?.resolvedType as? ConeClassLikeType)?.lookupTag?.ownerIfCompanion(session)
+        (this?.resolvedType?.lowerBoundIfFlexible() as? ConeClassLikeType)?.lookupTag?.ownerIfCompanion(session)
 
     // monitorEnter/monitorExit are the only functions which are accessed "illegally" (see kotlin/util/Synchronized.kt).
     // Since they are intrinsified in the codegen, FIR should treat it as visible.
-    private fun FirSimpleFunction.isAllowedToBeAccessedFromOutside(): Boolean {
+    private fun FirNamedFunction.isAllowedToBeAccessedFromOutside(): Boolean {
         if (!isFromLibrary) return false
         val packageName = symbol.callableId.packageName.asString()
         val name = name.asString()
@@ -429,15 +472,19 @@ abstract class FirVisibilityChecker : FirSessionComponent {
         dispatchReceiver: FirExpression?,
         ownerLookupTag: ConeClassLikeLookupTag,
         session: FirSession,
-        isVariableOrNamedFunction: Boolean,
-        isSyntheticProperty: Boolean,
-        supertypeSupplier: SupertypeSupplier
+        supertypeSupplier: SupertypeSupplier,
     ): Boolean {
+        // Note: dispatch receiver isn't relevant for protected static
+        // See e.g. diagnostics/tests/visibility/packagePrivateStatic.kt
+        val isStatic = usedSymbol is FirCallableSymbol && usedSymbol.isStatic
+        val isVariableOrNamedFunction = usedSymbol.isVariableOrNamedFunction()
+        val isSyntheticProperty = usedSymbol.fir is FirSyntheticPropertyAccessor
+
         if (canSeePrivateMemberOf(
                 usedSymbol,
                 containingDeclarationOfUseSite,
                 ownerLookupTag,
-                dispatchReceiver,
+                dispatchReceiver.takeUnless { isStatic },
                 isVariableOrNamedFunction,
                 session
             )
@@ -448,7 +495,7 @@ abstract class FirVisibilityChecker : FirSessionComponent {
                 val boundSymbol = containingDeclaration.symbol
                 if (canSeeProtectedMemberOf(
                         boundSymbol.fir,
-                        dispatchReceiver,
+                        dispatchReceiver.takeUnless { isStatic },
                         ownerLookupTag,
                         session,
                         isVariableOrNamedFunction,
@@ -457,10 +504,7 @@ abstract class FirVisibilityChecker : FirSessionComponent {
                     )
                 ) return true
             } else if (containingDeclaration is FirFile) {
-                if (isSyntheticProperty &&
-                    session.languageVersionSettings.supportsFeature(LanguageFeature.ImproveReportingDiagnosticsOnProtectedMembersOfBaseClass) &&
-                    containingDeclaration.packageFqName == ownerLookupTag.classId.packageFqName
-                ) {
+                if (isSyntheticProperty && containingDeclaration.packageFqName == ownerLookupTag.classId.packageFqName) {
                     return true
                 }
             }
@@ -468,10 +512,30 @@ abstract class FirVisibilityChecker : FirSessionComponent {
 
         return false
     }
+
+    private fun canSeePrivateDeclarationsOfModule(session: FirSession, otherModuleData: FirModuleData): Boolean {
+        return session.moduleData == otherModuleData ||
+                session.privateVisibleFromDifferentModulesExtension?.canSeePrivateDeclarationsOfModule(otherModuleData) == true
+    }
+
+    private fun canSeePrivateTopLevelDeclarationFromFile(
+        session: FirSession,
+        useSiteFile: FirFile,
+        declarationSymbol: FirBasedSymbol<*>,
+    ): Boolean {
+        val declarationContainingFile = declarationSymbol.moduleData.session.firProvider.getContainingFile(declarationSymbol)
+            ?: return false
+        return useSiteFile == declarationContainingFile ||
+                session.privateVisibleFromDifferentModulesExtension?.canSeePrivateTopLevelDeclarationsFromFile(
+                    useSiteFile,
+                    declarationContainingFile
+                ) == true
+    }
 }
 
 val FirSession.moduleVisibilityChecker: FirModuleVisibilityChecker? by FirSession.nullableSessionComponentAccessor()
-val FirSession.visibilityChecker: FirVisibilityChecker by FirSession.sessionComponentAccessor()
+private val FirSession.privateVisibleFromDifferentModulesExtension: FirPrivateVisibleFromDifferentModuleExtension? by FirSession.nullableSessionComponentAccessor()
+val FirSession.visibilityChecker: FirVisibilityChecker by FirSession.sessionComponentAccessorWithDefault(FirVisibilityChecker.Default)
 
 fun FirBasedSymbol<*>.getOwnerLookupTag(): ConeClassLikeLookupTag? {
     return when (this) {
@@ -551,22 +615,65 @@ private fun FirClassLikeDeclaration.containingNonLocalClass(session: FirSession)
     }
 }
 
-/**
- * The returned fir can be passed to the visibility checker, but don't
- * use it for anything else.
- */
-val <D, S : FirBasedSymbol<D>> S.firForVisibilityChecker: D
-    get() = fir.also {
-        lazyResolveToPhase(FirResolvePhase.STATUS)
-    }
-
 fun FirVisibilityChecker.isVisible(
-    symbol: FirCallableSymbol<*>,
+    symbol: FirBasedSymbol<*>,
     session: FirSession,
-    useSiteFile: FirFile,
-    containingDeclarations: List<FirDeclaration>,
+    useSiteFileSymbol: FirFileSymbol,
+    containingDeclarations: List<FirBasedSymbol<*>>,
     dispatchReceiver: FirExpression?,
+    skipCheckForContainingClassVisibility: Boolean = false,
 ): Boolean {
     symbol.lazyResolveToPhase(FirResolvePhase.STATUS)
-    return isVisible(symbol.fir, session, useSiteFile, containingDeclarations, dispatchReceiver)
+    val declaration = symbol.fir as? FirMemberDeclaration ?: error("Not a member declaration: $symbol")
+    return isVisible(
+        declaration = declaration,
+        session,
+        useSiteFile = useSiteFileSymbol.fir,
+        containingDeclarations.map { it.fir },
+        dispatchReceiver,
+        skipCheckForContainingClassVisibility = skipCheckForContainingClassVisibility,
+    )
+}
+
+fun FirVisibilityChecker.isClassLikeVisible(
+    symbol: FirClassLikeSymbol<*>,
+    session: FirSession,
+    useSiteFileSymbol: FirFileSymbol,
+    containingDeclarations: List<FirBasedSymbol<*>>,
+): Boolean {
+    symbol.lazyResolveToPhase(FirResolvePhase.STATUS)
+    return isClassLikeVisible(
+        declaration = symbol.fir,
+        session,
+        useSiteFileSymbol.fir,
+        containingDeclarations.map { it.fir },
+    )
+}
+
+fun FirCallableDeclaration.isVisibleInClass(parentClass: FirClass): Boolean {
+    return symbol.isVisibleInClass(parentClass.symbol, symbol.resolvedStatus)
+}
+
+fun FirBasedSymbol<*>.isVisibleInClass(parentClassSymbol: FirClassSymbol<*>): Boolean {
+    val status = when (this) {
+        is FirCallableSymbol<*> -> resolvedStatus
+        is FirClassLikeSymbol -> resolvedStatus
+        else -> return true
+    }
+    return isVisibleInClass(parentClassSymbol, status)
+}
+
+fun FirBasedSymbol<*>.isVisibleInClass(classSymbol: FirClassSymbol<*>, status: FirDeclarationStatus): Boolean {
+    val classPackage = classSymbol.classId.packageFqName
+    val packageName = when (this) {
+        is FirCallableSymbol<*> -> callableId.packageName
+        is FirClassLikeSymbol<*> -> classId.packageFqName
+        else -> return true
+    }
+    val visibility = status.visibility
+    if (visibility == Visibilities.Private || !visibility.visibleFromPackage(classPackage, packageName)) return false
+    if (visibility == Visibilities.Internal) {
+        return classSymbol.moduleData.canSeeInternalsOf(moduleData)
+    }
+    return true
 }

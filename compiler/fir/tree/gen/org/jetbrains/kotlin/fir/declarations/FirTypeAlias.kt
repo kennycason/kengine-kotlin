@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirModuleData
 import org.jetbrains.kotlin.fir.expressions.FirAnnotation
+import org.jetbrains.kotlin.fir.scopes.FirScopeProvider
 import org.jetbrains.kotlin.fir.symbols.impl.FirTypeAliasSymbol
 import org.jetbrains.kotlin.fir.types.FirTypeRef
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
@@ -19,16 +20,28 @@ import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.name.Name
 
 /**
+ * Represents a Kotlin type alias declaration in FIR.
+ * A type alias provides an alternative name for an existing type without introducing a new classifier.
+ *
+ * Notable properties:
+ * - [name] — the simple name of the type alias.
+ * - [symbol] — the symbol which serves as a pointer to this type alias.
+ * - [typeParameters] — type parameters referenced by the alias, if any.
+ * - [expandedTypeRef] — the underlying type this alias expands to.
+ * - [annotations] — annotations present on the type alias, if any.
+ *
  * Generated from: [org.jetbrains.kotlin.fir.tree.generator.FirTree.typeAlias]
  */
-abstract class FirTypeAlias : FirClassLikeDeclaration(), FirTypeParametersOwner {
+abstract class FirTypeAlias : FirClassLikeDeclaration() {
     abstract override val source: KtSourceElement?
     abstract override val moduleData: FirModuleData
     abstract override val origin: FirDeclarationOrigin
     abstract override val attributes: FirDeclarationAttributes
+    abstract override val typeParameters: List<FirTypeParameterRef>
     abstract override val status: FirDeclarationStatus
+    abstract override val isLocal: Boolean
     abstract override val deprecationsProvider: DeprecationsProvider
-    abstract override val typeParameters: List<FirTypeParameter>
+    abstract override val scopeProvider: FirScopeProvider
     abstract val name: Name
     abstract override val symbol: FirTypeAliasSymbol
     abstract val expandedTypeRef: FirTypeRef
@@ -49,9 +62,9 @@ abstract class FirTypeAlias : FirClassLikeDeclaration(), FirTypeParametersOwner 
 
     abstract override fun replaceAnnotations(newAnnotations: List<FirAnnotation>)
 
-    abstract override fun <D> transformStatus(transformer: FirTransformer<D>, data: D): FirTypeAlias
-
     abstract override fun <D> transformTypeParameters(transformer: FirTransformer<D>, data: D): FirTypeAlias
+
+    abstract override fun <D> transformStatus(transformer: FirTransformer<D>, data: D): FirTypeAlias
 
     abstract fun <D> transformExpandedTypeRef(transformer: FirTransformer<D>, data: D): FirTypeAlias
 

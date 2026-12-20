@@ -18,6 +18,7 @@ package org.jetbrains.kotlin.resolve.checkers
 
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.config.AnalysisFlags
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.*
@@ -45,6 +46,7 @@ import java.util.*
 
 private val implicitlyActualizedAnnotationFqn = StandardClassIds.Annotations.ImplicitlyActualizedByJvmDeclaration.asSingleFqName()
 
+@K1Deprecation
 class ExpectedActualDeclarationChecker(
     val moduleStructureOracle: ModuleStructureOracle,
     val argumentExtractors: Iterable<ActualAnnotationArgumentExtractor>
@@ -64,12 +66,10 @@ class ExpectedActualDeclarationChecker(
         if (declaration !is KtNamedDeclaration) return
         if (descriptor !is MemberDescriptor || DescriptorUtils.isEnumEntry(descriptor)) return
 
-        val checkActualModifier = !context.languageVersionSettings.getFlag(AnalysisFlags.multiPlatformDoNotCheckActual)
-
         if (descriptor.isExpect) {
             checkExpectedDeclarationHasProperActuals(
                 declaration, descriptor, context.trace,
-                checkActualModifier, context
+                checkActualModifier = true, context
             )
             checkOptInAnnotation(declaration, descriptor, descriptor, context)
         }
@@ -78,7 +78,6 @@ class ExpectedActualDeclarationChecker(
             checkActualDeclarationHasExpected(
                 declaration,
                 descriptor,
-                checkActualModifier,
                 context,
                 moduleVisibilityFilter = { it in allDependsOnModules }
             )
@@ -127,8 +126,8 @@ class ExpectedActualDeclarationChecker(
     ) {
         if (!context.languageVersionSettings.supportsFeature(LanguageFeature.MultiplatformRestrictions)) return
         val actualMembers = actuals
-            .filter { (compatibility, _) -> compatibility.isCompatibleOrWeaklyIncompatible }
-            .flatMap { (_, members) -> members }
+            .filter { [compatibility, _] -> compatibility.isCompatibleOrWeaklyIncompatible }
+            .flatMap { [_, members] -> members }
             .takeIf(List<MemberDescriptor>::isNotEmpty)
             ?: return
 
@@ -178,7 +177,7 @@ class ExpectedActualDeclarationChecker(
             atLeastWeaklyCompatibleActuals.filter { it.module in path.nodes }
         }
 
-        actualsByModulePath.forEach { (_, actualsInPath) ->
+        actualsByModulePath.forEach { [_, actualsInPath] ->
             if (actualsInPath.size > 1) {
                 trace.report(Errors.AMBIGUOUS_ACTUALS.on(
                     reportOn,
@@ -312,7 +311,6 @@ class ExpectedActualDeclarationChecker(
     private fun checkActualDeclarationHasExpected(
         reportOn: KtNamedDeclaration,
         descriptor: MemberDescriptor,
-        checkActualModifier: Boolean,
         context: DeclarationCheckerContext,
         moduleVisibilityFilter: ModuleFilter
     ) {
@@ -324,8 +322,8 @@ class ExpectedActualDeclarationChecker(
         checkAmbiguousExpects(compatibility, trace, reportOn, descriptor)
 
         // For top-level declaration missing actual error reported in Actual checker
-        if (checkActualModifier
-            && descriptor.containingDeclaration !is PackageFragmentDescriptor
+        if (
+            descriptor.containingDeclaration !is PackageFragmentDescriptor
             && compatibility.any { it.key.isCompatibleOrWeaklyIncompatible }
         ) {
             reportMissingActualModifier(descriptor, reportOn, trace)
@@ -352,7 +350,7 @@ class ExpectedActualDeclarationChecker(
             fun hasSingleActualSuspect(
                 expectedWithIncompatibility: Pair<MemberDescriptor, Map<Incompatible<MemberDescriptor>, Collection<MemberDescriptor>>>
             ): Boolean {
-                val (expectedMember, incompatibility) = expectedWithIncompatibility
+                val [expectedMember, incompatibility] = expectedWithIncompatibility
                 val actualMember = incompatibility.values.singleOrNull()?.singleOrNull()
                 return actualMember != null &&
                         actualMember.isExplicitActualDeclaration() &&
@@ -412,10 +410,10 @@ class ExpectedActualDeclarationChecker(
         descriptor: MemberDescriptor
     ) {
         val filesWithAtLeastWeaklyCompatibleExpects = compatibility.asSequence()
-            .filter { (compatibility, _) ->
+            .filter { [compatibility, _] ->
                 compatibility.isCompatibleOrWeaklyIncompatible
             }
-            .map { (_, members) -> members }
+            .map { [_, members] -> members }
             .flatten()
             .map { it.module }
             .sortedBy { it.name.asString() }

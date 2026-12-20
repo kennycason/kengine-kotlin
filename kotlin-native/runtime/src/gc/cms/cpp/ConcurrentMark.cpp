@@ -5,9 +5,8 @@
 
 #include "ConcurrentMark.hpp"
 
-#include "MarkAndSweepUtils.hpp"
-#include "GCStatistics.hpp"
-#include "Utils.hpp"
+#include "gc/MarkAndSweepUtils.hpp"
+#include "gc/GCStatistics.hpp"
 #include "GCImpl.hpp"
 
 using namespace kotlin;
@@ -18,6 +17,27 @@ class FlushActionActivator final : public mm::ExtraSafePointActionActivator<Flus
 
 } // namespace
 
+void gc::mark::ConcurrentMark::ThreadData::onSuspendForGC() noexcept {}
+
+bool gc::mark::ConcurrentMark::ThreadData::tryLockRootSet() noexcept {
+    bool expected = false;
+    bool locked = rootSetLocked_.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    if (locked) {
+        RuntimeLogDebug(
+                {kTagGC}, "Thread %" PRIuPTR " have exclusively acquired thread %" PRIuPTR "'s root set", konan::currentThreadId(),
+                threadData_.threadId());
+    }
+    return locked;
+}
+
+void gc::mark::ConcurrentMark::ThreadData::publish() noexcept {
+    threadData_.Publish();
+}
+
+void gc::mark::ConcurrentMark::ThreadData::clearMarkFlags() noexcept {
+    rootSetLocked_.store(false, std::memory_order_release);
+}
+
 void gc::mark::ConcurrentMark::ThreadData::ensureFlushActionExecuted() noexcept {
     flushAction_->ensureExecuted([this] { markQueue()->forceFlush(); });
 }
@@ -26,7 +46,7 @@ void gc::mark::ConcurrentMark::ThreadData::onSafePoint() noexcept {
     FlushActionActivator::doIfActive([this] { ensureFlushActionExecuted(); });
 }
 
-void gc::mark::ConcurrentMark::beginMarkingEpoch(gc::GCHandle gcHandle) {
+void gc::mark::ConcurrentMark::setupBeforeSTW(GCHandle gcHandle) {
     gcHandle_ = gcHandle;
 
     lockedMutatorsList_ = mm::ThreadRegistry::Instance().LockForIter();
@@ -40,14 +60,14 @@ void gc::mark::ConcurrentMark::endMarkingEpoch() {
     lockedMutatorsList_ = std::nullopt;
 }
 
-void gc::mark::ConcurrentMark::runMainInSTW() {
+void gc::mark::ConcurrentMark::markInSTW() {
     std::unique_lock markLock(markMutex_);
     ParallelProcessor::Worker mainWorker(*parallelProcessor_);
     GCLogDebug(gcHandle().getEpoch(), "Creating main (#0) mark worker");
 
     // create mutator mark queues
     for (auto& thread : *lockedMutatorsList_) {
-        thread.gc().impl().gc().mark().markQueue().construct(*parallelProcessor_);
+        thread.gc().impl().mark_.markQueue().construct(*parallelProcessor_);
     }
 
     completeMutatorsRootSet(mainWorker);
@@ -60,44 +80,45 @@ void gc::mark::ConcurrentMark::runMainInSTW() {
 
     // Mutator threads might release their internal batch at a pretty arbitrary moment (during a barrier execution with overflow).
     // So there are not so many reliable ways to track releases of new work.
-    // The number of batches sharad inside a parallel processor may only grow,
+    // The number of batches shared inside a parallel processor may only grow,
     // we use this number to decide when to finish the mark.
     auto everSharedBatches = parallelProcessor_->batchesEverShared();
-    size_t iter = 0;
-    bool terminateInSTW = false;
-    do {
-        GCLogDebug(gcHandle().getEpoch(), "Building mark closure (attempt #%zu)", iter);
+
+    bool terminateInSTW = true;
+    for (uint32_t iter = 0; iter < compiler::concurrentMarkMaxIterations(); ++iter) {
+        GCLogDebug(gcHandle().getEpoch(), "Building mark closure (attempt #%u)", iter);
         Mark<MarkTraits>(gcHandle(), mainWorker);
-
-        RuntimeCheck(iter <= compiler::concurrentMarkMaxIterations(), "Failed to terminate mark in STW in a single iteration");
-        ++iter;
-        if (iter == compiler::concurrentMarkMaxIterations()) {
-            GCLogWarning(gcHandle().getEpoch(), "Finishing mark closure in STW after (%zu concurrent attempts)", iter);
-            stopTheWorld(gcHandle(), "GC stop the world #2: concurrent mark took too long");
-            terminateInSTW = true;
+        if (tryTerminateMark(everSharedBatches)) {
+            terminateInSTW = false; // successfully terminated mark phase concurrently
+            break;
         }
-    } while (!tryTerminateMark(everSharedBatches));
+    }
+    if (terminateInSTW) {
+        GCLogWarning(gcHandle().getEpoch(), "Finishing mark closure in STW after %u concurrent attempts",
+            compiler::concurrentMarkMaxIterations());
+        stopTheWorld(gcHandle(), "GC stop the world: concurrent mark took too long");
+        flushMutatorQueues(); // No need for mark termination lock: STW is stronger than it
+        Mark<MarkTraits>(gcHandle(), mainWorker);
+        // Weak processing expects barriers in the correct state even in STW
+        barriers::switchToWeakProcessingBarriers();
+    }
 
-    // By this point mutator mark queues may not be populated anymore.
-    // However, some threads may still try to enqueue a marked object, before they observe the barrier disablement.
-    // Thus, mark queue destruction takes place only later below.
+    // By this point mutator mark queues cannot be populated anymore.
+    // However, some threads may still try to enqueue a marked object before they observe the barriers were disabled.
+    // Thus, mark queue destruction takes place only later below (in STW).
 
-    gc::processWeaks<DefaultProcessWeaksTraits>(gcHandle(), mm::SpecialRefRegistry::instance());
+    gc::processWeaks<DefaultProcessWeaksTraits>(gcHandle(), mm::ExternalRCRefRegistry::instance());
 
     if (!terminateInSTW) {
-        stopTheWorld(gcHandle(), "GC stop the world #2: prepare to sweep");
+        stopTheWorld(gcHandle(), "GC stop the world: prepare to sweep");
     }
 
     barriers::disableBarriers();
 
     for (auto& thread : *lockedMutatorsList_) {
-        thread.gc().impl().gc().mark().markQueue().destroy();
+        thread.gc().impl().mark_.markQueue().destroy();
     }
     endMarkingEpoch();
-}
-
-void gc::mark::ConcurrentMark::runOnMutator(mm::ThreadData&) {
-    // no-op
 }
 
 gc::GCHandle& gc::mark::ConcurrentMark::gcHandle() {
@@ -113,7 +134,7 @@ void gc::mark::ConcurrentMark::completeMutatorsRootSet(MarkTraits::MarkQueue& ma
 }
 
 void gc::mark::ConcurrentMark::tryCollectRootSet(mm::ThreadData& thread, MarkTraits::MarkQueue& markQueue) {
-    auto& gcData = thread.gc().impl().gc();
+    auto& gcData = thread.gc().impl().mark_;
     if (!gcData.tryLockRootSet()) return;
 
     GCLogDebug(gcHandle().getEpoch(), "Root set collection on thread %" PRIuPTR " for thread %" PRIuPTR, konan::currentThreadId(), thread.threadId());
@@ -130,7 +151,7 @@ bool gc::mark::ConcurrentMark::tryTerminateMark(std::size_t& everSharedBatches) 
     flushMutatorQueues();
 
     // After the mutators have been forced to flush their local queues,
-    // there is only on possibility for this counter to remain the same as on a previous iteration:
+    // there is only one possibility for this counter to remain the same as on a previous iteration:
     // 1. Mutator local queues are empty,
     // 2. AND were empty before the flush request was made,
     // 3. AND the last attempt at completing mark closure encountered 0 new objects // FIXME this is actually redundant
@@ -140,7 +161,7 @@ bool gc::mark::ConcurrentMark::tryTerminateMark(std::size_t& everSharedBatches) 
         parallelProcessor_->resetForNewWork();
         return false;
     }
-    RuntimeAssert(nowSharedBatches == everSharedBatches, "This number must decrease");
+    RuntimeAssert(nowSharedBatches == everSharedBatches, "This number must never decrease");
 
     barriers::switchToWeakProcessingBarriers();
     return true;
@@ -148,7 +169,7 @@ bool gc::mark::ConcurrentMark::tryTerminateMark(std::size_t& everSharedBatches) 
 
 void gc::mark::ConcurrentMark::flushMutatorQueues() noexcept {
     for (auto& mutator : *lockedMutatorsList_) {
-        mutator.gc().impl().gc().mark().flushAction_.construct();
+        mutator.gc().impl().mark_.flushAction_.construct();
     }
 
     {
@@ -158,7 +179,7 @@ void gc::mark::ConcurrentMark::flushMutatorQueues() noexcept {
         while (true) {
             bool allDone = true;
             for (auto& mutator : *lockedMutatorsList_) {
-                auto& markData = mutator.gc().impl().gc().mark();
+                auto& markData = mutator.gc().impl().mark_;
                 if (mutator.suspensionData().suspendedOrNative()) {
                     markData.ensureFlushActionExecuted();
                 } else if (!markData.flushAction_->executed()) {
@@ -172,13 +193,13 @@ void gc::mark::ConcurrentMark::flushMutatorQueues() noexcept {
 
     // It's guaranteed by the activator that no mutator thread would access somethingFlushed_ at this point.
     for (auto& mutator : *lockedMutatorsList_) {
-        mutator.gc().impl().gc().mark().flushAction_.destroy();
+        mutator.gc().impl().mark_.flushAction_.destroy();
     }
 }
 
 void gc::mark::ConcurrentMark::resetMutatorFlags() {
     for (auto& mut : *lockedMutatorsList_) {
-        mut.gc().impl().gc().clearMarkFlags();
+        mut.gc().impl().mark_.clearMarkFlags();
     }
 }
 

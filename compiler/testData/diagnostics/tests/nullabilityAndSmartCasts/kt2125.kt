@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 //KT-2125 Inconsistent error message on UNSAFE_CALL
 
 package e
@@ -11,3 +11,6 @@ fun main() {
     val bar = 2
     s.<!UNRESOLVED_REFERENCE!>bar<!>()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, localProperty, nullableType, propertyDeclaration,
+stringLiteral */

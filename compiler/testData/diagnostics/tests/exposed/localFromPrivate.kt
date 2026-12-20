@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class A {
     private open class B
     fun f() {
@@ -14,3 +14,6 @@ fun f(): Int {
     val x = object : D() { }
     return x.hashCode()
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, localClass, localProperty,
+nestedClass, propertyDeclaration */

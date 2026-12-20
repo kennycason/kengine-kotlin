@@ -24,6 +24,15 @@ import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedContainerSource
 
 /**
+ * Represents a backing field for a property.
+ *
+ * Notable properties:
+ * - [symbol] — the symbol which serves as a pointer to this backing field.
+ * - [propertySymbol] — the symbol of the property this backing field belongs to.
+ * - [returnTypeRef] — the type of the backing field.
+ * - [annotations] — annotations present on the backing field, if any.
+ * - [isLocal] — the backing field is considered local iff its owner property is local.
+ *
  * Generated from: [org.jetbrains.kotlin.fir.tree.generator.FirTree.backingField]
  */
 abstract class FirBackingField : FirVariable(), FirTypeParametersOwner, FirStatement {
@@ -31,12 +40,13 @@ abstract class FirBackingField : FirVariable(), FirTypeParametersOwner, FirState
     abstract override val moduleData: FirModuleData
     abstract override val origin: FirDeclarationOrigin
     abstract override val attributes: FirDeclarationAttributes
+    abstract override val isLocal: Boolean
     abstract override val returnTypeRef: FirTypeRef
     abstract override val receiverParameter: FirReceiverParameter?
     abstract override val deprecationsProvider: DeprecationsProvider
     abstract override val containerSource: DeserializedContainerSource?
     abstract override val dispatchReceiverType: ConeSimpleKotlinType?
-    abstract override val contextReceivers: List<FirContextReceiver>
+    abstract override val contextParameters: List<FirValueParameter>
     abstract override val name: Name
     abstract override val delegate: FirExpression?
     abstract override val isVar: Boolean
@@ -64,7 +74,7 @@ abstract class FirBackingField : FirVariable(), FirTypeParametersOwner, FirState
 
     abstract override fun replaceDeprecationsProvider(newDeprecationsProvider: DeprecationsProvider)
 
-    abstract override fun replaceContextReceivers(newContextReceivers: List<FirContextReceiver>)
+    abstract override fun replaceContextParameters(newContextParameters: List<FirValueParameter>)
 
     abstract override fun replaceDelegate(newDelegate: FirExpression?)
 
@@ -81,6 +91,8 @@ abstract class FirBackingField : FirVariable(), FirTypeParametersOwner, FirState
     abstract override fun <D> transformReturnTypeRef(transformer: FirTransformer<D>, data: D): FirBackingField
 
     abstract override fun <D> transformReceiverParameter(transformer: FirTransformer<D>, data: D): FirBackingField
+
+    abstract override fun <D> transformContextParameters(transformer: FirTransformer<D>, data: D): FirBackingField
 
     abstract override fun <D> transformDelegate(transformer: FirTransformer<D>, data: D): FirBackingField
 

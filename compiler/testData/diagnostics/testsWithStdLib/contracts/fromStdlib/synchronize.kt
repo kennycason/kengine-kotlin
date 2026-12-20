@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ReadDeserializedContracts +UseCallsInPlaceEffect
+// RUN_PIPELINE_TILL: CODEGEN
 
 fun test(lock: Any) {
     val x: Int
@@ -10,3 +9,6 @@ fun test(lock: Any) {
 
     x.inc()
 }
+
+/* GENERATED_FIR_TAGS: assignment, functionDeclaration, integerLiteral, lambdaLiteral, localProperty,
+propertyDeclaration */

@@ -1,8 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
-// FIR_IDENTICAL
-// LANGUAGE: +InlineClasses
 
 package kotlin.jvm
 
@@ -18,3 +15,5 @@ value class InternalConstructor internal constructor(val x: Int)
 value class ProtectedConstructor protected constructor(val x: Int)
 @JvmInline
 value class PrivateConstructor private constructor(val x: Int)
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, primaryConstructor, propertyDeclaration, value */

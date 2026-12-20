@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION -UNUSED_PARAMETER -UNUSED_VARIABLE -NULLABLE_INLINE_PARAMETER -CONFLICTING_JVM_DECLARATIONS
 
 <!NOTHING_TO_INLINE!>inline<!> fun test() {
@@ -28,3 +28,6 @@ inline fun test2(s : (Int) -> Int) {
 <!NOTHING_TO_INLINE!>inline<!> fun test2(s : ((Int) -> Int)?) {
 
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, inline, noinline, nullableType,
+typeWithExtension */

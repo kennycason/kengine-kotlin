@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-57889
 
 class SafeResult<S>
@@ -9,3 +9,6 @@ private fun <V> getNonEdt(): SafeResult<V> {
     checkNotEdt { return it }
     return SafeResult()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, inline, lambdaLiteral, nullableType,
+typeParameter */

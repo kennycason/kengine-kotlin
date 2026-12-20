@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_ANONYMOUS_PARAMETER
 
 class A {
@@ -36,3 +35,5 @@ class A {
             "" to { a, b, c, d -> }
         )
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, lambdaLiteral, propertyDeclaration, stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-127 Support extension functions in when expressions
 
 class Foo() {}
@@ -17,3 +17,6 @@ fun main() {
     command.equals1(null)
     command?.equals(null)
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, localProperty, nullableType,
+primaryConstructor, propertyDeclaration, safeCall */

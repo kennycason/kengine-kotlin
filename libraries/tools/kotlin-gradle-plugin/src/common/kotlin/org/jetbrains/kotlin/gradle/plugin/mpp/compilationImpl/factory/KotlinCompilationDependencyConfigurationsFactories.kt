@@ -5,33 +5,26 @@
 
 package org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.factory
 
-import org.gradle.api.artifacts.Configuration
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.Usage
 import org.jetbrains.kotlin.gradle.plugin.*
-import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinUsages
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinWithJavaTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.archive.usesPlatformKlibsOf
 import org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.DefaultKotlinCompilationConfigurationsContainer
 import org.jetbrains.kotlin.gradle.plugin.mpp.compilationImpl.KotlinCompilationConfigurationsContainer
-import org.jetbrains.kotlin.gradle.plugin.mpp.publishing.configureResourcesPublicationAttributes
-import org.jetbrains.kotlin.gradle.plugin.mpp.resources.KotlinTargetResourcesPublicationImpl.Companion.RESOURCES_PATH
-import org.jetbrains.kotlin.gradle.plugin.mpp.resources.resolve.KotlinTargetResourcesResolutionStrategy
 import org.jetbrains.kotlin.gradle.plugin.sources.METADATA_CONFIGURATION_NAME_SUFFIX
 import org.jetbrains.kotlin.gradle.utils.*
 
 internal sealed class DefaultKotlinCompilationDependencyConfigurationsFactory :
     KotlinCompilationImplFactory.KotlinCompilationDependencyConfigurationsFactory {
 
-    class WithRuntime(
-        private val withResourcesConfigurationExtending: (runtimeDependencyConfiguration: Configuration?, compileDependencyConfiguration: Configuration) -> (Configuration?) = { _, _ -> null },
-    ) : DefaultKotlinCompilationDependencyConfigurationsFactory() {
+    class WithRuntime : DefaultKotlinCompilationDependencyConfigurationsFactory() {
         override fun create(target: KotlinTarget, compilationName: String): KotlinCompilationConfigurationsContainer {
             return KotlinCompilationDependencyConfigurationsContainer(
                 target,
                 compilationName,
                 withRuntime = true,
-                withResourcesConfigurationExtending = withResourcesConfigurationExtending,
             )
         }
     }
@@ -54,7 +47,6 @@ internal object NativeKotlinCompilationDependencyConfigurationsFactory :
             naming = naming,
             withRuntime = false,
             withHostSpecificMetadata = true,
-            withResourcesConfigurationExtending = { _, compileDependencyConfiguration -> compileDependencyConfiguration },
             compileClasspathConfigurationName = naming.name("compileKlibraries")
         )
     }
@@ -72,6 +64,18 @@ internal class JvmWithJavaCompilationDependencyConfigurationsFactory(private val
             runtimeOnlyConfigurationName = javaSourceSet.runtimeOnlyConfigurationName,
             compileClasspathConfigurationName = javaSourceSet.compileClasspathConfigurationName,
             runtimeClasspathConfigurationName = javaSourceSet.runtimeClasspathConfigurationName
+        )
+    }
+}
+
+internal class AndroidCompilationDependencyConfigurationsFactory(
+    @Suppress("TYPEALIAS_EXPANSION_DEPRECATION") private val variant: DeprecatedAndroidBaseVariant,
+) : KotlinCompilationImplFactory.KotlinCompilationDependencyConfigurationsFactory {
+    override fun create(target: KotlinTarget, compilationName: String): KotlinCompilationConfigurationsContainer {
+        return KotlinCompilationDependencyConfigurationsContainer(
+            target = target, compilationName = compilationName, withRuntime = true,
+            compileClasspathConfigurationName = variant.compileConfiguration.name,
+            runtimeClasspathConfigurationName = variant.runtimeConfiguration.name
         )
     }
 }
@@ -95,7 +99,6 @@ private const val runtimeClasspath = "runtimeClasspath"
 
 private fun KotlinCompilationDependencyConfigurationsContainer(
     target: KotlinTarget, compilationName: String, withRuntime: Boolean, withHostSpecificMetadata: Boolean = false,
-    withResourcesConfigurationExtending: (runtimeDependencyConfiguration: Configuration?, compileDependencyConfiguration: Configuration) -> (Configuration?) = { _, _ -> null },
     naming: ConfigurationNaming = ConfigurationNaming.Default(target, compilationName),
     apiConfigurationName: String = naming.name(compilation, API),
     implementationConfigurationName: String = naming.name(compilation, IMPLEMENTATION),
@@ -109,7 +112,6 @@ private fun KotlinCompilationDependencyConfigurationsContainer(
         target.disambiguationClassifier,
         compilationName
     ),
-    resourcesPathConfigurationName: String = naming.name(RESOURCES_PATH),
 ): KotlinCompilationConfigurationsContainer {
     val compilationCoordinates =
         target.disambiguationClassifier?.let { "${it}/$compilationName" } ?: compilationName
@@ -118,17 +120,17 @@ private fun KotlinCompilationDependencyConfigurationsContainer(
     val deprecatedCompileConfiguration = target.project.configurations.findDependencyScope(
         ConfigurationNaming.Default(target, compilationName).name(COMPILE)
     )?.apply {
+        setInvisibleIfSupported()
         setupAsLocalTargetSpecificConfigurationIfSupported(target)
-        isVisible = false
         description = "Dependencies for $compilation (deprecated, use '${implementationConfigurationName} ' instead)."
     }
 
     val deprecatedRuntimeConfiguration = if (withRuntime) target.project.configurations.findDependencyScope(
         ConfigurationNaming.Default(target, compilationName).name(RUNTIME)
     )?.apply {
+        setInvisibleIfSupported()
         setupAsLocalTargetSpecificConfigurationIfSupported(target)
         deprecatedCompileConfiguration?.let { extendsFrom(it) }
-        isVisible = false
         description =
             "Runtime dependencies for $compilation (deprecated, use '${runtimeOnlyConfigurationName} ' instead)."
     } else null
@@ -136,98 +138,80 @@ private fun KotlinCompilationDependencyConfigurationsContainer(
     /* Actual configurations */
 
     val apiConfiguration = target.project.configurations.maybeCreateDependencyScope(apiConfigurationName).apply {
+        setInvisibleIfSupported()
         deprecatedCompileConfiguration?.let { extendsFrom(it) }
 
-        isVisible = false
         description = "API dependencies for '$compilationCoordinates'."
     }
 
     val implementationConfiguration = target.project.configurations
         .maybeCreateDependencyScope(implementationConfigurationName).apply {
+            setInvisibleIfSupported()
             extendsFrom(apiConfiguration)
             deprecatedCompileConfiguration?.let { extendsFrom(it) }
-            isVisible = false
             description = "Implementation only dependencies for '$compilationCoordinates'."
         }
 
     val compileOnlyConfiguration = target.project.configurations
         .maybeCreateDependencyScope(compileOnlyConfigurationName).apply {
+            setInvisibleIfSupported()
             setupAsLocalTargetSpecificConfigurationIfSupported(target)
-            attributes.setAttribute(Category.CATEGORY_ATTRIBUTE, target.project.categoryByName(Category.LIBRARY))
-            isVisible = false
+            attributes.attribute(Category.CATEGORY_ATTRIBUTE, target.project.categoryByName(Category.LIBRARY))
             description = "Compile only dependencies for '$compilationCoordinates'."
         }
 
     val runtimeOnlyConfiguration = target.project.configurations.maybeCreateDependencyScope(runtimeOnlyConfigurationName).apply {
-        isVisible = false
+        setInvisibleIfSupported()
         description = "Runtime only dependencies for '$compilationCoordinates'."
     }
 
     val compileDependencyConfiguration = target.project.configurations
         .maybeCreateResolvable(compileClasspathConfigurationName).apply {
+            setInvisibleIfSupported()
             extendsFrom(compileOnlyConfiguration, implementationConfiguration)
-            usesPlatformOf(target)
-            isVisible = false
-            attributes.setAttribute(Usage.USAGE_ATTRIBUTE, KotlinUsages.consumerApiUsage(target))
+            usesPlatformKlibsOf(target)
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, KotlinUsages.consumerApiUsage(target))
             if (target.platformType != KotlinPlatformType.androidJvm) {
-                attributes.setAttribute(Category.CATEGORY_ATTRIBUTE, target.project.categoryByName(Category.LIBRARY))
+                attributes.attribute(Category.CATEGORY_ATTRIBUTE, target.project.categoryByName(Category.LIBRARY))
             }
             description = "Compile classpath for '$compilationCoordinates'."
         }
 
     val runtimeDependencyConfiguration =
         if (withRuntime) target.project.configurations.maybeCreateResolvable(runtimeClasspathConfigurationName).apply {
+            setInvisibleIfSupported()
             extendsFrom(runtimeOnlyConfiguration, implementationConfiguration)
             deprecatedRuntimeConfiguration?.let { extendsFrom(it) }
-            usesPlatformOf(target)
-            isVisible = false
-            attributes.setAttribute(Usage.USAGE_ATTRIBUTE, KotlinUsages.consumerRuntimeUsage(target))
+            usesPlatformKlibsOf(target)
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, KotlinUsages.consumerRuntimeUsage(target))
             if (target.platformType != KotlinPlatformType.androidJvm) {
-                attributes.setAttribute(Category.CATEGORY_ATTRIBUTE, target.project.categoryByName(Category.LIBRARY))
+                attributes.attribute(Category.CATEGORY_ATTRIBUTE, target.project.categoryByName(Category.LIBRARY))
             }
             description = "Runtime classpath of '$compilationCoordinates'."
         } else null
 
     val hostSpecificMetadataConfiguration =
         if (withHostSpecificMetadata) target.project.configurations.maybeCreateResolvable(hostSpecificMetadataConfigurationName).apply {
-            isVisible = false
+            setInvisibleIfSupported()
             description = "Host-specific Metadata dependencies for '$compilationCoordinates'."
             extendsFrom(compileDependencyConfiguration)
             compileDependencyConfiguration.copyAttributesTo(
                 target.project.providers,
                 dest = this
             )
-            setAttribute(Usage.USAGE_ATTRIBUTE, target.project.usageByName(KotlinUsages.KOTLIN_METADATA))
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, target.project.usageByName(KotlinUsages.KOTLIN_METADATA))
         } else null
 
     val pluginConfiguration = target.project.configurations.maybeCreateResolvable(pluginConfigurationName).apply {
+        setInvisibleIfSupported()
         addGradlePluginMetadataAttributes(target.project)
 
         if (target.platformType == KotlinPlatformType.native) {
             extendsFrom(target.project.configurations.getByName(NATIVE_COMPILER_PLUGIN_CLASSPATH_CONFIGURATION_NAME))
-            isTransitive = false
         } else {
             extendsFrom(target.project.commonKotlinPluginClasspath)
         }
-        isVisible = false
         description = "Kotlin compiler plugins for $compilation"
-    }
-
-    val resourcesConfiguration = when (target.project.kotlinPropertiesProvider.mppResourcesResolutionStrategy) {
-        KotlinTargetResourcesResolutionStrategy.ResourcesConfiguration -> withResourcesConfigurationExtending(
-            runtimeDependencyConfiguration,
-            compileDependencyConfiguration,
-        )?.let { configurationToExtend ->
-            target.project.configurations.maybeCreateResolvable(resourcesPathConfigurationName).apply {
-                extendsFrom(configurationToExtend)
-                isVisible = false
-
-                configureResourcesPublicationAttributes(target)
-
-                description = "Kotlin resources for $compilation"
-            }
-        }
-        KotlinTargetResourcesResolutionStrategy.VariantReselection -> null
     }
 
     return DefaultKotlinCompilationConfigurationsContainer(
@@ -241,6 +225,5 @@ private fun KotlinCompilationDependencyConfigurationsContainer(
         runtimeDependencyConfiguration = runtimeDependencyConfiguration,
         hostSpecificMetadataConfiguration = hostSpecificMetadataConfiguration,
         pluginConfiguration = pluginConfiguration,
-        resourcesConfiguration = resourcesConfiguration,
     )
 }

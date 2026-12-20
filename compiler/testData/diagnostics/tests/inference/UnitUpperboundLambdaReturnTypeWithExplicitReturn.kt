@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-67688
 // DIAGNOSTICS: -FINAL_UPPER_BOUND
 
@@ -18,3 +18,5 @@ fun test(x: Boolean) {
             bar()
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, ifExpression, lambdaLiteral, typeConstraint, typeParameter */

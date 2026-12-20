@@ -1,10 +1,11 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-65349
 
 fun test(a1: String?) {
 
     val a2: String? = a1
     if (a2 != null) {
-        <!DEBUG_INFO_SMARTCAST!>a1<!>.length
+        a1<!UNSAFE_CALL!>.<!>length
     }
     if (a1 != null) {
         a2<!UNSAFE_CALL!>.<!>length
@@ -12,10 +13,10 @@ fun test(a1: String?) {
 
     val a3 = a1
     if (a3 != null) {
-        <!DEBUG_INFO_SMARTCAST!>a1<!>.length
+        a1.length
     }
     if (a1 != null) {
-        a3<!UNSAFE_CALL!>.<!>length
+        a3.length
     }
 }
 
@@ -31,9 +32,12 @@ fun test2(a1: Any) {
 
     val a3 = a1
     if (a3 is String) {
-        a1.<!UNRESOLVED_REFERENCE!>length<!>
+        a1.length
     }
     if (a1 is String) {
-        a3.<!UNRESOLVED_REFERENCE!>length<!>
+        a3.length
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, ifExpression, isExpression, localProperty, nullableType,
+propertyDeclaration, smartcast */

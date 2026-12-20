@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 <!WRONG_MODIFIER_CONTAINING_DECLARATION!>protected<!> enum class Test
 
 open class Foo {
@@ -6,3 +6,5 @@ open class Foo {
     private enum class Test2
     internal enum class Test3
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, enumDeclaration, nestedClass */

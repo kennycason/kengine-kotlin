@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
 // FILE: a/a.java
 package a;
@@ -26,7 +27,7 @@ public class d {
 // FILE: b.kt
 package test
 
-val x = d().<!MISSING_DEPENDENCY_CLASS!>getB<!>()
+val x = d().getB()
 
 // FILE: test/c.java
 package test;
@@ -45,3 +46,5 @@ fun foo() {
     a.<!UNRESOLVED_REFERENCE!>a<!>
     a.<!UNRESOLVED_REFERENCE!>a<!>()
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, localProperty, propertyDeclaration */

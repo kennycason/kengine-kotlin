@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // KT-3343 Type mismatch when function literal consists of try-catch with Int returning call, and Unit is expected
 
 fun main() {
@@ -24,3 +24,6 @@ fun print(obj: Any) {}
 fun String.prt(action : (String) -> Unit){
     action(this)
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, functionalType, integerLiteral, lambdaLiteral,
+localProperty, propertyDeclaration, stringLiteral, thisExpression, tryExpression */

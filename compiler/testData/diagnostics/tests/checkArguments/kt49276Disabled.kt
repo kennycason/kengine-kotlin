@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // LANGUAGE: +DisableCheckingChangedProgressionsResolve
 // WITH_STDLIB
 
@@ -36,3 +36,6 @@ fun main() {
 
     append4(1..10)    // warning
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, functionDeclaration, in, integerLiteral, nullableType,
+primaryConstructor, rangeExpression, starProjection, stringLiteral, typeConstraint, typeParameter */

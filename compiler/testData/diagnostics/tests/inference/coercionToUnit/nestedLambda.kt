@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 interface Context<T> {
     fun proceed(): T
 }
@@ -18,3 +17,6 @@ fun test(pipeline: A<Any, String>) {
         return@process processNested { proceed() }
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, interfaceDeclaration, lambdaLiteral, nullableType,
+typeConstraint, typeParameter, typeWithExtension */

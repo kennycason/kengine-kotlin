@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: StubElement.java
 public interface StubElement<T extends CharSequence> {}
@@ -17,3 +16,5 @@ fun foo(i: IStubFileElementType<*>) {
 }
 
 fun bar(w: StubElement<CharSequence>) {}
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaType, starProjection */

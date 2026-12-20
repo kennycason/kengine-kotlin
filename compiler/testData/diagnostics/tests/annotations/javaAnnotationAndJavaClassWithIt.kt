@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-56847
 // FILE: foo/TestTarget.java
 package foo;
@@ -26,3 +26,5 @@ package foo
 class AnotherTarget {
     fun hello() {}
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaType */

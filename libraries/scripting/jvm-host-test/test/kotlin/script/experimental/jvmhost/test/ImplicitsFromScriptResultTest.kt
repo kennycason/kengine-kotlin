@@ -5,7 +5,6 @@
 
 package kotlin.script.experimental.jvmhost.test
 
-import junit.framework.TestCase
 import kotlinx.coroutines.runBlocking
 import java.io.BufferedOutputStream
 import java.io.FileOutputStream
@@ -20,6 +19,8 @@ import kotlin.script.experimental.jvm.*
 import kotlin.script.experimental.jvm.impl.KJvmCompiledModuleInMemory
 import kotlin.script.experimental.jvm.impl.KJvmCompiledScript
 import kotlin.script.experimental.jvmhost.JvmScriptCompiler
+import kotlin.test.Test
+import kotlin.test.assertTrue
 
 /**
  * This test shows an ability of using KClasses loaded with classloaders
@@ -33,8 +34,9 @@ import kotlin.script.experimental.jvmhost.JvmScriptCompiler
  * in [ScriptCompilationConfiguration] for saving previous classes in
  * underlying module will be introduced.
  */
-class ImplicitsFromScriptResultTest : TestCase() {
+class ImplicitsFromScriptResultTest {
 
+    @Test
     fun testImplicits() {
         // the implementation of the Compiler Host doesn't work with IR - the inter-script symbol table
         // should be maintained to make it run (see latest REPL compiler implementations for details
@@ -127,14 +129,14 @@ class CompilerHost {
 
     private class SourceCodeTestImpl(number: Int, override val text: String) : SourceCode {
         override val name: String = "Line_$number"
-        override val locationId: String = "location_$number"
+        override val locationId: String = "$name.kts"
     }
 }
 
 class ClassWriter(private val outputDir: Path) {
     fun writeCompiledSnippet(snippet: KJvmCompiledScript) {
         val moduleInMemory = snippet.getCompiledModule() as KJvmCompiledModuleInMemory
-        moduleInMemory.compilerOutputFiles.forEach { (name, bytes) ->
+        moduleInMemory.compilerOutputFiles.forEach { [name, bytes] ->
             if (name.endsWith(".class")) {
                 writeClass(bytes, outputDir.resolve(name))
             }

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: JavaClass.java
 import org.jetbrains.annotations.NotNull;
 public class JavaClass {
@@ -11,3 +10,5 @@ public class JavaClass {
 fun bar() {
     JavaClass.add(ArrayList())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction */

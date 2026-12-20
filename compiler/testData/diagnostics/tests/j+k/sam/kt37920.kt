@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 // FILE: A.java
@@ -26,3 +26,6 @@ fun main() {
 }
 
 fun getCollection(): Collection<Int> = TODO()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, lambdaLiteral, localProperty,
+propertyDeclaration */

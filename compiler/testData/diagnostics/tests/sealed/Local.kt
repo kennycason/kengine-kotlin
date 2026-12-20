@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 typealias TA = Sealed
 
 sealed class Sealed {
@@ -15,3 +15,6 @@ sealed class Sealed {
     }
     val p: Sealed = object: <!SEALED_SUPERTYPE_IN_LOCAL_CLASS!>Sealed<!>() {}
 }
+
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, classDeclaration, functionDeclaration, localClass, localProperty,
+nestedClass, objectDeclaration, propertyDeclaration, sealed, typeAliasDeclaration */

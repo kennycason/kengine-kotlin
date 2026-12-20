@@ -13,6 +13,8 @@ import org.gradle.work.DisableCachingByDefault
 import org.jetbrains.kotlin.gradle.logging.kotlinInfo
 import org.jetbrains.kotlin.gradle.plugin.statistics.UrlRepoConfigurationMetrics
 import org.jetbrains.kotlin.gradle.plugin.statistics.UsesBuildFusService
+import org.jetbrains.kotlin.gradle.targets.js.internal.calculateDirHash
+import org.jetbrains.kotlin.gradle.targets.js.internal.toHex
 import org.jetbrains.kotlin.gradle.utils.getFile
 import org.jetbrains.kotlin.gradle.utils.mapOrNull
 import java.io.File
@@ -34,7 +36,7 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
     protected abstract val artifactName: String
 
     @get:Internal
-    protected val env: Provider<Env> = spec.produceEnv(project.providers)
+    protected val env: Provider<Env> = spec.env
 
     private val shouldDownload: Provider<Boolean> = env.map { it.download }
 
@@ -53,28 +55,23 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
     @get:Input
     internal val ivyDependencyProvider: Provider<String> = env.map { it.ivyDependency }
 
-    @Deprecated("Use ivyDependencyProvider instead. It uses Gradle Provider API.")
-    val ivyDependency: String
-        @Internal get() = ivyDependencyProvider.get()
-
     @get:Input
     @get:Optional
     val downloadBaseUrlProvider: Provider<String> = env.mapOrNull(project.providers) {
         it.downloadBaseUrl
     }
 
-    @Deprecated("Use downloadBaseUrlProvider instead. It uses Gradle Provider API.")
-    val downloadBaseUrl: String?
-        @Internal
-        get() = downloadBaseUrlProvider.orNull
+    @get:Input
+    val allowInsecureProtocol: Provider<Boolean> = env.map {
+        it.allowInsecureProtocol
+    }
 
     @get:OutputDirectory
-    internal val destinationProvider: RegularFileProperty = project.objects.fileProperty()
+    val destinationProvider: RegularFileProperty = project.objects.fileProperty()
         .fileProvider(env.map { it.dir })
-
-    @Deprecated("Use destinationProvider instead. It uses Gradle Provider API.")
-    val destination: File
-        @Internal get() = destinationProvider.getFile()
+        .also {
+            it.disallowChanges()
+        }
 
     @get:OutputFile
     val destinationHashFileProvider: RegularFileProperty = project.objects.fileProperty()
@@ -83,11 +80,9 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
                 val file = it.asFile
                 file.parentFile.resolve("${file.name}.hash")
             }
-        )
-
-    @Deprecated("Use destinationHashFileProvider instead. It uses Gradle Provider API.")
-    val destinationHashFile: File
-        @Internal get() = destinationHashFileProvider.getFile()
+        ).also {
+            it.disallowChanges()
+        }
 
     @Transient
     @get:Internal
@@ -117,7 +112,6 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
         }
     }
 
-    @Suppress("unused")
     @TaskAction
     fun exec() {
         if (!shouldDownload.get()) return
@@ -136,8 +130,10 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
     private fun <T> withUrlRepo(action: () -> T): T {
         val repo = downloadBaseUrlProvider.orNull?.let {
             project.repositories.ivy { repo ->
-                repo.name = "Distributions at ${it}"
+                repo.name = "Distributions at $it"
                 repo.url = URI(it)
+
+                repo.isAllowInsecureProtocol = allowInsecureProtocol.get()
 
                 repo.patternLayout {
                     it.artifact(artifactPattern)
@@ -159,22 +155,14 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
         fileHasher: FileHasher,
         extract: (File) -> Unit,
     ) {
-        var distHash: String? = null
-        val upToDate = destinationHashFile.let { file ->
-            if (file.exists()) {
-                file.useLines { seq ->
-                    val list = seq.first().split(" ")
-                    list.size == 3 &&
-                            list[0] == CACHE_VERSION &&
-                            list[1] == fileHasher.calculateDirHash(destination) &&
-                            list[2] == fileHasher.hash(dist).toByteArray().toHex().also { distHash = it }
-                }
-            } else false
-        }
+        val upToDate = isUpToDate(
+            destinationHashFile = destinationHashFile,
+            destination = destination,
+        )
 
-        if (upToDate) {
-            return
-        }
+        if (upToDate) return
+
+        logger.info("[$path] Extracting distribution ${dist.name} to $destination")
 
         if (destination.isDirectory) {
             destination.deleteRecursively()
@@ -187,8 +175,49 @@ abstract class AbstractSetupTask<Env : AbstractEnv, Spec : EnvSpec<Env>>(
                     " " +
                     fileHasher.calculateDirHash(destination)!! +
                     " " +
-                    (distHash ?: fileHasher.hash(dist).toByteArray().toHex())
+                    fileHasher.hash(dist).toByteArray().toHex()
         )
+    }
+
+    private fun isUpToDate(
+        destinationHashFile: File,
+        destination: File,
+    ): Boolean {
+        fun notUpToDate(reason: String): Boolean {
+            logger.info("[$path] ${destination.name} Not up-to-date: $reason")
+            return false
+        }
+
+        if (!destinationHashFile.exists()) {
+            return notUpToDate("no hash file $destinationHashFile")
+        }
+
+        val cacheData = destinationHashFile.useLines { seq ->
+            seq.firstOrNull().orEmpty().split(" ")
+        }
+
+        if (cacheData.size != 3) {
+            return notUpToDate("invalid format ${destinationHashFile.readText()}")
+        }
+
+        if (cacheData[0] != CACHE_VERSION) {
+            return notUpToDate("cache version mismatch ${cacheData[0]} != $CACHE_VERSION")
+        }
+
+        val expectedDestDirHash = cacheData[1]
+        val currentDestDirHash = fileHasher.calculateDirHash(destination)
+        if (expectedDestDirHash != currentDestDirHash) {
+            return notUpToDate("destination hash mismatch expected:$expectedDestDirHash != current:$currentDestDirHash")
+        }
+
+        val expectedDistHash = cacheData[2]
+        val currentDistHash = fileHasher.hash(dist).toByteArray().toHex()
+        if (expectedDistHash != currentDistHash) {
+            return notUpToDate("distribution hash mismatch expected:$expectedDistHash != current:$currentDistHash")
+        }
+
+        logger.info("[$path] Distribution is up-to-date at $destination")
+        return true
     }
 
     abstract fun extract(archive: File)

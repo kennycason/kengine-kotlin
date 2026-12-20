@@ -8,6 +8,7 @@ package org.jetbrains.kotlin.fir.scopes.impl
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.classId
+import org.jetbrains.kotlin.fir.declarations.utils.isStatic
 import org.jetbrains.kotlin.fir.declarations.utils.isSynthetic
 import org.jetbrains.kotlin.fir.isEnumEntries
 import org.jetbrains.kotlin.fir.resolve.ScopeSession
@@ -32,29 +33,46 @@ class FirClassDeclaredMemberScopeImpl(
     private val klass: FirClass,
     private val existingNamesForLazyNestedClassifierScope: List<Name>?,
 ) : FirClassDeclaredMemberScope(klass.classId) {
+    // Note: this kind of scope contains both static and non-static classifiers
+    // Some discussion about it can be found in KT-62023
     private val nestedClassifierScope: FirContainingNamesAwareScope? = if (existingNamesForLazyNestedClassifierScope != null) {
-        lazyNestedClassifierScope(useSiteSession, klass.symbol.classId, existingNamesForLazyNestedClassifierScope)
+        lazyNestedClassifierScope(useSiteSession, klass, existingNamesForLazyNestedClassifierScope)
     } else {
         useSiteSession.nestedClassifierScope(klass)
     }
 
-    private val callablesIndex: Map<Name, List<FirCallableSymbol<*>>> = run {
+    private class CallablesIndex(
+        val callablesByName: Map<Name, List<FirCallableSymbol<*>>>,
+        val hasStaticMembers: Boolean,
+    )
+
+    /**
+     * This index should be lazy to avoid SOE for Java classes as [FirClass.declarations] in this case may lead to it
+     *
+     * Issues: KT-72660
+     */
+    private val callablesIndex: CallablesIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val result = mutableMapOf<Name, MutableList<FirCallableSymbol<*>>>()
-        loop@ for (declaration in klass.declarations) {
-            if (declaration is FirCallableDeclaration) {
-                val name = when (declaration) {
-                    is FirConstructor -> SpecialNames.INIT
-                    is FirVariable -> when {
-                        declaration.isSynthetic || declaration.isEnumEntries(klass) && !klass.supportsEnumEntries -> continue@loop
-                        else -> declaration.name
-                    }
-                    is FirSimpleFunction -> declaration.name
-                    else -> continue@loop
+        var hasStatic = false
+        for (declaration in klass.declarations) {
+            if (declaration !is FirCallableDeclaration) continue
+
+            val name = when (declaration) {
+                is FirConstructor -> SpecialNames.INIT
+                is FirVariable -> when {
+                    declaration.isSynthetic || declaration.isEnumEntries(klass) && !klass.supportsEnumEntries -> continue
+                    else -> declaration.name
                 }
-                result.getOrPut(name) { mutableListOf() } += declaration.symbol
+
+                is FirNamedFunction -> declaration.name
+                else -> continue
             }
+
+            result.getOrPut(name) { mutableListOf() } += declaration.symbol
+            hasStatic = hasStatic || declaration.isStatic
         }
-        result
+
+        CallablesIndex(result, hasStatic)
     }
 
     private val FirClass.supportsEnumEntries get() = useSiteSession.enumEntriesSupport.canSynthesizeEnumEntriesFor(this)
@@ -76,7 +94,7 @@ class FirClassDeclaredMemberScopeImpl(
         name: Name,
         processor: (D) -> Unit
     ) {
-        val symbols = callablesIndex[name] ?: emptyList()
+        val symbols = callablesIndex.callablesByName[name] ?: emptyList()
         for (symbol in symbols) {
             if (symbol is D) {
                 processor(symbol)
@@ -92,12 +110,15 @@ class FirClassDeclaredMemberScopeImpl(
     }
 
     override fun getCallableNames(): Set<Name> {
-        return callablesIndex.keys
+        return callablesIndex.callablesByName.keys
     }
 
     override fun getClassifierNames(): Set<Name> {
         return nestedClassifierScope?.getClassifierNames().orEmpty()
     }
+
+    override val hasDefinitelyNoStaticMembers: Boolean
+        get() = !callablesIndex.hasStaticMembers
 
     @DelicateScopeAPI
     override fun withReplacedSessionOrNull(newSession: FirSession, newScopeSession: ScopeSession): FirClassDeclaredMemberScopeImpl {

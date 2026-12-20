@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // CHECK_TYPE_WITH_EXACT
 
 /* TESTS */
@@ -39,3 +39,7 @@ val Buildee<UserKlass>.typeInfoSourcingValue: UserKlass get() = UserKlass()
 var Buildee<UserKlass>.typeInfoSourcingVariable: UserKlass
     get() = UserKlass()
     set(value) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, getter, lambdaLiteral, localProperty,
+nullableType, propertyDeclaration, propertyWithExtensionReceiver, setter, stringLiteral, thisExpression, typeParameter,
+typeWithExtension */

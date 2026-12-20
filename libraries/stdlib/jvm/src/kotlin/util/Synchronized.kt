@@ -17,6 +17,7 @@ import kotlin.jvm.internal.unsafe.*
 public inline fun <R> synchronized(lock: Any, block: () -> R): R {
     contract {
         callsInPlace(block, InvocationKind.EXACTLY_ONCE)
+        returnsResultOf(block)
     }
 
     // Force the lock object into a local and use that local for monitor enter/exit.

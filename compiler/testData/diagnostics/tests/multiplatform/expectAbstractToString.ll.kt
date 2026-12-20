@@ -1,4 +1,8 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
+// LANGUAGE: -StrictEquals
+//  ^^^ KT-88389
+
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -20,3 +24,6 @@ actual value class C(actual val s: String) : B {
 
 @JvmInline
 actual value class D(actual val s: String) : B
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, interfaceDeclaration, override,
+primaryConstructor, propertyDeclaration, value */

@@ -20,18 +20,24 @@ import com.intellij.openapi.util.io.FileUtil.toSystemIndependentName
 import com.intellij.util.io.BooleanDataDescriptor
 import org.jetbrains.annotations.TestOnly
 import org.jetbrains.kotlin.build.GeneratedJvmClass
+import org.jetbrains.kotlin.build.report.debug
+import org.jetbrains.kotlin.incremental.DifferenceCalculatorForPackageFacade.Companion.getVisibleTypeAliasFqNames
+import org.jetbrains.kotlin.incremental.components.SubtypeTracker
 import org.jetbrains.kotlin.incremental.storage.*
 import org.jetbrains.kotlin.inline.InlineFunction
 import org.jetbrains.kotlin.inline.InlineFunctionOrAccessor
 import org.jetbrains.kotlin.inline.InlinePropertyAccessor
+import org.jetbrains.kotlin.library.metadata.KlibMetadataSerializerProtocol
 import org.jetbrains.kotlin.load.kotlin.header.KotlinClassHeader
 import org.jetbrains.kotlin.load.kotlin.incremental.components.IncrementalCache
 import org.jetbrains.kotlin.load.kotlin.incremental.components.JvmPackagePartProto
 import org.jetbrains.kotlin.metadata.ProtoBuf
+import org.jetbrains.kotlin.metadata.jvm.JvmProtoBuf
 import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmProtoBufUtil
 import org.jetbrains.kotlin.metadata.jvm.deserialization.ModuleMapping
 import org.jetbrains.kotlin.metadata.jvm.serialization.JvmStringTable
 import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.ClassIdBasedLocality
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.resolve.jvm.JvmClassName
 import java.io.File
@@ -43,9 +49,11 @@ open class IncrementalJvmCache(
     targetDataRoot: File,
     icContext: IncrementalCompilationContext,
     targetOutputDir: File?,
+    subtypeTracker: SubtypeTracker = SubtypeTracker.DoNothing,
 ) : AbstractIncrementalCache<JvmClassName>(
     workingDir = File(targetDataRoot, KOTLIN_CACHE_DIRECTORY_NAME),
     icContext,
+    subtypeTracker,
 ), IncrementalCache {
     companion object {
         private const val PROTO_MAP = "proto"
@@ -57,6 +65,8 @@ open class IncrementalJvmCache(
         private const val INLINE_FUNCTIONS = "inline-functions"
         private const val INTERNAL_NAME_TO_SOURCE = "internal-name-to-source"
         private const val JAVA_SOURCES_PROTO_MAP = "java-sources-proto-map"
+        private const val METADATA_MAP = "metadata"
+        private const val DIRTY_METADATA_MAP = "dirty-metadata"
 
         private const val MODULE_MAPPING_FILE_NAME = "." + ModuleMapping.MAPPING_FILE_EXT
     }
@@ -78,9 +88,17 @@ open class IncrementalJvmCache(
     // gradle only
     private val javaSourcesProtoMap = registerMap(JavaSourcesProtoMap(JAVA_SOURCES_PROTO_MAP.storageFile, icContext))
 
+    private val metadataMap = registerMap(MetadataMap(METADATA_MAP.storageFile, icContext))
+    private val dirtyMetadataMap = registerMap(DirtyMetadataMap(DIRTY_METADATA_MAP.storageFile, icContext))
+
+    // KMP only
+    private val protoDataProvider by lazy(LazyThreadSafetyMode.NONE) { ProtoDataProvider(KlibMetadataSerializerProtocol) }
+
     private val outputDir by lazy(LazyThreadSafetyMode.NONE) { requireNotNull(targetOutputDir) { "Target is expected to have output directory" } }
 
-    protected open fun debugLog(message: String) {}
+    protected open fun debugLog(message: String) {
+        icContext.reporter.debug { message }
+    }
 
     fun isTrackedFile(file: File) = sourceToClassesMap.contains(file)
 
@@ -99,6 +117,17 @@ open class IncrementalJvmCache(
     fun isMultifileFacade(className: JvmClassName): Boolean =
         className in multifileFacadeToParts
 
+    override fun markDirty(removedAndCompiledSources: Collection<File>) {
+        super.markDirty(removedAndCompiledSources)
+
+        val removedAndCompiledMetadata = removedAndCompiledSources.filter { source ->
+            metadataMap.keys.any { fragmentName ->
+                metadataMap[fragmentName, source] != null
+            }
+        }
+        dirtyMetadataMap.markDirty(removedAndCompiledMetadata)
+    }
+
     override fun getClassFilePath(internalClassName: String): String {
         return toSystemIndependentName(File(outputDir, "$internalClassName.class").normalize().absolutePath)
     }
@@ -109,14 +138,23 @@ open class IncrementalJvmCache(
     }
 
     fun saveModuleMappingToCache(sourceFiles: Collection<File>, file: File) {
+        saveModuleMappingToCache(sourceFiles, file.readBytes())
+    }
+
+    fun saveModuleMappingToCache(sourceFiles: Collection<File>, data: ByteArray) {
         val jvmClassName = JvmClassName.byInternalName(MODULE_MAPPING_FILE_NAME)
-        protoMap.storeModuleMapping(jvmClassName, file.readBytes())
+        protoMap.storeModuleMapping(jvmClassName, data)
         dirtyOutputClassesMap.notDirty(jvmClassName)
         sourceFiles.forEach { sourceToClassesMap.append(it, jvmClassName) }
     }
 
     open fun saveFileToCache(generatedClass: GeneratedJvmClass, changesCollector: ChangesCollector) {
         saveClassToCache(KotlinClassInfo.createFrom(generatedClass.outputClass), generatedClass.sourceFiles, changesCollector)
+    }
+
+    fun saveMetadataToCache(fragmentName: String, metadata: Map<File, ByteArray>, changesCollector: ChangesCollector) {
+        dirtyMetadataMap.notDirty(metadata.keys)
+        metadataMap.putAndCollect(fragmentName, metadata, changesCollector)
     }
 
     /**
@@ -139,17 +177,25 @@ open class IncrementalJvmCache(
             if (!icContext.useCompilerMapsOnly) internalNameToSource[className.internalName] = sourceFiles
         }
 
-        if (kotlinClassInfo.classId.isLocal) return
-
         when (kotlinClassInfo.classKind) {
             KotlinClassHeader.Kind.FILE_FACADE -> {
                 if (sourceFiles != null) {
-                    assert(sourceFiles.size == 1) { "Package part from several source files: $sourceFiles" }
+                    assert(sourceFiles.size <= 1) { "Package part from several source files: $sourceFiles" }
                 }
                 packagePartMap.addPackagePart(className)
 
                 protoMap.process(kotlinClassInfo, changesCollector)
                 if (!icContext.useCompilerMapsOnly) {
+                    val singleSourceFile = sourceFiles?.singleOrNull()
+                    if (singleSourceFile != null) {
+                        val packagePartProtoData = kotlinClassInfo.protoData as PackagePartProtoData
+                        val visibleTypeAliasFqNames = packagePartProtoData.getVisibleTypeAliasFqNames()
+                        if (visibleTypeAliasFqNames.isNotEmpty()) {
+                            sourceToTypealiasFqNameTwoWayMap[singleSourceFile] = visibleTypeAliasFqNames.toSet()
+                        } else {
+                            sourceToTypealiasFqNameTwoWayMap.remove(singleSourceFile)
+                        }
+                    }
                     constantsMap.process(kotlinClassInfo, changesCollector)
                     inlineFunctionsMap.process(kotlinClassInfo, changesCollector)
                 }
@@ -179,7 +225,7 @@ open class IncrementalJvmCache(
             }
             KotlinClassHeader.Kind.MULTIFILE_CLASS_PART -> {
                 if (sourceFiles != null) {
-                    assert(sourceFiles.size == 1) { "Multifile class part from several source files: $sourceFiles" }
+                    assert(sourceFiles.size <= 1) { "Multifile class part from several source files: $sourceFiles" }
                 }
                 packagePartMap.addPackagePart(className)
                 partToMultifileFacade[className] = kotlinClassInfo.multifileClassName!!
@@ -190,7 +236,16 @@ open class IncrementalJvmCache(
                 }
             }
             KotlinClassHeader.Kind.CLASS -> {
-                addToClassStorage(kotlinClassInfo.protoData as ClassProtoData, sourceFiles?.let { sourceFiles.single() }, icContext.useCompilerMapsOnly)
+                val classProtoData = kotlinClassInfo.protoData as ClassProtoData
+                // Regenerated copies of anonymous objects from inline functions can have inconsistent source file
+                // attribution between incremental and clean builds, so we only record hierarchy data for them
+                // to avoid mappings dump mismatches.
+                val isAnonymousObjectCopy = classProtoData.proto.hasExtension(JvmProtoBuf.anonymousObjectOriginName)
+                if (isAnonymousObjectCopy) {
+                    recordClassHierarchyData(classProtoData)
+                } else {
+                    addToClassStorage(classProtoData, sourceFiles?.singleOrNull(), icContext.useCompilerMapsOnly)
+                }
 
                 protoMap.process(kotlinClassInfo, changesCollector)
 
@@ -218,6 +273,7 @@ open class IncrementalJvmCache(
             internalNameToSource[className.internalName] = sourceFiles
         }
 
+        @OptIn(ClassIdBasedLocality::class)
         if (classId.isLocal) return
 
         val newProtoData = ClassProtoData(classProto, stringTable.toNameResolver())
@@ -281,7 +337,7 @@ open class IncrementalJvmCache(
             removedParts.add(dirtyClass.internalName)
         }
 
-        for ((facade, removedParts) in facadesWithRemovedParts.entries) {
+        for ([facade, removedParts] in facadesWithRemovedParts.entries) {
             val allParts = multifileFacadeToParts[facade] ?: continue
             val notRemovedParts = allParts.filter { it !in removedParts }
 
@@ -309,6 +365,12 @@ open class IncrementalJvmCache(
         removeAllFromClassStorage(dirtyClasses.map { it.fqNameForClassNameWithoutDollars }, changesCollector, icContext.useCompilerMapsOnly)
 
         dirtyOutputClassesMap.clear()
+
+        val dirtySources = dirtyMetadataMap.getDirtySources()
+        for (fragmentName in metadataMap.keys) {
+            metadataMap.remove(fragmentName, dirtySources, changesCollector)
+        }
+        dirtyMetadataMap.clear()
     }
 
     override fun getObsoletePackageParts(): Collection<String> {
@@ -341,6 +403,13 @@ open class IncrementalJvmCache(
 
     override fun getModuleMappingData(): ByteArray? {
         return protoMap[JvmClassName.byInternalName(MODULE_MAPPING_FILE_NAME)]?.bytes
+    }
+
+    override fun getMetadata(fragmentName: String): Map<File, ByteArray> {
+        val metadata = metadataMap[fragmentName] ?: return emptyMap()
+        val dirtySources = dirtyMetadataMap.getDirtySources()
+
+        return if (dirtySources.isEmpty()) metadata else metadata.filterKeys { it !in dirtySources }
     }
 
     private inner class ProtoMap(
@@ -608,6 +677,100 @@ open class IncrementalJvmCache(
 
         override fun dumpValue(value: Map<InlineFunctionOrAccessor, Long>): String =
             value.mapKeys { it.key.jvmMethodSignature.asString() }.dumpMap { java.lang.Long.toHexString(it) }
+    }
+
+    private inner class MetadataMap(
+        storageFile: File,
+        icContext: IncrementalCompilationContext,
+    ) : BasicStringMap<Map<File, ByteArray>>(
+        storageFile,
+        MapExternalizer(icContext.fileDescriptorForSourceFiles, ByteArrayExternalizer),
+        icContext,
+    ) {
+        operator fun get(key: String, file: File): ByteArray? = storage[key]?.get(file)
+
+        @Synchronized
+        fun putAndCollect(key: String, entries: Map<File, ByteArray>, changesCollector: ChangesCollector) {
+            if (entries.isEmpty()) return
+
+            val old = storage[key]
+            for ([file, newBytes] in entries) {
+                collectChanges(file, old?.get(file), newBytes, changesCollector)
+            }
+
+            val merged = old?.let { HashMap(it) } ?: HashMap(entries.size)
+            merged.putAll(entries)
+
+            storage[key] = merged
+
+            for ([file, _] in entries) {
+                debugLog("[$key] Saved metadata for file: ${file.path}")
+            }
+        }
+
+        @Synchronized
+        fun remove(key: String, files: Collection<File>, changesCollector: ChangesCollector) {
+            val inner = storage[key] ?: return
+
+            val filesToRemove = files.filterTo(hashSetOf()) { it in inner }
+            if (filesToRemove.isEmpty()) return
+
+            for (file in filesToRemove) {
+                collectChanges(file, inner.getValue(file), null, changesCollector)
+            }
+
+            val merged = HashMap(inner).apply { keys.removeAll(filesToRemove) }
+
+            if (merged.isEmpty()) {
+                storage.remove(key)
+            } else {
+                storage[key] = merged
+            }
+
+            for (file in filesToRemove) {
+                debugLog("[$key] Removed metadata for file: ${file.path}")
+            }
+        }
+
+        private fun collectChanges(sourceFile: File, oldBytes: ByteArray?, newBytes: ByteArray?, changesCollector: ChangesCollector) {
+            if (oldBytes != null && newBytes != null && oldBytes.contentEquals(newBytes)) return
+
+            val oldProtoMap = oldBytes?.let { protoDataProvider(sourceFile, it) } ?: emptyMap()
+            val newProtoMap = newBytes?.let { protoDataProvider(sourceFile, it) } ?: emptyMap()
+
+            for (classId in oldProtoMap.keys + newProtoMap.keys) {
+                changesCollector.collectProtoChanges(oldProtoMap[classId], newProtoMap[classId])
+            }
+        }
+
+        override fun dumpValue(value: Map<File, ByteArray>): String =
+            value.entries.sortedBy { it.key.path }
+                .joinToString(", ", "{", "}") { "${it.key} -> ${java.lang.Long.toHexString(it.value.md5())}" }
+    }
+
+    /**
+     * The source files whose entries in [MetadataMap] are stale, in the same way [dirtyOutputClassesMap] tracks stale class files.
+     */
+    private inner class DirtyMetadataMap(
+        storageFile: File,
+        icContext: IncrementalCompilationContext,
+    ) : AbstractBasicMap<File, Boolean>(storageFile, icContext.fileDescriptorForSourceFiles, BooleanDataDescriptor.INSTANCE, icContext) {
+        @Synchronized
+        fun markDirty(sourceFiles: Collection<File>) {
+            for (sourceFile in sourceFiles) {
+                this[sourceFile] = true
+            }
+        }
+
+        @Synchronized
+        fun notDirty(sourceFiles: Collection<File>) {
+            for (sourceFile in sourceFiles) {
+                remove(sourceFile)
+            }
+        }
+
+        @Synchronized
+        fun getDirtySources(): Set<File> = keys
     }
 
     private fun KotlinClassInfo.scopeFqName() = when (classKind) {

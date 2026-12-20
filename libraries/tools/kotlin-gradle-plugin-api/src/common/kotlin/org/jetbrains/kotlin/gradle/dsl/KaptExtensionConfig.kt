@@ -6,6 +6,7 @@
 package org.jetbrains.kotlin.gradle.dsl
 
 import org.gradle.api.Action
+import org.gradle.api.provider.Property
 
 /**
  * A plugin DSL extension for configuring kapt annotation processing.
@@ -69,6 +70,17 @@ interface KaptExtensionConfig {
      * Default: `false`
      */
     var stripMetadata: Boolean
+
+    /**
+     * Selects how kapt generates Java stubs.
+     *
+     * Possible values: [KaptStubGenerationScheme.JTREE], [KaptStubGenerationScheme.DIRECT].
+     * [KaptStubGenerationScheme.JTREE] is the historical scheme that uses javac AST and will be deprecated eventually.
+     * [KaptStubGenerationScheme.DIRECT] is a new experimental scheme that generates Java text directly.
+     *
+     * Default: [KaptStubGenerationScheme.JTREE]
+     */
+    val stubGenerationScheme: Property<KaptStubGenerationScheme>
 
     /**
      * Shows annotation processor statistics in the verbose kapt log output.
@@ -145,21 +157,24 @@ interface KaptExtensionConfig {
 }
 
 /**
+ * Selects how kapt generates Java stubs.
+ */
+enum class KaptStubGenerationScheme {
+    /**
+     * Generates Java stubs as text directly.
+     */
+    DIRECT,
+
+    /**
+     * Generates Java stubs through javac AST.
+     */
+    JTREE,
+}
+
+/**
  * A DSL to specify arguments that are used during kapt processing.
  */
 interface KaptArguments {
-
-    /**
-     * Adds argument with the specified name and values.
-     *
-     * Expected [name] and [values] type is [String].
-     */
-    @Deprecated(
-        message = "This function with Any parameters is scheduled for removal in Kotlin 2.2. Consider migrating to the function with String parameters.",
-        replaceWith = ReplaceWith("arg(name.toString(), *values.map { it.toString() }.toTypedArray())")
-    )
-    fun arg(name: Any, vararg values: Any)
-
     /**
      * Adds argument with the specified name and values.
      */
@@ -170,33 +185,10 @@ interface KaptArguments {
  * A DSL to specify javac options that are used during kapt processing.
  */
 interface KaptJavacOption {
-
-    /**
-     * Adds an option with name and value.
-     *
-     * Expected [name] and [value] type is [String].
-     */
-    @Deprecated(
-        message = "This function with Any parameters is scheduled for removal in Kotlin 2.2. Consider migrating to the function with String parameters.",
-        replaceWith = ReplaceWith("option(name.toString(), value.toString())")
-    )
-    fun option(name: Any, value: Any)
-
     /**
      * Adds an option with name and value.
      */
     fun option(name: String, value: String)
-
-    /**
-     * Adds an option with name only.
-     *
-     * Expected [name] type is [String].
-     */
-    @Deprecated(
-        message = "This function with Any parameter is scheduled for removal in Kotlin 2.2. Consider migrating to the function with String parameter.",
-        replaceWith = ReplaceWith("option")
-    )
-    fun option(name: Any)
 
     /**
      * Adds an option with name only.

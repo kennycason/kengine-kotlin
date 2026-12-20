@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // FILE: Key.java
 public interface Key<E> {}
@@ -23,3 +23,6 @@ fun foo(k: Key<Boolean>, a: NonGenericClassWithRawSuperType, b: GenericClass<*>)
         b.getUserData<Boolean>(k)
     }
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, ifExpression, isExpression, javaType, smartcast,
+starProjection */

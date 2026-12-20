@@ -1,6 +1,8 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 
 object Rem {
-    <!FORBIDDEN_BINARY_MOD!>operator<!> fun mod(x: Int) {}
-    <!FORBIDDEN_BINARY_MOD!>operator<!> fun modAssign(x: Int) {}
+    <!INAPPLICABLE_OPERATOR_MODIFIER!>operator<!> fun mod(x: Int) {}
+    <!INAPPLICABLE_OPERATOR_MODIFIER!>operator<!> fun modAssign(x: Int) {}
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, objectDeclaration, operator */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: use.kt
 package one
@@ -28,3 +28,5 @@ package one;
 
 public class Child2 extends SuperJava implements Cloneable {
 }
+
+/* GENERATED_FIR_TAGS: asExpression, functionDeclaration, ifExpression, javaType, localProperty, propertyDeclaration */

@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: JavaClass.java
 public class JavaClass {
@@ -27,3 +27,6 @@ fun main() {
     JavaClass.id1Out(outBar()).x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x
     JavaClass.id2Out(outBar()).x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x
 }
+
+/* GENERATED_FIR_TAGS: capturedType, flexibleType, functionDeclaration, interfaceDeclaration, javaFunction, out,
+propertyDeclaration, starProjection, typeConstraint, typeParameter */

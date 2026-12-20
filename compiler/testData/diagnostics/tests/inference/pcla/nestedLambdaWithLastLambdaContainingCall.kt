@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 class Controller<T> {
     fun yield(t: T) {}
@@ -17,3 +17,6 @@ fun main() {
 
 fun myLet(x: () -> Unit) {}
 fun <E> myRun(x: () -> E) {}
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, functionalType, lambdaLiteral, nullableType, stringLiteral,
+suspend, typeParameter, typeWithExtension */

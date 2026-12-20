@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: JavaClass.java
 public class JavaClass extends ContainerType<Container<JavaClass.Nested>> {
     public static class Nested extends Container<String> {}
@@ -21,3 +20,5 @@ public class Usage {
 fun main() {
     Usage.foo().hashCode()
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction */

@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 class C<T>(val value: T?)
 
 fun <T> assignable(x: () -> T) {}
@@ -12,3 +11,7 @@ fun <V> foo(t: C<out Any>, v: C<out V>) {
         assignable<V?> { t.value }
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, classDeclaration, equalityExpression, functionDeclaration, functionalType,
+ifExpression, intersectionType, lambdaLiteral, nullableType, outProjection, primaryConstructor, propertyDeclaration,
+smartcast, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 @RequiresOptIn
 annotation class Boom
@@ -17,3 +17,5 @@ open class B {
 
 @OptIn(Boom2::class)
 class E2 : B.C() {}
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, nestedClass */

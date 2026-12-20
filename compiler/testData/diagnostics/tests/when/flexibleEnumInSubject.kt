@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-56942
 // FILE: EnumJava.java
 public enum EnumJava {
@@ -49,3 +49,6 @@ fun test_2(ejp: EnumJava, ekp: EnumKotlin) {
 
     <!NO_ELSE_IN_WHEN!>when<!> (EnumKotlin.provide()) {}
 }
+
+/* GENERATED_FIR_TAGS: companionObject, enumDeclaration, enumEntry, equalityExpression, functionDeclaration,
+javaProperty, javaType, objectDeclaration, whenExpression, whenWithSubject */

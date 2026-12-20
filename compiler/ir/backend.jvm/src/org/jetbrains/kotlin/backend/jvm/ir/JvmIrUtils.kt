@@ -5,71 +5,70 @@
 
 package org.jetbrains.kotlin.backend.jvm.ir
 
-import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.backend.common.lower.at
 import org.jetbrains.kotlin.backend.common.lower.irNot
 import org.jetbrains.kotlin.backend.jvm.*
 import org.jetbrains.kotlin.codegen.ASSERTIONS_DISABLED_FIELD_NAME
 import org.jetbrains.kotlin.codegen.AsmUtil
+import org.jetbrains.kotlin.codegen.inline.classFileContainsMethod
 import org.jetbrains.kotlin.codegen.inline.coroutines.FOR_INLINE_SUFFIX
 import org.jetbrains.kotlin.codegen.mangleNameIfNeeded
 import org.jetbrains.kotlin.codegen.state.JvmBackendConfig
 import org.jetbrains.kotlin.config.JvmDefaultMode
 import org.jetbrains.kotlin.config.LanguageFeature
-import org.jetbrains.kotlin.descriptors.ClassKind
-import org.jetbrains.kotlin.descriptors.DeclarationDescriptorWithSource
-import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
-import org.jetbrains.kotlin.descriptors.Modality
-import org.jetbrains.kotlin.descriptors.deserialization.PLATFORM_DEPENDENT_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.config.isKotlinValhallaValueClass
+import org.jetbrains.kotlin.descriptors.*
+import org.jetbrains.kotlin.descriptors.annotations.KotlinRetention
 import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.IrElement
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.PsiIrFileEntry
-import org.jetbrains.kotlin.ir.builders.IrBuilderWithScope
+import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.buildField
 import org.jetbrains.kotlin.ir.builders.declarations.buildProperty
-import org.jetbrains.kotlin.ir.builders.irCall
-import org.jetbrains.kotlin.ir.builders.irExprBody
-import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.declarations.lazy.IrLazyClass
-import org.jetbrains.kotlin.ir.declarations.lazy.IrMaybeDeserializedClass
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetFieldImpl
+import org.jetbrains.kotlin.ir.overrides.isEffectivelyPrivate
+import org.jetbrains.kotlin.ir.symbols.IrEnumEntrySymbol
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrVariableSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
+import org.jetbrains.kotlin.ir.util.getArrayElementType
+import org.jetbrains.kotlin.ir.util.isBoxedArray
+import org.jetbrains.kotlin.ir.util.isSubtypeOf
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.load.java.JavaDescriptorVisibilities
 import org.jetbrains.kotlin.load.java.JvmAbi
 import org.jetbrains.kotlin.load.kotlin.FacadeClassSource
 import org.jetbrains.kotlin.load.kotlin.JvmPackagePartSource
-import org.jetbrains.kotlin.metadata.jvm.deserialization.JvmProtoBufUtil
-import org.jetbrains.kotlin.name.ClassId
-import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_DEFAULT_FQ_NAME
-import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_DEFAULT_NO_COMPATIBILITY_FQ_NAME
-import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_DEFAULT_WITH_COMPATIBILITY_FQ_NAME
-import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME
+import org.jetbrains.kotlin.name.JvmStandardClassIds.JVM_SYNTHETIC_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.resolve.DescriptorUtils
+import org.jetbrains.kotlin.resolve.JVM_NAME_ANNOTATION_FQ_NAME
 import org.jetbrains.kotlin.resolve.jvm.AsmTypes
-import org.jetbrains.kotlin.resolve.multiplatform.OptionalAnnotationUtil
-import org.jetbrains.kotlin.resolve.source.PsiSourceElement
 import org.jetbrains.kotlin.utils.DFS
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import org.jetbrains.org.objectweb.asm.Type
 import org.jetbrains.org.objectweb.asm.commons.Method
 import java.io.File
+import java.lang.annotation.RetentionPolicy
+
+fun IrClass.isKotlinValhallaValueClass(languageVersionSettings: LanguageVersionSettings): Boolean =
+    valueClassRepresentation.isKotlinValhallaValueClass(languageVersionSettings)
 
 fun IrDeclaration.getJvmNameFromAnnotation(): String? {
-    // TODO lower @JvmName?
-    val const = getAnnotation(DescriptorUtils.JVM_NAME)?.getValueArgument(0) as? IrConst ?: return null
-    val value = const.value as? String ?: return null
+    // TODO lower @JvmName and @JvmExposeBoxed?
+    val value = getAnnotation(DescriptorUtils.JVM_NAME)?.getConstArgument<String>(JvmName::name.name)
+        ?: getJvmNameFromJvmExposeBoxedAnnotation()
+        ?: return null
     return when (origin) {
         IrDeclarationOrigin.FUNCTION_FOR_DEFAULT_PARAMETER -> "$value\$default"
         JvmLoweredDeclarationOrigin.FOR_INLINE_STATE_MACHINE_TEMPLATE,
@@ -78,32 +77,18 @@ fun IrDeclaration.getJvmNameFromAnnotation(): String? {
     }
 }
 
-fun IrFunction.isSimpleFunctionCompiledToJvmDefault(jvmDefaultMode: JvmDefaultMode): Boolean {
-    return (this as? IrSimpleFunction)?.isCompiledToJvmDefault(jvmDefaultMode) == true
+fun IrDeclaration.getJvmNameFromJvmExposeBoxedAnnotation(): String? {
+    @OptIn(ExperimentalStdlibApi::class)
+    val value = getAnnotation(JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME)?.getConstArgument<String>(JvmExposeBoxed::jvmName.name) ?: return null
+    return value.ifEmpty { null }
 }
-
-fun IrSimpleFunction.isCompiledToJvmDefault(jvmDefaultMode: JvmDefaultMode): Boolean {
-    assert(!isFakeOverride && parentAsClass.isInterface && modality != Modality.ABSTRACT) {
-        "`isCompiledToJvmDefault` should be called on non-fakeoverrides and non-abstract methods from interfaces ${ir2string(this)}"
-    }
-    if (origin == IrDeclarationOrigin.IR_EXTERNAL_JAVA_DECLARATION_STUB) return false
-    if (hasJvmDefault()) return true
-    when (val klass = parentAsClass) {
-        is IrLazyClass -> klass.classProto?.let {
-            return JvmProtoBufUtil.isNewPlaceForBodyGeneration(it)
-        }
-        is IrMaybeDeserializedClass -> return klass.isNewPlaceForBodyGeneration
-    }
-    return jvmDefaultMode.isEnabled
-}
-
-fun IrFunction.hasJvmDefault(): Boolean = propertyIfAccessor.hasAnnotation(JVM_DEFAULT_FQ_NAME)
-fun IrClass.hasJvmDefaultNoCompatibilityAnnotation(): Boolean = hasAnnotation(JVM_DEFAULT_NO_COMPATIBILITY_FQ_NAME)
-fun IrClass.hasJvmDefaultWithCompatibilityAnnotation(): Boolean = hasAnnotation(JVM_DEFAULT_WITH_COMPATIBILITY_FQ_NAME)
-fun IrFunction.hasPlatformDependent(): Boolean = propertyIfAccessor.hasAnnotation(PLATFORM_DEPENDENT_ANNOTATION_FQ_NAME)
 
 fun IrFunction.getJvmVisibilityOfDefaultArgumentStub() =
-    if (DescriptorVisibilities.isPrivate(visibility) || isInlineOnly()) JavaDescriptorVisibilities.PACKAGE_VISIBILITY else DescriptorVisibilities.PUBLIC
+    when {
+        DescriptorVisibilities.isPrivate(visibility) || isInlineOnly() -> JavaDescriptorVisibilities.PACKAGE_VISIBILITY
+        visibility == DescriptorVisibilities.INTERNAL -> DescriptorVisibilities.INTERNAL
+        else -> DescriptorVisibilities.PUBLIC
+    }
 
 fun IrDeclaration.isInCurrentModule(): Boolean =
     getPackageFragment() is IrFile
@@ -184,13 +169,13 @@ fun createDelegatingCallWithPlaceholderTypeArguments(
 fun IrMemberAccessExpression<IrFunctionSymbol>.copyFromWithPlaceholderTypeArguments(
     existingCall: IrMemberAccessExpression<IrFunctionSymbol>, irBuiltIns: IrBuiltIns
 ) {
-    copyValueArgumentsFrom(existingCall, this.symbol.owner, receiversAsArguments = true, argumentsAsReceivers = false)
+    arguments.assignFrom(existingCall.arguments)
     var offset = 0
     existingCall.symbol.owner.parentAsClass.typeParameters.forEach { _ ->
-        putTypeArgument(offset++, createPlaceholderAnyNType(irBuiltIns))
+        typeArguments[offset++] = createPlaceholderAnyNType(irBuiltIns)
     }
-    for (i in 0 until existingCall.typeArgumentsCount) {
-        putTypeArgument(i + offset, existingCall.getTypeArgument(i))
+    for (i in existingCall.typeArguments.indices) {
+        typeArguments[i + offset] = existingCall.typeArguments[i]
     }
 }
 
@@ -234,37 +219,68 @@ fun IrSimpleFunction.copyCorrespondingPropertyFrom(source: IrSimpleFunction) {
     }.symbol
 }
 
-fun IrProperty.needsAccessor(accessor: IrSimpleFunction): Boolean = when {
+fun IrProperty.hasJvmFieldAnnotation(): Boolean = backingField?.hasAnnotation(JvmAbi.JVM_FIELD_ANNOTATION_FQ_NAME) == true
+
+private fun IrProperty.resolvesToPropertyWithJvmField(): Boolean = resolveFakeOverride()?.hasJvmFieldAnnotation() == true
+
+fun IrProperty.accessorShouldBeUsed(accessor: IrSimpleFunction): Boolean = when {
     // Properties in annotation classes become abstract methods named after the property.
     (parent as? IrClass)?.kind == ClassKind.ANNOTATION_CLASS -> true
-    // Multi-field value class accessors must always be added.
-    accessor.isGetter && accessor.contextReceiverParametersCount == 0 && accessor.extensionReceiverParameter == null &&
-            accessor.returnType.needsMfvcFlattening() -> true
-    accessor.isSetter && accessor.contextReceiverParametersCount == 0 && accessor.extensionReceiverParameter == null &&
-            accessor.valueParameters.single().type.needsMfvcFlattening() -> true
     // @JvmField properties have no getters/setters
-    resolveFakeOverride()?.backingField?.hasAnnotation(JvmAbi.JVM_FIELD_ANNOTATION_FQ_NAME) == true -> false
+    resolvesToPropertyWithJvmField() -> false
     // We do not produce default accessors for private fields
     else -> accessor.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR || !DescriptorVisibilities.isPrivate(accessor.visibility)
 }
+
+fun IrProperty.shouldKeepAccessor(accessor: IrSimpleFunction): Boolean =
+    // @JvmField properties have no getters/setters.
+    // But if this is a fake override of a @JvmField property and some other property
+    // from interface(s), a bridge-accessor will need to be generated.
+    accessorShouldBeUsed(accessor) || (resolvesToPropertyWithJvmField() && overriddenSymbols.size >= 2)
 
 val IrDeclaration.isStaticInlineClassReplacement: Boolean
     get() = origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_REPLACEMENT
             || origin == JvmLoweredDeclarationOrigin.STATIC_INLINE_CLASS_CONSTRUCTOR
 
-val IrDeclaration.isStaticMultiFieldValueClassReplacement: Boolean
-    get() = origin == JvmLoweredDeclarationOrigin.STATIC_MULTI_FIELD_VALUE_CLASS_REPLACEMENT
-            || origin == JvmLoweredDeclarationOrigin.STATIC_MULTI_FIELD_VALUE_CLASS_CONSTRUCTOR
+fun IrDeclaration.shouldBeExposedByAnnotationOrFlag(context: JvmBackendContext): Boolean {
+    val isPropagatedOrImplicit = propagatedOrImplicitJvmExposeBoxed(context)
+    val isExplicit = hasAnnotation(JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME)
 
-val IrDeclaration.isStaticValueClassReplacement: Boolean
-    get() = isStaticMultiFieldValueClassReplacement || isStaticInlineClassReplacement
+    if (!(isExplicit || isPropagatedOrImplicit)) return false
+    if (!isFunctionWhichCanBeExposed(isPropagatedOrImplicit && !isExplicit)) return false
+    if (hasAnnotation(JVM_SYNTHETIC_ANNOTATION_FQ_NAME)) return false
 
-// On the IR backend we represent raw types as star projected types with a special synthetic annotation.
-// See `TypeTranslator.translateTypeAnnotations`.
-private fun JvmBackendContext.makeRawTypeAnnotation() = generatorExtensions.generateRawTypeAnnotationCall()!!
+    return true
+}
 
-fun IrClass.rawType(context: JvmBackendContext): IrType =
-    defaultType.addAnnotations(listOf(context.makeRawTypeAnnotation()))
+private fun IrDeclaration.propagatedOrImplicitJvmExposeBoxed(context: JvmBackendContext): Boolean =
+    parentClassOrNull?.getAnnotation(JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME) != null ||
+            context.config.implicitJvmExposeBoxed
+
+// Do not duplicate function without inline classes in parameters, since it would lead to CONFLICTING_JVM_DECLARATIONS
+private fun IrDeclaration.isFunctionWhichCanBeExposed(isPropagatedOrImplicit: Boolean): Boolean {
+    if (this !is IrFunction || origin == IrDeclarationOrigin.GENERATED_INLINE_CLASS_MEMBER) return false
+    // No sense in exposing suspend functions - they cannot be called from Java in normal way anyway
+    if (isSuspend) return false
+    // Ditto for suspend lambda methods
+    if (parentClassOrNull?.origin == JvmLoweredDeclarationOrigin.SUSPEND_LAMBDA) return false
+    // Ditto for private functions or methods of private classes
+    if (isEffectivelyPrivate()) return false
+    // Cannot expose open or abstract - @JvmName problem
+    if (isOverridable) return false
+    // Cannot expose sealed class constructors
+    if (this is IrConstructor && constructedClass.modality == Modality.SEALED) return false
+    if (parameters.any { it.type.isInlineClassType() }) return true
+    // If the function is annotated with @JvmName, it is unmangled, so, we cannot implicitly expose it.
+    if (!returnType.isInlineClassType() || (isPropagatedOrImplicit && hasAnnotation(JVM_NAME_ANNOTATION_FQ_NAME))) return false
+    // It is not explicitly annotated, global and returns inline class, do not expose it, since otherwise
+    // it would lead to ambiguous call on Java side
+    // WARNING: Do not use parentAsClass here, otherwise, it leads to ICE in some obscure cases, see KT-78551
+    return parentClassOrNull?.isFileClass == false || annotations.hasAnnotation(JVM_EXPOSE_BOXED_ANNOTATION_FQ_NAME)
+}
+
+fun IrClass.rawType(specialAnnotations: JvmIrSpecialAnnotationSymbolProvider): IrType =
+    defaultType.addAnnotations(listOf(specialAnnotations.generateRawTypeAnnotation()))
 
 fun IrSimpleType.isRawType(): Boolean =
     hasAnnotation(JvmSymbols.RAW_TYPE_ANNOTATION_FQ_NAME)
@@ -286,7 +302,7 @@ fun IrFile.getIoFile(): File? =
 
 inline fun IrElement.hasChild(crossinline block: (IrElement) -> Boolean): Boolean {
     var result = false
-    acceptChildren(object : IrElementVisitorVoid {
+    acceptChildren(object : IrVisitorVoid() {
         override fun visitElement(element: IrElement) = when {
             result -> Unit
             block(element) -> result = true
@@ -300,11 +316,11 @@ val IrClass.isSyntheticSingleton: Boolean
     get() = (origin == JvmLoweredDeclarationOrigin.LAMBDA_IMPL
             || origin == JvmLoweredDeclarationOrigin.FUNCTION_REFERENCE_IMPL
             || origin == JvmLoweredDeclarationOrigin.GENERATED_PROPERTY_REFERENCE)
-            && primaryConstructor!!.valueParameters.isEmpty()
+            && primaryConstructor!!.parameters.isEmpty()
 
 fun IrSimpleFunction.suspendFunctionOriginal(): IrSimpleFunction =
     if (isSuspend &&
-        !isStaticValueClassReplacement &&
+        !isStaticInlineClassReplacement &&
         !isOrOverridesDefaultParameterStub() &&
         parentClassOrNull?.origin != JvmLoweredDeclarationOrigin.DEFAULT_IMPLS
     )
@@ -358,14 +374,9 @@ fun IrField.constantValue(): IrConst? {
     return if (implicitConst || correspondingPropertySymbol?.owner?.isConst == true) value else null
 }
 
-fun IrBuilderWithScope.kClassReference(classType: IrType): IrClassReference =
-    IrClassReferenceImpl(
-        startOffset, endOffset, context.irBuiltIns.kClassClass.starProjectedType, context.irBuiltIns.kClassClass, classType
-    )
-
 fun JvmIrBuilder.kClassToJavaClass(kClassReference: IrExpression): IrCall =
     irGet(irSymbols.javaLangClass.starProjectedType, null, irSymbols.kClassJavaPropertyGetter.symbol).apply {
-        extensionReceiver = kClassReference
+        arguments[0] = kClassReference
     }
 
 fun JvmIrBuilder.javaClassReference(classType: IrType): IrCall =
@@ -377,55 +388,42 @@ fun IrDeclarationParent.getCallableReferenceOwnerKClassType(context: JvmBackendC
         // For built-in members (i.e. top level `toString`) we generate reference to an internal class for an owner.
         // This allows kotlin-reflect to understand that this is a built-in intrinsic which has no real declaration,
         // and construct a special KCallable object.
-        context.ir.symbols.intrinsicsKotlinClass.defaultType
+        context.symbols.intrinsicsKotlinClass.defaultType
     }
 
 fun IrDeclaration.getCallableReferenceTopLevelFlag(): Int =
     if (parent.let { it is IrClass && it.isFileClass }) 1 else 0
 
-// Based on KotlinTypeMapper.findSuperDeclaration.
-fun findSuperDeclaration(function: IrSimpleFunction, isSuperCall: Boolean, jvmDefaultMode: JvmDefaultMode): IrSimpleFunction {
+fun findSuperDeclaration(function: IrSimpleFunction): IrSimpleFunction {
     var current = function
     while (current.isFakeOverride) {
-        // TODO: probably isJvmInterface instead of isInterface, here and in KotlinTypeMapper
-        val classCallable = current.overriddenSymbols.firstOrNull { !it.owner.parentAsClass.isInterface }?.owner
-        if (classCallable != null) {
-            current = classCallable
-            continue
-        }
-        if (isSuperCall && !current.parentAsClass.isInterface) {
-            val overridden = current.resolveFakeOverride()
-            if (overridden != null && (overridden.isMethodOfAny() || !overridden.isCompiledToJvmDefault(jvmDefaultMode))) {
-                return current
-            }
-        }
-
-        current = current.overriddenSymbols.firstOrNull()?.owner
-            ?: error("Fake override should have at least one overridden descriptor: ${current.render()}")
+        current = current.overriddenSymbols.firstOrNull { !it.owner.parentAsClass.isInterface }?.owner
+            ?: current.overriddenSymbols.firstOrNull()?.owner
+                    ?: error("Fake override should have at least one overridden descriptor: ${current.render()}")
     }
     return current
 }
 
-fun IrMemberAccessExpression<*>.getIntConstArgumentOrNull(i: Int) = getValueArgument(i)?.let {
+fun IrFunctionAccessExpression.getIntConstArgumentOrNull(i: Int) = arguments.getOrNull(i)?.let {
     if (it is IrConst && it.kind == IrConstKind.Int)
         it.value as Int
     else
         null
 }
 
-fun IrMemberAccessExpression<*>.getIntConstArgument(i: Int): Int =
+fun IrFunctionAccessExpression.getIntConstArgument(i: Int): Int =
     getIntConstArgumentOrNull(i) ?: throw AssertionError("Value argument #$i should be an Int const: ${dump()}")
 
-fun IrMemberAccessExpression<*>.getStringConstArgument(i: Int): String =
-    getValueArgument(i)?.let {
+fun IrFunctionAccessExpression.getStringConstArgument(i: Int): String =
+    arguments.getOrNull(i)?.let {
         if (it is IrConst && it.kind == IrConstKind.String)
             it.value as String
         else
             null
     } ?: throw AssertionError("Value argument #$i should be a String const: ${dump()}")
 
-fun IrMemberAccessExpression<*>.getBooleanConstArgument(i: Int): Boolean =
-    getValueArgument(i)?.let {
+fun IrFunctionAccessExpression.getBooleanConstArgument(i: Int): Boolean =
+    arguments.getOrNull(i)?.let {
         if (it is IrConst && it.kind == IrConstKind.Boolean)
             it.value as Boolean
         else
@@ -449,7 +447,10 @@ val IrMemberWithContainerSource.parentClassId: ClassId?
 
         return when (val containerSource = directMember.containerSource) {
             is JvmPackagePartSource -> containerSource.classId
-            is FacadeClassSource -> ClassId.topLevel(containerSource.className.fqNameForClassNameWithoutDollars)
+            is FacadeClassSource -> {
+                val jvmClassName = containerSource.jvmClassName ?: containerSource.className
+                ClassId.topLevel(jvmClassName.fqNameForClassNameWithoutDollars)
+            }
             else -> (directMember.parent as? IrClass)?.classId
         }
     }
@@ -467,7 +468,7 @@ private val IrClass.classId: ClassId?
 val IrClass.isOptionalAnnotationClass: Boolean
     get() = kind == ClassKind.ANNOTATION_CLASS &&
             isExpect &&
-            hasAnnotation(OptionalAnnotationUtil.OPTIONAL_EXPECTATION_FQ_NAME)
+            hasAnnotation(StandardClassIds.Annotations.OptionalExpectation)
 
 fun classFileContainsMethod(classId: ClassId, function: IrFunction, context: JvmBackendContext): Boolean? {
     val originalSignature = context.defaultMethodSignatureMapper.mapAsmMethod(function)
@@ -476,26 +477,15 @@ fun classFileContainsMethod(classId: ClassId, function: IrFunction, context: Jvm
         listOf(*Type.getArgumentTypes(originalDescriptor), Type.getObjectType("kotlin/coroutines/Continuation"))
             .joinToString(prefix = "(", postfix = ")", separator = "") + AsmTypes.OBJECT_TYPE
     else originalDescriptor
-    return org.jetbrains.kotlin.codegen.classFileContainsMethod(classId, context.state, Method(originalSignature.name, descriptor))
+    return classFileContainsMethod(classId, context.state, Method(originalSignature.name, descriptor))
 }
-
-val DeclarationDescriptorWithSource.psiElement: PsiElement?
-    get() = (source as? PsiSourceElement)?.psi
-
-@OptIn(ObsoleteDescriptorBasedAPI::class)
-val IrDeclaration.psiElement: PsiElement?
-    get() = (descriptor as? DeclarationDescriptorWithSource)?.psiElement
-
-@OptIn(ObsoleteDescriptorBasedAPI::class)
-val IrMemberAccessExpression<*>.psiElement: PsiElement?
-    get() = (symbol.descriptor.original as? DeclarationDescriptorWithSource)?.psiElement
 
 fun IrFunction.extensionReceiverName(config: JvmBackendConfig): String {
     if (!config.languageVersionSettings.supportsFeature(LanguageFeature.NewCapturedReceiverFieldNamingConvention)) {
         return AsmUtil.RECEIVER_PARAMETER_NAME
     }
 
-    extensionReceiverParameter?.let {
+    parameters.singleOrNull { it.kind == IrParameterKind.ExtensionReceiver }?.let {
         if (it.name.asString().startsWith(AsmUtil.LABELED_THIS_PARAMETER)) {
             return it.name.asString()
         }
@@ -525,15 +515,11 @@ private fun IrClass.hasEnumEntriesFunction(): Boolean {
 
 private fun IrSimpleFunction.isGetEntries(): Boolean =
     name.toString() == "<get-entries>"
-            && dispatchReceiverParameter == null
-            && extensionReceiverParameter == null
-            && valueParameters.isEmpty()
+            && hasShape(regularParameters = 0)
 
 fun IrClass.findEnumValuesFunction(context: JvmBackendContext): IrSimpleFunction = functions.single {
     it.name.toString() == "values"
-            && it.dispatchReceiverParameter == null
-            && it.extensionReceiverParameter == null
-            && it.valueParameters.isEmpty()
+            && it.hasShape(regularParameters = 0)
             && it.returnType.isBoxedArray
             && it.returnType.getArrayElementType(context.irBuiltIns).classOrNull == this.symbol
 }
@@ -541,3 +527,68 @@ fun IrClass.findEnumValuesFunction(context: JvmBackendContext): IrSimpleFunction
 val IrValueParameter.isSkippedInGenericSignature: Boolean
     get() = origin == JvmLoweredDeclarationOrigin.FIELD_FOR_OUTER_THIS ||
             origin == JvmLoweredDeclarationOrigin.ENUM_CONSTRUCTOR_SYNTHETIC_PARAMETER
+
+private val annotationRetentionMap = mapOf(
+    KotlinRetention.SOURCE to RetentionPolicy.SOURCE,
+    KotlinRetention.BINARY to RetentionPolicy.CLASS,
+    KotlinRetention.RUNTIME to RetentionPolicy.RUNTIME
+)
+
+fun IrClass.getJvmAnnotationRetention(): RetentionPolicy {
+    val retention = getAnnotationRetention()
+    if (retention != null) {
+        return annotationRetentionMap[retention]!!
+    }
+    getAnnotation(FqName(java.lang.annotation.Retention::class.java.name))?.let { retentionAnnotation ->
+        val value = retentionAnnotation.argumentMapping[Name.identifier(java.lang.annotation.Retention::value.name)]
+        if (value is IrDeclarationReference) {
+            val symbol = value.symbol
+            if (symbol is IrEnumEntrySymbol) {
+                val entry = symbol.owner
+                val enumClassFqName = entry.parentAsClass.fqNameWhenAvailable
+                if (RetentionPolicy::class.java.name == enumClassFqName?.asString()) {
+                    return RetentionPolicy.valueOf(entry.name.asString())
+                }
+            }
+        }
+    }
+
+    return RetentionPolicy.RUNTIME
+}
+
+private fun IrFunction.singleCallOrNull(): IrCall? = when (body) {
+    is IrBlockBody -> {
+        val statements = (body as IrBlockBody).statements
+        (statements.singleOrNull() as? IrReturn)?.value as? IrCall
+    }
+    is IrExpressionBody -> {
+        val expression = (body as IrExpressionBody).expression
+        expression as? IrCall
+    }
+    else -> null
+}
+
+fun IrFunction.isBodyBridgeCallTo(target: IrSimpleFunction?): Boolean {
+    val callee: IrSimpleFunction = singleCallOrNull()?.symbol?.owner ?: return false
+    return callee == target || (callee.origin == IrDeclarationOrigin.SYNTHETIC_ACCESSOR && callee.isBodyBridgeCallTo(target))
+}
+
+context(irBuilder: JvmIrBuilder)
+fun IrMutableAnnotationContainer.addJavaLangDeprecatedAnnotation() = copyAnnotationsAndAddJavaLangDeprecated(this)
+
+context(irBuilder: JvmIrBuilder)
+fun IrMutableAnnotationContainer.copyAnnotationsAndAddJavaLangDeprecated(source: IrAnnotationContainer) {
+    isJavaLangDeprecatedOnlyAddedByCompiler = !source.annotations.hasAnnotation(JvmStandardClassIds.Annotations.Java.Deprecated)
+    annotations = filterOutAnnotations(JvmStandardClassIds.Annotations.Java.Deprecated, source.annotations) +
+            irBuilder.irAnnotation(irBuilder.irSymbols.javaLangDeprecatedConstructorWithDeprecatedFlag)
+}
+
+@OptIn(ValueClassBackendAgnosticApi::class)
+val IrClass.isInlineClass: Boolean get() = isInlineClass(treatCompatibleFullValueClassesAsInline = false)
+
+@OptIn(ValueClassBackendAgnosticApi::class)
+val IrClass.inlineClassRepresentation get() = inlineClassRepresentation(treatCompatibleFullValueClassesAsInline = false)
+
+@OptIn(ValueClassBackendAgnosticApi::class)
+fun getInlineClassUnderlyingType(irClass: IrClass): IrSimpleType =
+    getInlineClassUnderlyingType(irClass, treatCompatibleFullValueClassesAsInline = false)

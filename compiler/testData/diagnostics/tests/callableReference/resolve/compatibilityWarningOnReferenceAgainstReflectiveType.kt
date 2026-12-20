@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: -DisableCompatibilityModeForNewInference
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
@@ -14,7 +15,7 @@ object Scope {
     fun foo(x: Int, y: Int = 0): Int = 0 // (2)
 
     fun test() {
-        bar(<!COMPATIBILITY_WARNING!>::foo<!>)
+        bar(::foo)
         bar(<!ADAPTED_CALLABLE_REFERENCE_AGAINST_REFLECTION_TYPE!>Scope::foo<!>)
     }
 }
@@ -34,3 +35,5 @@ object WrongType {
         bar(::foo) // Should resolve to (1) because (3) has wrong type on top of being adapted
     }
 }
+
+/* GENERATED_FIR_TAGS: callableReference, functionDeclaration, integerLiteral, objectDeclaration */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // WITH_STDLIB
 
 // FILE: j/J.java
@@ -22,3 +22,6 @@ fun box(): String {
     C().foo()
     return "OK"
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, integerLiteral, javaFunction, javaProperty,
+javaType, safeCall, stringLiteral */

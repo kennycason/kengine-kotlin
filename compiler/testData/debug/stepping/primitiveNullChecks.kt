@@ -7,10 +7,18 @@ fun box(): String {
     return "OK"!!
 }
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
 // test.kt:5 box
 // test.kt:6 box
 // test.kt:7 box
+
+// EXPECTATIONS NATIVE
+// test.kt:5 box
+// test.kt:5 box
+// test.kt:6 box
+// test.kt:6 box
+// test.kt:7 box
+// test.kt:8 box
 
 // EXPECTATIONS JS_IR
 // test.kt:5 box
@@ -19,6 +27,6 @@ fun box(): String {
 // test.kt:7 box
 
 // EXPECTATIONS WASM
-// test.kt:5 $box
-// test.kt:6 $box
-// test.kt:7 $box (11, 11, 4)
+// test.kt:5 $box (4)
+// test.kt:6 $box (7)
+// test.kt:7 $box (11, 4)

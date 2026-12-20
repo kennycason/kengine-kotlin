@@ -1,6 +1,4 @@
-// LANGUAGE: +ModifierNonBuiltinSuspendFunError
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 
 infix fun Int.suspend(c: () -> Unit) {}
 
@@ -9,3 +7,6 @@ fun foo() {
 
     1.suspend(fun () {})
 }
+
+/* GENERATED_FIR_TAGS: anonymousFunction, funWithExtensionReceiver, functionDeclaration, functionalType, infix,
+integerLiteral */

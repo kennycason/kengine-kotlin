@@ -6,6 +6,7 @@
 package org.jetbrains.kotlin.konan.test
 
 import com.intellij.testFramework.TestDataPath
+import org.jetbrains.kotlin.config.nativeBinaryOptions.GCSchedulerType
 import org.jetbrains.kotlin.konan.target.HostManager
 import org.jetbrains.kotlin.konan.test.blackbox.AbstractNativeSimpleTest
 import org.jetbrains.kotlin.konan.test.blackbox.generateTestCaseWithSingleModule
@@ -14,7 +15,6 @@ import org.jetbrains.kotlin.konan.test.blackbox.support.compilation.ExecutableCo
 import org.jetbrains.kotlin.konan.test.blackbox.support.compilation.TestCompilationArtifact
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.*
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.Binaries
-import org.jetbrains.kotlin.konan.test.blackbox.support.settings.CacheMode
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.GCScheduler
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.KotlinNativeHome
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.testProcessExecutor
@@ -22,7 +22,7 @@ import org.jetbrains.kotlin.konan.test.blackbox.targets
 import org.jetbrains.kotlin.native.executors.NoOpExecutor
 import org.jetbrains.kotlin.native.executors.RunProcessResult
 import org.jetbrains.kotlin.native.executors.runProcess
-import org.jetbrains.kotlin.test.KotlinTestUtils
+import org.jetbrains.kotlin.test.TestDataAssertions
 import org.junit.jupiter.api.*
 import java.io.File
 import kotlin.test.assertFalse
@@ -39,9 +39,22 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
     private val konanc get() = konanHome.resolve("bin").resolve(if (HostManager.hostIsMingw) "konanc.bat" else "konanc")
     private val konancTimeout = 15.minutes
 
-    private val testSuiteDir = File("native/native.tests/driver/testData")
+    private val testSuiteDir = File("testData")
     private val source = testSuiteDir.resolve("driver0.kt")
     private val fileRC = testSuiteDir.resolve("File.rc")
+
+    private fun runKonanc(
+        vararg args: String,
+        timeout: Duration = konancTimeout,
+        setJavaHome: Boolean = true,
+    ): RunProcessResult = runProcess(konanc.absolutePath, *args) {
+        this.timeout = timeout
+        if (setJavaHome) {
+            // Other tests run compiler in-process, using the current JDK.
+            // It is reasonable to do the same for the CLI compiler here by default:
+            environment["JAVA_HOME"] = System.getProperty("java.home")
+        }
+    }
 
     // Driver tests are flaky on macOS hosts.
     private fun `check for KT-67454`() {
@@ -59,7 +72,7 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
         // so the test cannot detect LLVM variant for apple targets on macOS host.
         Assumptions.assumeFalse(targets.hostTarget.family.isAppleFamily && targets.testTarget.family.isAppleFamily)
         // No need to test with different GC schedulers
-        Assumptions.assumeFalse(testRunSettings.get<GCScheduler>() == GCScheduler.AGGRESSIVE)
+        Assumptions.assumeFalse(testRunSettings.get<GCScheduler>().scheduler == GCSchedulerType.AGGRESSIVE)
 
         compileSimpleFile(listOf("-Xllvm-variant=dev", "-Xverbose-phases=ObjectFiles")).let {
             assertFalse(
@@ -82,13 +95,10 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
             add(targets.testTarget.visibleName)
             addAll(flags)
 
-            add("-Xpartial-linkage=enable")
             add("-Xpartial-linkage-loglevel=error")
         }
 
-        val compilationResult = runProcess(konanc.absolutePath, source.absolutePath, *args.toTypedArray<String>()) {
-            timeout = konancTimeout
-        }
+        val compilationResult = runKonanc(source.absolutePath, *args.toTypedArray<String>())
         testRunSettings.testProcessExecutor.runProcess(kexe.absolutePath) // run generated executable just to check its sanity
         return compilationResult
     }
@@ -96,7 +106,6 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
     @Test
     fun testDriverProducesRunnableBinaries() {
         Assumptions.assumeFalse(HostManager.hostIsMingw &&
-            testRunSettings.get<CacheMode>() == CacheMode.WithoutCache &&
             testRunSettings.get<OptimizationMode>() == OptimizationMode.DEBUG
         ) // KT-65963
 
@@ -111,9 +120,7 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
             expectedArtifact = TestCompilationArtifact.Executable(kexe),
             tryPassSystemCacheDirectory = true
         )
-        runProcess(konanc.absolutePath, source.absolutePath, *compilation.getCompilerArgs()) {
-            timeout = konancTimeout
-        }
+        runKonanc(source.absolutePath, *compilation.getCompilerArgs())
         val runResult: RunProcessResult = with(testRunSettings) {
             testProcessExecutor.runProcess(kexe.absolutePath) {
                 timeout = Duration.parse("1m")
@@ -126,11 +133,10 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
     @Test
     fun testDriverVersion() {
         Assumptions.assumeFalse(HostManager.hostIsMingw &&
-                                        testRunSettings.get<CacheMode>() == CacheMode.WithoutCache &&
                                         testRunSettings.get<OptimizationMode>() == OptimizationMode.DEBUG
         ) // KT-65963
         // No need to test with different GC schedulers
-        Assumptions.assumeFalse(testRunSettings.get<GCScheduler>() == GCScheduler.AGGRESSIVE)
+        Assumptions.assumeFalse(testRunSettings.get<GCScheduler>().scheduler == GCSchedulerType.AGGRESSIVE)
 
         val testCase = generateTestCaseWithSingleModule(sourcesRoot = null)
         val kexe = buildDir.resolve("kexe.kexe").also { it.delete() }
@@ -143,9 +149,11 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
             expectedArtifact = TestCompilationArtifact.Executable(kexe),
             tryPassSystemCacheDirectory = true
         )
-        runProcess(konanc.absolutePath, source.absolutePath, *compilation.getCompilerArgs()) {
-            timeout = konancTimeout
-        }
+        runKonanc(
+            source.absolutePath,
+            *compilation.getCompilerArgs(),
+            setJavaHome = false, // Also test that the script works without JAVA_HOME.
+        )
         assertFalse(kexe.exists())
     }
 
@@ -154,7 +162,7 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
         // Only test with -opt enabled
         Assumptions.assumeTrue(testRunSettings.get<OptimizationMode>() == OptimizationMode.OPT)
         // No need to test with different GC schedulers
-        Assumptions.assumeFalse(testRunSettings.get<GCScheduler>() == GCScheduler.AGGRESSIVE)
+        Assumptions.assumeFalse(testRunSettings.get<GCScheduler>().scheduler == GCSchedulerType.AGGRESSIVE)
 
         val testCase = generateTestCaseWithSingleModule(sourcesRoot = null)
         val kexe = buildDir.resolve("kexe.kexe").also { it.delete() }
@@ -163,19 +171,16 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
             freeCompilerArgs = TestCompilerArgs(
                 listOf(
                     "-Xverbose-phases=MandatoryBitcodeLLVMPostprocessingPhase",
-                    if (HostManager.hostIsMingw)
-                        "-Xoverride-konan-properties=\"llvmInlineThreshold=76\""
-                    else "-Xoverride-konan-properties=llvmInlineThreshold=76"
-                )),
+                    "-Xoverride-konan-properties=llvmInlineThreshold=76",
+                )
+            ),
             sourceModules = testCase.modules,
             extras = TestCase.NoTestRunnerExtras("main"),
             dependencies = emptyList(),
             expectedArtifact = TestCompilationArtifact.Executable(kexe),
             tryPassSystemCacheDirectory = true
         )
-        val compilationResult = runProcess(konanc.absolutePath, source.absolutePath, *compilation.getCompilerArgs()) {
-            timeout = konancTimeout
-        }
+        val compilationResult = runKonanc(source.absolutePath, *compilation.getCompilerArgs())
         val expected = "inline_threshold: 76"
         assertTrue(
             compilationResult.stderr.contains(expected),
@@ -215,9 +220,7 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
             expectedArtifact = TestCompilationArtifact.Executable(kexe),
             tryPassSystemCacheDirectory = true
         )
-        runProcess(konanc.absolutePath, source.absolutePath, *compilation.getCompilerArgs()) {
-            timeout = Duration.parse("5m")
-        }
+        runKonanc(source.absolutePath, *compilation.getCompilerArgs(), timeout = Duration.parse("5m"))
         testRunSettings.testProcessExecutor.runProcess(kexe.absolutePath)
     }
 
@@ -226,15 +229,12 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
 
         val rootDir = testSuiteDir.resolve("split_compilation_pipeline")
         val libFile = buildDir.resolve("lib.klib")
-        runProcess(
-            konanc.absolutePath,
+        runKonanc(
             rootDir.resolve("override_lib.kt").absolutePath,
             "-produce", "library",
             "-o", libFile.absolutePath,
             "-target", targets.testTarget.visibleName,
-        ) {
-            timeout = konancTimeout
-        }
+        )
 
         val tmpFilesDir = buildDir.resolve("tmpFiles").apply {
             deleteRecursively()
@@ -243,30 +243,62 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
         val depsFile = buildDir.resolve("deps.deps")
 
         val mainFile = buildDir.resolve("out.klib")
-        runProcess(
-            konanc.absolutePath,
+        runKonanc(
             rootDir.resolve("override_main.kt").absolutePath,
             "-o", mainFile.absolutePath,
             "-target", targets.testTarget.visibleName,
             "-l", libFile.absolutePath,
             "-Xtemporary-files-dir=${tmpFilesDir.absolutePath}",
             "-Xwrite-dependencies-to=${depsFile.absolutePath}",
-        ) {
-            timeout = konancTimeout
-        }
+        )
 
         val kexe = buildDir.resolve("kexe.kexe").also { it.delete() }
-        runProcess(
-            konanc.absolutePath,
+        runKonanc(
             rootDir.resolve("override_main.kt").absolutePath,
             "-o", kexe.absolutePath,
             "-target", targets.testTarget.visibleName,
             "-Xread-dependencies-from=${depsFile.absolutePath}",
-            "-Xcompile-from-bitcode=${tmpFilesDir.absolutePath}/out.bc"
+            "-Xcompile-from-bitcode=${tmpFilesDir.absolutePath}/out.bc",
+            timeout = Duration.INFINITE,
         )
         val output = testRunSettings.testProcessExecutor.runProcess(kexe.absolutePath).output
         Assumptions.assumeFalse(testRunSettings.testProcessExecutor is NoOpExecutor) // no output in that case.
-        KotlinTestUtils.assertEqualsToFile(rootDir.resolve("override_main.out"), output)
+        TestDataAssertions.assertEqualsToFile(rootDir.resolve("override_main.out"), output)
+    }
+
+    @Test
+    fun testSplitCompilationPipelineWithKlibLoaderFlags() {
+        Assumptions.assumeFalse(HostManager.hostIsMingw &&
+                                        testRunSettings.get<OptimizationMode>() == OptimizationMode.DEBUG
+        ) // KT-65963
+
+        val rootDir = testSuiteDir.resolve("split_compilation_pipeline")
+        val libFile = buildDir.resolve("lib.klib")
+        runKonanc(
+            rootDir.resolve("override_lib.kt").absolutePath,
+            "-produce", "library",
+            "-o", libFile.absolutePath,
+            "-target", targets.testTarget.visibleName,
+        )
+
+        val libFile2 = buildDir.resolve("lib2.klib")
+        File(libFile.absolutePath).copyRecursively(libFile2)
+
+        val mainFile = buildDir.resolve("out.klib")
+        runKonanc(
+            rootDir.resolve("override_main.kt").absolutePath,
+            "-o", mainFile.absolutePath,
+            "-target", targets.testTarget.visibleName,
+            "-l", libFile.absolutePath,
+            "-l", libFile2.absolutePath,
+            "-Xklib-duplicated-unique-name-strategy=allow-all-with-warning",
+        ).let {
+            val expectedMessage = "warning: KLIB loader: The same 'unique_name=lib' found in more than one library"
+            assertTrue(
+                it.stderr.contains(expectedMessage),
+                "`$expectedMessage` must be in stdout.\nSTDOUT: ${it.stdout}\nSTDERR: ${it.stderr}\n---"
+            )
+        }
     }
 
     @Test
@@ -274,27 +306,33 @@ class KonanDriverTest : AbstractNativeSimpleTest() {
         val rootDir = testSuiteDir.resolve("kt68673")
         val libFile = buildDir.resolve("program.klib")
         val kexe = buildDir.resolve("program.kexe")
-        runProcess(
-            konanc.absolutePath,
+        runKonanc(
             rootDir.resolve("main.kt").absolutePath,
             "-produce", "library",
             "-o", libFile.absolutePath,
             "-target", targets.testTarget.visibleName,
-        ) {
-            timeout = konancTimeout
-        }
+        )
 
-        runProcess(
-            konanc.absolutePath,
+        runKonanc(
             "-l", libFile.absolutePath,
             "-o", kexe.absolutePath,
             "-target", targets.testTarget.visibleName,
             "-g"
-        ) {
-            timeout = konancTimeout
-        }
+        )
         val output = testRunSettings.testProcessExecutor.runProcess(kexe.absolutePath).output
         Assumptions.assumeFalse(testRunSettings.testProcessExecutor is NoOpExecutor) // no output in that case.
-        KotlinTestUtils.assertEqualsToFile(rootDir.resolve("main.out"), output)
+        TestDataAssertions.assertEqualsToFile(rootDir.resolve("main.out"), output)
+    }
+
+    @Test
+    fun testKonancProducesNoOutputOnSuccessfulCompilation() {
+        // Download dependencies to make sure the next compiler invocation won't need to do that
+        // and therefore won't show the downloading process in the output.
+        runKonanc("-Xcheck-dependencies")
+
+        val compilationResult = compileSimpleFile(emptyList())
+
+        assertEquals("", compilationResult.stdout)
+        assertEquals("", compilationResult.stderr)
     }
 }

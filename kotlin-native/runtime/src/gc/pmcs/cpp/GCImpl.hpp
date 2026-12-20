@@ -5,37 +5,43 @@
 
 #pragma once
 
-#include "GC.hpp"
+#include <cstddef>
 
-#include "ParallelMarkConcurrentSweep.hpp"
+#include "AuxiliaryGCThreads.hpp"
+#include "Barriers.hpp"
+#include "gc/GC.hpp"
+#include "gc/GCState.hpp"
+#include "gc/MainGCThread.hpp"
+#include "ParallelMark.hpp"
+#include "PmcsGCTraits.hpp"
+#include "mm/ThreadData.hpp"
 
-namespace kotlin {
-namespace gc {
+namespace kotlin::gc {
 
+// Stop-the-world parallel mark + concurrent sweep. The GC runs in a separate thread, finalizers run in another thread of their own.
 class GC::Impl : private Pinned {
 public:
-    Impl(alloc::Allocator& allocator, gcScheduler::GCScheduler& gcScheduler) noexcept :
-        gc_(allocator, gcScheduler, compiler::gcMutatorsCooperate(), compiler::auxGCThreads()) {}
+    Impl(alloc::Allocator& allocator, gcScheduler::GCScheduler& gcScheduler, bool mutatorsCooperate, size_t auxGCThreads) noexcept :
+        mark_(mutatorsCooperate),
+        mainThread_(state_, allocator, gcScheduler, mark_),
+        auxThreads_(mark_, auxGCThreads) {}
 
-    ParallelMarkConcurrentSweep& gc() noexcept { return gc_; }
-
-private:
-    ParallelMarkConcurrentSweep gc_;
+    GCStateHolder state_;
+    internal::PmcsGCTraits::Mark mark_;
+    internal::MainGCThread<internal::PmcsGCTraits> mainThread_;
+    internal::AuxiliaryGCThreads auxThreads_;
 };
 
 class GC::ThreadData::Impl : private Pinned {
 public:
-    Impl(GC& gc, mm::ThreadData& threadData) noexcept : gc_(gc.impl_->gc(), threadData) {}
+    Impl(GC::Impl& gc, mm::ThreadData& threadData) noexcept : markDispatcher_(gc.mark_, threadData) {}
 
-    ParallelMarkConcurrentSweep::ThreadData& gc() noexcept { return gc_; }
-
-private:
-    ParallelMarkConcurrentSweep::ThreadData gc_;
+    BarriersThreadData barriers_;
+    mark::ParallelMarkThreadData markDispatcher_;
 };
 
 namespace barriers {
-class SpecialRefReleaseGuard::Impl {};
-}
+class ExternalRCRefReleaseGuard::Impl {};
+} // namespace barriers
 
-} // namespace gc
-} // namespace kotlin
+} // namespace kotlin::gc

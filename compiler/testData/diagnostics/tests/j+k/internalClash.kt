@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: B.java
 
 public class B extends A {}
@@ -9,9 +10,11 @@ open class A {
 }
 
 class C : B() {
-    internal val a: String = "OK"
+    internal val <!VIRTUAL_MEMBER_HIDDEN!>a<!>: String = "OK"
 }
 
 fun box(): String {
     return C().a
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaType, override, propertyDeclaration, stringLiteral */

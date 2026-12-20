@@ -5,17 +5,22 @@
 
 package org.jetbrains.kotlin.fir.scopes.impl
 
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.caches.*
 import org.jetbrains.kotlin.fir.declarations.*
+import org.jetbrains.kotlin.fir.declarations.utils.equalityBoundTypeOfParameter
+import org.jetbrains.kotlin.fir.declarations.utils.hasExplicitBackingField
 import org.jetbrains.kotlin.fir.declarations.utils.isExpect
 import org.jetbrains.kotlin.fir.declarations.utils.modality
+import org.jetbrains.kotlin.fir.declarations.utils.visibility
 import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
 import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
 import org.jetbrains.kotlin.fir.resolve.toSymbol
+import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculator
 import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculatorForFullBodyResolve
 import org.jetbrains.kotlin.fir.scopes.*
 import org.jetbrains.kotlin.fir.scopes.impl.FirTypeIntersectionScopeContext.ResultOfIntersection
@@ -23,12 +28,16 @@ import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.types.AbstractTypeChecker
+import org.jetbrains.kotlin.types.TypeCheckerState
+import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
 typealias MembersByScope<D> = List<Pair<FirTypeScope, List<D>>>
 
+@OptIn(ScopeFunctionRequiresPrewarm::class)
 class FirTypeIntersectionScopeContext(
     val session: FirSession,
     private val overrideChecker: FirOverrideChecker,
@@ -36,13 +45,10 @@ class FirTypeIntersectionScopeContext(
     private val dispatchReceiverType: ConeSimpleKotlinType,
     private val forClassUseSiteScope: Boolean,
 ) {
-    private val overrideService = session.overrideService
-
     private val dispatchClassSymbol: FirRegularClassSymbol? = dispatchReceiverType.toRegularClassSymbol(session)
     private val isReceiverClassExpect = dispatchClassSymbol?.isExpect == true
 
-    val intersectionOverrides: FirCache<FirCallableSymbol<*>, MemberWithBaseScope<FirCallableSymbol<*>>, ResultOfIntersection.NonTrivial<*>> =
-        session.intersectionOverrideStorage.cacheByScope.getValue(dispatchReceiverType)
+    private val intersectionOverrideStorage = session.intersectionOverrideStorage
 
     sealed class ResultOfIntersection<D : FirCallableSymbol<*>>(
         val overriddenMembers: List<MemberWithBaseScope<D>>,
@@ -68,7 +74,11 @@ class FirTypeIntersectionScopeContext(
         ) : ResultOfIntersection<D>(overriddenMembers) {
             override val chosenSymbol: D by lazy {
                 @Suppress("UNCHECKED_CAST")
-                context.intersectionOverrides.getValue(keySymbol, this).member as D
+                context.intersectionOverrideStorage.getOrCompute(
+                    context.dispatchReceiverType,
+                    keySymbol,
+                    this,
+                ).member as D
             }
 
             val keySymbol: D
@@ -80,7 +90,7 @@ class FirTypeIntersectionScopeContext(
         name: Name,
         processor: (FirClassifierSymbol<*>, ConeSubstitutor) -> Unit
     ) {
-        for ((symbol, substitution) in collectClassifiers(name)) {
+        for ([symbol, substitution] in collectClassifiers(name)) {
             processor(symbol, substitution)
         }
     }
@@ -138,26 +148,23 @@ class FirTypeIntersectionScopeContext(
             return emptyList()
         }
 
-        membersByScope.singleOrNull()?.let { (scope, members) ->
+        membersByScope.singleOrNull()?.let { [scope, members] ->
             return members.map { ResultOfIntersection.SingleMember(it, MemberWithBaseScope(it, scope)) }
         }
 
-        val uniqueSymbols = mutableSetOf<D>()
-        val allMembersWithScope = membersByScope.flatMapTo(linkedSetOf()) { (scope, members) ->
-            members.mapNotNull {
-                runIf(uniqueSymbols.add(it)) {
-                    MemberWithBaseScope(it, scope)
-                }
-            }
-        }
+        val allMembersWithScope = membersByScope
+            .flatMap { [scope, members] -> members.map { MemberWithBaseScope(it, scope) } }
+            .distinctBy { it.member }
+            .toMutableList()
 
         val result = mutableListOf<ResultOfIntersection<D>>()
 
         while (allMembersWithScope.size > 1) {
             val groupWithInvisible =
-                overrideService.extractBothWaysOverridable(allMembersWithScope.maxByVisibility(), allMembersWithScope, overrideChecker)
+                extractBothWaysOverridable(allMembersWithScope.maxByVisibility(), allMembersWithScope, overrideChecker)
             val group = groupWithInvisible.filter { it.isVisible() }.ifEmpty { groupWithInvisible }
-            val mostSpecific = overrideService.selectMostSpecificMembers(group, ReturnTypeCalculatorForFullBodyResolve.Default)
+            // Since this can be called during STATUS phase, we can't use ReturnTypeCalculatorForFullBodyResolve.Default.
+            val mostSpecific = selectMostSpecificMembers(group, ReturnTypeCalculatorForFullBodyResolve.Status)
             val nonTrivial = if (forClassUseSiteScope) {
                 // Create a non-trivial intersection override when the base methods come from different scopes,
                 // even if one of them is more specific than the others, i.e. when there is more than one method that is not subsumed.
@@ -183,18 +190,241 @@ class FirTypeIntersectionScopeContext(
                     },
                 )
             } else {
-                val (member, containingScope) = mostSpecific.first()
+                (val member, val containingScope = baseScope) = mostSpecific.first()
                 result += ResultOfIntersection.SingleMember(member, group, containingScope)
             }
         }
 
         if (allMembersWithScope.isNotEmpty()) {
-            val (single, containingScope) = allMembersWithScope.single()
+            (val single = member, val containingScope = baseScope) = allMembersWithScope.single()
             result += ResultOfIntersection.SingleMember(single, allMembersWithScope.toList(), containingScope)
         }
 
         return result
     }
+
+    private fun <D : FirCallableSymbol<*>> extractBothWaysOverridable(
+        overrider: MemberWithBaseScope<D>,
+        members: MutableCollection<MemberWithBaseScope<D>>,
+        overrideChecker: FirOverrideChecker,
+    ): MutableList<MemberWithBaseScope<D>> {
+        val result = mutableListOf<MemberWithBaseScope<D>>().apply { add(overrider) }
+
+        val iterator = members.iterator()
+
+        val overrideCandidate = overrider.member.fir
+        while (iterator.hasNext()) {
+            val next = iterator.next()
+            if (next == overrider) {
+                iterator.remove()
+                continue
+            }
+
+            if (overrideChecker.similarFunctionsOrBothProperties(overrideCandidate, next.member.fir)) {
+                result.add(next)
+                iterator.remove()
+            }
+        }
+
+        return result
+    }
+
+    private fun <D : FirCallableSymbol<*>> selectMostSpecificMembers(
+        overridables: List<MemberWithBaseScope<D>>,
+        returnTypeCalculator: ReturnTypeCalculator
+    ): List<MemberWithBaseScope<D>> {
+        require(overridables.isNotEmpty()) { "Should have at least one overridable symbol" }
+        if (overridables.size == 1) {
+            return overridables
+        }
+
+        val maximums: MutableList<MemberWithBaseScopeAndReturnType<D>> = ArrayList(2)
+        skipCandidate@ for (candidate in overridables) {
+            val withReturnType = MemberWithBaseScopeAndReturnType(candidate, returnTypeCalculator)
+            // 1. Remove those members that are less specific than the current one;
+            // 2. Add this member if none of the existing ones are more or equally specific.
+            // The former, at least in theory, implies the latter, otherwise `compare` does not
+            // define a correct partial order (there are a and b such that a < candidate < b, but
+            // not a < b), so `skip = true` is equivalent to `continue`.
+            var skip = false
+            val toRemove = BooleanArray(maximums.size) { i ->
+                val c = maximums[i].compareTo(withReturnType) ?: return@BooleanArray false
+                if (c >= 0) {
+                    skip = true
+                }
+                c < 0
+            }
+            maximums.removeFlagged(toRemove)
+            if (!skip) {
+                maximums.add(withReturnType)
+            }
+        }
+        return maximums.map { it.memberWithBaseScope }
+    }
+
+    private fun <E> MutableList<E>.removeFlagged(flags: BooleanArray) {
+        var dest = 0
+        for (i in flags.indices) {
+            if (!flags[i]) {
+                this[dest++] = this[i]
+            }
+        }
+        while (size > dest) {
+            removeLast()
+        }
+    }
+
+    private class MemberWithBaseScopeAndReturnType<out D : FirCallableSymbol<*>>(
+        val memberWithBaseScope: MemberWithBaseScope<D>,
+        returnTypeCalculator: ReturnTypeCalculator
+    ) {
+        val returnType: ConeKotlinType? = returnTypeCalculator.tryCalculateReturnTypeOrNull(memberWithBaseScope.member.fir)?.coneType
+    }
+
+    private fun MemberWithBaseScopeAndReturnType<*>.compareTo(other: MemberWithBaseScopeAndReturnType<*>): Int? {
+        fun merge(preferA: Boolean, preferB: Boolean, previous: Int): Int? = when {
+            preferA == preferB -> previous
+            preferA && previous >= 0 -> 1
+            preferB && previous <= 0 -> -1
+            else -> null
+        }
+
+        val aFir = memberWithBaseScope.member.fir
+        val bFir = other.memberWithBaseScope.member.fir
+        val byVisibility = Visibilities.compare(aFir.visibility, bFir.visibility) ?: 0
+
+        val substitutor = buildSubstitutorForOverridesCheck(aFir, bFir, session) ?: return null
+        // NB: these lines throw CCE in modularized tests when changed to just .coneType (FirImplicitTypeRef)
+        //  See also KT-41917 and the corresponding test (compiler/fir/analysis-tests/testData/resolveWithStdlib/delegates/kt41917.kt)
+        val aReturnType = returnType?.let(substitutor::substituteOrSelf) ?: return null
+        val bReturnType = other.returnType ?: return null
+
+        val typeCheckerState = session.typeContext.newTypeCheckerState(
+            errorTypesEqualToAnything = false,
+            stubTypesEqualToAnything = false,
+            /**
+             * Type checking here influence only selecting of most specific members
+             * Having foo(param: T & Any) and Java foo(param: T!) and dnnTypesEqualToFlexible = true,
+             *  we can achieve 0 result here, instead of 1/-1 with dnnTypesEqualToFlexible = false.
+             * The list in [selectMostSpecificMembers] can change size because of this,
+             * and we can build [ResultOfIntersection.NonTrivial] instead of [ResultOfIntersection.SingleMember].
+             * But in fact, it does not influence resolve significantly, so it's better to keep behavior
+             * with dnnTypesEqualToFlexible = false
+             */
+            dnnTypesEqualToFlexible = false
+        )
+        val aSubtypesB = AbstractTypeChecker.isSubtypeOf(typeCheckerState, aReturnType, bReturnType)
+        val bSubtypesA = AbstractTypeChecker.isSubtypeOf(typeCheckerState, bReturnType, aReturnType)
+        var result = when {
+            // Could be that one of them is flexible, in which case the types are not equal but still subtypes of one another;
+            // make the inflexible one more specific.
+            aSubtypesB && bSubtypesA -> merge(aReturnType !is ConeFlexibleType, bReturnType !is ConeFlexibleType, byVisibility)
+                ?: return null
+
+            aSubtypesB && byVisibility >= 0 -> 1
+            bSubtypesA && byVisibility <= 0 -> -1
+            else -> return null // unorderable by types, or visibility disagrees
+        }
+
+        result = when (aFir) {
+            is FirNamedFunction -> {
+                require(bFir is FirNamedFunction) { "b is " + bFir.javaClass }
+
+                when (aFir.name) {
+                    OperatorNameConventions.EQUALS if session.languageVersionSettings.supportsFeature(LanguageFeature.StrictEquals) -> {
+                        when (val byEqualityBound = typeCheckerState.compareByEqualityBoundType(aFir, bFir)) {
+                            null -> null
+                            else -> merge(byEqualityBound >= 0, byEqualityBound <= 0, result)
+                        }
+                    }
+                    else -> result
+                }
+            }
+
+            is FirVariable -> {
+                require(bFir is FirVariable) { "b is " + bFir.javaClass }
+                // At least one of `subtypes` is true here, so `!xSubtypesY` implies `ySubtypesX`, meaning y's type
+                // is a *strict* subtype of x's. Vars are more specific than vals, so if one is a var and another
+                // has a strict subtype, then they are unorderable - one is a val with a more specific type than
+                // the other var, or both are vars of different types.
+                if (aFir.isVar && !aSubtypesB) return null
+                if (bFir.isVar && !bSubtypesA) return null
+
+                val byExplicitBackingField = merge(
+                    preferA = aFir is FirProperty && aFir.hasExplicitBackingField,
+                    preferB = bFir is FirProperty && bFir.hasExplicitBackingField,
+                    previous = result,
+                ) ?: return null
+
+                merge(aFir.isVar, bFir.isVar, byExplicitBackingField)
+            }
+
+            else -> throw IllegalArgumentException("Unexpected callable: " + aFir.javaClass)
+        } ?: return null
+
+        if (result != 0) return result
+
+        if (aFir.unwrapSubstitutionOverrides<FirCallableDeclaration>() == bFir.unwrapSubstitutionOverrides<FirCallableDeclaration>()) {
+            val aLookupTag = aFir.containingClassLookupTagOfBase()
+            val bLookupTag = bFir.containingClassLookupTagOfBase()
+
+            if (aLookupTag == bLookupTag) return 0
+
+            if (aLookupTag != null && bLookupTag != null) {
+                return if (AbstractTypeChecker.isSubtypeOfClass(typeCheckerState, aLookupTag, bLookupTag)) {
+                    1
+                } else {
+                    -1
+                }
+            }
+        }
+
+        return 0
+    }
+
+    /**
+     * When we compare two fake overrides of the same original function, we want to check if the containing class of the one
+     * is from a superclass of the other.
+     *
+     * If the containing class is generic, we'll get a substitution override from the supertypes scope with the dispatch receiver type
+     * being equal to [FirTypeIntersectionScopeContext.dispatchReceiverType].
+     * If this is true, we unwrap the substitution override **once** and return the containing class lookup tag of the result.
+     * Otherwise, we just return the containing class lookup tag of [this].
+     */
+    private fun FirCallableDeclaration.containingClassLookupTagOfBase(): ConeClassLikeLookupTag? {
+        val containingClassLookupTag = containingClassLookupTag()
+        return if (isSubstitutionOverride && containingClassLookupTag == this@FirTypeIntersectionScopeContext.dispatchReceiverType.lookupTagIfAny) {
+            originalForSubstitutionOverride!!.containingClassLookupTag()
+        } else {
+            containingClassLookupTag
+        }
+    }
+
+    private fun TypeCheckerState.compareByEqualityBoundType(firA: FirNamedFunction, firB: FirNamedFunction): Int? {
+        val aBound = firA.equalityBoundTypeOfParameter
+        val bBound = firB.equalityBoundTypeOfParameter
+        return when {
+            aBound == null && bBound == null -> 0
+            aBound == null -> -1
+            bBound == null -> 1
+            else -> {
+                val aIsSubtype = AbstractTypeChecker.isSubtypeOf(this, aBound, bBound)
+                val bIsSubtype = AbstractTypeChecker.isSubtypeOf(this, bBound, aBound)
+                when {
+                    aIsSubtype && bIsSubtype -> 0
+                    aIsSubtype -> 1
+                    bIsSubtype -> -1
+                    else -> null
+                }
+            }
+        }
+    }
+
+    /**
+     * @see FirIntersectionOverrideStorage.getIfComputed
+     */
+    fun getIntersectionOverrideIfComputed(symbol: FirCallableSymbol<*>): MemberWithBaseScope<FirCallableSymbol<*>>? =
+        intersectionOverrideStorage.getIfComputed(dispatchReceiverType, symbol)
 
     private fun MemberWithBaseScope<*>.isVisible(): Boolean {
         // Checking for private is not enough because package-private declarations can be hidden, too, if they're in a different package.
@@ -296,6 +526,7 @@ class FirTypeIntersectionScopeContext(
         }
 
         val realOverridden = extractedOverridden.flatMap { realOverridden(it.member, it.baseScope, processDirectOverridden) }
+
         val filteredOverridden = filterOutOverridden(realOverridden, processDirectOverridden)
 
         return filteredOverridden.minOf { (it.member.fir as FirMemberDeclaration).modality ?: Modality.ABSTRACT }
@@ -328,7 +559,7 @@ class FirTypeIntersectionScopeContext(
             return
         }
 
-        scope.processDirectOverridden(symbol) { overridden, baseScope ->
+        val _ = scope.processDirectOverridden(symbol) { overridden, baseScope ->
             collectRealOverridden(overridden, baseScope, result, visited, processDirectOverridden)
             ProcessorAction.NEXT
         }
@@ -359,8 +590,12 @@ class FirTypeIntersectionScopeContext(
             deferredReturnTypeCalculation = deferredReturnTypeCalculation,
             newReturnType = if (!forClassUseSiteScope && deferredReturnTypeCalculation == null) intersectReturnTypes(mostSpecific) else null,
             newSource = dispatchReceiverType.toSymbol(session)?.source,
+            markAsOverride = true
         ).apply {
             originalForIntersectionOverrideAttr = keyFir
+            if (session.languageVersionSettings.supportsFeature(LanguageFeature.StrictEquals)) {
+                setEqualityBoundTypeFromOverridden(mostSpecific, session)
+            }
         }
         return newSymbol
     }
@@ -378,7 +613,7 @@ class FirTypeIntersectionScopeContext(
             overrides,
             containsMultipleNonSubsumed,
             ::FirIntersectionOverridePropertySymbol,
-        ) { symbol, fir, deferredReturnTypeCalculation, returnType ->
+        ) { symbol, fir, deferredReturnTypeCalculation, returnType, backingField ->
             // Only setters's visibilities are calculated properly, because
             // getters' visibilities must be the same as the ones of their
             // properties and those we've already calculated.
@@ -400,7 +635,11 @@ class FirTypeIntersectionScopeContext(
                 newReturnType = returnType,
                 newSource = dispatchReceiverType.toSymbol(session)?.source,
                 newSetterVisibility = setterVisibility,
-            )
+                baseBackingField = backingField,
+                explicitBackingFieldNewReturnType = backingField?.returnTypeRef?.coneTypeSafe(),
+            ).apply {
+                this.backingField?.originalForIntersectionOverrideAttr = backingField
+            }
         }
     }
 
@@ -416,7 +655,7 @@ class FirTypeIntersectionScopeContext(
             overrides,
             containsMultipleNonSubsumed,
             ::FirIntersectionOverrideFieldSymbol
-        ) { symbol, fir, deferredReturnTypeCalculation, returnType ->
+        ) { symbol, fir, deferredReturnTypeCalculation, returnType, _ ->
             FirFakeOverrideGenerator.createCopyForFirField(
                 symbol, fir, derivedClassLookupTag = null, session,
                 FirDeclarationOrigin.IntersectionOverride,
@@ -437,13 +676,17 @@ class FirTypeIntersectionScopeContext(
         overrides: Collection<FirCallableSymbol<*>>,
         containsMultipleNonSubsumed: Boolean,
         createIntersectionOverrideSymbol: (CallableId, Collection<FirCallableSymbol<*>>, Boolean) -> S,
-        createCopy: (S, F, deferredReturnTypeCalculation: DeferredCallableCopyReturnType?, returnType: ConeKotlinType?) -> F
+        createCopy: (S, F, deferredReturnTypeCalculation: DeferredCallableCopyReturnType?, returnType: ConeKotlinType?, backingField: FirBackingField?) -> F
     ): S {
         // Picking a `var` avoids `VAR_OVERRIDDEN_BY_VAL` reported for intersection overrides.
         // It's fine because in cases where the code becomes green due to not reporting this diagnostic,
         // the user is required to provide an explicit override of such a property in a non-abstract subclass.
         // See: compiler/testData/diagnostics/tests/varOverriddenByValThroughIntersection.kt.
-        val key = mostSpecific.find { it is FirPropertySymbol && it.isVar } as? S ?: mostSpecific.first() as S
+        // Picking a property with an explicit backing field preserves the field-related smartcasts,
+        // which is also fine for pretty much the same reason.
+        // See: compiler/fir/analysis-tests/testData/resolveWithStdlib/properties/backingField/explicitBackingFieldAndMultipleIntersectionWithVar.kt
+        val key = mostSpecific.find { it is FirPropertySymbol && it.isVar } as? S
+            ?: mostSpecific.first() as S
         val keyFir = key.fir
         val callableId = CallableId(dispatchReceiverType.classId ?: keyFir.dispatchReceiverClassLookupTagOrNull()?.classId!!, keyFir.name)
         val newSymbol = createIntersectionOverrideSymbol(callableId, overrides, containsMultipleNonSubsumed)
@@ -452,10 +695,18 @@ class FirTypeIntersectionScopeContext(
             runIf(!forClassUseSiteScope && mostSpecific.none { (it as FirVariableSymbol<*>).fir.isVar } && deferredReturnTypeCalculation == null) {
                 intersectReturnTypes(mostSpecific)
             }
-        createCopy(newSymbol, keyFir, deferredReturnTypeCalculation, newReturnType).apply {
+        val backingField = (mostSpecific.find { it is FirPropertySymbol && it.hasExplicitBackingField } as? FirPropertySymbol)
+            ?.fir?.backingField
+        createCopy(
+            newSymbol, keyFir,
+            deferredReturnTypeCalculation,
+            newReturnType,
+            backingField,
+        ).apply {
             originalForIntersectionOverrideAttr = keyFir
             getter?.originalForIntersectionOverrideAttr = keyFir.getter
             setter?.originalForIntersectionOverrideAttr = keyFir.setter
+            backingField?.originalForIntersectionOverrideAttr = backingField
         }
         return newSymbol
     }
@@ -500,20 +751,57 @@ private fun intersectReturnTypes(overrides: Collection<FirCallableSymbol<*>>, se
 }
 
 
-private fun <D : FirCallableSymbol<*>> D.withScope(baseScope: FirTypeScope) = MemberWithBaseScope(this, baseScope)
+private fun <D : FirCallableSymbol<*>> D.withScope(baseScope: FirTypeScope): MemberWithBaseScope<D> = MemberWithBaseScope(this, baseScope)
 
 typealias FirIntersectionOverrideCache =
         FirCache<FirCallableSymbol<*>, MemberWithBaseScope<FirCallableSymbol<*>>, ResultOfIntersection.NonTrivial<*>>
 
+/**
+ * A storage for computed intersection overrides based on [non-trivial intersection results][ResultOfIntersection.NonTrivial].
+ *
+ * The storage has two cache layers:
+ *
+ * 1. An outer cache that maps dispatch receiver types in the form of [ConeKotlinType] to individual [FirIntersectionOverrideCache]s.
+ * 2. An inner [FirIntersectionOverrideCache] that maps original callable symbols to generated intersection overrides.
+ *
+ * In most cases, the inner cache would be *empty*. The storage avoids the creation of the inner cache until there is a legitimate write to
+ * the cache from a non-trivial intersection with [getOrCompute].
+ */
 class FirIntersectionOverrideStorage(val session: FirSession) : FirSessionComponent {
     private val cachesFactory = session.firCachesFactory
 
-    val cacheByScope: FirCache<ConeKotlinType, FirIntersectionOverrideCache, Nothing?> =
+    private val cacheByScope: FirCache<ConeKotlinType, FirIntersectionOverrideCache, Nothing?> =
         cachesFactory.createCache { _ ->
             cachesFactory.createCache { _, result ->
                 result.context.createIntersectionOverride(result.mostSpecific, result.overriddenMembers, result.containsMultipleNonSubsumed)
             }
         }
+
+    /**
+     * Returns the intersection override for [symbol] in the scope of [dispatchReceiverType], computing and caching it on first request.
+     *
+     * The inner cache is created lazily here, on the first actually materialized override for that scope.
+     */
+    fun getOrCompute(
+        dispatchReceiverType: ConeKotlinType,
+        symbol: FirCallableSymbol<*>,
+        result: ResultOfIntersection.NonTrivial<*>,
+    ): MemberWithBaseScope<FirCallableSymbol<*>> =
+        cacheByScope.getValue(dispatchReceiverType).getValue(symbol, result)
+
+    /**
+     * Returns the already-computed intersection override for [symbol] in the scope of [dispatchReceiverType], or `null` if none has been
+     * computed yet.
+     *
+     * The function consciously avoids creating the inner cache. Dispatch receiver types that never materialize an intersection override
+     * with [getOrCompute] therefore don't retain an empty inner cache. That is crucial for keeping the storage small, since the vast
+     * majority of scopes are only ever probed and never materialize an override.
+     */
+    fun getIfComputed(
+        dispatchReceiverType: ConeKotlinType,
+        symbol: FirCallableSymbol<*>,
+    ): MemberWithBaseScope<FirCallableSymbol<*>>? =
+        cacheByScope.getValueIfComputed(dispatchReceiverType)?.getValueIfComputed(symbol)
 }
 
 private val FirSession.intersectionOverrideStorage: FirIntersectionOverrideStorage by FirSession.sessionComponentAccessor()

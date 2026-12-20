@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 open class SuperOuter<E> {
     inner open class SuperInner<F>
 }
@@ -13,3 +13,6 @@ fun bare(x: SuperOuter<*>.SuperInner<*>, y: Any?) {
         return
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, ifExpression, inner, isExpression, nullableType,
+starProjection, typeParameter */

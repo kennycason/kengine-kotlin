@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE
 
 val bar = fun() {}
@@ -17,3 +17,6 @@ fun outer() {
     gar(fun() {})
     gar(fun() {})
 }
+
+/* GENERATED_FIR_TAGS: anonymousFunction, functionDeclaration, localFunction, localProperty, nullableType,
+propertyDeclaration */

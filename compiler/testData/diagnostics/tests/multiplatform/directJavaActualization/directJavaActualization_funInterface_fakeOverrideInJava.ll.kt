@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FIR2IR
 // WITH_KOTLIN_JVM_ANNOTATIONS
 // LANGUAGE:+DirectJavaActualization
 // WITH_STDLIB
@@ -18,3 +19,5 @@ expect fun interface Foo {
 public interface Base {
     void bar();
 }
+
+/* GENERATED_FIR_TAGS: expect, funInterface, functionDeclaration, interfaceDeclaration */

@@ -28,7 +28,42 @@ inline fun Int.rid(): Int = this
 
 fun nop() {}
 
-// EXPECTATIONS JVM_IR
+// EXPECTATIONS JVM
+// test.kt:4 box
+// test.kt:20 value
+// test.kt:4 box
+// test.kt:5 box
+// test.kt:6 box
+// test.kt:21 box
+// test.kt:6 box
+// test.kt:7 box
+// test.kt:22 box
+// test.kt:7 box
+// test.kt:8 box
+// test.kt:23 box
+// test.kt:8 box
+// test.kt:29 nop
+// test.kt:8 box
+// test.kt:13 box
+// test.kt:21 box
+// test.kt:13 box
+// test.kt:22 box
+// test.kt:13 box
+// test.kt:14 box
+// test.kt:21 box
+// test.kt:14 box
+// test.kt:27 box
+// test.kt:14 box
+// test.kt:15 box
+// test.kt:22 box
+// test.kt:15 box
+// test.kt:26 box
+// test.kt:15 box
+// test.kt:29 nop
+// test.kt:15 box
+// test.kt:18 box
+
+// EXPECTATIONS NATIVE
 // test.kt:4 box
 // test.kt:20 value
 // test.kt:4 box
@@ -72,7 +107,6 @@ fun nop() {}
 // test.kt:8 box
 // test.kt:29 nop
 // test.kt:21 box
-// test.kt:13 box
 // test.kt:14 box
 // test.kt:15 box
 // test.kt:15 box
@@ -80,19 +114,33 @@ fun nop() {}
 // test.kt:18 box
 
 // EXPECTATIONS WASM
-// test.kt:4 $box
+// test.kt:4 $box (12)
 // test.kt:20 $value (19, 20)
-// test.kt:5 $box
-// test.kt:6 $box (8, 8)
-// test.kt:21 $box (23, 24, 23, 24, 23, 24)
-// test.kt:7 $box (8, 8)
-// test.kt:22 $box (23, 24, 23, 24, 23, 24)
-// test.kt:8 $box (8, 8, 16)
+// test.kt:5 $box (10)
+// test.kt:6 $box (8)
+// test.kt:21 $box (23, 24)
+// test.kt:6 $box (8)
+// test.kt:7 $box (8)
+// test.kt:22 $box (23, 24)
+// test.kt:7 $box (8)
+// test.kt:8 $box (8)
 // test.kt:23 $box (23, 24)
-// test.kt:29 $nop (12, 12)
-// test.kt:13 $box (10, 17, 10)
-// test.kt:14 $box (8, 13, 8)
+// test.kt:8 $box (8, 16)
+// test.kt:29 $nop (12)
+// test.kt:13 $box (10)
+// test.kt:21 $box (23, 24)
+// test.kt:13 $box (17)
+// test.kt:22 $box (23, 24)
+// test.kt:13 $box (10)
+// test.kt:14 $box (8)
+// test.kt:21 $box (23, 24)
+// test.kt:14 $box (13)
 // test.kt:27 $box (28, 32)
-// test.kt:15 $box (8, 11, 8, 8, 20)
+// test.kt:14 $box (8)
+// test.kt:15 $box (8, 11)
+// test.kt:22 $box (23, 24)
+// test.kt:15 $box (8)
 // test.kt:26 $box (29, 30)
-// test.kt:18 $box
+// test.kt:15 $box (8, 20)
+// test.kt:29 $nop (12)
+// test.kt:18 $box (1)

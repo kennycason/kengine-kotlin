@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 interface A
 interface B
 
@@ -18,3 +18,6 @@ fun main() {
     BImpl().f()
     C().<!OVERLOAD_RESOLUTION_AMBIGUITY!>f<!>()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, interfaceDeclaration,
+typeConstraint, typeParameter */

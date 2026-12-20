@@ -5,14 +5,12 @@
 
 package kotlin
 
-import kotlin.internal.ActualizeByJvmBuiltinProvider
 
 /**
  * The common base class of all enum classes.
  * See the [Kotlin language documentation](https://kotlinlang.org/docs/reference/enum-classes.html) for more
  * information on enum classes.
  */
-@ActualizeByJvmBuiltinProvider
 public expect abstract class Enum<E : Enum<E>>(name: String, ordinal: Int): Comparable<E> {
     public companion object {}
 
@@ -37,6 +35,11 @@ public expect abstract class Enum<E : Enum<E>>(name: String, ordinal: Int): Comp
     /**
      * Returns an array containing the constants of this enum type, in the order they're declared.
      * This method may be used to iterate over the constants.
+     *
+     * The function returns a new instance of the array on every call.
+     * The array could be mutated, so working with it may also require defensive copying.
+     * Consider using `entries` property as a more efficient alternative
+     * returning an immutable list of enum entries.
      * @values
      */
 
@@ -44,5 +47,10 @@ public expect abstract class Enum<E : Enum<E>>(name: String, ordinal: Int): Comp
      * Returns the enum constant of this type with the specified name. The string must match exactly an identifier used to declare an enum constant in this type. (Extraneous whitespace characters are not permitted.)
      * @throws IllegalArgumentException if this enum type has no constant with the specified name
      * @valueOf
+     */
+
+    /**
+     * Returns an immutable [kotlin.enums.EnumEntries] list containing the constants of this enum type, in the order they're declared.
+     * @entries
      */
 }

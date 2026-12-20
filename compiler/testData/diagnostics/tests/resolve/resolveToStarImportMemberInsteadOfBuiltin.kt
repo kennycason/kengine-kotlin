@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // https://youtrack.jetbrains.com/issue/KT-48157
 
 import TestEnum.*
@@ -22,3 +22,5 @@ fun test() {
     val x6 = Function
     val x7 = Enum
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, functionDeclaration, localProperty, propertyDeclaration */

@@ -6,25 +6,62 @@
 package org.jetbrains.kotlin.ir
 
 import org.jetbrains.kotlin.AbstractKtSourceElement
-import org.jetbrains.kotlin.config.LanguageVersionSettings
-import org.jetbrains.kotlin.diagnostics.KtDiagnosticReporterWithContext.DiagnosticContextImpl
+import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSourceLocation
+import org.jetbrains.kotlin.diagnostics.*
 import org.jetbrains.kotlin.diagnostics.rendering.Renderer
+import org.jetbrains.kotlin.ir.IrDiagnosticReporter.IrDiagnosticContext
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
+import org.jetbrains.kotlin.ir.util.file
+import org.jetbrains.kotlin.ir.util.fileOrNull
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
-import org.jetbrains.kotlin.ir.util.isPropertyAccessor
+import org.jetbrains.kotlin.ir.util.fqNameWithoutFileClassesWhenAvailable
 
 interface IrDiagnosticReporter {
-    val languageVersionSettings: LanguageVersionSettings
-    fun at(irDeclaration: IrDeclaration): DiagnosticContextImpl
-    fun at(irElement: IrElement, containingIrFile: IrFile): DiagnosticContextImpl
-    fun at(irElement: IrElement, containingIrDeclaration: IrDeclaration): DiagnosticContextImpl
-    fun at(sourceElement: AbstractKtSourceElement?, irElement: IrElement, containingFile: IrFile): DiagnosticContextImpl
+    fun at(irElement: IrElement, containingIrFile: IrFile, sourceElement: AbstractKtSourceElement? = null): IrDiagnosticContext
+    fun atPotentiallyNonSource(irElement: IrElement, containingIrFile: IrFile?): IrDiagnosticContext
+
+    fun report(factory: KtSourcelessDiagnosticFactory, message: String, location: CompilerMessageSourceLocation? = null)
+    val hasErrors: Boolean
+
+    interface IrDiagnosticContext : DiagnosticContext {
+        val sourceElement: AbstractKtSourceElement?
+
+        fun report(factory: KtDiagnosticFactory0)
+
+        fun <A : Any> report(factory: KtDiagnosticFactory1<A>, a: A)
+
+        fun <A : Any, B : Any> report(factory: KtDiagnosticFactory2<A, B>, a: A, b: B)
+
+        fun <A : Any> report(factory: KtDiagnosticFactoryForDeprecation1<A>, a: A) {
+            report(factory.chooseFactory(), a)
+        }
+
+        fun <A : Any, B : Any> report(factory: KtDiagnosticFactoryForDeprecation2<A, B>, a: A, b: B) {
+            report(factory.chooseFactory(), a, b)
+        }
+
+        fun <A : Any, B : Any, C : Any> report(factory: KtDiagnosticFactoryForDeprecation3<A, B, C>, a: A, b: B, c: C) {
+            report(factory.chooseFactory(), a, b, c)
+        }
+
+        fun <A : Any, B : Any, C : Any> report(factory: KtDiagnosticFactory3<A, B, C>, a: A, b: B, c: C)
+
+        fun <A : Any, B : Any, C : Any, D : Any> report(factory: KtDiagnosticFactoryForDeprecation4<A, B, C, D>, a: A, b: B, c: C, d: D) {
+            report(factory.chooseFactory(), a, b, c, d)
+        }
+
+        fun <A : Any, B : Any, C : Any, D : Any> report(factory: KtDiagnosticFactory4<A, B, C, D>, a: A, b: B, c: C, d: D)
+
+        abstract override fun equals(other: Any?): Boolean
+        abstract override fun hashCode(): Int
+    }
+
 }
 
 object IrDiagnosticRenderers {
     val SYMBOL_OWNER_DECLARATION_FQ_NAME = Renderer<IrSymbol> {
-        (it.owner as? IrDeclarationWithName)?.fqNameWhenAvailable?.asString() ?: "unknown name"
+        (it.owner as? IrDeclarationWithName)?.fqNameWithoutFileClassesWhenAvailable?.asString() ?: "unknown name"
     }
     val DECLARATION_NAME = Renderer<IrDeclarationWithName> { it.name.asString() }
 
@@ -39,7 +76,24 @@ object IrDiagnosticRenderers {
             }
             is IrConstructor -> "constructor"
             is IrProperty -> "property"
+            is IrClass -> declaration.kind.codeRepresentation ?: "declaration"
             else -> "declaration"
         }
     }
+
+    val DECLARATION_KIND_AND_NAME = Renderer<IrDeclaration> { declaration ->
+        "${DECLARATION_KIND.render(declaration)} '${(declaration as? IrDeclarationWithName)?.fqNameWhenAvailable?.asString()}'"
+    }
+}
+
+fun IrDiagnosticReporter.at(irDeclaration: IrDeclaration): IrDiagnosticContext {
+    return at(irDeclaration, irDeclaration.file)
+}
+
+fun IrDiagnosticReporter.atPotentiallyNonSource(irDeclaration: IrDeclaration): IrDiagnosticContext {
+    return atPotentiallyNonSource(irDeclaration, irDeclaration.fileOrNull)
+}
+
+fun IrDiagnosticReporter.at(irElement: IrElement, containingIrDeclaration: IrDeclaration): IrDiagnosticContext {
+    return at(irElement, containingIrDeclaration.file)
 }

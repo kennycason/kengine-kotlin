@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_EXPRESSION,-UNUSED_VARIABLE
 
 fun <T : CharSequence?> T.bar1() {}
@@ -25,3 +25,6 @@ fun <T : String?> foo(x: T) {
 
     x?.let { it.length }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, dnnType, equalityExpression, funWithExtensionReceiver, functionDeclaration,
+ifExpression, integerLiteral, lambdaLiteral, nullableType, safeCall, typeConstraint, typeParameter */

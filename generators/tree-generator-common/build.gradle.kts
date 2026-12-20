@@ -1,13 +1,15 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
 }
 
 dependencies {
     api(project(":core:compiler.common"))
 
     implementation(project(":compiler:util"))
-    implementation(project(":generators"))
+    implementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
+    api(project(":generators"))
 }
 
 sourceSets {

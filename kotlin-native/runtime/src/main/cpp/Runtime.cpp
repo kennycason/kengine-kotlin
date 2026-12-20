@@ -4,7 +4,6 @@
  */
 
 #include "std_support/Atomic.hpp"
-#include "Cleaner.h"
 #include "CompilerConstants.hpp"
 #include "Exceptions.h"
 #include "KAssert.h"
@@ -16,6 +15,7 @@
 #include "RuntimePrivate.hpp"
 #include "Worker.h"
 #include "KString.h"
+#include "CrashHandler.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -50,7 +50,6 @@ enum {
   ALLOC_THREAD_LOCAL_GLOBALS = 0,
   INIT_GLOBALS = 1,
   INIT_THREAD_LOCAL_GLOBALS = 2,
-  DEINIT_GLOBALS = 3
 };
 
 void InitOrDeinitGlobalVariables(int initialize, MemoryState* memory) {
@@ -60,10 +59,6 @@ void InitOrDeinitGlobalVariables(int initialize, MemoryState* memory) {
     currentNode = currentNode->next;
   }
 }
-
-KBoolean g_checkLeaks = false;
-KBoolean g_checkLeakedCleaners = false;
-KBoolean g_forceCheckedShutdown = false;
 
 constexpr RuntimeState* kInvalidRuntime = nullptr;
 
@@ -120,7 +115,7 @@ NO_INLINE RuntimeState* initRuntime() {
   return result;
 }
 
-void deinitRuntime(RuntimeState* state, bool destroyRuntime) {
+void deinitRuntime(RuntimeState* state) {
   AssertThreadState(state->memoryState, kotlin::ThreadState::kRunnable);
   RuntimeAssert(state->status == RuntimeStatus::kRunning, "Runtime must be in the running state");
   state->status = RuntimeStatus::kDestroying;
@@ -129,8 +124,6 @@ void deinitRuntime(RuntimeState* state, bool destroyRuntime) {
   ::runtimeState = state;
   --aliveRuntimesCount;
   ClearTLS(state->memoryState);
-  if (destroyRuntime)
-    InitOrDeinitGlobalVariables(DEINIT_GLOBALS, state->memoryState);
 
   // Do not use ThreadStateGuard because memoryState will be destroyed during DeinitMemory.
   kotlin::SwitchThreadState(state->memoryState, kotlin::ThreadState::kNative);
@@ -138,7 +131,7 @@ void deinitRuntime(RuntimeState* state, bool destroyRuntime) {
   auto workerId = GetWorkerId(state->worker);
   WorkerDeinit(state->worker);
 
-  DeinitMemory(state->memoryState, destroyRuntime);
+  DeinitMemory(state->memoryState);
   delete state;
   WorkerDestroyThreadDataIfNeeded(workerId);
   ::runtimeState = kInvalidRuntime;
@@ -148,27 +141,27 @@ void Kotlin_deinitRuntimeCallback(void* argument) {
   auto* state = reinterpret_cast<RuntimeState*>(argument);
   // This callback may be called from any state, make sure it runs in the runnable state.
   kotlin::SwitchThreadState(state->memoryState, kotlin::ThreadState::kRunnable, /* reentrant = */ true);
-  deinitRuntime(state, false);
+  deinitRuntime(state);
 }
 
 }  // namespace
 
 bool kotlin::initializeGlobalRuntimeIfNeeded() noexcept {
     auto lastStatus = std_support::atomic_compare_swap_strong(globalRuntimeStatus, kGlobalRuntimeUninitialized, kGlobalRuntimeRunning);
-    if (Kotlin_forceCheckedShutdown()) {
-        RuntimeAssert(lastStatus != kGlobalRuntimeShutdown, "Kotlin runtime was shut down. Cannot create new runtimes.");
-    }
     if (lastStatus != kGlobalRuntimeUninitialized)
         return false;
 
     konan::consoleInit();
     logging::OnRuntimeInit();
+    crashHandlerInit();
     initGlobalMemory();
 #if KONAN_OBJC_INTEROP
     Kotlin_ObjCExport_initialize();
 #endif
     return true;
 }
+
+const char* kotlin::programName = nullptr;
 
 extern "C" {
 
@@ -190,7 +183,7 @@ PERFORMANCE_INLINE RUNTIME_NOTHROW void Kotlin_initRuntimeIfNeeded() {
 
 void deinitRuntimeIfNeeded() {
   if (isValidRuntime()) {
-    deinitRuntime(::runtimeState, false);
+    deinitRuntime(::runtimeState);
   }
 }
 
@@ -199,57 +192,12 @@ void Kotlin_shutdownRuntime() {
     auto* runtime = ::runtimeState;
     RuntimeAssert(runtime != kInvalidRuntime, "Current thread must have Kotlin runtime initialized on it");
 
-    bool needsFullShutdown = Kotlin_forceCheckedShutdown() || Kotlin_memoryLeakCheckerEnabled() || Kotlin_cleanersLeakCheckerEnabled();
-    if (!needsFullShutdown) {
-        auto lastStatus = std_support::atomic_compare_swap_strong(globalRuntimeStatus, kGlobalRuntimeRunning, kGlobalRuntimeShutdown);
-        RuntimeAssert(lastStatus == kGlobalRuntimeRunning, "Invalid runtime status for shutdown");
-        // The main thread is not doing anything Kotlin anymore, but will stick around to cleanup C++ globals and the like.
-        // Mark the thread native, and don't make the GC thread wait on it.
-        kotlin::SwitchThreadState(runtime->memoryState, kotlin::ThreadState::kNative);
-        return;
-    }
-
-    // If we're going to need finalizers for the full shutdown, we need to start the thread before
-    // new runtimes are disallowed.
-    kotlin::StartFinalizerThreadIfNeeded();
-
-    if (Kotlin_cleanersLeakCheckerEnabled()) {
-        // Make sure to collect any lingering cleaners.
-        PerformFullGC(runtime->memoryState);
-    }
-
-    // Stop cleaner worker. Only execute the cleaners if checker is enabled.
-    ShutdownCleaners(Kotlin_cleanersLeakCheckerEnabled());
-
-    // Cleaners are now done, disallow new runtimes.
     auto lastStatus = std_support::atomic_compare_swap_strong(globalRuntimeStatus, kGlobalRuntimeRunning, kGlobalRuntimeShutdown);
     RuntimeAssert(lastStatus == kGlobalRuntimeRunning, "Invalid runtime status for shutdown");
-
-    bool canDestroyRuntime = true;
-
-    // First make sure workers are gone.
-    WaitNativeWorkersTermination();
-
-    // Allow the current runtime.
-    int knownRuntimes = 1;
-    if (kotlin::FinalizersThreadIsRunning()) {
-        ++knownRuntimes;
-    }
-
-    // Now check for existence of any other runtimes.
-    auto otherRuntimesCount = aliveRuntimesCount.load() - knownRuntimes;
-    RuntimeAssert(otherRuntimesCount >= 0, "Cannot be negative");
-    if (Kotlin_forceCheckedShutdown()) {
-        if (otherRuntimesCount > 0) {
-            konan::consoleErrorf("Cannot run checkers when there are %d alive runtimes at the shutdown", otherRuntimesCount);
-            std::abort();
-        }
-    } else {
-        // Cannot destroy runtime globally if there're some other threads with Kotlin runtime on them.
-        canDestroyRuntime = otherRuntimesCount == 0;
-    }
-
-    deinitRuntime(runtime, canDestroyRuntime);
+    // The main thread is not doing anything Kotlin anymore, but will stick around to cleanup C++ globals and the like.
+    // Mark the thread native, and don't make the GC thread wait on it.
+    kotlin::SwitchThreadState(runtime->memoryState, kotlin::ThreadState::kNative);
+    return;
 }
 
 KInt Konan_Platform_canAccessUnaligned() {
@@ -285,6 +233,8 @@ KInt Konan_Platform_getOsFamily() {
   return 8;
 #elif KONAN_SWITCH
   return 9;
+#elif KONAN_N64
+  return 10;
 #else
 #warning "Unknown platform"
   return 0;
@@ -300,6 +250,8 @@ KInt Konan_Platform_getCpuArchitecture() {
   return 3;
 #elif KONAN_X64
   return 4;
+#elif KONAN_MIPS32
+  return 5;
 #else
 #warning "Unknown CPU"
   return 0;
@@ -310,12 +262,22 @@ KBoolean Konan_Platform_isDebugBinary() {
   return kotlin::compiler::shouldContainDebugInfo();
 }
 
-bool Kotlin_memoryLeakCheckerEnabled() {
-  return g_checkLeaks;
+KInt Konan_Platform_getAllocator() {
+    if (!compiler::pagedAllocator()) {
+        // Allocator.PER_OBJECT
+        return 1;
+    }
+    // Allocator.PAGED
+    return 0;
 }
 
-KBoolean Konan_Platform_getMemoryLeakChecker() {
-  return g_checkLeaks;
+OBJ_GETTER0(Konan_Platform_getProgramName) {
+    if (kotlin::programName == nullptr) {
+        // null in case Platform.getProgramName is called from within a library and the main function of the binary is not built with Kotlin
+        RETURN_OBJ(nullptr)
+    } else {
+        RETURN_RESULT_OF(CreateStringFromCString, kotlin::programName)
+    }
 }
 
 KInt Konan_Platform_getAvailableProcessors() {
@@ -341,36 +303,6 @@ OBJ_GETTER0(Konan_Platform_getAvailableProcessorsEnv) {
     RETURN_RESULT_OF(CreateStringFromCString, env)
 }
 
-
-
-void Konan_Platform_setMemoryLeakChecker(KBoolean value) {
-  g_checkLeaks = value;
-}
-
-bool Kotlin_cleanersLeakCheckerEnabled() {
-    return g_checkLeakedCleaners;
-}
-
-KBoolean Konan_Platform_getCleanersLeakChecker() {
-    return g_checkLeakedCleaners;
-}
-
-void Konan_Platform_setCleanersLeakChecker(KBoolean value) {
-    g_checkLeakedCleaners = value;
-}
-
-bool Kotlin_forceCheckedShutdown() {
-    return g_forceCheckedShutdown;
-}
-
-KBoolean Kotlin_Debugging_getForceCheckedShutdown() {
-    return g_forceCheckedShutdown;
-}
-
-void Kotlin_Debugging_setForceCheckedShutdown(KBoolean value) {
-    g_forceCheckedShutdown = value;
-}
-
 KBoolean Kotlin_Debugging_isThreadStateRunnable() {
     return kotlin::GetThreadState() == kotlin::ThreadState::kRunnable;
 }
@@ -383,11 +315,11 @@ KBoolean Kotlin_Debugging_isPermanent(KRef obj) {
     return obj->permanent();
 }
 
-RUNTIME_NOTHROW KBoolean Kotlin_Debugging_isLocal(KRef obj) {
-    return obj->local();
+RUNTIME_NOTHROW KBoolean Kotlin_Debugging_isStack(KRef obj) {
+    return obj->stack();
 }
 
-static void CallInitGlobalAwaitInitialized(uintptr_t* state) {
+static void CallInitGlobalAwaitInitialized(uintptr_t* state, const TypeInfo* typeInfo) {
     uintptr_t localState;
     // Switch to the native state to avoid dead-locks.
     {
@@ -396,18 +328,18 @@ static void CallInitGlobalAwaitInitialized(uintptr_t* state) {
             localState = std_support::atomic_ref{*state}.load(std::memory_order_acquire);
         } while (localState != FILE_INITIALIZED && localState != FILE_FAILED_TO_INITIALIZE);
     }
-    if (localState == FILE_FAILED_TO_INITIALIZE) ThrowFileFailedToInitializeException(nullptr);
+    if (localState == FILE_FAILED_TO_INITIALIZE) StaticInitializationFailure(nullptr, typeInfo);
 }
 
-NO_INLINE void CallInitGlobalPossiblyLock(uintptr_t* state, void (*init)()) {
+NO_INLINE void CallInitGlobalPossiblyLock(uintptr_t* state, void (*init)(), const TypeInfo* typeInfo) {
     uintptr_t localState = std_support::atomic_ref{*state}.load(std::memory_order_acquire);
     if (localState == FILE_INITIALIZED) return;
     if (localState == FILE_FAILED_TO_INITIALIZE)
-        ThrowFileFailedToInitializeException(nullptr);
+        StaticInitializationFailure(nullptr, typeInfo);
     uintptr_t threadId = konan::currentThreadId();
     if ((localState & 3) == FILE_BEING_INITIALIZED) {
         if ((localState & ~3) != (threadId << 2)) {
-            CallInitGlobalAwaitInitialized(state);
+            CallInitGlobalAwaitInitialized(state, typeInfo);
         }
         return;
     }
@@ -420,17 +352,17 @@ NO_INLINE void CallInitGlobalPossiblyLock(uintptr_t* state, void (*init)()) {
             ObjHolder holder;
             auto *exception = Kotlin_getExceptionObject(&e, holder.slot());
             std_support::atomic_ref{*state}.store(FILE_FAILED_TO_INITIALIZE, std::memory_order_release);
-            ThrowFileFailedToInitializeException(exception);
+            StaticInitializationFailure(exception, typeInfo);
         }
         std_support::atomic_ref{*state}.store(FILE_INITIALIZED, std::memory_order_release);
     } else {
-        CallInitGlobalAwaitInitialized(state);
+        CallInitGlobalAwaitInitialized(state, typeInfo);
     }
 }
 
-void CallInitThreadLocal(uintptr_t volatile* globalState, uintptr_t* localState, void (*init)()) {
+void CallInitThreadLocal(uintptr_t volatile* globalState, uintptr_t* localState, void (*init)(), const TypeInfo* typeInfo) {
     if (*localState == FILE_FAILED_TO_INITIALIZE || (globalState != nullptr && *globalState == FILE_FAILED_TO_INITIALIZE))
-        ThrowFileFailedToInitializeException(nullptr);
+        StaticInitializationFailure(nullptr, typeInfo);
     *localState = FILE_INITIALIZED;
     try {
         CurrentFrameGuard guard;
@@ -439,7 +371,7 @@ void CallInitThreadLocal(uintptr_t volatile* globalState, uintptr_t* localState,
         ObjHolder holder;
         auto *exception = Kotlin_getExceptionObject(&e, holder.slot());
         *localState = FILE_FAILED_TO_INITIALIZE;
-        ThrowFileFailedToInitializeException(exception);
+        StaticInitializationFailure(exception, typeInfo);
     }
 }
 

@@ -3,48 +3,63 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 description = "kotlinp-jvm"
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("test-inputs-check")
+    id("java-test-fixtures")
 }
 
-val kotlinpAsmVersion = "9.0"
-val shadows by configurations.creating
+val shadows = configurations.create("shadows")
 
 dependencies {
     compileOnly(project(":kotlin-metadata"))
     compileOnly(project(":kotlin-metadata-jvm"))
 
     api(project(":tools:kotlinp"))
-    implementation("org.jetbrains.intellij.deps:asm-all:$kotlinpAsmVersion")
+    implementation(libs.intellij.asm)
 
-    testApi(intellijCore())
+    testFixturesApi(intellijCore())
 
-    testCompileOnly(project(":kotlin-metadata"))
-    testCompileOnly(project(":kotlin-metadata-jvm"))
+    testFixturesCompileOnly(project(":kotlin-metadata"))
+    testFixturesCompileOnly(project(":kotlin-metadata-jvm"))
 
-    testImplementation(libs.junit4)
-    testImplementation(projectTests(":compiler:tests-common"))
-    testImplementation(projectTests(":generators:test-generator"))
+    testFixturesApi(platform(libs.junit.bom))
+    testFixturesApi(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testFixturesApi(testFixtures(project(":compiler:tests-common-new")))
+    testFixturesImplementation(testFixtures(project(":generators:test-generator")))
 
     testRuntimeOnly(project(":kotlin-metadata-jvm"))
 
     shadows(project(":kotlin-metadata-jvm"))
     shadows(project(":tools:kotlinp"))
-    shadows("org.jetbrains.intellij.deps:asm-all:$kotlinpAsmVersion")
+    shadows(libs.intellij.asm)
 }
 
 sourceSets {
     "main" { projectDefault() }
-    "test" { projectDefault() }
+    "testFixtures" { projectDefault() }
 }
 
-projectTest {
-    workingDir = rootDir
+projectTests {
+    testData(isolated, "testData")
+    testData(project(":compiler").isolated, "testData/loadJava")
+    testData(project(":compiler").isolated, "testData/serialization")
+
+    testTask()
+
+    testGenerator("org.jetbrains.kotlin.kotlinp.jvm.test.GenerateKotlinpTestsKt", generateTestsInBuildDirectory = true)
+
+    withJvmStdlibAndReflect()
+    withMockJdkAnnotationsJar()
+    withTestJar()
+    withMockJdkRuntime()
+    withAnnotations()
+    withScriptingPlugin()
 }
 
-val generateTests by generator("org.jetbrains.kotlin.kotlinp.jvm.test.GenerateKotlinpTestsKt")
-
-val shadowJar by task<ShadowJar> {
+val shadowJar = tasks.register<ShadowJar>("shadowJar") {
     archiveClassifier.set("shadow")
     archiveVersion.set("")
     configurations = listOf(shadows)
@@ -52,14 +67,12 @@ val shadowJar by task<ShadowJar> {
     manifest {
         attributes["Main-Class"] = "org.jetbrains.kotlin.kotlinp.jvm.Main"
     }
+    mergeServiceFiles()
 }
 
 tasks {
     "assemble" {
         dependsOn(shadowJar)
     }
-    "test" {
-        // These dependencies are needed because ForTestCompileRuntime loads jars from dist
-        dependsOn(rootProject.tasks.named("dist"))
-    }
 }
+

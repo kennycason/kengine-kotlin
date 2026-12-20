@@ -9,7 +9,6 @@ import org.jetbrains.kotlin.backend.common.FileLoweringPass
 import org.jetbrains.kotlin.backend.common.compilationException
 import org.jetbrains.kotlin.backend.common.ir.syntheticBodyIsNotSupported
 import org.jetbrains.kotlin.backend.common.lower.createIrBuilder
-import org.jetbrains.kotlin.backend.common.phaser.PhaseDescription
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.ir.IrInlineReferenceLocator
 import org.jetbrains.kotlin.backend.jvm.ir.isInlineOnly
@@ -21,10 +20,7 @@ import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irInt
 import org.jetbrains.kotlin.ir.builders.irReturn
 import org.jetbrains.kotlin.ir.declarations.*
-import org.jetbrains.kotlin.ir.expressions.IrBlockBody
-import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
-import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
-import org.jetbrains.kotlin.ir.expressions.IrSyntheticBody
+import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.load.java.JvmAbi
 
 interface FakeInliningLocalVariables<Container : IrElement> {
@@ -41,7 +37,7 @@ interface FakeInliningLocalVariables<Container : IrElement> {
         }
     }
 
-    fun Container.addFakeLocalVariableForLambda(argument: IrAttributeContainer, callee: IrFunction) {
+    fun Container.addFakeLocalVariableForLambda(argument: IrElement, callee: IrFunction) {
         val argumentToFunctionName = context.defaultMethodSignatureMapper.mapFunctionName(callee)
         val lambdaReferenceName = argument.localClassType!!.internalName.substringAfterLast("/")
         val localName = "${JvmAbi.LOCAL_VARIABLE_NAME_PREFIX_INLINE_ARGUMENT}-$argumentToFunctionName-$lambdaReferenceName"
@@ -49,10 +45,9 @@ interface FakeInliningLocalVariables<Container : IrElement> {
     }
 }
 
-@PhaseDescription(
-    name = "FakeLocalVariablesForBytecodeInlinerLowering",
-    description = "Add fake locals to identify the range of inlined functions and lambdas"
-)
+/**
+ * Adds fake locals to identify the range of inlined functions and lambdas.
+ */
 internal class FakeLocalVariablesForBytecodeInlinerLowering(
     override val context: JvmBackendContext
 ) : IrInlineReferenceLocator(context), FakeInliningLocalVariables<IrFunction>, FileLoweringPass {
@@ -65,8 +60,8 @@ internal class FakeLocalVariablesForBytecodeInlinerLowering(
         declaration.addFakeLocalVariableForFun(declaration)
     }
 
-    override fun visitInlineLambda(argument: IrFunctionReference, callee: IrFunction, parameter: IrValueParameter, scope: IrDeclaration) {
-        val lambda = argument.symbol.owner
+    override fun visitInlineLambda(argument: IrRichFunctionReference, callee: IrFunction, parameter: IrValueParameter, scope: IrDeclaration) {
+        val lambda = argument.invokeFunction
         lambda.addFakeLocalVariableForLambda(argument, callee)
     }
 

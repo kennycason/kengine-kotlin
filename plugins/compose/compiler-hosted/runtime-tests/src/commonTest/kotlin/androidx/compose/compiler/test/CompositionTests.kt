@@ -19,22 +19,22 @@
 package androidx.compose.compiler.test
 
 import androidx.compose.runtime.*
-import androidx.compose.runtime.mock.InlineLinear
-import androidx.compose.runtime.mock.Text
-import androidx.compose.runtime.mock.compositionTest
-import androidx.compose.runtime.mock.validate
+import androidx.compose.runtime.mock.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.setMain
-import org.junit.BeforeClass
+import org.jetbrains.kotlin.testFederation.MustRunAlways
+import org.junit.jupiter.api.BeforeAll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
+@MustRunAlways
 class CompositionTests {
     companion object {
         @OptIn(ExperimentalCoroutinesApi::class)
-        @BeforeClass
+        @BeforeAll
         @JvmStatic
         fun setupMainDispatcher() {
             Dispatchers.setMain(StandardTestDispatcher())
@@ -228,7 +228,401 @@ class CompositionTests {
         state = false
         advance()
     }
+
+    @Test
+    fun enumParameter() = compositionTest {
+        var state by mutableStateOf(TestComposeEnum.A)
+        compose {
+            EnumParameter(state)
+            EnumNullableParameter(if (state == TestComposeEnum.A) state else null)
+        }
+        validate {
+            Text(state.name)
+            Text(if (state == TestComposeEnum.A) state.name else "null")
+        }
+
+        state = TestComposeEnum.B
+        advance()
+        revalidate()
+    }
+
+    @Test
+    fun enumParameterInLambda() = compositionTest {
+        var state by mutableStateOf(TestComposeEnum.A)
+        compose {
+            EnumParameterLambda { state }
+        }
+        validate {
+            Text(state.name)
+        }
+
+        state = TestComposeEnum.B
+        advance()
+        revalidate()
+    }
+
+    @Test
+    fun varargsInComposable() = compositionTest {
+        compose {
+            MultipleText("a", "b", "c")
+            MultipleText()
+        }
+        validate {
+            Text("a")
+            Text("b")
+            Text("c")
+        }
+    }
+
+    @Test
+    fun varargsInRestartableComposable() = compositionTest {
+        val state1 = mutableStateOf(Unit, neverEqualPolicy())
+        var counter = 0
+        compose {
+            RestartableVararg(state1) { counter++ }
+        }
+
+        assertEquals(1, counter)
+        state1.value = Unit
+        advance()
+
+        assertEquals(2, counter)
+    }
+
+    // this test emulates behavior of Circuit / Molecule which rely on functions being
+    // restartable in interfaces
+    @Test
+    fun interfaceComposableSkips() = compositionTest {
+        var innerCounter = 0
+        val innerState = mutableIntStateOf(0)
+        val presenter = PresenterImpl {
+            innerCounter++
+            innerState.value
+        }
+
+        var counter = 0
+        val state = mutableIntStateOf(0)
+
+        compose {
+            state.value // read to restart this scope
+            counter++
+            presenter.Content()
+        }
+        assertEquals(1, innerCounter)
+        assertEquals(1, counter)
+
+        state.value++
+        advance()
+        assertEquals(1, innerCounter)
+        assertEquals(2, counter)
+
+        innerState.value++
+        advance()
+        assertEquals(2, innerCounter)
+        assertEquals(2, counter)
+    }
+
+    // regression test for KT-74102
+    @Test
+    fun conditionInInlineFun() = compositionTest {
+        var condition by mutableStateOf<Int?>(null)
+        compose {
+            // unused, but triggers the bug
+            val str1 = condition?.let { stringResource() }.orEmpty()
+            val str2 = condition?.let { stringResource() }.orEmpty()
+
+            val text = remember { "str1" }
+            Text(text)
+
+            val text1 = remember { "str2" }
+            Text(text1)
+        }
+
+        validate {
+            Text("str1")
+            Text("str2")
+        }
+
+        condition = 1
+        advance()
+        revalidate()
+    }
+
+    @Test
+    fun earlyReturnInKey() = compositionTest {
+        compose {
+            Text(returnKey("a_key", "first"))
+
+            key("key") {
+                Text("before")
+                return@compose
+                @Suppress("UNREACHABLE_CODE")
+                Text("after")
+            }
+        }
+
+        validate {
+            Text("first")
+            Text("before")
+        }
+    }
+
+    // regression test for b/401484249
+    @Test
+    fun composableCallInArray() = compositionTest {
+        var count by mutableIntStateOf(10)
+        compose {
+            StringArray(count)
+            val text = remember { 0 }.toString()
+            Text(text)
+        }
+
+        validate {
+            Text("0")
+        }
+
+        count -= 5
+        advance()
+        revalidate()
+    }
+
+    @Test
+    fun conditionalCallInMovableGroup() = compositionTest {
+        var condition by mutableStateOf(false)
+        val states = mutableStateListOf(1)
+        compose {
+            states.forEach { state ->
+                key(state) {
+                    if (condition) {
+                        val lambda: suspend CoroutineScope.() -> Unit = { use(state) }
+                        // This call is load bearing because it doesn't introduce the group
+                        // regardless of OptimizeNonSkippingGroups flag (as opposed to remember)
+                        LaunchedEffect(state, lambda)
+                    }
+                    TwoLambdas(
+                        lambda1 = { use(states); use(state) },
+                        lambda2 = { use(states); use(state) }
+                    )
+                }
+            }
+        }
+
+        condition = true
+        advance()
+    }
+
+    @Test
+    fun inlineWithNoinlineDefault() = compositionTest {
+        compose {
+            inlineWithNoinlineDefault {
+                it?.invoke()
+            }
+            inlineWithNoinlineDefault(
+                default = { Text("Not default") }
+            ) {
+                it?.invoke()
+            }
+        }
+        validate {
+            Text("Default")
+            Text("Not default")
+        }
+    }
+
+    // This test ensures that memoization is disabled in `try` expressions. It serves as a
+    // regression test against b/419049140.
+    @Test
+    fun testMemoizationIsDisabledInTryExpressions() = compositionTest {
+        fun foo(block: () -> Unit) {}
+
+        compose {
+            try {
+                if (true) {
+                    foo(block = {})
+                    throw IllegalArgumentException("")
+                }
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    // Regression test for b/479646393
+    @Test
+    fun testInlineSwitchRemembers() = compositionTest {
+        var clicked by mutableStateOf(true)
+
+        compose {
+            Modifier.thenIf(
+                condition = clicked,
+                ifTrue = {
+                    clickable { clicked = !clicked }
+                },
+                ifFalse = {
+                    remember { mutableStateOf(value = "Mock") }
+                    clickable { clicked = !clicked }
+                },
+            )
+        }
+
+        clicked = !clicked
+        advance()
+
+        clicked = !clicked
+        advance()
+    }
+
+    // This test ensures that code that tries to access `Any.$stable` is never generated.
+    @Test
+    fun testAnyIsUnstable() = compositionTest {
+        compose {
+            AnyParameter(Any())
+        }
+    }
+
+
+    // Regression test for b/509945632
+    @Test
+    fun testInlineFunctionWith2Lambdas() = compositionTest {
+        var elements by mutableStateOf(emptyList<String>())
+        var counter = 0
+        compose {
+            // if lambdas introduce a group, `ReceiveValueGroup` is removed after update
+            elements.associateBy({ it }, { it.length })
+            ReceiveValueGroup(counter)
+        }
+
+        elements = List(100) { "$it" }
+        counter += 10
+        advance()
+    }
+
+    // Regression test for b/509945632
+    @Test
+    fun testInlineFunctionWith2LambdasComposable() = compositionTest {
+        var elements by mutableStateOf(emptyList<String>())
+        var counter = 0
+        compose {
+            // if not wrapped with a group, `ReceiveValueGroup` is removed after update
+            elements.associateBy({
+                remember { it }
+            }, {
+                it.length
+            })
+            ReceiveValueGroup(counter)
+        }
+
+        elements = List(100) { "$it" }
+        counter += 10
+        advance()
+    }
+
+    /**
+     * This is a regression test against a bug that made it possible for a value of an unstable type
+     * to get passed into code that was generated to only expect to receive values of stable types.
+     * types. For more details, see https://issuetracker.google.com/issues/511102714.
+     */
+    @Test
+    fun subtypeStabilityNeglectedRegressionTest() = compositionTest {
+        val state = mutableStateOf<LoadingState<Unstable>>(LoadingState.Loading)
+        val result = mutableStateOf(false)
+
+        compose {
+            SubtypeStabilityNeglectedRegressionTestEntrypoint(state.value, result)
+        }
+
+        state.value = LoadingState.Content(Unstable())
+        advance()
+        assertEquals(true, result.value)
+    }
+
+    /**
+     * This is a regression test against a bug that made it possible for the `$changed` mask passed
+     * to [ConsumeChildState] to incorrectly say that the `state` parameter is of an unstable type,
+     * causing the function to skip too often. For more details, see
+     * https://issuetracker.google.com/issues/522127447.
+     */
+    @Test
+    fun castTargetTypeStabilityNeglectedTest() = compositionTest {
+        val state = mutableStateOf<ParentState>(ChildState(0))
+        val result = mutableStateOf(false)
+
+        compose {
+            CastTargetTypeStabilityNeglectedTestEntrypoint(state.value, result)
+        }
+
+        state.value = ChildState(1)
+        advance()
+        assertEquals(true, result.value)
+    }
+
+    /**
+     * This is a regression test against a bug that caused miscompilation of cross-module calls to
+     * getters and setters. For more details, see https://issuetracker.google.com/issues/537617330.
+     */
+    @Test
+    @OptIn(InternalComposeApi::class)
+    fun testComposableTypeRemappingOfExternalGetter() = compositionTest {
+        compose {
+            val movableContent = MovableContent<Unit> {}
+            movableContent.content
+        }
+    }
+
+    /**
+     * This is a regression test against a bug that, in certain cases, prevented execution of
+     * non-local `return` statements inside lambdas called from `when` expressions.
+     * For more details, see https://issuetracker.google.com/issues/549552317.
+     */
+    @Test
+    @OptIn(InternalComposeApi::class)
+    fun testNonLocalReturnFromWhen() = compositionTest {
+        val failed = FakeResult(RuntimeException("error"))
+        var reachedCodeAfterGuard = false
+        var leaked: String? = "guard-not-reached"
+
+        compose {
+            Wrapper {
+                val value: String = failed.fold(
+                    onSuccess = { "Ok" },
+                    onFailure = {
+                        stringResource()
+                        return@Wrapper
+                    }
+                )
+                leaked = value
+                reachedCodeAfterGuard = true
+            }
+
+            if (reachedCodeAfterGuard) {
+                error(
+                    "return@Wrapper had no effect and the String-typed `val value` held: $leaked"
+                )
+            }
+        }
+    }
+
+    /**
+     * This is a regression test against a bug that caused groups to be generated incorrectly
+     * whenever a `when` expression had a result that was computed by another `when` expression, and
+     * the inner `when` expression had a `@Composable` call in one of its conditions.
+     * For more details, see https://issuetracker.google.com/issues/546101628.
+     */
+    @Test
+    fun testComposableCallInWhenConditionNestedInWhenResult() = compositionTest {
+        val eligible = mutableStateOf(true)
+
+        compose {
+            val enabled = eligible.value && (getCondition() || false)
+            val one = remember { 1 }
+        }
+
+        eligible.value = false
+        advance()
+    }
 }
+
+@Composable
+fun stringResource() = "string"
 
 @Composable
 fun getCondition() = remember { false }
@@ -236,6 +630,12 @@ fun getCondition() = remember { false }
 @NonRestartableComposable
 @Composable
 fun ReceiveValue(value: Int) {
+    val string = remember { "$value" }
+    assertEquals(1, string.length)
+}
+
+@Composable
+fun ReceiveValueGroup(value: Int) {
     val string = remember { "$value" }
     assertEquals(1, string.length)
 }
@@ -260,6 +660,13 @@ class CrossInlineState(content: @Composable () -> Unit = { }) {
     }
 }
 
+public inline fun inlineWithNoinlineDefault(
+    noinline default: @Composable (() -> Unit)? = { Text("Default") },
+    content: (@Composable (() -> Unit)?) -> Unit,
+) {
+    content(default)
+}
+
 @JvmInline
 value class Data(val string: String)
 
@@ -273,3 +680,150 @@ fun DefaultValueClass(
 @Composable
 fun OuterComposable(content: @Composable () -> Unit) = content()
 
+enum class TestComposeEnum {
+    A, B
+}
+
+@Composable
+fun EnumParameter(enum: TestComposeEnum) {
+    Text(enum.name)
+}
+
+@Composable
+fun EnumNullableParameter(enum: TestComposeEnum?) {
+    Text(enum?.name ?: "null")
+}
+
+@Composable
+fun EnumParameterLambda(enum: () -> TestComposeEnum) {
+    Text(enum().name)
+}
+
+@Composable
+fun returnKey(key: String, value: String): String {
+    key(key) {
+        return value
+    }
+}
+
+@Composable
+fun MultipleText(vararg strings: String = emptyArray()) {
+    strings.forEach { Text(it) }
+}
+
+@Composable
+fun RestartableVararg(vararg states: State<Unit> = emptyArray(), invoke: () -> Unit) {
+    invoke()
+    for (state in states) {
+        state.value
+    }
+}
+
+interface Presenter {
+    @Composable
+    fun Content()
+}
+
+class PresenterImpl(
+    private val onCompose: () -> Unit,
+) : Presenter {
+    @Composable
+    override fun Content() {
+        onCompose()
+        Text("Hello")
+    }
+}
+
+@Composable
+fun StringArray(count: Int) =
+    Array(count) {
+        TwoRemembers()
+    }
+
+@Composable
+fun TwoRemembers(): String {
+    val string = remember { "string" }
+    val string2 by remember { mutableStateOf(string) }
+    return string2
+}
+
+@Composable
+fun TwoLambdas(
+    lambda1: () -> Unit,
+    lambda2: (Int) -> Unit,
+) {
+    use(lambda1)
+    use(lambda2)
+}
+
+private fun use(value: Any?) {}
+
+private object Modifier
+
+private inline fun Modifier.thenIf(
+    condition: Boolean,
+    ifFalse: Modifier.() -> Modifier,
+    ifTrue: Modifier.() -> Modifier,
+) = if (condition) {
+    ifTrue()
+} else {
+    ifFalse()
+}
+
+private fun Modifier.clickable(f: () -> Unit): Modifier = this
+
+@Composable
+fun AnyParameter(any: Any = Any()) {
+    use(any)
+}
+
+internal class Unstable {
+    @Suppress("unused")
+    var x: Int = 0
+}
+
+internal sealed class LoadingState<T> {
+    data object Loading : LoadingState<Unstable>()
+    data class Content<T : Any>(var data: T) : LoadingState<T>()
+}
+
+@Composable
+internal fun <T> LoadingContent(state: LoadingState<T>, result: MutableState<Boolean>) {
+    LaunchedEffect(state) {
+        if (state is LoadingState.Content<*>) {
+            result.value = true
+        }
+    }
+}
+
+internal open class ParentState
+
+internal class ChildState(val value: Int) : ParentState()
+
+// This function and [ChildState] need to be in the same file so that the stability of [ChildState]
+// is `Stability.Stable` from the perspective of this function.
+@Composable
+internal fun ConsumeChildState(state: ChildState, result: MutableState<Boolean>) {
+    LaunchedEffect(state) {
+        if (state.value > 0) {
+            result.value = true
+        }
+    }
+}
+
+@Composable
+fun Wrapper(content: @Composable () -> Unit) {
+    content()
+}
+
+class FakeResult(val value: Exception?) {
+    inline fun fold(
+        onSuccess: () -> String,
+        onFailure: (exception: Exception) -> String,
+    ): String {
+        return when (value) {
+            null -> onSuccess()
+            else -> onFailure(value)
+        }
+    }
+}

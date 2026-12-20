@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: -PCLAEnhancementsIn21
 // ISSUE: KT-69170
 
@@ -37,11 +38,15 @@ fun main() {
                 // Trying to look into a member scope of E4v.
                 // E4v has only ClassWithParamInMemberScope lower constraint.
                 // But potentially there might be a different one added later, thus we're not ready to fix it
-                x.param // OK in K1, Error in K2, should it be OK?
+                x.<!UNRESOLVED_REFERENCE!>param<!> // OK in K1, Error in K2, should it be OK?
             }
 
             // Base <: E4v
-            add(<!TYPE_MISMATCH!>Base()<!>)
+            add(Base())
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+interfaceDeclaration, lambdaLiteral, nullableType, primaryConstructor, propertyDeclaration, typeConstraint,
+typeParameter, typeWithExtension */

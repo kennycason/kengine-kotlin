@@ -1,10 +1,13 @@
+// RUN_PIPELINE_TILL: CODEGEN
+// LATEST_LV_DIFFERENCE
+// IGNORE_DEXING
 // MODULE: common
 // FILE: common.kt
-expect interface <!NO_ACTUAL_FOR_EXPECT!>Base1<!><T> {
+expect interface Base1<T> {
     fun foo(t: T): T
 }
 
-expect interface <!NO_ACTUAL_FOR_EXPECT!>Base2<!><K> {
+expect interface Base2<K> {
     fun foo(t: K): K
 }
 
@@ -20,9 +23,9 @@ class Test2(val a: Base1<Any?>, val b: Base2<Any?>): Base1<Any?> by a, Base2<Any
     }
 }
 
-class Test3(val a: Base1<Int>, val b: Base2<Number>): Base1<Int> by a, Base2<Number> by b
+class <!CONFLICTING_INHERITED_JVM_DECLARATIONS!>Test3(val a: Base1<Int>, val b: Base2<Number>)<!>: Base1<Int> by a, Base2<Number> by b
 
-class Test4(val a: Base1<Int>, val b: Base2<Any>): Base1<Int> by a, Base2<Any> by b
+class <!ACCIDENTAL_OVERRIDE!>Test4(val a: Base1<Int>, val b: Base2<Any>)<!>: Base1<Int> by a, Base2<Any> by b
 
 // MODULE: platform()()(common)
 // FILE: Base1Java.java
@@ -66,3 +69,7 @@ fun test(){
     Test2(Base1Impl(), Base2Impl()).foo("1")
     Test2(Base1Impl(), Base2JavaImpl()).foo(1)
 }
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, functionDeclaration, inheritanceDelegation, integerLiteral,
+interfaceDeclaration, javaFunction, javaType, nullableType, override, primaryConstructor, propertyDeclaration,
+stringLiteral, typeAliasDeclaration, typeAliasDeclarationWithTypeParameter, typeParameter */

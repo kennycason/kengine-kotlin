@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +WarnAboutNonExhaustiveWhenOnAlgebraicTypes
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VALUE
 
 fun foo(f: Boolean): Int {
@@ -10,3 +9,6 @@ fun foo(f: Boolean): Int {
     <!VAL_REASSIGNMENT!>i<!> = 3
     return i
 }
+
+/* GENERATED_FIR_TAGS: assignment, equalityExpression, functionDeclaration, integerLiteral, localProperty,
+propertyDeclaration, whenExpression, whenWithSubject */

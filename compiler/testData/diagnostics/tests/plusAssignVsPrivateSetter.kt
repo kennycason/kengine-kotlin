@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUES: KT-68521, KT-49203
 
 class X {
@@ -22,3 +22,6 @@ fun test(b: B) {
     b.x += "x"
     b.y += "y"
 }
+
+/* GENERATED_FIR_TAGS: additiveExpression, assignment, classDeclaration, functionDeclaration, lateinit, operator,
+propertyDeclaration, stringLiteral */

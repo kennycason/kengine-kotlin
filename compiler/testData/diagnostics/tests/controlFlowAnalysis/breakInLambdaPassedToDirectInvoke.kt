@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // LANGUAGE: +BreakContinueInInlineLambdas
 
 fun test() {
@@ -8,3 +8,5 @@ fun test() {
         )
     }
 }
+
+/* GENERATED_FIR_TAGS: break, functionDeclaration, functionalType, lambdaLiteral, whileLoop */

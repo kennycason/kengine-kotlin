@@ -5,9 +5,16 @@
 
 package org.jetbrains.kotlin.gradle.mpp
 
+import org.gradle.kotlin.dsl.kotlin
 import org.gradle.util.GradleVersion
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.DiagnosticGroup
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.reportDiagnostic
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnosticsSeverity.STRONG_WARNING
+import org.jetbrains.kotlin.gradle.plugin.diagnostics.ToolingDiagnosticFactory
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.gradle.uklibs.applyMultiplatform
+import org.jetbrains.kotlin.test.TestDataAssertions.assertEqualsToFile
 import org.jetbrains.kotlin.test.TestMetadata
 import org.junit.jupiter.api.DisplayName
 import java.io.File
@@ -17,13 +24,22 @@ import kotlin.io.path.writeText
 @MppGradlePluginTests
 class MppDiagnosticsIt : KGPBaseTest() {
     override val defaultBuildOptions: BuildOptions
-        get() = super.defaultBuildOptions.copy(compilerArgumentsLogLevel = null)
+        get() = super.defaultBuildOptions.copy(
+            compilerArgumentsLogLevel = null,
+            ignoreWarningModeSeverityOverride = true
+        )
 
     @GradleTest
     fun testDiagnosticsRenderingSmoke(gradleVersion: GradleVersion) {
         project("diagnosticsRenderingSmoke", gradleVersion) {
             build {
-                assertEqualsToFile(expectedOutputFile(), extractProjectsAndTheirDiagnostics())
+                // with isolated projects enabled, the order of diagnostics blocks is non-deterministic
+                // and depends on the subproject evaluation order, so the easiest way to assert that all diagnostics blocks are present
+                // is to compare blocks ignoring the order
+                assertBlocksEqual(
+                    expectedOutputFile().extractBlocksFromExpectedOutput(),
+                    extractProjectsAndTheirDiagnosticsInBlocks(),
+                )
             }
         }
     }
@@ -43,8 +59,10 @@ class MppDiagnosticsIt : KGPBaseTest() {
                 this.buildGradleKts.writeText("")
                 checkDeprecatedProperties(isDeprecationExpected = true)
 
-                this.gradleProperties.appendText("kotlin.internal.suppressGradlePluginErrors=PreHMPPFlagsError${System.lineSeparator()}")
-                checkDeprecatedProperties(isDeprecationExpected = false)
+                checkDeprecatedProperties(
+                    isDeprecationExpected = false,
+                    buildOptions = buildOptions.suppressingGradlePluginErrors("PreHMPPFlagsError"),
+                )
             }
         }
     }
@@ -54,22 +72,34 @@ class MppDiagnosticsIt : KGPBaseTest() {
         project("errorDiagnosticBuildFails", gradleVersion) {
             // 'assemble' (triggers compileKotlin-tasks indirectly): fail
             buildAndFail("assemble") {
-                assertEqualsToFile(expectedOutputFile("assemble"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    expectedOutputFile("assemble"),
+                    extractProjectsAndTheirDiagnostics()
+                )
             }
 
             // 'clean', not directly relevant to Kotlin tasks: build is OK
             build("clean") {
-                assertEqualsToFile(expectedOutputFile("clean"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    expectedOutputFile("clean"),
+                    extractProjectsAndTheirDiagnostics()
+                )
             }
 
             // Custom task, irrelevant to Kotlin tasks: build is OK
             build("myTask", "--rerun-tasks") {
-                assertEqualsToFile(expectedOutputFile("customTask"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    expectedOutputFile("customTask"),
+                    extractProjectsAndTheirDiagnostics()
+                )
             }
 
             // commonizer task: build is OK (otherwise IDE will be bricked)
             build("commonize") {
-                assertEqualsToFile(expectedOutputFile("commonize"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    expectedOutputFile("commonize"),
+                    extractProjectsAndTheirDiagnostics()
+                )
             }
         }
     }
@@ -78,15 +108,21 @@ class MppDiagnosticsIt : KGPBaseTest() {
     @TestMetadata("errorDiagnosticBuildFails")
     fun testErrorDiagnosticBuildFailsWithConfigurationCache(gradleVersion: GradleVersion) {
         project("errorDiagnosticBuildFails", gradleVersion) {
-            buildAndFail("assemble", buildOptions = buildOptions.copy(configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED)) {
+            buildAndFail("assemble") {
                 assertConfigurationCacheStored()
-                assertEqualsToFile(expectedOutputFile("assemble"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    expectedOutputFile("assemble"),
+                    extractProjectsAndTheirDiagnostics()
+                )
             }
 
             // fails again
-            buildAndFail("assemble", buildOptions = buildOptions.copy(configurationCache = BuildOptions.ConfigurationCacheValue.ENABLED)) {
+            buildAndFail("assemble") {
                 assertConfigurationCacheReused()
-                assertEqualsToFile(expectedOutputFile("assemble-cache-reused"), extractProjectsAndTheirDiagnostics())
+                assertEqualsToFile(
+                    expectedOutputFile("assemble-cache-reused"),
+                    extractProjectsAndTheirDiagnostics()
+                )
             }
         }
     }
@@ -107,7 +143,7 @@ class MppDiagnosticsIt : KGPBaseTest() {
     fun testSuppressGradlePluginErrors(gradleVersion: GradleVersion) {
         project("suppressGradlePluginErrors", gradleVersion) {
             // build succeeds
-            build("assemble") {
+            build("assemble", buildOptions = buildOptions.suppressingGradlePluginErrors("CommonMainOrTestWithDependsOnDiagnostic")) {
                 assertEqualsToFile(expectedOutputFile(), extractProjectsAndTheirDiagnostics())
             }
         }
@@ -115,7 +151,12 @@ class MppDiagnosticsIt : KGPBaseTest() {
 
     @GradleTest
     fun testKt64121(gradleVersion: GradleVersion) {
-        project("kt64121", gradleVersion) {
+        project(
+            "kt64121",
+            gradleVersion,
+            // KT-75899 Support Gradle Project Isolation in KGP JS & Wasm
+            buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899(),
+        ) {
             build("assemble")
         }
     }
@@ -140,7 +181,15 @@ class MppDiagnosticsIt : KGPBaseTest() {
 
     @GradleTest
     fun testErrorsFailOnlyRelevantProjects(gradleVersion: GradleVersion) {
-        project("errorsFailOnlyRelevantProjects", gradleVersion) {
+        project(
+            "errorsFailOnlyRelevantProjects",
+            gradleVersion,
+            // CC should be explicitly disabled because it hides the warning on subsequent builds: KT-75750
+            buildOptions = defaultBuildOptions.copy(
+                configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED,
+                isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+            ),
+        ) {
             buildAndFail("brokenProjectA:assemble") {
                 assertEqualsToFile(expectedOutputFile("brokenA"), extractProjectsAndTheirDiagnostics())
             }
@@ -175,7 +224,15 @@ class MppDiagnosticsIt : KGPBaseTest() {
 
     @GradleTest
     fun testDiagnosticsRenderingWithStacktraceOption(gradleVersion: GradleVersion) {
-        project("diagnosticsRenderingWithStacktraceOption", gradleVersion) {
+        project(
+            "diagnosticsRenderingWithStacktraceOption",
+            gradleVersion,
+            // CC should be explicitly disabled because it hides the warning on subsequent builds: KT-75750
+            buildOptions = defaultBuildOptions.copy(
+                configurationCache = BuildOptions.ConfigurationCacheValue.DISABLED,
+                isolatedProjects = BuildOptions.IsolatedProjectsMode.DISABLED,
+            ),
+        ) {
             // KGP sets showDiagnosticsStacktrace=false and --full-stacktrace by default in tests,
             // need to override that to mimic real-life scenarios
             val options = buildOptions.copy(showDiagnosticsStacktrace = null, stacktraceMode = null)
@@ -198,6 +255,55 @@ class MppDiagnosticsIt : KGPBaseTest() {
         project("errorDiagnosticUpToDateIfNoErrors", gradleVersion) {
             build("assemble") {
                 assertTasksSkipped(":checkKotlinGradlePluginConfigurationErrors")
+            }
+        }
+    }
+
+    internal object StrongWarningDiagnostic : ToolingDiagnosticFactory(STRONG_WARNING, DiagnosticGroup.Kgp.Misconfiguration) {
+        operator fun invoke() =
+            build {
+                title("Foo")
+                    .descriptionBuilder {
+                        if (org.slf4j.LoggerFactory.getLogger(StrongWarningDiagnostic::class.java).isInfoEnabled) {
+                            info
+                        } else {
+                            standard
+                        }
+                    }
+                    .solution("baz")
+            }
+
+        val standard = "StrongWarningDiagnostic_STANDARD"
+        val info = "StrongWarningDiagnostic_INFO"
+    }
+    @GradleTest
+    fun testStrongWarningDiagnostic(gradleVersion: GradleVersion) {
+        project("empty", gradleVersion) {
+            plugins {
+                kotlin("multiplatform")
+            }
+            buildScriptInjection {
+                project.applyMultiplatform {
+                    jvm()
+                }
+                project.reportDiagnostic(StrongWarningDiagnostic())
+            }
+            build(
+                ":checkKotlinGradlePluginConfigurationErrors",
+                buildOptions = defaultBuildOptions.copy(logLevel = org.gradle.api.logging.LogLevel.LIFECYCLE),
+            ) {
+                assertHasDiagnostic(StrongWarningDiagnostic)
+                assertTasksExecuted(":checkKotlinGradlePluginConfigurationErrors")
+                assertOutputContains(StrongWarningDiagnostic.standard)
+            }
+            build(
+                ":checkKotlinGradlePluginConfigurationErrors",
+                buildOptions = defaultBuildOptions.copy(logLevel = org.gradle.api.logging.LogLevel.INFO),
+            ) {
+                assertConfigurationCacheReused()
+                assertHasDiagnostic(StrongWarningDiagnostic)
+                assertTasksExecuted(":checkKotlinGradlePluginConfigurationErrors")
+                assertOutputContains(StrongWarningDiagnostic.info)
             }
         }
     }
@@ -232,8 +338,11 @@ class MppDiagnosticsIt : KGPBaseTest() {
         return projectPath.resolve("expectedOutput$suffixIfAny.txt").toFile()
     }
 
-    private fun TestProject.checkDeprecatedProperties(isDeprecationExpected: Boolean) {
-        build {
+    private fun TestProject.checkDeprecatedProperties(
+        isDeprecationExpected: Boolean,
+        buildOptions: BuildOptions = this.buildOptions,
+    ) {
+        build(buildOptions = buildOptions) {
             if (isDeprecationExpected)
                 output.assertHasDiagnostic(KotlinToolingDiagnostics.PreHMPPFlagsError)
             else

@@ -1,4 +1,5 @@
-// FIR_IDENTICAL
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // ISSUE: KT-67875
 
@@ -26,3 +27,6 @@ object Foo {
 
     private val myClassType: MyClass<String> = myClass
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, functionalType, inline, javaFunction, javaType, lambdaLiteral,
+objectDeclaration, propertyDeclaration, stringLiteral, typeConstraint, typeParameter, typeWithExtension */

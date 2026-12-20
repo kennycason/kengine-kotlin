@@ -19,10 +19,14 @@ class GeneratedDeclarationsIrBodyFiller : IrGenerationExtension {
             TransformerForTopLevelDeclarationsGenerator(pluginContext),
             TransformerForTopLevelPrivateSuspendFunctionsGenerator(pluginContext),
             AllPropertiesConstructorIrGenerator(pluginContext),
+            GeneratedTopLevelClassIrGenerator(pluginContext),
             TransformerForAddingAnnotations(pluginContext),
-            ComposableFunctionsTransformer(pluginContext),
+            PluginFunctionKindsTransformer(pluginContext),
             BodyWithDefaultValueReplacer(),
             SourceElementChecker(pluginContext),
+            MetadataExtensionEmitter(pluginContext),
+            MetadataExtensionExtractor(pluginContext),
+            IrTransformerForICTesting(pluginContext),
         )
 
         for (transformer in transformers) {

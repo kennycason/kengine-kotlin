@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2022 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,21 +7,57 @@ package org.jetbrains.kotlin.analysis.api.components
 
 import com.intellij.psi.PsiElement
 import com.intellij.psi.search.GlobalSearchScope
+import org.jetbrains.kotlin.analysis.api.KaContextParameterApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 
-public interface KaAnalysisScopeProvider {
+@KaSessionComponentImplementationDetail
+@SubclassOptInRequired(KaSessionComponentImplementationDetail::class)
+public interface KaAnalysisScopeProvider : KaSessionComponent {
     /**
-     * A [GlobalSearchScope] containing files analyzable by the current [KaSession].
-     * It means that [KaSymbol]s can be built for declarations from the scope.
+     * A [GlobalSearchScope] which spans the files that can be analyzed by the current [KaSession].
+     *
+     * For example, [KaSymbol]s can only be built for declarations which are in the analysis scope.
      */
     public val analysisScope: GlobalSearchScope
 
     /**
-     * Checks whether the receiver [PsiElement] is inside the analysis scope.
-     * It means that a [KaSymbol] can be potentially built using this [PsiElement].
+     * Checks whether the [PsiElement] is inside the [analysisScope].
      *
-     * @see analysisScope
+     * For example, a [KaSymbol] can only be built for this [PsiElement] if it can be analyzed.
      */
     public fun PsiElement.canBeAnalysed(): Boolean
+}
+
+/**
+ * A [GlobalSearchScope] which spans the files that can be analyzed by the current [KaSession].
+ *
+ * For example, [KaSymbol]s can only be built for declarations which are in the analysis scope.
+ */
+@Deprecated(
+    message = "Use the 'org.jetbrains.kotlin.analysis.api.session' endpoint instead.",
+    replaceWith = ReplaceWith("analysisScope", "org.jetbrains.kotlin.analysis.api.session.analysisScope"),
+    level = DeprecationLevel.ERROR,
+)
+@KaContextParameterApi
+context(session: KaSession)
+public val analysisScope: GlobalSearchScope
+    get() = with(session) { analysisScope }
+
+/**
+ * Checks whether the [PsiElement] is inside the [analysisScope].
+ *
+ * For example, a [KaSymbol] can only be built for this [PsiElement] if it can be analyzed.
+ */
+@Deprecated(
+    message = "Use the 'org.jetbrains.kotlin.analysis.api.session' endpoint instead.",
+    replaceWith = ReplaceWith("this.canBeAnalysed()", "org.jetbrains.kotlin.analysis.api.session.canBeAnalysed"),
+    level = DeprecationLevel.ERROR,
+)
+@KaContextParameterApi
+context(session: KaSession)
+public fun PsiElement.canBeAnalysed(): Boolean {
+    return with(session) {
+        canBeAnalysed()
+    }
 }

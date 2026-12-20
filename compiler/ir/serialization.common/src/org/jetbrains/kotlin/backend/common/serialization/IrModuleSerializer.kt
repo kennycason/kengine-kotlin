@@ -5,22 +5,28 @@
 
 package org.jetbrains.kotlin.backend.common.serialization
 
+import org.jetbrains.kotlin.backend.common.KlibSignatureIndexComponentWriterImpl
 import org.jetbrains.kotlin.builtins.FunctionInterfacePackageFragment
 import org.jetbrains.kotlin.ir.IrDiagnosticReporter
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.packageFragmentDescriptor
+import org.jetbrains.kotlin.ir.util.IdSignature
+import org.jetbrains.kotlin.ir.util.file
+import org.jetbrains.kotlin.ir.util.preparedInlineFunctionCopies
 import org.jetbrains.kotlin.library.SerializedIrFile
 import org.jetbrains.kotlin.library.SerializedIrModule
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
 
 abstract class IrModuleSerializer<Serializer : IrFileSerializer>(
+    protected val settings: IrSerializationSettings,
     protected val diagnosticReporter: IrDiagnosticReporter,
-    protected val compatibilityMode: CompatibilityMode,
-    protected val normalizeAbsolutePaths: Boolean,
-    protected val sourceBaseDirs: Collection<String>,
-    private val shouldCheckSignaturesOnUniqueness: Boolean,
 ) {
-    abstract fun createSerializerForFile(file: IrFile): Serializer
+    private val signaturesOfPublicTopLevelDeclarations = hashSetOf<IdSignature.CommonSignature>()
+    private val signaturesOfTopLevelReferencedDeclarations = hashSetOf<IdSignature.CommonSignature>()
+
+    abstract fun createFileSerializer(settings: IrSerializationSettings = this.settings): Serializer
 
     /**
      * Allows to skip [file] during serialization.
@@ -33,18 +39,47 @@ abstract class IrModuleSerializer<Serializer : IrFileSerializer>(
     protected abstract val globalDeclarationTable: GlobalDeclarationTable
 
     private fun serializeIrFile(file: IrFile): SerializedIrFile {
-        val fileSerializer = createSerializerForFile(file)
-        return fileSerializer.serializeIrFile(file)
+        val fileSerializer = createFileSerializer()
+        val serializedFile = fileSerializer.serializeIrFile(file)
+
+        if (settings.collectDataForSignatureIndex) {
+            signaturesOfPublicTopLevelDeclarations += fileSerializer.signaturesOfPublicTopLevelDeclarations
+            signaturesOfTopLevelReferencedDeclarations += fileSerializer.signaturesOfTopLevelReferencedDeclarations
+        }
+
+        return serializedFile
+    }
+
+    private fun serializePreparedInlinableFunctions(file: IrFile, preparedInlineFunctionCopies: List<IrSimpleFunction>): SerializedIrFile {
+        return createFileSerializer().serializeIrFileWithPreparedInlineFunctions(file, preparedInlineFunctionCopies)
     }
 
     fun serializedIrModule(module: IrModuleFragment): SerializedIrModule {
-        val serializedFiles = module.files
+        val serializedFiles = module.files.asSequence()
             .filter { it.packageFragmentDescriptor !is FunctionInterfacePackageFragment }
             .filter(this::backendSpecificFileFilter)
             .map(this::serializeIrFile)
-        if (shouldCheckSignaturesOnUniqueness) {
+            .toList()
+
+        if (settings.shouldCheckSignaturesOnUniqueness) {
             globalDeclarationTable.clashDetector.reportErrorsTo(diagnosticReporter)
         }
-        return SerializedIrModule(serializedFiles)
+
+        val serializedSignatureIndex = runIf(settings.collectDataForSignatureIndex) {
+            KlibSignatureIndexComponentWriterImpl(
+                exportedTopLevelSignatures = signaturesOfPublicTopLevelDeclarations,
+                importedTopLevelSignatures = signaturesOfTopLevelReferencedDeclarations - signaturesOfPublicTopLevelDeclarations,
+            ).serializedSignatureIndex
+        }
+
+        val inlinableFunctionsFiles = module.preparedInlineFunctionCopies?.groupBy { it.file }?.map {
+            serializePreparedInlinableFunctions(it.key, it.value)
+        }
+
+        return SerializedIrModule(
+            signatureIndex = serializedSignatureIndex,
+            files = serializedFiles,
+            filesWithPreparedInlinableFunctions = inlinableFunctionsFiles ?: emptyList(),
+        )
     }
 }

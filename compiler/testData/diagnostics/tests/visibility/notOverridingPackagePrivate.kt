@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: base/Base.java
 package base;
 
@@ -22,3 +22,5 @@ fun foo() {
     Impl().foo()
     Impl().packagePrivateFoo()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaType */

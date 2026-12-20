@@ -29,7 +29,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 public final class BuildResult implements MessageHandler {
   private final List<BuildMessage> myErrorMessages;
@@ -59,6 +59,7 @@ public final class BuildResult implements MessageHandler {
     myMappingsDump = dump.toString();
   }
 
+  @SuppressWarnings({"deprecation"}) // KT-81463
   private static void dumpSourceToOutputMappings(ProjectDescriptor pd, PrintStream stream) throws IOException {
     List<BuildTarget<?>> targets = new ArrayList<>(pd.getBuildTargetIndex().getAllTargets());
     targets.sort((o1, o2) -> {
@@ -66,13 +67,14 @@ public final class BuildResult implements MessageHandler {
     });
     final Int2ObjectMap<BuildTarget<?>> id2Target = new Int2ObjectOpenHashMap<>();
     for (BuildTarget<?> target : targets) {
-      id2Target.put(pd.dataManager.getTargetsState().getBuildTargetId(target), target);
+      id2Target.put(pd.dataManager.getTargetStateManager().getBuildTargetId(target), target);
     }
     Int2ObjectMap<String> hashCodeToOutputPath = new Int2ObjectOpenHashMap<>();
     for (BuildTarget<?> target : targets) {
       stream.println("Begin Of SourceToOutput (target " + getTargetIdWithTypeId(target) + ")");
       SourceToOutputMapping map = pd.dataManager.getSourceToOutputMap(target);
-      List<String> sourcesList = new ArrayList<>(map.getSources());
+      // KT-81463
+      @SuppressWarnings("removal") List<String> sourcesList = new ArrayList<>(map.getSources());
       Collections.sort(sourcesList);
       for (String source : sourcesList) {
         List<String> outputs = new ArrayList<>(ObjectUtils.notNull(map.getOutputs(source), Collections.emptySet()));
@@ -87,8 +89,9 @@ public final class BuildResult implements MessageHandler {
     }
 
 
-    OutputToTargetRegistry registry = pd.dataManager.getOutputToTargetRegistry();
-    List<Integer> keys = new ArrayList<>(registry.getKeys());
+    // KT-81463
+    @SuppressWarnings({"removal", "UnstableApiUsage"}) OutputToTargetRegistry registry = pd.dataManager.getOutputToTargetRegistry();
+    @SuppressWarnings({"removal", "UnstableApiUsage"}) List<Integer> keys = new ArrayList<>(registry.getKeys());
     Collections.sort(keys);
     stream.println("Begin Of OutputToTarget");
     for (Integer key : keys) {
@@ -132,11 +135,11 @@ public final class BuildResult implements MessageHandler {
   }
 
   public void assertUpToDate() {
-    assertTrue("Project sources weren't up to date", myUpToDate);
+    assertTrue(myUpToDate, "Project sources weren't up to date");
   }
 
   public void assertFailed() {
-    assertFalse("Build not failed as expected", isSuccessful());
+    assertFalse(isSuccessful(), "Build not failed as expected");
   }
 
   public boolean isSuccessful() {

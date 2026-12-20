@@ -1,9 +1,8 @@
-// FIR_IDENTICAL
 // WITH_STDLIB
 // KT-64692
 
-// test data differs - no getOrDefault in AbstractMap for non-jvm.
-// IGNORE_BACKEND: NATIVE, JS, JS_IR, JS_IR_ES6, WASM
+// DUMP_IR_DIFFERENCE: JS_IR
+// test data differs - JS stdlib has extra `asJsReadonlyMapView` fakeoverride from `public actual interface Map`.
 
 class MyMap : AbstractMap<Int, Int>() {
     override val entries = emptySet<Map.Entry<Int, Int>>()

@@ -133,10 +133,9 @@ public fun <T : Any> setOfNotNull(vararg elements: T?): Set<T> {
  * @sample samples.collections.Builders.Sets.buildSetSample
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
-@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
-public inline fun <E> buildSet(@BuilderInference builderAction: MutableSet<E>.() -> Unit): Set<E> {
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND", "DEPRECATION")
+public inline fun <E> buildSet(builderAction: MutableSet<E>.() -> Unit): Set<E> {
     contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
     return buildSetInternal(builderAction)
 }
@@ -161,13 +160,12 @@ internal expect inline fun <E> buildSetInternal(builderAction: MutableSet<E>.() 
  *
  * @throws IllegalArgumentException if the given [capacity] is negative.
  *
- * @sample samples.collections.Builders.Sets.buildSetSample
+ * @sample samples.collections.Builders.Sets.buildSetSampleWithCapacity
  */
 @SinceKotlin("1.6")
-@WasExperimental(ExperimentalStdlibApi::class)
 @kotlin.internal.InlineOnly
-@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND")
-public inline fun <E> buildSet(capacity: Int, @BuilderInference builderAction: MutableSet<E>.() -> Unit): Set<E> {
+@Suppress("LEAKED_IN_PLACE_LAMBDA", "WRONG_INVOCATION_KIND", "DEPRECATION")
+public inline fun <E> buildSet(capacity: Int, builderAction: MutableSet<E>.() -> Unit): Set<E> {
     contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
     return buildSetInternal(capacity, builderAction)
 }
@@ -178,7 +176,10 @@ public inline fun <E> buildSet(capacity: Int, @BuilderInference builderAction: M
 internal expect inline fun <E> buildSetInternal(capacity: Int, builderAction: MutableSet<E>.() -> Unit): Set<E>
 
 
-/** Returns this Set if it's not `null` and the empty set otherwise. */
+/**
+ * Returns this Set if it's not `null` and the empty set otherwise.
+ * @sample samples.collections.Collections.Sets.setOrEmpty
+ */
 @kotlin.internal.InlineOnly
 public inline fun <T> Set<T>?.orEmpty(): Set<T> = this ?: emptySet()
 

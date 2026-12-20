@@ -9,21 +9,27 @@ import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.fir.KaFirSession
 import org.jetbrains.kotlin.analysis.api.fir.utils.firSymbol
+import org.jetbrains.kotlin.analysis.api.impl.base.symbols.pointers.KaBaseCachedSymbolPointer
 import org.jetbrains.kotlin.analysis.api.symbols.KaFileSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.pointers.KaSymbolPointer
+import org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess
 import org.jetbrains.kotlin.fir.declarations.FirFile
 import org.jetbrains.kotlin.fir.declarations.FirScript
 
-internal class KaFirScriptSymbolPointer(private val filePointer: KaSymbolPointer<KaFileSymbol>) : KaSymbolPointer<KaScriptSymbol>() {
+internal class KaFirScriptSymbolPointer(
+    private val filePointer: KaSymbolPointer<KaFileSymbol>,
+    originalSymbol: KaScriptSymbol?,
+) : KaBaseCachedSymbolPointer<KaScriptSymbol>(originalSymbol) {
     @KaImplementationDetail
-    override fun restoreSymbol(analysisSession: KaSession): KaScriptSymbol? {
+    override fun restoreIfNotCached(analysisSession: KaSession): KaScriptSymbol? {
         require(analysisSession is KaFirSession)
         val file = with(analysisSession) {
             filePointer.restoreSymbol()?.firSymbol?.fir as? FirFile
         } ?: return null
 
+        @OptIn(DirectDeclarationsAccess::class)
         val script = file.declarations.singleOrNull() as? FirScript ?: return null
         return analysisSession.firSymbolBuilder.buildScriptSymbol(script.symbol)
     }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 
 interface Predicate<T>
@@ -14,3 +14,6 @@ fun foo() {
 }
 
 fun process(x: Predicate<String>) {}
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, interfaceDeclaration, lambdaLiteral, nullableType, typeParameter, typeWithExtension */

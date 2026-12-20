@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FIR_DUMP
 // ISSUE: KT-68575
 
@@ -17,3 +17,6 @@ fun myMain() {
 
     fun baz() = foo("") { x -> x }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, lambdaLiteral, localFunction, localProperty, nullableType,
+propertyDeclaration, stringLiteral, typeParameter */

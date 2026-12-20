@@ -45,7 +45,7 @@ public actual class Byte private constructor(private val value: Byte) : Number()
      * or a positive number if it's greater than other.
      */
     @kotlin.internal.IntrinsicConstEvaluation
-    public actual override inline operator fun compareTo(other: Byte): Int =
+    public actual override operator fun compareTo(other: Byte): Int =
         wasm_i32_compareTo(this.toInt(), other.toInt())
 
     /**
@@ -440,7 +440,6 @@ public actual class Byte private constructor(private val value: Byte) : Number()
         this.toInt()
 
     @WasmNoOpCast
-    @PublishedApi
     internal fun reinterpretAsInt(): Int =
         implementedAsIntrinsic
 }
@@ -487,8 +486,8 @@ public actual class Short private constructor(private val value: Short) : Number
      * or a positive number if it's greater than other.
      */
     @kotlin.internal.IntrinsicConstEvaluation
-    public actual override inline operator fun compareTo(other: Short): Int =
-        this.toInt().compareTo(other.toInt())
+    public actual override operator fun compareTo(other: Short): Int =
+        wasm_i32_compareTo(this.toInt(), other.toInt())
 
     /**
      * Compares this value with the specified value for order.
@@ -871,7 +870,6 @@ public actual class Short private constructor(private val value: Short) : Number
         this.toInt()
 
     @WasmNoOpCast
-    @PublishedApi
     internal fun reinterpretAsInt(): Int =
         implementedAsIntrinsic
 }
@@ -927,7 +925,7 @@ public actual class Int private constructor(private val value: Int) : Number(), 
      * or a positive number if it's greater than other.
      */
     @kotlin.internal.IntrinsicConstEvaluation
-    public actual override inline operator fun compareTo(other: Int): Int =
+    public actual override operator fun compareTo(other: Int): Int =
         wasm_i32_compareTo(this, other)
 
     /**
@@ -1063,7 +1061,11 @@ public actual class Int private constructor(private val value: Int) : Number(), 
     /** Divides this value by the other value, truncating the result to an integer that is closer to zero. */
     @kotlin.internal.IntrinsicConstEvaluation
     public actual operator fun div(other: Int): Int =
-        if (this == Int.MIN_VALUE && other == -1) Int.MIN_VALUE else wasm_i32_div_s(this, other)
+        when (other) {
+            -1 -> if (this == Int.MIN_VALUE) Int.MIN_VALUE else wasm_i32_div_s(this, other)
+            0 -> throw ArithmeticException("Division by zero")
+            else -> wasm_i32_div_s(this, other)
+        }
 
     /** Divides this value by the other value, truncating the result to an integer that is closer to zero. */
     @kotlin.internal.IntrinsicConstEvaluation
@@ -1107,9 +1109,11 @@ public actual class Int private constructor(private val value: Int) : Number(), 
      */
     @SinceKotlin("1.1")
     @kotlin.internal.IntrinsicConstEvaluation
-    @WasmOp(WasmOp.I32_REM_S)
     public actual operator fun rem(other: Int): Int =
-        implementedAsIntrinsic
+        when (other) {
+            0 -> throw ArithmeticException("Division by zero")
+            else -> wasm_i32_rem_s(this, other)
+    }
 
     /**
      * Calculates the remainder of truncating division of this value (dividend) by the other value (divisor).
@@ -1366,22 +1370,18 @@ public actual class Int private constructor(private val value: Int) : Number(), 
         this
 
     @WasmNoOpCast
-    @PublishedApi
     internal fun reinterpretAsBoolean(): Boolean =
         implementedAsIntrinsic
 
     @WasmNoOpCast
-    @PublishedApi
     internal fun reinterpretAsByte(): Byte =
         implementedAsIntrinsic
 
     @WasmNoOpCast
-    @PublishedApi
     internal fun reinterpretAsShort(): Short =
         implementedAsIntrinsic
 
     @WasmNoOpCast
-    @PublishedApi
     internal fun reinterpretAsChar(): Char =
         implementedAsIntrinsic
 }
@@ -1446,7 +1446,7 @@ public actual class Long private constructor(private val value: Long) : Number()
      * or a positive number if it's greater than other.
      */
     @kotlin.internal.IntrinsicConstEvaluation
-    public actual override inline operator fun compareTo(other: Long): Int =
+    public actual override operator fun compareTo(other: Long): Int =
         wasm_i64_compareTo(this, other)
 
     /**
@@ -1578,7 +1578,11 @@ public actual class Long private constructor(private val value: Long) : Number()
     /** Divides this value by the other value, truncating the result to an integer that is closer to zero. */
     @kotlin.internal.IntrinsicConstEvaluation
     public actual operator fun div(other: Long): Long =
-        if (this == Long.MIN_VALUE && other == -1L) Long.MIN_VALUE else wasm_i64_div_s(this, other)
+        when (other) {
+            -1L -> if (this == Long.MIN_VALUE) Long.MIN_VALUE else wasm_i64_div_s(this, other)
+            0L -> throw ArithmeticException("Division by zero")
+            else -> wasm_i64_div_s(this, other)
+        }
 
     /** Divides this value by the other value. */
     @kotlin.internal.IntrinsicConstEvaluation
@@ -1627,9 +1631,11 @@ public actual class Long private constructor(private val value: Long) : Number()
      */
     @SinceKotlin("1.1")
     @kotlin.internal.IntrinsicConstEvaluation
-    @WasmOp(WasmOp.I64_REM_S)
     public actual operator fun rem(other: Long): Long =
-        implementedAsIntrinsic
+        when (other) {
+            0L -> throw ArithmeticException("Division by zero")
+            else -> wasm_i64_rem_s(this, other)
+    }
 
     /**
      * Calculates the remainder of truncating division of this value (dividend) by the other value (divisor).
@@ -1740,6 +1746,7 @@ public actual class Long private constructor(private val value: Long) : Number()
      * The shift distance actually used is therefore always in the range `0..63`.
      */
     @kotlin.internal.IntrinsicConstEvaluation
+    @kotlin.internal.DoNotInlineOnFirstStage
     public actual inline infix fun shl(bitCount: Int): Long =
         wasm_i64_shl(this, bitCount.toLong())
 
@@ -1750,6 +1757,7 @@ public actual class Long private constructor(private val value: Long) : Number()
      * The shift distance actually used is therefore always in the range `0..63`.
      */
     @kotlin.internal.IntrinsicConstEvaluation
+    @kotlin.internal.DoNotInlineOnFirstStage
     public actual inline infix fun shr(bitCount: Int): Long =
         wasm_i64_shr_s(this, bitCount.toLong())
 
@@ -1760,6 +1768,7 @@ public actual class Long private constructor(private val value: Long) : Number()
      * The shift distance actually used is therefore always in the range `0..63`.
      */
     @kotlin.internal.IntrinsicConstEvaluation
+    @kotlin.internal.DoNotInlineOnFirstStage
     public actual inline infix fun ushr(bitCount: Int): Long =
         wasm_i64_shr_u(this, bitCount.toLong())
 
@@ -2155,7 +2164,7 @@ public actual class Float private constructor(private val value: Float) : Number
     @SinceKotlin("1.1")
     @kotlin.internal.IntrinsicConstEvaluation
     public actual operator fun rem(other: Float): Float =
-        wasm_f32_copysign(this - (wasm_f32_truncate(this / other) * other), this)
+        kotlin.math.fdlibm.__ieee754_fmodf(this, other)
 
     /**
      * Calculates the remainder of truncating division of this value (dividend) by the other value (divisor).
@@ -2265,7 +2274,7 @@ public actual class Float private constructor(private val value: Float) : Number
 
     @kotlin.internal.IntrinsicConstEvaluation
     public actual override fun toString(): String =
-        dtoa(this.toDouble())
+        kotlin.internal.NumberConverter.convert(this)
 
     @kotlin.internal.IntrinsicConstEvaluation
     public actual override fun equals(other: Any?): Boolean =
@@ -2565,7 +2574,7 @@ public actual class Double private constructor(private val value: Double) : Numb
     @SinceKotlin("1.1")
     @kotlin.internal.IntrinsicConstEvaluation
     public actual operator fun rem(other: Double): Double =
-        wasm_f64_copysign(this - (wasm_f64_truncate(this / other) * other), this)
+        kotlin.math.fdlibm.__ieee754_fmod(this, other)
 
     /**
      * Returns this value incremented by one.
@@ -2667,7 +2676,7 @@ public actual class Double private constructor(private val value: Double) : Numb
 
     @kotlin.internal.IntrinsicConstEvaluation
     public actual override fun toString(): String =
-        dtoa(this)
+        kotlin.internal.NumberConverter.convert(this)
 
     @kotlin.internal.IntrinsicConstEvaluation
     public actual override fun equals(other: Any?): Boolean =

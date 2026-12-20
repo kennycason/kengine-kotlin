@@ -9,16 +9,14 @@ import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFileSystemItem
 import com.intellij.psi.PsiJavaFile
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.platform.projectStructure.asDebugString
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaBuiltinsModule
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaLibraryModule
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaModule
-import org.jetbrains.kotlin.analysis.api.projectStructure.KaNotUnderContentRootModule
-import org.jetbrains.kotlin.analysis.api.projectStructure.allDirectDependencies
+import org.jetbrains.kotlin.analysis.api.projectStructure.*
 import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.KotlinStaticProjectStructureProvider
 import org.jetbrains.kotlin.analysis.api.standalone.base.projectStructure.StandaloneProjectFactory.findJvmRootsForJavaFiles
 import org.jetbrains.kotlin.analysis.low.level.api.fir.LLFirInternals
-import org.jetbrains.kotlin.analysis.low.level.api.fir.projectStructure.LLFirBuiltinsSessionFactory
+import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.factory.LLFirBuiltinsSessionFactory
+import org.jetbrains.kotlin.analysis.project.structure.builder.KaModuleContainer
 import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.serialization.deserialization.builtins.BuiltInSerializerProtocol
 import org.jetbrains.kotlin.utils.KotlinExceptionWithAttachments
@@ -26,12 +24,12 @@ import org.jetbrains.kotlin.utils.KotlinExceptionWithAttachments
 internal class KotlinStandaloneProjectStructureProvider(
     private val platform: TargetPlatform,
     private val project: Project,
-    override val allModules: List<KaModule>,
+    private val moduleContainer: KaModuleContainer,
 ) : KotlinStaticProjectStructureProvider() {
     private val ktNotUnderContentRootModuleWithoutPsiFile by lazy {
         KaNotUnderContentRootModuleImpl(
             name = "unnamed-outside-content-root",
-            moduleDescription = "Standalone-not-under-content-root-module-without-psi-file",
+            moduleDescription = "Standalone not-under-content-root module without a PSI file.",
             project = project,
         )
     }
@@ -50,7 +48,11 @@ internal class KotlinStandaloneProjectStructureProvider(
             ?: return ktNotUnderContentRootModuleWithoutPsiFile
 
         val virtualFile = containingFile.virtualFile
-        if (virtualFile != null && virtualFile.extension == BuiltInSerializerProtocol.BUILTINS_FILE_EXTENSION) {
+        if (
+            virtualFile != null &&
+            virtualFile.extension == BuiltInSerializerProtocol.BUILTINS_FILE_EXTENSION &&
+            virtualFile in builtinsModule.contentScope
+        ) {
             return builtinsModule
         }
 
@@ -62,12 +64,18 @@ internal class KotlinStandaloneProjectStructureProvider(
                 .withAttachment("useSiteModule", useSiteModule?.asDebugString())
         }
 
-        return allModules.firstOrNull { module -> virtualFile in module.contentScope }
-            ?: throw KotlinExceptionWithAttachments("Cannot find a KaModule for the VirtualFile")
-                .withPsiAttachment("containingFile", containingFile)
-                .withAttachment("useSiteModule", useSiteModule?.asDebugString())
-                .withAttachment("path", virtualFile.path)
-                .withAttachment("modules", allModules.joinToString(separator = System.lineSeparator()) { it.asDebugString() })
+        return allModules
+            .firstOrNull { module -> virtualFile in module.contentScope }
+            ?: KaNotUnderContentRootModuleImpl(
+                file = containingFile,
+                name = "unnamed-outside-content-root",
+                moduleDescription = "Standalone not-under-content-root module with a PSI file.",
+                project = project,
+            )
+    }
+
+    override fun getImplementingModules(module: KaModule): List<KaModule> {
+        return allModules.filter { module in it.directDependsOnDependencies }
     }
 
     internal val binaryModules: List<KaLibraryModule> by lazy {
@@ -76,9 +84,13 @@ internal class KotlinStandaloneProjectStructureProvider(
             .filterIsInstance<KaLibraryModule>()
     }
 
+    override val allModules: List<KaModule>
+        get() = moduleContainer.allModules
+
+    @OptIn(KaExperimentalApi::class)
     override val allSourceFiles: List<PsiFileSystemItem> by lazy {
         buildList {
-            val files = allModules.mapNotNull { (it as? KaSourceModuleImpl)?.sourceRoots }.flatten()
+            val files = allModules.mapNotNull { (it as? KaSourceModule)?.psiRoots }.flatten()
             addAll(files)
             addAll(findJvmRootsForJavaFiles(files.filterIsInstance<PsiJavaFile>()))
         }

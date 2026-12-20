@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 <!SYNCHRONIZED_ON_INLINE!>@Synchronized<!>
@@ -15,3 +15,5 @@ inline var baz: String
     get() = ""
     <!SYNCHRONIZED_ON_INLINE!>@Synchronized<!>
     set(value) {}
+
+/* GENERATED_FIR_TAGS: functionDeclaration, functionalType, getter, inline, propertyDeclaration, setter, stringLiteral */

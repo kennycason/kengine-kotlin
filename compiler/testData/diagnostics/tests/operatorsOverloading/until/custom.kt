@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +RangeUntilOperator
+// RUN_PIPELINE_TILL: CODEGEN
+
 
 class A {
     operator fun rangeUntil(other: A): Iterable<A> = TODO()
@@ -10,3 +10,6 @@ fun main(n: A, f: A) {
 
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, forLoop, functionDeclaration, localProperty, operator, propertyDeclaration,
+rangeExpression */

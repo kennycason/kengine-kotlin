@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: test/W.java
 package test;
 
@@ -29,3 +28,5 @@ fun main() {
     W.bar()
     W().foo()
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, javaFunction, javaType, propertyDeclaration */

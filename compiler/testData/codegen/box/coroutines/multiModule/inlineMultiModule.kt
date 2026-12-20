@@ -1,7 +1,7 @@
 // IGNORE_BACKEND: JS_IR, JS_IR_ES6
 // WITH_COROUTINES
 // WITH_STDLIB
-// MODULE: lib(support)
+// MODULE: lib
 // FILE: lib.kt
 
 import helpers.*

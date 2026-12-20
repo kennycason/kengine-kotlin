@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect enum class Foo { A, B }
@@ -8,3 +8,5 @@ expect enum class Bar { X, Y, Z }
 // FILE: jvm.kt
 actual enum class Foo { A, B, C, D, E }
 actual enum class Bar { V, X, W, Y, Z }
+
+/* GENERATED_FIR_TAGS: actual, enumDeclaration, enumEntry, expect */

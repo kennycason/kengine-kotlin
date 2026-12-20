@@ -5,14 +5,13 @@
 
 package org.jetbrains.kotlinx.atomicfu.compiler.backend.common
 
+import org.jetbrains.kotlin.backend.common.CompilationException
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
+import org.jetbrains.kotlin.backend.common.wrapWithCompilationException
 import org.jetbrains.kotlin.backend.jvm.ir.representativeUpperBound
-import org.jetbrains.kotlin.ir.util.parents
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
-import org.jetbrains.kotlin.ir.backend.js.utils.typeArguments
-import org.jetbrains.kotlin.ir.backend.js.utils.valueArguments
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.addTypeParameter
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
@@ -25,8 +24,10 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrTypeOperatorCallImpl
 import org.jetbrains.kotlin.ir.symbols.IrValueParameterSymbol
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.*
+import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
+import org.jetbrains.kotlin.ir.visitors.IrTransformer
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.utils.addToStdlib.assignFrom
 import org.jetbrains.kotlin.utils.addToStdlib.firstIsInstance
 import org.jetbrains.kotlinx.atomicfu.compiler.backend.*
 import org.jetbrains.kotlinx.atomicfu.compiler.diagnostic.AtomicfuErrorMessages.CONSTRAINTS_MESSAGE
@@ -68,6 +69,21 @@ abstract class AbstractAtomicfuTransformer(
     abstract val atomicfuPropertyTransformer: AtomicPropertiesTransformer
     abstract val atomicfuFunctionCallTransformer: AtomicFunctionCallTransformer
 
+    private inline fun <T> IrFile.tryWithCompilationExceptionOnFailure(block: IrFile.() -> T): T {
+        try {
+            return block()
+        } catch (ce: CompilationException) {
+            ce.initializeFileDetails(this)
+            throw ce
+        } catch (e: Throwable) {
+            throw e.wrapWithCompilationException("kotlinx-atomicfu compiler plugin internal error", this, null)
+        }
+    }
+
+    private fun <D> IrFile.tryTransform(transformer: IrTransformer<D>, data: D) {
+        tryWithCompilationExceptionOnFailure { transform(transformer, data) }
+    }
+
     fun transform(moduleFragment: IrModuleFragment) {
         transformAtomicProperties(moduleFragment)
         transformAtomicExtensions(moduleFragment)
@@ -75,119 +91,105 @@ abstract class AbstractAtomicfuTransformer(
         remapValueParameters(moduleFragment)
         finalTransformationCheck(moduleFragment)
         for (irFile in moduleFragment.files) {
-            irFile.patchDeclarationParents()
+            irFile.tryWithCompilationExceptionOnFailure { patchDeclarationParents() }
         }
     }
 
     private fun transformAtomicProperties(moduleFragment: IrModuleFragment) {
         for (irFile in moduleFragment.files) {
-            irFile.transform(atomicfuPropertyTransformer, null)
+            irFile.tryTransform(atomicfuPropertyTransformer, null)
         }
     }
 
     private fun transformAtomicExtensions(moduleFragment: IrModuleFragment) {
         for (irFile in moduleFragment.files) {
-            irFile.transform(atomicfuExtensionsTransformer, null)
+            irFile.tryTransform(atomicfuExtensionsTransformer, null)
         }
     }
 
     private fun transformAtomicFunctions(moduleFragment: IrModuleFragment) {
         for (irFile in moduleFragment.files) {
-            irFile.transform(atomicfuFunctionCallTransformer, null)
+            irFile.tryTransform(atomicfuFunctionCallTransformer, null)
         }
     }
 
     private fun remapValueParameters(moduleFragment: IrModuleFragment) {
         for (irFile in moduleFragment.files) {
-            irFile.transform(RemapValueParameters(), null)
+            irFile.tryTransform(RemapValueParameters(), null)
         }
     }
 
     private fun finalTransformationCheck(moduleFragment: IrModuleFragment) {
         val finalTransformationChecker = FinalTransformationChecker()
         for (irFile in moduleFragment.files) {
-            irFile.accept(finalTransformationChecker, null)
+            irFile.tryWithCompilationExceptionOnFailure {
+                accept(finalTransformationChecker, null)
+            }
         }
     }
 
-    abstract inner class AtomicPropertiesTransformer : IrElementTransformer<IrFunction?> {
+    internal class DeclarationsWorklist {
+        private val toRemove: MutableList<IrDeclaration> = mutableListOf()
+        private val toInsertOrdered: MutableList<OrderedInsertion> = mutableListOf()
+
+        private data class OrderedInsertion(val toInsert: IrDeclaration, val before: IrDeclaration)
+
+        fun removeDeclaration(declaration: IrDeclaration) {
+            toRemove.add(declaration)
+        }
+
+        fun insertBefore(toInsert: IrDeclaration, before: IrDeclaration) {
+            toInsertOrdered.add(OrderedInsertion(toInsert, before))
+        }
+
+        fun applyUpdates(declarations: MutableList<IrDeclaration>) {
+            toInsertOrdered.forEach { (toInsert, before) ->
+                val idx = declarations.indexOf(before)
+                check(idx >= 0) {
+                    "Declaration was not found: ${before.render()}\nIt is required to insert ${toInsert.render()}"
+                }
+                declarations.add(idx, toInsert)
+            }
+            declarations.removeAll(toRemove)
+        }
+    }
+
+    abstract inner class AtomicPropertiesTransformer : IrTransformer<IrFunction?>() {
 
         override fun visitClass(declaration: IrClass, data: IrFunction?): IrStatement {
-            val declarationsToBeRemoved = mutableListOf<IrDeclaration>()
+            val worklist = DeclarationsWorklist()
             declaration.declarations.withIndex().filter { it.value.isAtomicfuTypeProperty() }.forEach {
-                transformAtomicProperty(it.value as IrProperty, it.index, declarationsToBeRemoved)
+                transformAtomicProperty(it.value as IrProperty, it.index, worklist)
             }
-            declaration.declarations.removeAll(declarationsToBeRemoved)
+            worklist.applyUpdates(declaration.declarations)
             return super.visitClass(declaration, data)
         }
 
         override fun visitFile(declaration: IrFile, data: IrFunction?): IrFile {
-            val declarationsToBeRemoved = mutableListOf<IrDeclaration>()
+            val worklist = DeclarationsWorklist()
             declaration.declarations.withIndex().filter { it.value.isAtomicfuTypeProperty() }.forEach {
-                transformAtomicProperty(it.value as IrProperty, it.index, declarationsToBeRemoved)
+                transformAtomicProperty(it.value as IrProperty, it.index, worklist)
             }
-            declaration.declarations.removeAll(declarationsToBeRemoved)
+            worklist.applyUpdates(declaration.declarations)
             return super.visitFile(declaration, data)
         }
 
-        private fun transformAtomicProperty(atomicfuProperty: IrProperty, index: Int, declarationsToBeRemoved: MutableList<IrDeclaration>) {
+        private fun transformAtomicProperty(atomicfuProperty: IrProperty, index: Int, worklist: DeclarationsWorklist) {
+            if (atomicfuProperty.backingField == null) {
+                error("Atomic property should have a backing field: ${atomicfuProperty.render()}" + CONSTRAINTS_MESSAGE)
+            }
             val parentContainer = atomicfuProperty.parents.firstIsInstance<IrDeclarationContainer>()
             val atomicHandler = createAtomicHandler(atomicfuProperty, parentContainer)?.also {
                 registerAtomicHandler(atomicfuProperty, it, index, parentContainer)
-                declarationsToBeRemoved.add(atomicfuProperty)
+                worklist.removeDeclaration(atomicfuProperty)
             }
             if (atomicHandler == null) {
                 if (atomicfuProperty.isDelegatedToAtomic()) {
-                    parentContainer.transformDelegatedAtomic(atomicfuProperty)
+                    parentContainer.transformDelegatedAtomic(atomicfuProperty, worklist)
                 }
                 if (atomicfuProperty.isTrace()) {
-                    declarationsToBeRemoved.add(atomicfuProperty)
+                    worklist.removeDeclaration(atomicfuProperty)
                 }
-            }
-        }
-
-        /**
-         * This function creates an [AtomicHandler] for a given atomicfu property.
-         * [AtomicHandler] is only created for:
-         * - Atomics: properties of type kotlinx.atomicfu.Atomic(Int|Long|Ref|Boolean)
-         * - AtomicArrays: properties of type kotlinx.atomicfu.Atomic(Int|Long|*)Array
-         * Otherwise, this function returns null.
-         */
-        abstract fun createAtomicHandler(atomicfuProperty: IrProperty, parentContainer: IrDeclarationContainer): AtomicHandler<IrProperty>?
-
-        /**
-         * Creates an [AtomicArray] to replace an atomicfu array:
-         * On JVM: builds a Java atomic array: java.util.concurrent.atomic.Atomic(Integer|Long|Reference)Array.
-         *
-         * On Native: builds a Kotlin Native array: kotlin.concurrent.Atomic(Int|Long|*)Array.
-         *
-         * Generated only for JVM and Native.
-         */
-        protected fun createAtomicArray(atomicfuProperty: IrProperty, parentContainer: IrDeclarationContainer): AtomicArray {
-            with(atomicfuSymbols.createBuilder(atomicfuProperty.symbol)) {
-                val atomicArrayField = irAtomicArrayField(atomicfuProperty, parentContainer)
-                val atomicArrayProperty = buildPropertyWithAccessors(
-                    atomicArrayField,
-                    atomicfuProperty.visibility,
-                    isVar = false,
-                    isStatic = parentContainer is IrFile,
-                    parentContainer
-                )
-                return AtomicArray(atomicArrayProperty)
-            }
-        }
-
-        protected fun createVolatileProperty(atomicfuProperty: IrProperty, parentContainer: IrDeclarationContainer): VolatilePropertyReference {
-            with(atomicfuSymbols.createBuilder(atomicfuProperty.symbol)) {
-                val volatileField = buildVolatileField(atomicfuProperty, parentContainer)
-                val volatileProperty = buildPropertyWithAccessors(
-                    volatileField,
-                    atomicfuProperty.visibility,
-                    isVar = true,
-                    isStatic = false,
-                    parentContainer
-                )
-                return VolatilePropertyReference(volatileProperty)
             }
         }
 
@@ -223,7 +225,7 @@ abstract class AbstractAtomicfuTransformer(
          *
          * NOTE: Delegation to atomic factory and mutable delegation properties will soon be deprecated: https://github.com/Kotlin/kotlinx-atomicfu/issues/463
          */
-        private fun IrDeclarationContainer.transformDelegatedAtomic(atomicProperty: IrProperty) {
+        private fun IrDeclarationContainer.transformDelegatedAtomic(atomicProperty: IrProperty, worklist: DeclarationsWorklist) {
             val parentContainer = this
             val getDelegate = atomicProperty.backingField?.initializer?.expression
             require(getDelegate is IrCall) {
@@ -239,7 +241,9 @@ abstract class AbstractAtomicfuTransformer(
                 getDelegate.isAtomicFactoryCall() -> {
                     val delegateVolatileField = with(atomicfuSymbols.createBuilder(atomicProperty.symbol)) {
                         buildVolatileField(atomicProperty, parentContainer).also {
-                            declarations.add(it)
+                            // The field has to be inserted before the property declaration to ensure that
+                            // the field initialization will happen before the property accesses.
+                            worklist.insertBefore(toInsert = it, before = atomicProperty)
                         }
                     }
                     atomicProperty.getter?.delegateToVolatileAccessors(delegateVolatileField)
@@ -290,8 +294,8 @@ abstract class AbstractAtomicfuTransformer(
                             if (accessor.returnType.isBoolean() && delegateVolatileField.type.isInt()) toBoolean(getField) else getField
                         } else {
                             // b = false --> _b$volatile = 0
-                            val arg = accessor.valueParameters.first().capture()
-                            irSetField(dispatchReceiver, delegateVolatileField, if (accessor.valueParameters.first().type.isBoolean() && delegateVolatileField.type.isInt()) toInt(arg) else arg)
+                            val arg = accessor.parameters.last().capture()
+                            irSetField(dispatchReceiver, delegateVolatileField, if (arg.type.isBoolean() && delegateVolatileField.type.isInt()) toInt(arg) else arg)
                         }
                     )
                 }
@@ -302,18 +306,16 @@ abstract class AbstractAtomicfuTransformer(
             declarations[index] = newProperty
         }
 
-        internal fun IrProperty.isNotDelegatedAtomic(): Boolean =
-            !isDelegated && backingField?.type?.isAtomicType() ?: false
-
-        internal fun IrProperty.isAtomicArray(): Boolean =
-            backingField?.type?.isAtomicArrayType() ?: false
-
         private fun IrCall.isAtomicFactoryCall(): Boolean =
             symbol.owner.isFromKotlinxAtomicfuPackage() && symbol.owner.name.asString() == ATOMIC_VALUE_FACTORY &&
                     type.isAtomicType()
 
         private fun IrDeclaration.isAtomicfuTypeProperty(): Boolean =
-            this is IrProperty && backingField?.type?.classFqName?.parent()?.asString() == AFU_PKG
+            this is IrProperty &&
+                    (getter?.returnType?.type?.isAtomicfuType() ?: false || this.isDelegatedToAtomic())
+
+        private fun IrType.isAtomicfuType(): Boolean =
+            classFqName?.parent()?.asString() == AFU_PKG
 
         private fun IrProperty.isDelegatedToAtomic(): Boolean = isDelegated && backingField?.type?.isAtomicType() ?: false
 
@@ -341,24 +343,47 @@ abstract class AbstractAtomicfuTransformer(
          * The following functions will be generated:
          * on JVM:
          * ```
-         * fun foo$atomicfu$AtomicFieldUpdater(atomicHandler: j.u.c.a.AtomicIntegerFieldUpdater, obj: Any?, arg: Int)
-         * fun foo$atomicfu$BoxedAtomic(atomicHandler: j.u.c.a.AtomicInteger, arg: Int)
-         * fun foo$atomicfu$AtomicArray(atomicHandler: j.u.c.a.AtomicIntegerArray, index: Int, arg: Int)
+         * fun foo$atomicfu$AtomicFieldUpdater$Int(atomicHandler: j.u.c.a.AtomicIntegerFieldUpdater, obj: Any?, arg: Int)
+         * fun foo$atomicfu$BoxedAtomic$Int(atomicHandler: j.u.c.a.AtomicInteger, arg: Int)
+         * fun foo$atomicfu$AtomicArray$Int(atomicHandler: j.u.c.a.AtomicIntegerArray, index: Int, arg: Int)
          * ```
          * On Native:
          * ```
-         * fun foo$atomicfu$PropRef(atomicHandler: () -> KMutableProperty<Int>, arg: Int)
-         * fun foo$atomicfu$AtomicArray(atomicHandler: kotlin.concurrent.AtomicIntArray, index: Int, arg: Int)
+         * fun foo$atomicfu$PropRef$Int(atomicHandler: () -> KMutableProperty<Int>, arg: Int)
+         * fun foo$atomicfu$AtomicArray$Int(atomicHandler: kotlin.concurrent.AtomicIntArray, index: Int, arg: Int)
          * ```
+         *
+         * This function also transforms getters and setters for inline extension properties.
+         * In this case, function names like `<get-bar>` and `<set-bar>` are mangled to
+         * `getBar$atomicfu$HANDLER_NAME$TYPE` and `setBar$atomicfu$HANDLER_NAME$TYPE`.
          */
         private fun IrDeclarationContainer.transformAllAtomicExtensions() {
-            declarations.filter { it is IrFunction && it.isAtomicExtension() }.forEach { atomicExtension ->
-                atomicExtension as IrFunction
-                declarations.addAll(transformedExtensionsForAllAtomicHandlers(atomicExtension))
+            val atomicExtensions = declarations.filter { declaration ->
+                declaration is IrFunction && declaration.isAtomicExtension() ||
+                        declaration is IrProperty && declaration.hasAtomicAccessors()
+            }
+            atomicExtensions.forEach { atomicExtension ->
+                when (atomicExtension) {
+                    is IrFunction -> {
+                        declarations.addAll(transformedExtensionsForAllAtomicHandlers(atomicExtension))
+                    }
+                    is IrProperty -> {
+                        declarations.addAll(atomicExtension.atomicAccessors().flatMap {
+                            transformedExtensionsForAllAtomicHandlers(it)
+                        })
+                    }
+                    else -> error("Unexpected atomic extension declaration: ${atomicExtension.render()}")
+                }
                 // the original atomic extension is removed
                 declarations.remove(atomicExtension)
             }
         }
+
+        private fun IrProperty.hasAtomicAccessors(): Boolean =
+            getter?.isAtomicExtension() == true || setter?.isAtomicExtension() == true
+
+        private fun IrProperty.atomicAccessors(): List<IrSimpleFunction> =
+            listOfNotNull(getter, setter).filter { it.isAtomicExtension() }
 
         abstract fun transformedExtensionsForAllAtomicHandlers(atomicExtension: IrFunction): List<IrSimpleFunction>
 
@@ -387,30 +412,38 @@ abstract class AbstractAtomicfuTransformer(
             }
     }
 
-    abstract inner class AtomicFunctionCallTransformer : IrElementTransformer<IrFunction?> {
+    abstract inner class AtomicFunctionCallTransformer : IrTransformer<IrFunction?>() {
 
         override fun visitFunction(declaration: IrFunction, data: IrFunction?): IrStatement {
             return super.visitFunction(declaration, declaration)
         }
 
         override fun visitCall(expression: IrCall, data: IrFunction?): IrElement {
-            val receiver = (expression.extensionReceiver ?: expression.dispatchReceiver) ?: return super.visitCall(expression, data)
-            val propertyGetterCall = if (receiver is IrTypeOperatorCallImpl) receiver.argument else receiver // <get-_a>()
-            if (!propertyGetterCall.type.isAtomicType()) return super.visitCall(expression, data)
+            val receiverParameter = expression.symbol.owner.parameters.let {
+                it.find { it.kind == IrParameterKind.ExtensionReceiver } ?: it.find { it.kind == IrParameterKind.DispatchReceiver }
+            } ?: return super.visitCall(expression, data)
+            val receiver = requireNotNull(expression.arguments[receiverParameter.indexInParameters]) {
+                "Expected receiver of the call ${expression.render()}, but found null."
+            }
+            val receiverProperty = if (receiver is IrTypeOperatorCallImpl) receiver.argument else receiver // <get-_a>()
+            if (!receiverProperty.type.isAtomicType()) return super.visitCall(expression, data)
             val valueType = if (receiver is IrTypeOperatorCallImpl) {
                 // val a = atomic<Any?>(null)
                 // (a as AtomicReference<Array<String>?>).getAndSet(arrayOf("aaa", "bbb"))
                 (receiver.type as IrSimpleType).arguments[0] as IrSimpleType
             } else {
-                atomicfuSymbols.atomicToPrimitiveType(propertyGetterCall.type as IrSimpleType)
+                atomicfuSymbols.atomicToPrimitiveType(receiverProperty.type as IrSimpleType)
             }
             val dispatchReceiver =
-                if (propertyGetterCall is IrCall && propertyGetterCall.isArrayElementGetter())
-                    (propertyGetterCall.dispatchReceiver as? IrCall)?.dispatchReceiver
-                else (propertyGetterCall as? IrCall)?.dispatchReceiver
-            val atomicHandler = getAtomicHandler(propertyGetterCall, data)
-            val atomicHandlerExtraArg = atomicHandler.getAtomicHandlerExtraArg(dispatchReceiver, propertyGetterCall, data)
-            val builder = atomicfuSymbols.createBuilder(expression.symbol)
+                if (receiverProperty is IrCall && receiverProperty.isArrayElementGetter())
+                    (receiverProperty.dispatchReceiver as? IrCall)?.dispatchReceiver
+                else (receiverProperty as? IrCall)?.dispatchReceiver
+            val atomicHandler = getOrBuildAtomicHandler(receiverProperty, data)
+            val atomicHandlerExtraArg = atomicHandler.getAtomicHandlerExtraArg(dispatchReceiver, receiverProperty, data)
+            val builder = atomicfuSymbols.createBuilder(expression.symbol).also {
+                it.startOffset = receiverProperty.startOffset
+                it.endOffset = receiverProperty.endOffset
+            }
             if (expression.symbol.owner.isFromKotlinxAtomicfuPackage()) {
                 val functionName = expression.symbol.owner.name.asString()
                 if (functionName in ATOMICFU_LOOP_FUNCTIONS) {
@@ -420,7 +453,7 @@ abstract class AbstractAtomicfuTransformer(
                         dispatchReceiver = dispatchReceiver,
                         valueType = valueType,
                         atomicHandlerExtraArg = atomicHandlerExtraArg,
-                        action = (expression.getValueArgument(0) as IrFunctionExpression),
+                        action = (expression.arguments[1] as IrFunctionExpression),
                         functionName = functionName,
                         parentFunction = data
                     )
@@ -431,20 +464,19 @@ abstract class AbstractAtomicfuTransformer(
                     dispatchReceiver = dispatchReceiver,
                     valueType = valueType,
                     atomicHandlerExtraArg = atomicHandlerExtraArg,
-                    callValueArguments = expression.valueArguments,
+                    callValueArguments = expression.nonDispatchArguments,
                     functionName = functionName
                 )
                 return super.visitExpression(atomicCall, data)
             }
-            if (expression.symbol.owner.isInline && expression.extensionReceiver != null) {
+            if (expression.symbol.owner.isInline && expression.symbol.owner.parameters.find { it.kind == IrParameterKind.ExtensionReceiver } != null) {
                 requireNotNull(data) { "Expected containing function of the call ${expression.render()}, but found null." }
                 val declaration = expression.symbol.owner
                 val irCall = builder.transformAtomicExtensionCall(
+                    originalCall = expression,
                     atomicHandler = atomicHandler,
                     dispatchReceiver = dispatchReceiver,
-                    callDispatchReceiver = expression.dispatchReceiver,
                     atomicHandlerExtraArg = atomicHandlerExtraArg,
-                    callValueArguments = expression.valueArguments,
                     callTypeArguments = expression.typeArguments,
                     originalAtomicExtension = declaration,
                     parentFunction = data
@@ -491,37 +523,46 @@ abstract class AbstractAtomicfuTransformer(
             val transformedAction = action.apply {
                 function.body?.transform(this@AtomicFunctionCallTransformer, parentFunction)
             }.deepCopyWithSymbols(parentFunction)
-            val atomicHandlerReceiverValueParam = getAtomicHandlerValueParameterReceiver(atomicHandler, dispatchReceiver, parentFunction)
+            val atomicHandlerReceiver = getAtomicHandlerReceiver(atomicHandler, dispatchReceiver, parentFunction)
+            val arguments = buildList {
+                parentFunction.firstNonLocalFunctionForLambdaParent?.dispatchReceiverParameter?.let {
+                    add(it.capture())
+                }
+                add(atomicHandlerReceiver)
+                atomicHandlerExtraArg?.let { add(it) }
+                add(transformedAction)
+            }
             return irCallFunction(
                 symbol = loopFunc.symbol,
-                dispatchReceiver = parentFunction.firstNonLocalFunctionForLambdaParent.dispatchReceiverParameter?.capture(),
-                extensionReceiver = null,
-                valueArguments = buildList { add(atomicHandlerReceiverValueParam); atomicHandlerExtraArg?.let { add(it) }; add(transformedAction) },
+                arguments = arguments,
                 valueType = valueType
             )
         }
 
         private fun AbstractAtomicfuIrBuilder.transformAtomicExtensionCall(
+            originalCall: IrCall,
             atomicHandler: AtomicHandler<*>,
             dispatchReceiver: IrExpression?,
-            callDispatchReceiver: IrExpression?,
             atomicHandlerExtraArg: IrExpression?,
-            callValueArguments: List<IrExpression?>,
             callTypeArguments: List<IrType?>,
             originalAtomicExtension: IrSimpleFunction,
             parentFunction: IrFunction
         ): IrCall {
             val parent = originalAtomicExtension.parent as IrDeclarationContainer
             val transformedAtomicExtension = parent.getOrBuildTransformedAtomicExtension(originalAtomicExtension, atomicHandler.type)
-            val atomicHandlerReceiverValueParam = getAtomicHandlerValueParameterReceiver(atomicHandler, dispatchReceiver, parentFunction)
+            val atomicHandlerReceiver = getAtomicHandlerReceiver(atomicHandler, dispatchReceiver, parentFunction)
+            val extensionReceiverParameter = originalCall.symbol.owner.parameters.indexOfFirst { it.kind == IrParameterKind.ExtensionReceiver }
+            val transformedArguments = buildList {
+                addAll(originalCall.arguments.subList(0, extensionReceiverParameter))
+                add(atomicHandlerReceiver)
+                atomicHandlerExtraArg?.let { add(it) }
+                addAll(originalCall.arguments.subList(extensionReceiverParameter + 1, originalCall.arguments.size))
+            }
+
             return irCall(transformedAtomicExtension.symbol).apply {
-                this.dispatchReceiver = callDispatchReceiver
-                this.extensionReceiver = null
-                var shift = 0
-                putValueArgument(shift++, atomicHandlerReceiverValueParam)
-                atomicHandlerExtraArg?.let { putValueArgument(shift++, it) }
-                callValueArguments.forEachIndexed { i, arg -> putValueArgument(i + shift, arg); }
-                callTypeArguments.forEachIndexed { i, irType -> putTypeArgument(i, irType) }
+                type = originalCall.type
+                arguments.assignFrom(transformedArguments)
+                typeArguments.assignFrom(callTypeArguments)
             }
         }
 
@@ -547,14 +588,14 @@ abstract class AbstractAtomicfuTransformer(
             }.apply {
                 val T = if (!valueType.isPrimitiveType()) irBuiltIns.anyNType else valueType
                 val actionReturnType = if (functionName == LOOP) irBuiltIns.unitType else T
-                dispatchReceiverParameter = (parentContainer as? IrClass)?.thisReceiver?.deepCopyWithSymbols(this)
+                parameters += listOfNotNull((parentContainer as? IrClass)?.thisReceiver?.deepCopyWithSymbols(this))
                 addAtomicHandlerValueParameters(atomicHandler.type, T)
                 addValueParameter(ACTION, atomicfuSymbols.function1Type(T, actionReturnType))
                 with(atomicfuSymbols.createBuilder(symbol)) {
                     body = if (functionName == LOOP) {
-                        generateLoopBody(atomicHandler.type, T, valueParameters)
+                        generateLoopBody(atomicHandler.type, T, nonDispatchParameters)
                     } else {
-                        generateUpdateBody(atomicHandler.type, valueType, valueParameters, functionName)
+                        generateUpdateBody(atomicHandler.type, valueType, nonDispatchParameters, functionName)
                     }
                 }
                 returnType = if (functionName == LOOP || functionName == UPDATE) irBuiltIns.unitType else T
@@ -567,7 +608,7 @@ abstract class AbstractAtomicfuTransformer(
             declaration: IrSimpleFunction,
             atomicHandlerType: AtomicHandlerType
         ): IrSimpleFunction {
-            val valueType = atomicfuSymbols.atomicToPrimitiveType(declaration.extensionReceiverParameter!!.type as IrSimpleType)
+            val valueType = atomicfuSymbols.atomicToPrimitiveType(declaration.extensionReceiverParameterType!!)
             // Try find the transformed atomic extension in the parent container
             findDeclaration<IrSimpleFunction> {
                 it.name.asString() == mangleAtomicExtension(declaration.name.asString(), atomicHandlerType, valueType)
@@ -585,13 +626,24 @@ abstract class AbstractAtomicfuTransformer(
             return generateAtomicExtensionSignatureForAtomicHandler(atomicHandlerType, declaration)
         }
 
-        private fun getAtomicHandler(atomicCallReceiver: IrExpression, parentFunction: IrFunction?): AtomicHandler<*> =
+        private fun getOrBuildAtomicHandler(atomicCallReceiver: IrExpression, parentFunction: IrFunction?): AtomicHandler<*> =
             when {
                 atomicCallReceiver is IrCall -> {
                     val isArrayReceiver = atomicCallReceiver.isArrayElementGetter()
-                    val getAtomicProperty = if (isArrayReceiver) atomicCallReceiver.dispatchReceiver as IrCall else atomicCallReceiver
+                    val getAtomicProperty = if (isArrayReceiver) atomicCallReceiver.arguments[0] as IrCall else atomicCallReceiver
                     val atomicProperty = getAtomicProperty.getCorrespondingProperty()
+                    /**
+                     * NOTE about JVM backend incremental compilation:
+                     * similar to the generated atomic extension functions, an atomic handler of a property may not be found
+                     * if a call is performed from another module
+                     * which depends on the module where declarations are generated from untransformed metadata (real transformed properties are not there).
+                     * This happens if the call is performed from the test module or in case of incremental compilation.
+                     *
+                     * We build a fake atomic handler here: the underlying property will not be initialized,
+                     * The call will be delegated to this atomic handler and resolved to the real transormed property during compilation.
+                     */
                     atomicfuPropertyToAtomicHandler[atomicProperty]
+                        ?: createAtomicHandler(atomicProperty, atomicProperty.parentDeclarationContainer)
                         ?: error("No atomic handler found for the atomic property ${atomicProperty.atomicfuRender()}, \n" +
                                          "these properties were registered: ${
                                              buildString {
@@ -604,7 +656,7 @@ abstract class AbstractAtomicfuTransformer(
                 atomicCallReceiver.isThisReceiver() -> {
                     requireNotNull(parentFunction) { "Expected containing function of the call with receiver ${atomicCallReceiver.render()}, but found null." + CONSTRAINTS_MESSAGE }
                     require(parentFunction.isTransformedAtomicExtension())
-                    valueParameterToAtomicHandler(parentFunction.valueParameters[0])
+                    valueParameterToAtomicHandler(parentFunction.parameters.find { it.name.asString() == ATOMIC_HANDLER }!!)
                 }
                 else -> error("Unexpected type of atomic function call receiver: ${atomicCallReceiver.render()}, parentFunction = ${parentFunction?.render()}." + CONSTRAINTS_MESSAGE)
             }
@@ -616,7 +668,7 @@ abstract class AbstractAtomicfuTransformer(
             dispatchReceiver: IrExpression?
         ): IrExpression
 
-        abstract fun AbstractAtomicfuIrBuilder.getAtomicHandlerValueParameterReceiver(
+        abstract fun AbstractAtomicfuIrBuilder.getAtomicHandlerReceiver(
             atomicHandler: AtomicHandler<*>,
             dispatchReceiver: IrExpression?,
             parentFunction: IrFunction
@@ -629,14 +681,14 @@ abstract class AbstractAtomicfuTransformer(
         ): IrExpression?
 
         protected fun AtomicArray.getAtomicArrayElementIndex(propertyGetterCall: IrExpression): IrExpression =
-            requireNotNull((propertyGetterCall as IrCall).valueArguments[0]) {
+            requireNotNull((propertyGetterCall as IrCall).arguments[1]) {
                 "Expected index argument to be passed to the atomic array getter call ${propertyGetterCall.render()}, but found null." + CONSTRAINTS_MESSAGE
             }
 
         protected fun AtomicArrayValueParameter.getAtomicArrayElementIndex(parentFunction: IrFunction?): IrExpression {
-            require(parentFunction != null && parentFunction.valueParameters.size > 1)
-            val index = parentFunction.valueParameters[1]
-            require(index.name.asString() == INDEX && index.type == irBuiltIns.intType)
+            require(parentFunction != null && parentFunction.parameters.size > 1)
+            val index = parentFunction.parameters.find { it.name.asString() == INDEX }
+            require(index != null && index.type == irBuiltIns.intType)
             return index.capture()
         }
 
@@ -661,7 +713,11 @@ abstract class AbstractAtomicfuTransformer(
             return super.visitContainerExpression(expression, data)
         }
 
-        private fun IrExpression.isThisReceiver() = this is IrGetValue && symbol.owner.name.asString() == "<this>"
+        private fun IrExpression.isThisReceiver() =
+            this is IrGetValue && symbol.owner.let {
+                it is IrValueParameter &&
+                    (it.kind == IrParameterKind.DispatchReceiver || it.kind == IrParameterKind.ExtensionReceiver)
+            }
 
         private fun IrCall.isArrayElementGetter(): Boolean =
             dispatchReceiver?.let {
@@ -680,13 +736,14 @@ abstract class AbstractAtomicfuTransformer(
                     symbol.owner.name.asString() == APPEND &&
                     symbol.owner.dispatchReceiverParameter?.type?.isTraceBaseType() == true
 
-        private val IrFunction.firstNonLocalFunctionForLambdaParent: IrFunction
+        // It may return null if there is no parent function, for example, if the function was called
+        // to initialize top-level property.
+        private val IrFunction.firstNonLocalFunctionForLambdaParent: IrFunction?
             get() {
                 if (this.origin != IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA) return this
                 return parents.filterIsInstance<IrFunction>().firstOrNull {
                     it.origin != IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
                 }
-                    ?: error("In the sequence of parents for the local function ${this.render()} no containing function was found" + CONSTRAINTS_MESSAGE)
             }
     }
 
@@ -705,7 +762,7 @@ abstract class AbstractAtomicfuTransformer(
      *
      * It's launched as a separate transformation stage to avoid recursive visiting.
      */
-    private inner class RemapValueParameters : IrElementTransformer<IrFunction?> {
+    private inner class RemapValueParameters : IrTransformer<IrFunction?>() {
 
         override fun visitFunction(declaration: IrFunction, data: IrFunction?): IrStatement {
             return super.visitFunction(declaration, declaration)
@@ -733,28 +790,33 @@ abstract class AbstractAtomicfuTransformer(
                     parents.toList().filterIsInstance<IrFunction>().firstOrNull { it.isTransformedAtomicExtension() }
                         ?: error("Failed to find a transformed atomic extension parent function for ${this.render()}.")
 
-        private fun IrValueParameter.remapValueParameters(transformedExtension: IrFunction): IrValueParameter? {
-            if (index < 0 && !type.isAtomicType()) {
-                // data is a transformed function
-                // index == -1 for `this` parameter
-                return transformedExtension.dispatchReceiverParameter
-                    ?: error("Dispatch receiver of ${transformedExtension.render()} is null" + CONSTRAINTS_MESSAGE)
+        private fun IrValueParameter.remapValueParameters(transformedExtension: IrFunction): IrValueParameter? =
+            when {
+                this.kind == IrParameterKind.DispatchReceiver && !type.isAtomicType() -> {
+                    transformedExtension.dispatchReceiverParameter
+                        ?: error("Dispatch receiver of ${transformedExtension.render()} is null" + CONSTRAINTS_MESSAGE)
+                }
+                this.kind == IrParameterKind.Context ->
+                    transformedExtension.parameters[this.indexInParameters]
+                this.kind == IrParameterKind.Regular -> {
+                    val atomicHandlerParametersCount =
+                        transformedExtension.parameters.map { it.name.asString() }.count { it.endsWith(ATOMICFU) }
+                    // This function maps the original atomic regular parameter to the corresponding parameter from the transformed extension.
+                    // There is no ExtensionReceiver parameter in the transformed extension -> the original indexInParameters is shifted by one,
+                    // plus the generated atomic handler parameters preceeding the original regular parameters
+                    transformedExtension.parameters.getOrNull(this.indexInParameters - 1 + atomicHandlerParametersCount)
+                }
+                else -> null
             }
-            if (index >= 0) {
-                val shift = transformedExtension.valueParameters.map { it.name.asString() }.count { it.endsWith(ATOMICFU) }
-                return transformedExtension.valueParameters[index + shift]
-            }
-            return null
-        }
     }
 
-    private inner class FinalTransformationChecker : IrElementTransformer<IrFunction?> {
+    private inner class FinalTransformationChecker : IrTransformer<IrFunction?>() {
         override fun visitFunction(declaration: IrFunction, data: IrFunction?): IrStatement {
             return super.visitFunction(declaration, declaration)
         }
 
         override fun visitCall(expression: IrCall, data: IrFunction?): IrElement {
-            if (expression.symbol.owner.isGetter && (expression.type.isAtomicType() || expression.type.isAtomicArrayType())) {
+            if ((expression.type.isAtomicType() || expression.type.isAtomicArrayType())) {
                 val atomicProperty = expression.getCorrespondingProperty()
                 if ((atomicProperty.parent as IrDeclarationContainer).declarations.contains(atomicProperty)) {
                     error(
@@ -773,16 +835,31 @@ abstract class AbstractAtomicfuTransformer(
     }
 
     private fun IrFunction.checkActionParameter(): Boolean {
-        val action = valueParameters.last()
+        val action = parameters.last()
         return action.name.asString() == ACTION &&
                 action.type.classOrNull == irBuiltIns.functionN(1).symbol
     }
+
+    /**
+     * This function creates an [AtomicHandler] for a given atomicfu property.
+     * [AtomicHandler] is only created for:
+     * - Atomics: properties of type kotlinx.atomicfu.Atomic(Int|Long|Ref|Boolean)
+     * - AtomicArrays: properties of type kotlinx.atomicfu.Atomic(Int|Long|*)Array
+     * Otherwise, this function returns null.
+     */
+    abstract fun createAtomicHandler(atomicfuProperty: IrProperty, parentContainer: IrDeclarationContainer): AtomicHandler<IrProperty>?
+
+    internal fun IrProperty.isNotDelegatedAtomic(): Boolean =
+        !isDelegated && backingField?.type?.isAtomicType() ?: false
+
+    internal fun IrProperty.isAtomicArray(): Boolean =
+        backingField?.type?.isAtomicArrayType() ?: false
 
     private fun generateAtomicExtensionSignatureForAtomicHandler(
         atomicHandlerType: AtomicHandlerType,
         atomicExtension: IrFunction
     ): IrSimpleFunction {
-        val valueType = atomicfuSymbols.atomicToPrimitiveType(atomicExtension.extensionReceiverParameter!!.type as IrSimpleType)
+        val valueType = atomicfuSymbols.atomicToPrimitiveType(atomicExtension.extensionReceiverParameterType!!)
         val mangledName = mangleAtomicExtension(atomicExtension.name.asString(), atomicHandlerType, valueType)
         return pluginContext.irFactory.buildFun {
             name = Name.identifier(mangledName)
@@ -791,10 +868,16 @@ abstract class AbstractAtomicfuTransformer(
             origin = AbstractAtomicSymbols.ATOMICFU_GENERATED_FUNCTION
             containerSource = atomicExtension.containerSource
         }.apply {
-            dispatchReceiverParameter = atomicExtension.dispatchReceiverParameter?.deepCopyWithSymbols(this)
             atomicExtension.typeParameters.forEach { addTypeParameter(it.name.asString(), it.representativeUpperBound) }
+            // original: [dr, c1, c2, er, arg1, arg2]
+            // transformed: [dr, c1, c2] + [atomic handlers] + [arg1, arg2]
+            val extensionParameterIndex = atomicExtension.parameters.indexOfFirst { it.kind == IrParameterKind.ExtensionReceiver }
+            parameters += atomicExtension.parameters.subList(0, extensionParameterIndex)
+                .map { it.deepCopyWithSymbols(this) }
             addAtomicHandlerValueParameters(atomicHandlerType, valueType)
-            atomicExtension.valueParameters.forEach { addValueParameter(it.name, it.type) }
+            parameters += atomicExtension.parameters.subList(extensionParameterIndex + 1, atomicExtension.parameters.size)
+                .map { it.deepCopyWithSymbols(this) }
+
             returnType = atomicExtension.returnType
             this.parent = atomicExtension.parent
         }
@@ -806,9 +889,9 @@ abstract class AbstractAtomicfuTransformer(
 
     private fun IrFunction.isFromKotlinxAtomicfuPackage(): Boolean = parentDeclarationContainer.kotlinFqName.asString().startsWith(AFU_PKG)
 
-    internal fun List<IrValueParameter>.holdsAt(index: Int, paramName: String, type: IrType): Boolean {
-        require(index >= 0 && index < size) { "Index $index is out of bounds of the given value parameter list of size $size" }
-        return get(index).name.asString() == paramName && get(index).type == type
+    internal fun IrFunction.holdsAt(index: Int, paramName: String, type: IrType): Boolean {
+        require(index >= 0 && index < parameters.size) { "Index $index is out of bounds of the given value parameter list of size ${parameters.size}" }
+        return parameters[index].name.asString() == paramName && parameters[index].type == type
     }
 
     private val IrDeclaration.parentDeclarationContainer: IrDeclarationContainer
@@ -826,7 +909,7 @@ abstract class AbstractAtomicfuTransformer(
         } ?: false
 
     private fun IrFunction.isAtomicExtension(): Boolean =
-        if (extensionReceiverParameter != null && extensionReceiverParameter!!.type.isAtomicType()) {
+        if (extensionReceiverParameterType?.type?.isAtomicType() ?: false) {
             require(this.isInline) {
                 "Non-inline extension functions on kotlinx.atomicfu.Atomic* classes are not allowed, " +
                         "please add inline modifier to the function ${this.render()}."
@@ -838,8 +921,11 @@ abstract class AbstractAtomicfuTransformer(
             true
         } else false
 
+    private val IrFunction.extensionReceiverParameterType: IrSimpleType?
+        get() = parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }?.type as? IrSimpleType
+
     internal fun IrFunction.isTransformedAtomicExtension(): Boolean =
-        name.asString().contains("\$$ATOMICFU") && valueParameters.isNotEmpty() && valueParameters[0].name.asString() == ATOMIC_HANDLER
+        name.asString().contains("\$$ATOMICFU") && parameters.firstOrNull { it.kind == IrParameterKind.Regular }?.name?.asString() == ATOMIC_HANDLER
 
     private fun IrType.isTraceBaseType() =
         classFqName?.let {
@@ -850,8 +936,16 @@ abstract class AbstractAtomicfuTransformer(
         symbol.owner.correspondingPropertySymbol?.owner
             ?: error("Atomic property accessor ${this.render()} expected to have non-null correspondingPropertySymbol" + CONSTRAINTS_MESSAGE)
 
-    private fun mangleAtomicExtension(name: String, atomicHandlerType: AtomicHandlerType, valueType: IrType) =
-        name + "$" + ATOMICFU + "$" + atomicHandlerType + "$" + if (valueType.isPrimitiveType()) valueType.classFqName?.shortName() else "Any"
+    private fun mangleAtomicExtension(name: String, atomicHandlerType: AtomicHandlerType, valueType: IrType): String {
+        val normalizedName = if ((name.startsWith("<get-") || name.startsWith("<set-")) && name.endsWith('>')) {
+            val prefix = name.substring(1, 4) // get | set
+            val suffix = name.substring(5, name.length - 1)
+            prefix + suffix.replaceFirstChar { it.uppercase() }
+        } else {
+            name
+        }
+        return normalizedName + "$" + ATOMICFU + "$" + atomicHandlerType + "$" + if (valueType.isPrimitiveType()) valueType.classFqName?.shortName() else "Any"
+    }
 
     internal fun IrValueParameter.capture(): IrGetValue = IrGetValueImpl(startOffset, endOffset, symbol.owner.type, symbol)
 }

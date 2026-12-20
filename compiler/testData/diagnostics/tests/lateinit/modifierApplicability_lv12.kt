@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +LateinitTopLevelProperties +LateinitLocalVariables
+// RUN_PIPELINE_TILL: FRONTEND
 import kotlin.reflect.KProperty
 
 class CustomDelegate {
@@ -73,3 +72,8 @@ public class B {
         a.length
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, functionDeclaration, getter, init, integerLiteral,
+interfaceDeclaration, lateinit, localProperty, nullableType, operator, override, primaryConstructor, propertyDeclaration,
+propertyDelegate, propertyWithExtensionReceiver, setter, starProjection, stringLiteral, typeAliasDeclaration,
+typeConstraint, typeParameter */

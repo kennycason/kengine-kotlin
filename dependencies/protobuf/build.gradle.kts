@@ -2,12 +2,14 @@
 How to Publish
 
 1. Bump version parameter
-2. Prepare publication credentials for https://kotlin.jetbrains.space/p/kotlin/packages/maven/kotlin-dependencies
+2. Prepare publication credentials for https://packages.jetbrains.team/maven/p/kt/kotlin-dependencies
 3. Execute `./gradlew -p dependencies/protobuf publish -PkotlinSpaceUsername=usr -PkotlinSpacePassword=token`
  */
 
-val protobufVersion by extra("2.6.1")
-val publishedVersion by extra("2.6.1-1")
+val protobufVersion = "2.6.1"
+extra["protobufVersion"] = protobufVersion
+val publishedVersion = "2.6.1-2"
+extra["publishedVersion"] = publishedVersion
 
 allprojects {
     group = "org.jetbrains.kotlin"

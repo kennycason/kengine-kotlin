@@ -12,6 +12,8 @@ import org.jetbrains.kotlin.util.capitalizeDecapitalize.capitalizeAsciiOnly
 
 object JvmAbi {
     const val DEFAULT_IMPLS_CLASS_NAME = "DefaultImpls"
+    const val INTERFACE_PRIVATE_FIELDS1_CLASS_NAME = "\$PrivateFields1"
+    const val INTERFACE_PRIVATE_FIELDS2_CLASS_NAME = "\$PrivateFields2"
     const val ERASED_INLINE_CONSTRUCTOR_NAME = "constructor"
 
     @JvmField
@@ -91,5 +93,10 @@ object JvmAbi {
         if (name.length == IS_PREFIX.length) return false
         val c = name[IS_PREFIX.length]
         return !('a' <= c && c <= 'z')
+    }
+
+    @JvmStatic
+    fun isFakeLocalVariableForInline(name: String): Boolean {
+        return name.startsWith(LOCAL_VARIABLE_NAME_PREFIX_INLINE_FUNCTION) || name.startsWith(LOCAL_VARIABLE_NAME_PREFIX_INLINE_ARGUMENT)
     }
 }

@@ -18,8 +18,9 @@ package org.jetbrains.kotlin.resolve.jvm.checkers
 
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
-import org.jetbrains.kotlin.config.JvmAnalysisFlags
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.config.JvmTarget
+import org.jetbrains.kotlin.config.jvmDefaultMode
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
@@ -39,6 +40,7 @@ import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getSuperCallExpression
 import org.jetbrains.kotlin.resolve.jvm.diagnostics.ErrorsJvm.INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER
 
+@K1Deprecation
 class InterfaceDefaultMethodCallChecker(val jvmTarget: JvmTarget, project: Project) : CallChecker {
     private val ideService = LanguageVersionSettingsProvider.getInstance(project)
 
@@ -53,7 +55,7 @@ class InterfaceDefaultMethodCallChecker(val jvmTarget: JvmTarget, project: Proje
         val realDescriptor = unwrapFakeOverride(descriptor)
         val realDescriptorOwner = realDescriptor.containingDeclaration as? ClassDescriptor ?: return
 
-        val jvmDefaultMode = context.languageVersionSettings.getFlag(JvmAnalysisFlags.jvmDefaultMode)
+        val jvmDefaultMode = context.languageVersionSettings.jvmDefaultMode
         if (isInterface(realDescriptorOwner) && (realDescriptor is JavaCallableMemberDescriptor ||
                     realDescriptor.isCompiledToJvmDefaultWithProperMode(ideService, jvmDefaultMode))
         ) {
@@ -76,7 +78,8 @@ class InterfaceDefaultMethodCallChecker(val jvmTarget: JvmTarget, project: Proje
         bindingContext: BindingContext
     ): CallableMemberDescriptor? {
         val parents = generateSequence({ startExpression.parent }) { it.parent }
-        parents.fold<PsiElement, PsiElement>(startExpression) { child, parent ->
+        var child: PsiElement = startExpression
+        for (parent in parents) {
             if (parent is KtClassBody &&
                 descriptorToSearch == bindingContext.get(BindingContext.CLASS, parent.parent)
             ) {
@@ -85,7 +88,8 @@ class InterfaceDefaultMethodCallChecker(val jvmTarget: JvmTarget, project: Proje
                     is KtProperty -> bindingContext.get(BindingContext.VARIABLE, child) as? PropertyDescriptor
                     else -> null
                 }
-            } else parent
+            }
+            child = parent
         }
 
         return null

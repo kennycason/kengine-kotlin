@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // API_VERSION: 1.3
 // OPT_IN: kotlin.RequiresOptIn
 // DIAGNOSTICS: -INVISIBLE_MEMBER -INVISIBLE_REFERENCE -NEWER_VERSION_IN_SINCE_KOTLIN -UNUSED_PARAMETER
@@ -32,9 +33,9 @@ fun use1(
     t1: <!OPT_IN_USAGE_ERROR!>TypeAliasToNewClass<!>
 ) {
     <!UNRESOLVED_REFERENCE!>newPublishedFun<!>()
-    <!UNRESOLVED_REFERENCE!>newFunExperimentalInThePast<!>()
-    <!UNRESOLVED_REFERENCE!>newValExperimentalInThePast<!>
-    <!UNRESOLVED_REFERENCE!>NewClassExperimentalInThePast<!>()
+    <!OPT_IN_USAGE_ERROR!>newFunExperimentalInThePast<!>()
+    <!OPT_IN_USAGE_ERROR!>newValExperimentalInThePast<!>
+    <!OPT_IN_USAGE_ERROR!>NewClassExperimentalInThePast<!>()
 }
 
 @OptIn(Marker::class)
@@ -58,3 +59,6 @@ fun use3(
     newValExperimentalInThePast
     NewClassExperimentalInThePast()
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, classReference, functionDeclaration, propertyDeclaration,
+stringLiteral, typeAliasDeclaration */

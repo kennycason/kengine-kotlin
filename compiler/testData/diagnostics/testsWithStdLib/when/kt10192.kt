@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +WarnAboutNonExhaustiveWhenOnAlgebraicTypes
+// RUN_PIPELINE_TILL: FRONTEND
 fun test1() {
     if (true) {
         <!NO_ELSE_IN_WHEN!>when<!> (true) {
@@ -20,3 +19,6 @@ fun test2() {
         mlist.add("") // kotlin.Boolean
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, flexibleType, functionDeclaration, ifExpression, javaFunction, javaProperty,
+localProperty, nullableType, propertyDeclaration, safeCall, stringLiteral, whenExpression, whenWithSubject */

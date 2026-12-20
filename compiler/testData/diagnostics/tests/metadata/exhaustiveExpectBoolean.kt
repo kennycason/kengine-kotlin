@@ -1,7 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-70208
 // WITH_STDLIB
-// TARGET_PLATFORM: Common
 // Notes: it will be relevant after merging stdlib K2 branch when `kotlin.Boolean` becomes `expect` class
 
 fun checkExpectBooleanIsExhaustive(b: Boolean): Int {
@@ -10,3 +9,6 @@ fun checkExpectBooleanIsExhaustive(b: Boolean): Int {
         false -> 2
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, integerLiteral, smartcast, whenExpression,
+whenWithSubject */

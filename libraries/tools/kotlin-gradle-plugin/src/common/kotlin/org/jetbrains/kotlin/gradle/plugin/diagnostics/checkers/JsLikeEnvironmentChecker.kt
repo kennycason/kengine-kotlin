@@ -8,9 +8,6 @@ package org.jetbrains.kotlin.gradle.plugin.diagnostics.checkers
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinTarget
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.*
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinGradleProjectChecker
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinGradleProjectCheckerContext
-import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnosticsCollector
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsSubTargetContainerDsl
 import org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinWasmSubTargetContainerDsl
 
@@ -23,8 +20,7 @@ internal abstract class JsLikeEnvironmentChecker(
     override suspend fun KotlinGradleProjectCheckerContext.runChecks(collector: KotlinToolingDiagnosticsCollector) {
         multiplatformExtension?.findMisconfiguredTargetIfAny() ?: return
 
-        collector.reportOncePerGradleBuild(
-            project,
+        collector.reportOncePerGradleBuild(diagnosticsContext,
             diagnostic(
                 availableEnvironments = environments
             )

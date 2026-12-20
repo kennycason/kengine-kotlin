@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 class KtFirPsiJavaClassSymbol : KtFirNamedClassOrObjectSymbolBase(), KtFirPsiSymbol<String, String>
 open class KtFirNamedClassOrObjectSymbolBase : KtNamedClassOrObjectSymbol(), KtFirSymbol<String>
@@ -16,3 +16,5 @@ interface KtFirSymbol<out S> : KtSymbol, KtLifetimeOwner {
     override val token: String get() = ""
 }
 
+/* GENERATED_FIR_TAGS: classDeclaration, getter, interfaceDeclaration, nullableType, out, override, propertyDeclaration,
+stringLiteral, typeParameter */

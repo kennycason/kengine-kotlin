@@ -1,7 +1,3 @@
-/*
- * Copyright 2010-2021 JetBrains s.r.o. Use of this source code is governed by the Apache 2.0 license
- * that can be found in the LICENSE file.
- */
 // KT-66100: AssertionError: Expected an exception of class IndexOutOfBoundsException to be thrown, but was completed successfully.
 // IGNORE_BACKEND: JS_IR, JS_IR_ES6
 // WITH_STDLIB
@@ -32,14 +28,14 @@ fun box(): String {
     }
 
     assertFailsWith<IndexOutOfBoundsException> {
-        for ((i, v) in (0..array.size + 30 step 2).withIndex()) {
-            array[i] = 6
+        for ((index, value) in (0..array.size + 30 step 2).withIndex()) {
+            array[index] = 6
         }
     }
 
     assertFailsWith<IndexOutOfBoundsException> {
-        for ((i, v) in (0..array.size).withIndex()) {
-            array[v] = 8
+        for ((index, value) in (0..array.size).withIndex()) {
+            array[value] = 8
         }
     }
     return "OK"

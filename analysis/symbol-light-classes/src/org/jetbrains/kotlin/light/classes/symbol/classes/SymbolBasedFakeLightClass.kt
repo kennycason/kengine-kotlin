@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -10,7 +10,7 @@ import org.jetbrains.kotlin.asJava.classes.KtFakeLightClass
 import org.jetbrains.kotlin.asJava.classes.KtLightClass
 import org.jetbrains.kotlin.asJava.classes.LightClassInheritanceHelper
 import org.jetbrains.kotlin.asJava.classes.lazyPub
-import org.jetbrains.kotlin.light.classes.symbol.analyzeForLightClasses
+import org.jetbrains.kotlin.light.classes.symbol.utils.analyzeForLightClasses
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
 
@@ -29,7 +29,7 @@ internal class SymbolBasedFakeLightClass(kotlinOrigin: KtClassOrObject) : KtFake
 
         val baseClassOrigin = (baseClass as? KtLightClass)?.kotlinOrigin ?: return false
         return analyzeForLightClasses(kotlinOrigin) {
-            kotlinOrigin.checkIsInheritor(baseClassOrigin, checkDeep)
+            checkIsInheritor(kotlinOrigin, baseClassOrigin, checkDeep)
         }
     }
 }

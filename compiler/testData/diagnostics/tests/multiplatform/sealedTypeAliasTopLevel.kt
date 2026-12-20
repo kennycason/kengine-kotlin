@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -14,3 +14,5 @@ actual typealias Presence = P
 sealed class P
 actual object Online : P()
 actual object Offline : P()
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, expect, objectDeclaration, sealed, typeAliasDeclaration */

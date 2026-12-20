@@ -22,22 +22,24 @@ import org.jetbrains.kotlin.fir.visitors.FirVisitor
 import org.jetbrains.kotlin.fir.visitors.transformInplace
 
 internal class FirFunctionTypeRefImpl(
-    override val source: KtSourceElement?,
     override var annotations: MutableOrEmptyList<FirAnnotation>,
+    override val source: KtSourceElement,
     override val isMarkedNullable: Boolean,
     override var receiverTypeRef: FirTypeRef?,
     override val parameters: MutableList<FirFunctionTypeParameter>,
     override var returnTypeRef: FirTypeRef,
     override val isSuspend: Boolean,
-    override val contextReceiverTypeRefs: MutableList<FirTypeRef>,
+    override val contextParameterTypeRefs: MutableList<FirTypeRef>,
 ) : FirFunctionTypeRef() {
+    override val customRenderer: Boolean
+        get() = false
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {
         annotations.forEach { it.accept(visitor, data) }
         receiverTypeRef?.accept(visitor, data)
         parameters.forEach { it.accept(visitor, data) }
         returnTypeRef.accept(visitor, data)
-        contextReceiverTypeRefs.forEach { it.accept(visitor, data) }
+        contextParameterTypeRefs.forEach { it.accept(visitor, data) }
     }
 
     override fun <D> transformChildren(transformer: FirTransformer<D>, data: D): FirFunctionTypeRefImpl {
@@ -45,7 +47,7 @@ internal class FirFunctionTypeRefImpl(
         receiverTypeRef = receiverTypeRef?.transform(transformer, data)
         parameters.transformInplace(transformer, data)
         returnTypeRef = returnTypeRef.transform(transformer, data)
-        contextReceiverTypeRefs.transformInplace(transformer, data)
+        contextParameterTypeRefs.transformInplace(transformer, data)
         return this
     }
 

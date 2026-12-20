@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 expect annotation class Ann()
@@ -19,3 +19,5 @@ actual class MatchUseSameName
 
 @AnnImpl
 actual class MatchUseTypealiasedName
+
+/* GENERATED_FIR_TAGS: actual, annotationDeclaration, classDeclaration, expect, primaryConstructor, typeAliasDeclaration */

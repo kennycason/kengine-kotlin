@@ -6,7 +6,6 @@
 package org.jetbrains.kotlin.commonizer.utils
 
 import kotlin.metadata.*
-import kotlinx.metadata.klib.annotations
 
 internal const val KNI_BRIDGE_FUNCTION_PREFIX = "kniBridge"
 

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 class Key<T>
 class Box<T>
 
@@ -14,3 +14,6 @@ fun <V> test(key: Key<in Box<V>>) {
     val x = get(key)
     x?.let { acceptBox(it) }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, inProjection, lambdaLiteral, localProperty, nullableType,
+propertyDeclaration, safeCall, typeConstraint, typeParameter */

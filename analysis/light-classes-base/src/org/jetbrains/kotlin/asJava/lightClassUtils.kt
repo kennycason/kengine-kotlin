@@ -1,16 +1,22 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
+
+@file:Suppress("DEPRECATION")
 
 package org.jetbrains.kotlin.asJava
 
 import com.intellij.lang.jvm.JvmModifier
 import com.intellij.psi.*
+import com.intellij.psi.impl.light.LightRecordMethod
 import com.intellij.psi.search.GlobalSearchScope
 import org.jetbrains.kotlin.asJava.classes.KtFakeLightClass
 import org.jetbrains.kotlin.asJava.classes.KtLightClass
-import org.jetbrains.kotlin.asJava.elements.*
+import org.jetbrains.kotlin.asJava.elements.KtLightElement
+import org.jetbrains.kotlin.asJava.elements.KtLightElementBase
+import org.jetbrains.kotlin.asJava.elements.KtLightMethod
+import org.jetbrains.kotlin.asJava.elements.PsiElementWithOrigin
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.load.java.JvmAbi
@@ -26,8 +32,10 @@ import org.jetbrains.kotlin.psi.psiUtil.*
 /**
  * Can be null in scripts and for elements from non-jvm modules.
  */
+@Deprecated("Use `asPsiClass` from Analysis API or replace with a direct call to `JavaPsiFacade`. See KT-85385")
 fun KtClassOrObject.toLightClass(): KtLightClass? = KotlinAsJavaSupport.getInstance(project).getLightClass(this)
 
+@Deprecated("Use `asPsiClass` from Analysis API or replace with a custom implementation. See KT-85385")
 fun KtClassOrObject.toLightClassWithBuiltinMapping(): PsiClass? {
     toLightClass()?.let { return it }
 
@@ -37,12 +45,16 @@ fun KtClassOrObject.toLightClassWithBuiltinMapping(): PsiClass? {
     return JavaPsiFacade.getInstance(project).findClass(javaClassFqName.asString(), searchScope)
 }
 
+@Deprecated("Replace with a direct call to `KotlinAsJavaSupport`. See KT-85385")
 fun KtClassOrObject.toFakeLightClass(): KtFakeLightClass = KotlinAsJavaSupport.getInstance(project).getFakeLightClass(this)
 
+@Deprecated("Use `asFacadePsiClass` from Analysis API or replace with a direct call to `JavaPsiFacade`. See KT-85385")
 fun KtFile.findFacadeClass(): KtLightClass? = KotlinAsJavaSupport.getInstance(project).getLightFacade(this)
 
+@Deprecated("Use `asFacadePsiClass` from Analysis API or replace with a direct call to `JavaPsiFacade`. See KT-85385")
 fun KtScript.toLightClass(): KtLightClass? = KotlinAsJavaSupport.getInstance(project).getLightClassForScript(this)
 
+@Deprecated("Use light-class construction utilities from Analysis API or replace with a custom implementation. See KT-85385")
 fun KtElement.toLightElements(): List<PsiNamedElement> = when (this) {
     is KtClassOrObject -> listOfNotNull(toLightClass())
     is KtNamedFunction,
@@ -60,6 +72,7 @@ fun KtElement.toLightElements(): List<PsiNamedElement> = when (this) {
     else -> listOf()
 }
 
+@Deprecated("Use light-class construction utilities from Analysis API or replace with a custom implementation. See KT-85385")
 fun PsiElement.toLightMethods(): List<PsiMethod> = when (this) {
     is KtFunction -> LightClassUtil.getLightClassMethods(this)
     is KtProperty -> LightClassUtil.getLightClassPropertyMethods(this).toList()
@@ -70,6 +83,7 @@ fun PsiElement.toLightMethods(): List<PsiMethod> = when (this) {
     else -> listOf()
 }
 
+@Deprecated("Use light-class construction utilities from Analysis API or replace with a custom implementation. See KT-85385")
 fun PsiElement.getRepresentativeLightMethod(): PsiMethod? = when (this) {
     is KtFunction -> LightClassUtil.getLightClassMethod(this)
     is KtProperty -> LightClassUtil.getLightClassPropertyMethods(this).getter
@@ -79,6 +93,7 @@ fun PsiElement.getRepresentativeLightMethod(): PsiMethod? = when (this) {
     else -> null
 }
 
+@Deprecated("Use `asPsiParameters` from Analysis API or replace with a custom implementation. See KT-85385")
 fun KtParameter.toPsiParameters(): Collection<PsiParameter> {
     val paramList = getNonStrictParentOfType<KtParameterList>() ?: return emptyList()
 
@@ -104,10 +119,13 @@ private fun KtParameter.toAnnotationLightMethod(): PsiMethod? {
     return LightClassUtil.getLightClassMethod(this)
 }
 
+@Deprecated("Use `asPsiMethods` from Analysis API or replace with a custom implementation. See KT-85385")
 fun KtParameter.toLightGetter(): PsiMethod? = LightClassUtil.getLightClassPropertyMethods(this).getter
 
+@Deprecated("Use `asPsiMethods` from Analysis API or replace with a custom implementation. See KT-85385")
 fun KtParameter.toLightSetter(): PsiMethod? = LightClassUtil.getLightClassPropertyMethods(this).setter
 
+@Deprecated("Use `asPsiTypeParameters` from Analysis API or replace with a custom implementation. See KT-85385")
 fun KtTypeParameter.toPsiTypeParameters(): List<PsiTypeParameter> {
     val paramList = getNonStrictParentOfType<KtTypeParameterList>() ?: return listOf()
 
@@ -129,6 +147,7 @@ val PsiElement.unwrapped: PsiElement?
         else -> this
     }
 
+@Deprecated("Use `kotlinOrigin` from `KaSymbolJavaView`. See KT-85385")
 val PsiElement.namedUnwrappedElement: PsiNamedElement?
     get() = unwrapped?.getNonStrictParentOfType()
 
@@ -164,6 +183,7 @@ fun FqName.defaultImplsChild() = child(DEFAULT_IMPLS_CLASS_NAME)
 private val REPEATABLE_ANNOTATION_CONTAINER_NAME = Name.identifier(JvmAbi.REPEATABLE_ANNOTATION_CONTAINER_NAME)
 fun FqName.repeatableAnnotationContainerChild() = child(REPEATABLE_ANNOTATION_CONTAINER_NAME)
 
+@Deprecated("Use light-class construction utilities from Analysis API or replace with a custom implementation. See KT-85385")
 @Suppress("unused")
 fun KtElement.toLightAnnotation(): PsiAnnotation? {
     val ktDeclaration = getStrictParentOfType<KtModifierList>()?.parent as? KtDeclaration ?: return null
@@ -234,7 +254,7 @@ private val PsiMethod.canBeGetter: Boolean
     get() = JvmAbi.isGetterName(name) && parameters.isEmpty() && returnTypeElement?.textMatches("void") != true
 
 private val PsiMethod.canBeSetter: Boolean
-    get() = JvmAbi.isSetterName(name) && parameters.size == 1 && returnTypeElement?.textMatches("void") != false
+    get() = JvmAbi.isSetterName(name) && parameters.size == 1
 
 private val PsiMethod.probablyCanHaveSyntheticAccessors: Boolean
     get() = probablyCanHaveSyntheticAccessors()
@@ -268,7 +288,7 @@ fun PsiMethod.syntheticAccessors(withoutOverrideCheck: Boolean = false): Collect
     }
 }
 
-val PsiMethod.canHaveSyntheticAccessors: Boolean get() = probablyCanHaveSyntheticAccessors && (canBeGetter || canBeSetter)
+val PsiMethod.canHaveSyntheticAccessors: Boolean get() = this is LightRecordMethod || probablyCanHaveSyntheticAccessors && (canBeGetter || canBeSetter)
 
 val PsiMethod.canHaveSyntheticGetter: Boolean get() = probablyCanHaveSyntheticAccessors && canBeGetter
 

@@ -1,6 +1,7 @@
-// WITH_STDLIB
+// IGNORE_KLIB_BACKEND_ERRORS_WITH_CUSTOM_FIRST_STAGE: JS,Wasm-JS,Wasm-WASI:1.9
 // LANGUAGE: +MultiPlatformProjects
 // ISSUE: KT-51156
+// WITH_STDLIB
 
 // MODULE: common
 // FILE: common.kt

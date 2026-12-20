@@ -1,5 +1,3 @@
-// LANGUAGE: +EnumEntries
-// IGNORE_BACKEND: JVM, JS
 // WITH_STDLIB
 
 enum class MyEnum {

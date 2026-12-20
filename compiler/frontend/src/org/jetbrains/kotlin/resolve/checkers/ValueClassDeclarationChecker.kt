@@ -1,10 +1,11 @@
 /*
- * Copyright 2000-2018 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.resolve.checkers
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.StandardNames
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.*
@@ -22,6 +23,7 @@ import org.jetbrains.kotlin.types.typeUtil.*
 
 private val javaLangCloneable = FqNameUnsafe("java.lang.Cloneable")
 
+@K1Deprecation
 object ValueClassDeclarationChecker : DeclarationChecker {
     override fun check(declaration: KtDeclaration, descriptor: DeclarationDescriptor, context: DeclarationCheckerContext) {
         if (declaration !is KtClass) return
@@ -56,7 +58,8 @@ object ValueClassDeclarationChecker : DeclarationChecker {
         }
 
         if (declaration.contextReceivers.isNotEmpty()) {
-            val contextReceiverList = declaration.getContextReceiverList()
+            @Suppress("DEPRECATION_ERROR")
+            val contextReceiverList = declaration.modifierList?.contextReceiverList
             requireNotNull(contextReceiverList) { "Declaration cannot have context receivers with no context receiver list" }
             trace.report(Errors.VALUE_CLASS_CANNOT_HAVE_CONTEXT_RECEIVERS.on(contextReceiverList))
         }
@@ -73,14 +76,7 @@ object ValueClassDeclarationChecker : DeclarationChecker {
             return
         }
 
-        if (context.languageVersionSettings.supportsFeature(LanguageFeature.ValueClasses)) {
-            if (primaryConstructor.valueParameters.isEmpty()) {
-                (primaryConstructor.valueParameterList ?: declaration).let {
-                    trace.report(Errors.VALUE_CLASS_EMPTY_CONSTRUCTOR.on(it))
-                    return
-                }
-            }
-        } else if (primaryConstructor.valueParameters.size != 1) {
+        if (primaryConstructor.valueParameters.size != 1) {
             (primaryConstructor.valueParameterList ?: declaration).let {
                 trace.report(Errors.INLINE_CLASS_CONSTRUCTOR_WRONG_PARAMETERS_SIZE.on(it))
                 return
@@ -90,7 +86,7 @@ object ValueClassDeclarationChecker : DeclarationChecker {
         var baseParametersOk = true
         val baseParameterTypes = descriptor.defaultType.substitutedUnderlyingTypes()
 
-        for ((baseParameter, baseParameterType) in primaryConstructor.valueParameters zip baseParameterTypes) {
+        for ([baseParameter, baseParameterType] in primaryConstructor.valueParameters zip baseParameterTypes) {
             if (!isParameterAcceptableForInlineClass(baseParameter)) {
                 trace.report(Errors.VALUE_CLASS_CONSTRUCTOR_NOT_FINAL_READ_ONLY_PARAMETER.on(baseParameter))
                 baseParametersOk = false
@@ -122,11 +118,6 @@ object ValueClassDeclarationChecker : DeclarationChecker {
                     trace.report(Errors.VALUE_CLASS_CANNOT_BE_RECURSIVE.on(baseParameterTypeReference))
                     baseParametersOk = false
                     continue
-                }
-
-                if (descriptor.isMultiFieldValueClass() && baseParameter.defaultValue != null) {
-                    // todo fix when inline arguments are supported
-                    trace.report(Errors.MULTI_FIELD_VALUE_CLASS_PRIMARY_CONSTRUCTOR_DEFAULT_PARAMETER.on(baseParameter.defaultValue!!))
                 }
             }
         }
@@ -195,6 +186,7 @@ object ValueClassDeclarationChecker : DeclarationChecker {
     }
 }
 
+@K1Deprecation
 class PropertiesWithBackingFieldsInsideValueClass : DeclarationChecker {
     override fun check(declaration: KtDeclaration, descriptor: DeclarationDescriptor, context: DeclarationCheckerContext) {
         if (declaration !is KtProperty) return
@@ -212,6 +204,7 @@ class PropertiesWithBackingFieldsInsideValueClass : DeclarationChecker {
     }
 }
 
+@K1Deprecation
 class InnerClassInsideValueClass : DeclarationChecker {
     override fun check(declaration: KtDeclaration, descriptor: DeclarationDescriptor, context: DeclarationCheckerContext) {
         if (declaration !is KtClass) return
@@ -224,6 +217,7 @@ class InnerClassInsideValueClass : DeclarationChecker {
     }
 }
 
+@K1Deprecation
 class ReservedMembersAndConstructsForValueClass : DeclarationChecker {
 
     companion object {

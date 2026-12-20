@@ -5,8 +5,9 @@
 
 package org.jetbrains.kotlin.psi2ir.generators
 
-import org.jetbrains.kotlin.backend.common.CodegenUtil
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
@@ -17,8 +18,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetFieldImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrReturnImpl
-import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolDescriptor
-import org.jetbrains.kotlin.ir.expressions.typeParametersCount
+import org.jetbrains.kotlin.psi2ir.descriptors.fromSymbolDescriptor
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrFieldSymbolImpl
 import org.jetbrains.kotlin.ir.types.IrSimpleType
@@ -37,6 +37,7 @@ import org.jetbrains.kotlin.psi.synthetics.findClassDescriptor
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DelegationResolver
 import org.jetbrains.kotlin.resolve.DescriptorUtils
+import org.jetbrains.kotlin.resolve.codegen.CodegenUtil
 import org.jetbrains.kotlin.resolve.descriptorUtil.propertyIfAccessor
 import org.jetbrains.kotlin.resolve.descriptorUtil.setSingleOverridden
 import org.jetbrains.kotlin.resolve.scopes.DescriptorKindFilter
@@ -52,6 +53,7 @@ import org.jetbrains.kotlin.utils.newHashMapWithExpectedSize
 internal class ClassGenerator(
     declarationGenerator: DeclarationGenerator
 ) : DeclarationGeneratorExtension(declarationGenerator) {
+    @OptIn(ValueClassBackendAgnosticApi::class)
     fun generateClass(ktClassOrObject: KtPureClassOrObject, visibility_: DescriptorVisibility? = null): IrClass {
         val classDescriptor = ktClassOrObject.findClassDescriptor(this.context.bindingContext)
         val startOffset = ktClassOrObject.getStartOffsetOfClassDeclarationOrNull() ?: ktClassOrObject.pureStartOffset
@@ -73,12 +75,7 @@ internal class ClassGenerator(
                 it.toIrType()
             }
 
-            irClass.thisReceiver = context.symbolTable.descriptorExtension.declareValueParameter(
-                startOffset, endOffset,
-                IrDeclarationOrigin.INSTANCE_RECEIVER,
-                classDescriptor.thisAsReceiverParameter,
-                classDescriptor.thisAsReceiverParameter.type.toIrType()
-            )
+            irClass.setThisReceiverParameter(context)
 
             generateFieldsForContextReceivers(irClass, classDescriptor)
 
@@ -98,16 +95,12 @@ internal class ClassGenerator(
                 type.toIrType() as? IrSimpleType ?: error("Value class underlying type is not a simple type: $classDescriptor")
             }
 
-            if (irClass.isSingleFieldValueClass && ktClassOrObject is KtClassOrObject) {
-                generateAdditionalMembersForSingleFieldValueClasses(irClass, ktClassOrObject)
+            if (irClass.isInlineClass(treatCompatibleFullValueClassesAsInline = false) && ktClassOrObject is KtClassOrObject) {
+                generateAdditionalMembersForInlineClasses(irClass, ktClassOrObject)
             }
 
             if (irClass.isData && ktClassOrObject is KtClassOrObject) {
                 generateAdditionalMembersForDataClass(irClass, ktClassOrObject)
-            }
-
-            if (irClass.isMultiFieldValueClass && ktClassOrObject is KtClassOrObject) {
-                generateAdditionalMembersForMultiFieldValueClasses(irClass, ktClassOrObject)
             }
 
             if (DescriptorUtils.isEnumClass(classDescriptor)) {
@@ -351,26 +344,23 @@ internal class ClassGenerator(
             putTypeArguments(typeArguments) { it.toIrType() }
 
             val dispatchReceiverParameter = irDelegatedFunction.dispatchReceiverParameter!!
-            dispatchReceiver =
-                IrGetFieldImpl(
+            val nonDispatchParameterCount = delegatedDescriptor.contextReceiverParameters.size +
+                    (if (delegatedDescriptor.extensionReceiverParameter != null) 1 else 0) +
+                    delegatedDescriptor.valueParameters.size
+
+            arguments[0] = IrGetFieldImpl(
+                startOffset, endOffset,
+                irDelegate.symbol,
+                irDelegate.type,
+                IrGetValueImpl(
                     startOffset, endOffset,
-                    irDelegate.symbol,
-                    irDelegate.type,
-                    IrGetValueImpl(
-                        startOffset, endOffset,
-                        dispatchReceiverParameter.type,
-                        dispatchReceiverParameter.symbol
-                    )
+                    dispatchReceiverParameter.type,
+                    dispatchReceiverParameter.symbol
                 )
-
-            extensionReceiver =
-                irDelegatedFunction.extensionReceiverParameter?.let { extensionReceiver ->
-                    IrGetValueImpl(startOffset, endOffset, extensionReceiver.type, extensionReceiver.symbol)
-                }
-
-            (delegatedDescriptor.contextReceiverParameters + delegatedDescriptor.valueParameters).forEachIndexed { index, param ->
-                val delegatedParameter = irDelegatedFunction.getIrValueParameter(param, index)
-                putValueArgument(index, IrGetValueImpl(startOffset, endOffset, delegatedParameter.type, delegatedParameter.symbol))
+            )
+            for (index in 1..nonDispatchParameterCount) {
+                val delegatedParameter = irDelegatedFunction.parameters[index]
+                arguments[index] = IrGetValueImpl(startOffset, endOffset, delegatedParameter.type, delegatedParameter.symbol)
             }
         }
 
@@ -418,18 +408,14 @@ internal class ClassGenerator(
         val values = delegatedDescriptor.propertyIfAccessor.typeParameters
 
         val typeArguments = newHashMapWithExpectedSize<TypeParameterDescriptor, KotlinType>(keys.size)
-        for ((i, overriddenTypeParameter) in keys.withIndex()) {
+        for ([i, overriddenTypeParameter] in keys.withIndex()) {
             typeArguments[overriddenTypeParameter] = values[i].defaultType
         }
         return typeArguments
     }
 
-    private fun generateAdditionalMembersForSingleFieldValueClasses(irClass: IrClass, ktClassOrObject: KtClassOrObject) {
-        DataClassMembersGenerator(declarationGenerator, context.configuration.generateBodies).generateSingleFieldValueClassMembers(ktClassOrObject, irClass)
-    }
-
-    private fun generateAdditionalMembersForMultiFieldValueClasses(irClass: IrClass, ktClassOrObject: KtClassOrObject) {
-        DataClassMembersGenerator(declarationGenerator, context.configuration.generateBodies).generateMultiFieldValueClassMembers(ktClassOrObject, irClass)
+    private fun generateAdditionalMembersForInlineClasses(irClass: IrClass, ktClassOrObject: KtClassOrObject) {
+        DataClassMembersGenerator(declarationGenerator, context.configuration.generateBodies).generateInlineClassMembers(ktClassOrObject, irClass)
     }
 
     private fun generateAdditionalMembersForDataClass(irClass: IrClass, ktClassOrObject: KtClassOrObject) {
@@ -437,11 +423,16 @@ internal class ClassGenerator(
     }
 
     private fun generateAdditionalMembersForEnumClass(irClass: IrClass) {
-        EnumClassMembersGenerator(declarationGenerator).generateSpecialMembers(irClass)
+        EnumClassMembersGenerator(declarationGenerator).generateSpecialMembers(
+            irClass,
+            context.languageVersionSettings.supportsFeature(
+                LanguageFeature.EnumEntries
+            )
+        )
     }
 
     private fun generateFieldsForContextReceivers(irClass: IrClass, classDescriptor: ClassDescriptor) {
-        for ((fieldIndex, receiverDescriptor) in classDescriptor.contextReceivers.withIndex()) {
+        for ([fieldIndex, receiverDescriptor] in classDescriptor.contextReceivers.withIndex()) {
             val irField = context.irFactory.createField(
                 startOffset = UNDEFINED_OFFSET,
                 endOffset = UNDEFINED_OFFSET,
@@ -476,18 +467,20 @@ internal class ClassGenerator(
         ktClassOrObject: KtPureClassOrObject
     ) {
         ktClassOrObject.primaryConstructor?.let { ktPrimaryConstructor ->
-            irPrimaryConstructor.valueParameters.forEach {
+            irPrimaryConstructor.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }.forEach {
                 context.symbolTable.descriptorExtension.introduceValueParameter(it)
             }
 
-            ktPrimaryConstructor.valueParameters.forEachIndexed { i, ktParameter ->
-                val irValueParameter = irPrimaryConstructor.valueParameters[i + ktClassOrObject.contextReceivers.size]
-                if (ktParameter.hasValOrVar()) {
-                    val irProperty = PropertyGenerator(declarationGenerator)
-                        .generatePropertyForPrimaryConstructorParameter(ktParameter, irValueParameter)
-                    irClass.addMember(irProperty)
+            irPrimaryConstructor.parameters
+                .filter { it.kind == IrParameterKind.Regular }
+                .zip(ktPrimaryConstructor.valueParameters)
+                .forEach { [irValueParameter, ktParameter] ->
+                    if (ktParameter.hasValOrVar()) {
+                        val irProperty = PropertyGenerator(declarationGenerator)
+                            .generatePropertyForPrimaryConstructorParameter(ktParameter, irValueParameter)
+                        irClass.addMember(irProperty)
+                    }
                 }
-            }
         }
     }
 
@@ -539,5 +532,18 @@ internal class ClassGenerator(
             }
         }
 
+    }
+}
+
+@K1Deprecation
+fun IrClass.setThisReceiverParameter(context: GeneratorContext) {
+    thisReceiver = context.symbolTable.descriptorExtension.declareValueParameter(
+        startOffset, endOffset,
+        IrDeclarationOrigin.INSTANCE_RECEIVER,
+        symbol.descriptor.thisAsReceiverParameter,
+        IrParameterKind.DispatchReceiver,
+        context.typeTranslator.translateType(symbol.descriptor.thisAsReceiverParameter.type),
+    ).also {
+        it.parent = this
     }
 }

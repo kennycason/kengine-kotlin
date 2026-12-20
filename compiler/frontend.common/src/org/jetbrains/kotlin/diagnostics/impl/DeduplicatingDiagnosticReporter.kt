@@ -6,24 +6,29 @@
 package org.jetbrains.kotlin.diagnostics.impl
 
 import org.jetbrains.kotlin.AbstractKtSourceElement
-import org.jetbrains.kotlin.diagnostics.AbstractKtDiagnosticFactory
-import org.jetbrains.kotlin.diagnostics.DiagnosticContext
-import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
-import org.jetbrains.kotlin.diagnostics.KtDiagnostic
+import org.jetbrains.kotlin.KtSourceFile
+import org.jetbrains.kotlin.diagnostics.*
 
-class DeduplicatingDiagnosticReporter(private val inner: DiagnosticReporter) : DiagnosticReporter() {
+class DeduplicatingDiagnosticReporter(private val delegate: DiagnosticReporter) : DiagnosticReporter() {
+    override val hasErrors: Boolean get() = delegate.hasErrors
+    override val hasWarningsForWError: Boolean get() = delegate.hasWarningsForWError
 
-    private val reported = mutableSetOf<Triple<String?, AbstractKtSourceElement, AbstractKtDiagnosticFactory>>()
+    private val reported = mutableSetOf<Triple<KtSourceFile?, AbstractKtSourceElement, KtDiagnosticFactoryN>>()
 
     override fun report(diagnostic: KtDiagnostic?, context: DiagnosticContext) {
-        if (diagnostic != null && reported.add(Triple(context.containingFilePath, diagnostic.element, diagnostic.factory))) {
-            inner.report(diagnostic, context)
+        when (diagnostic) {
+            null -> {}
+            is KtDiagnosticWithoutSource -> delegate.report(diagnostic, context)
+            is KtDiagnosticWithSource -> {
+                if (reported.add(Triple(context.containingFile, diagnostic.element, diagnostic.factory))) {
+                    delegate.report(diagnostic, context)
+                }
+            }
         }
-    }
-
-    override fun checkAndCommitReportsOn(element: AbstractKtSourceElement, context: DiagnosticContext?) {
-        inner.checkAndCommitReportsOn(element, context)
     }
 }
 
-fun DiagnosticReporter.deduplicating(): DeduplicatingDiagnosticReporter = DeduplicatingDiagnosticReporter(this)
+fun DiagnosticReporter.deduplicating(): DeduplicatingDiagnosticReporter {
+    if (this is DeduplicatingDiagnosticReporter) return this
+    return DeduplicatingDiagnosticReporter(this)
+}

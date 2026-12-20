@@ -1,5 +1,4 @@
-// SKIP_TXT
-
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: a/A.java
 package a;
 public interface A {
@@ -37,7 +36,7 @@ import a.AImpl
 fun test1(a: A) {
     if (a is AImpl) {
         (a as A).b().bar() // OK
-        <!INACCESSIBLE_TYPE!><!DEBUG_INFO_SMARTCAST!>a<!>.b()<!>.<!INVISIBLE_MEMBER!>bar<!>()
+        <!INFERRED_INVISIBLE_RETURN_TYPE_WARNING!>a.b()<!>.<!INVISIBLE_REFERENCE!>bar<!>()
     }
 }
 
@@ -46,3 +45,6 @@ fun test2(aImpl: AImpl) {
     (a <!USELESS_CAST!>as A<!>).b().bar() // OK
     a.b().bar() // Works at FE1.0, fails at FIR
 }
+
+/* GENERATED_FIR_TAGS: asExpression, flexibleType, functionDeclaration, ifExpression, isExpression, javaFunction,
+javaType, localProperty, propertyDeclaration, smartcast */

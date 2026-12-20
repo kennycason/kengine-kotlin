@@ -13,6 +13,7 @@ import kotlin.metadata.internal.EnumFlagDelegate
 import kotlin.metadata.internal.classBooleanFlag
 import kotlin.metadata.internal.constructorBooleanFlag
 import kotlin.contracts.ExperimentalContracts
+import kotlin.metadata.internal.FlagImpl
 import org.jetbrains.kotlin.metadata.deserialization.Flags as ProtoFlags
 
 // --- ANNOTATIONS ---
@@ -26,7 +27,8 @@ import org.jetbrains.kotlin.metadata.deserialization.Flags as ProtoFlags
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files.
  */
-public var KmClass.hasAnnotations: Boolean by annotationsOn(KmClass::flags)
+@Deprecated("On JVM, use `hasAnnotationsInBytecode` instead. On other platforms, check whether `annotations` is empty or not instead.")
+public var KmClass.hasAnnotations: Boolean by classBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 /**
  * Indicates that the corresponding constructor has at least one annotation.
@@ -37,7 +39,8 @@ public var KmClass.hasAnnotations: Boolean by annotationsOn(KmClass::flags)
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files.
  */
-public var KmConstructor.hasAnnotations: Boolean by annotationsOn(KmConstructor::flags)
+@Deprecated("On JVM, use `hasAnnotationsInBytecode` instead. On other platforms, check whether `annotations` is empty or not instead.")
+public var KmConstructor.hasAnnotations: Boolean by constructorBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 /**
  * Indicates that the corresponding function has at least one annotation.
@@ -48,7 +51,8 @@ public var KmConstructor.hasAnnotations: Boolean by annotationsOn(KmConstructor:
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files.
  */
-public var KmFunction.hasAnnotations: Boolean by annotationsOn(KmFunction::flags)
+@Deprecated("On JVM, use `hasAnnotationsInBytecode` instead. On other platforms, check whether `annotations` is empty or not instead.")
+public var KmFunction.hasAnnotations: Boolean by functionBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 /**
  * Indicates that the corresponding property has at least one annotation.
@@ -59,7 +63,8 @@ public var KmFunction.hasAnnotations: Boolean by annotationsOn(KmFunction::flags
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files.
  */
-public var KmProperty.hasAnnotations: Boolean by annotationsOn(KmProperty::flags)
+@Deprecated("On JVM, use `hasAnnotationsInBytecode` instead. On other platforms, check whether `annotations` is empty or not instead.")
+public var KmProperty.hasAnnotations: Boolean by propertyBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 /**
  * Indicates that the corresponding property accessor has at least one annotation.
@@ -70,7 +75,8 @@ public var KmProperty.hasAnnotations: Boolean by annotationsOn(KmProperty::flags
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files.
  */
-public var KmPropertyAccessorAttributes.hasAnnotations: Boolean by annotationsOn(KmPropertyAccessorAttributes::flags)
+@Deprecated("On JVM, use `hasAnnotationsInBytecode` instead. On other platforms, check whether `annotations` is empty or not instead.")
+public var KmPropertyAccessorAttributes.hasAnnotations: Boolean by propertyAccessorBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 /**
  * Indicates that the corresponding value parameter has at least one annotation.
@@ -81,7 +87,8 @@ public var KmPropertyAccessorAttributes.hasAnnotations: Boolean by annotationsOn
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files.
  */
-public var KmValueParameter.hasAnnotations: Boolean by annotationsOn(KmValueParameter::flags)
+@Deprecated("On JVM, use `hasAnnotationsInBytecode` instead. On other platforms, check whether `annotations` is empty or not instead.")
+public var KmValueParameter.hasAnnotations: Boolean by valueParameterBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 /**
  * Indicates that the corresponding type alias has at least one annotation.
@@ -92,7 +99,8 @@ public var KmValueParameter.hasAnnotations: Boolean by annotationsOn(KmValuePara
  *
  * Only annotations with [AnnotationRetention.BINARY] and [AnnotationRetention.RUNTIME] are written to the class files and metadata.
  */
-public var KmTypeAlias.hasAnnotations: Boolean by annotationsOn(KmTypeAlias::flags)
+@Deprecated("Check whether `annotations` is empty or not instead.")
+public var KmTypeAlias.hasAnnotations: Boolean by typeAliasBooleanFlag(FlagImpl(ProtoFlags.HAS_ANNOTATIONS))
 
 // KmType and KmTypeParameter have annotations in it, and this flag for them is not written
 
@@ -147,8 +155,9 @@ public var KmClass.isExpect: Boolean by classBooleanFlag(FlagImpl(ProtoFlags.IS_
 /**
  * Indicates that the corresponding class is either a pre-Kotlin-1.5 `inline` class, or a 1.5+ `value` class.
  *
- * Note that it does not imply that the class has [JvmInline] annotation and will be inlined.
- * Currently, it is impossible to declare a value class without this annotation, but this can be changed in the future.
+ * Note that it does not imply that the class has [JvmInline] annotation and will be inlined: an experimental full value class, declared
+ * without this annotation, is not inlined on JVM. Unlike a full value class, an inline class compiled by Kotlin 1.5 or later has
+ * [KmClass.inlineClassUnderlyingPropertyName].
  */
 public var KmClass.isValue: Boolean by classBooleanFlag(FlagImpl(ProtoFlags.IS_VALUE_CLASS))
 
@@ -189,6 +198,21 @@ public var KmConstructor.isSecondary: Boolean by constructorBooleanFlag(FlagImpl
  * This may be changed in the future.
  */
 public var KmConstructor.hasNonStableParameterNames: Boolean by constructorBooleanFlag(FlagImpl(ProtoFlags.IS_CONSTRUCTOR_WITH_NON_STABLE_PARAMETER_NAMES))
+
+/**
+ * Indicates whether the constructor was compiled with return value status information.
+ * This status may come from `@MustUseReturnValues` annotation on one of the containing scopes, or from `-Xreturn-value-checker=full` global compilation setting.
+ * See [ReturnValueStatus] for details.
+ *
+ * Constructors cannot have [ReturnValueStatus.EXPLICITLY_IGNORABLE] status.
+ * Setting it as [KmConstructor.returnValueStatus] will result in an undefined behavior.
+ *
+ * @see [MustUseReturnValues]
+ */
+public var KmConstructor.returnValueStatus: ReturnValueStatus by returnValueStatusDelegate(
+    KmConstructor::flags,
+    ProtoFlags.RETURN_VALUE_STATUS_CTOR
+)
 
 // --- FUNCTION ---
 
@@ -259,6 +283,44 @@ public var KmFunction.isExpect: Boolean by functionBooleanFlag(FlagImpl(ProtoFla
  * This may be changed in the future.
  */
 public var KmFunction.hasNonStableParameterNames: Boolean by functionBooleanFlag(FlagImpl(ProtoFlags.IS_FUNCTION_WITH_NON_STABLE_PARAMETER_NAMES))
+
+/**
+ * Indicates whether the function was compiled with return value status information.
+ * This status may come from `@MustUseReturnValues` annotation on one of the containing scopes, or from `-Xreturn-value-checker=full` global compilation setting.
+ * See [ReturnValueStatus] for details.
+ *
+ * @see [MustUseReturnValues]
+ */
+public var KmFunction.returnValueStatus: ReturnValueStatus by returnValueStatusDelegate(
+    KmFunction::flags,
+    ProtoFlags.RETURN_VALUE_STATUS_FUNCTION
+)
+
+/**
+ * Indicates whether the function is compiled as static on the JVM.
+ * It is true for functions declared in the companion blocks.
+ *
+ * Note that there are some other functions that are also compiled as static, such as `Enum.valueOf`
+ * or ones produced by `@JvmStatic`, but they do not have metadata on their own,
+ * and thus this flag is not related to them.
+ */
+@Deprecated("Use isCompanionBlockMember instead", ReplaceWith("isCompanionBlockMember"))
+@OptIn(ExperimentalCompanionBlocks::class)
+@ExperimentalCompanionBlocksAndExtensions
+public var KmFunction.isStatic: Boolean
+    get() = isCompanionBlockMember
+    set(value) {
+        isCompanionBlockMember = value
+    }
+
+/**
+ * Indicates whether the function is a companion block member.
+ *
+ * Refer to [KEEP-449](https://github.com/Kotlin/KEEP/blob/main/proposals/KEEP-0449-companions-block-extension.md)
+ * for more details about companion blocks and companion block members.
+ */
+@ExperimentalCompanionBlocks
+public var KmFunction.isCompanionBlockMember: Boolean by functionBooleanFlag(FlagImpl(ProtoFlags.IS_STATIC_FUNCTION))
 
 // --- PROPERTY ---
 
@@ -345,6 +407,49 @@ public var KmProperty.isDelegated: Boolean by propertyBooleanFlag(FlagImpl(Proto
  */
 public var KmProperty.isExpect: Boolean by propertyBooleanFlag(FlagImpl(ProtoFlags.IS_EXPECT_PROPERTY))
 
+/**
+ * Indicates whether the property was compiled with return value status information.
+ * This status may come from `@MustUseReturnValues` annotation on one of the containing scopes, or from `-Xreturn-value-checker=full` global compilation setting.
+ * See [ReturnValueStatus] for details.
+ *
+ * While `@IgnorableReturnValue` annotation is not applicable to properties,
+ * they still can have [ReturnValueStatus.EXPLICITLY_IGNORABLE] status
+ * in case this property overrides a Java callable with annotation applied.
+ *
+ * @see [MustUseReturnValues]
+ */
+public var KmProperty.returnValueStatus: ReturnValueStatus by returnValueStatusDelegate(
+    KmProperty::flags,
+    ProtoFlags.RETURN_VALUE_STATUS_PROPERTY
+)
+
+/**
+ * Indicates whether the property is compiled as static on the JVM.
+ * It is true for properties declared in the companion blocks.
+ * Property accessor in this case is also static, and there is no separate attribute for it.
+ *
+ * Note that there are some other properties that are also compiled as static, such as `Enum.entries`
+ * or ones produced by `@JvmStatic`, but they do not have metadata on their own,
+ * and thus this flag is not related to them.
+ */
+@OptIn(ExperimentalCompanionBlocks::class)
+@ExperimentalCompanionBlocksAndExtensions
+@Deprecated(message = "Use isCompanionBlockMember instead", replaceWith = ReplaceWith("isCompanionBlockMember"))
+public var KmProperty.isStatic: Boolean
+    get() = isCompanionBlockMember
+    set(value) {
+        isCompanionBlockMember = value
+    }
+
+/**
+ * Indicates whether the property is a companion block member.
+ *
+ * Refer to [KEEP-449](https://github.com/Kotlin/KEEP/blob/main/proposals/KEEP-0449-companions-block-extension.md)
+ * for more details about companion blocks and companion block members.
+ */
+@ExperimentalCompanionBlocks
+public var KmProperty.isCompanionBlockMember: Boolean by propertyBooleanFlag(FlagImpl(ProtoFlags.IS_STATIC_PROPERTY))
+
 // --- PROPERTY ACCESSOR ---
 
 /**
@@ -366,7 +471,7 @@ public var KmPropertyAccessorAttributes.visibility: Visibility by visibilityDele
 public var KmPropertyAccessorAttributes.modality: Modality by modalityDelegate(KmPropertyAccessorAttributes::flags)
 
 /**
- * Indicates that the corresponding property accessor is not default, i.e., it has a body and/or annotations in the source code,
+ * Indicates that the corresponding property accessor is not default, i.e., it has a body in the source code
  * or the property is delegated.
  */
 public var KmPropertyAccessorAttributes.isNotDefault: Boolean by propertyAccessorBooleanFlag(FlagImpl(ProtoFlags.IS_NOT_DEFAULT))
@@ -390,6 +495,17 @@ public var KmType.isNullable: Boolean by typeBooleanFlag(FlagImpl(0, 1, 1))
 
 /**
  * Indicates that the corresponding type is `suspend`.
+ *
+ * Suspend function types are represented in Kotlin metadata as function types with an arity of 1 more, with an additional continuation
+ * parameter taking the return type, and return type replaced with `Any?`. For example, the type
+ *
+ *     suspend (Int) -> String
+ *
+ * is represented in metadata as a type with classifier `kotlin/Function2`, and 3 arguments:
+ *
+ * 1) `kotlin/Int`
+ * 2) `kotlin/coroutines/Continuation<kotlin/String>`
+ * 3) `kotlin/Any?`
  */
 public var KmType.isSuspend: Boolean by typeBooleanFlag(FlagImpl(ProtoFlags.SUSPEND_TYPE.offset + 1, ProtoFlags.SUSPEND_TYPE.bitWidth, 1))
 

@@ -3,20 +3,20 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName", "DuplicatedCode")
+@file:Suppress("DuplicatedCode")
 
 package org.jetbrains.kotlin.gradle.dependencyResolutionTests.tcs
 
 import org.jetbrains.kotlin.gradle.dependencyResolutionTests.mavenCentralCacheRedirector
 import org.jetbrains.kotlin.gradle.dsl.multiplatformExtension
-import org.jetbrains.kotlin.gradle.plugin.KotlinJsCompilerType
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.ide.IdeMultiplatformImport
 import org.jetbrains.kotlin.gradle.util.applyMultiplatformPlugin
 import org.jetbrains.kotlin.gradle.util.buildProject
+import org.jetbrains.kotlin.gradle.util.configureDefaults
 import org.jetbrains.kotlin.gradle.util.enableDependencyVerification
 import org.jetbrains.kotlin.gradle.utils.androidExtension
-import org.junit.Test
+import kotlin.test.Test
 import java.util.*
 
 class IdeSourceSetConstraintTest {
@@ -56,7 +56,7 @@ class IdeSourceSetConstraintTest {
     fun `test single target JS project`() {
         val project = buildMppProject()
         val kotlin = project.multiplatformExtension
-        kotlin.js(KotlinJsCompilerType.IR)
+        kotlin.js()
 
         val commonMain = kotlin.sourceSets.getByName("commonMain")
         val commonTest = kotlin.sourceSets.getByName("commonTest")
@@ -121,6 +121,7 @@ class IdeSourceSetConstraintTest {
         val project = buildMppProjectWithAndroidPlugin()
         val kotlin = project.multiplatformExtension
         kotlin.jvm()
+        @Suppress("DEPRECATION")
         kotlin.androidTarget()
 
         val commonMain = kotlin.sourceSets.getByName("commonMain")
@@ -288,7 +289,7 @@ class IdeSourceSetConstraintTest {
         val project = buildMppProject()
         val kotlin = project.multiplatformExtension
         kotlin.linuxX64("linux")
-        kotlin.js(KotlinJsCompilerType.IR)
+        kotlin.js()
 
         val commonMain = kotlin.sourceSets.getByName("commonMain")
         val commonTest = kotlin.sourceSets.getByName("commonTest")
@@ -352,7 +353,7 @@ class IdeSourceSetConstraintTest {
         kotlin.applyDefaultHierarchyTemplate()
 
         kotlin.jvm()
-        kotlin.js(KotlinJsCompilerType.IR)
+        kotlin.js()
         kotlin.linuxX64()
         kotlin.linuxArm64()
 
@@ -441,7 +442,6 @@ class IdeSourceSetConstraintTest {
     private fun buildMppProject() = buildProject {
         enableDependencyVerification(false)
         applyMultiplatformPlugin()
-        repositories.mavenLocal()
         repositories.mavenCentralCacheRedirector()
     }
 
@@ -449,8 +449,7 @@ class IdeSourceSetConstraintTest {
         enableDependencyVerification(false)
         applyMultiplatformPlugin()
         plugins.apply("com.android.library")
-        androidExtension.compileSdkVersion(33)
-        repositories.mavenLocal()
+        androidExtension.configureDefaults()
         repositories.mavenCentralCacheRedirector()
         repositories.google()
     }

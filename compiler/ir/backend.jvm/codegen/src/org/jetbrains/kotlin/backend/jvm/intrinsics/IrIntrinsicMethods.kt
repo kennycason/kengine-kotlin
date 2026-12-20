@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.lexer.KtSingleValueToken
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.types.expressions.OperatorConventions
+import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.decapitalizeAsciiOnly
 import org.jetbrains.org.objectweb.asm.Opcodes.*
 import org.jetbrains.org.objectweb.asm.Type
@@ -38,8 +39,13 @@ class IrIntrinsicMethods(val irBuiltIns: IrBuiltIns, val symbols: JvmSymbols) {
     private val arrayFqn = StandardNames.FqNames.array.toSafe()
     private val cloneableFqn = StandardNames.FqNames.cloneable.toSafe()
     private val intFqn = StandardNames.FqNames._int.toSafe()
+    private val longFqn = StandardNames.FqNames._long.toSafe()
+    private val booleanFqn = StandardNames.FqNames._boolean.toSafe()
     private val kClassFqn = StandardNames.FqNames.kClass.toSafe()
     private val stringFqn = StandardNames.FqNames.string.toSafe()
+
+    private val collectionsFqnWithOf = [StandardNames.FqNames.list, StandardNames.FqNames.set]
+    private val mutableCollectionFqnsWithOf = [StandardNames.FqNames.mutableList, StandardNames.FqNames.mutableSet]
 
     private val intrinsics = (
             listOf(
@@ -69,7 +75,6 @@ class IrIntrinsicMethods(val irBuiltIns: IrBuiltIns, val symbols: JvmSymbols) {
                 irBuiltIns.ororSymbol.toKey()!! to OrOr,
                 irBuiltIns.dataClassArrayMemberHashCodeSymbol.toKey()!! to IrDataClassArrayMemberHashCode,
                 irBuiltIns.dataClassArrayMemberToStringSymbol.toKey()!! to IrDataClassArrayMemberToString,
-                symbols.singleArgumentInlineFunction.toKey()!! to SingleArgumentInlineFunctionIntrinsic,
                 symbols.unsafeCoerceIntrinsic.toKey()!! to UnsafeCoerce,
                 symbols.signatureStringIntrinsic.toKey()!! to SignatureString,
                 symbols.throwNullPointerException.toKey()!! to ThrowException(Type.getObjectType("java/lang/NullPointerException")),
@@ -120,31 +125,47 @@ class IrIntrinsicMethods(val irBuiltIns: IrBuiltIns, val symbols: JvmSymbols) {
                     primitiveComparisonIntrinsics(irBuiltIns.greaterFunByOperandType, KtTokens.GT) +
                     primitiveComparisonIntrinsics(irBuiltIns.greaterOrEqualFunByOperandType, KtTokens.GTEQ) +
 
-                    intrinsicsThatShouldHaveBeenLowered()
+                    intrinsicsThatShouldHaveBeenLowered() +
+                    atomicIntrinsicsForJdk8()
             )
 
     private val intrinsicsMap = hashMapOf<String, MutableMap<FqName?, MutableMap<Key, IntrinsicMethod>>>()
 
     init {
         @Suppress("ReplacePutWithAssignment")
-        for ((key, intrinsic) in intrinsics) {
+        for ([key, intrinsic] in intrinsics) {
             intrinsicsMap.getOrPut(key.name) { hashMapOf() }
                 .getOrPut(key.receiverParameterTypeName) { hashMapOf() }
                 .put(key, intrinsic)
         }
     }
 
-    private fun intrinsicsThatShouldHaveBeenLowered() =
-        (symbols.primitiveTypesToPrimitiveArrays.map { (_, primitiveClassSymbol) ->
-            val name = primitiveClassSymbol.owner.name.asString()
+    private fun intrinsicsThatShouldHaveBeenLowered() = buildList {
+        val primitiveArrayOfs = irBuiltIns.primitiveTypesToPrimitiveArrays.flatMap { [_, primitiveClassSymbol] ->
+            val fqPrimitiveArray = primitiveClassSymbol.owner.fqNameWhenAvailable!!
+            val primitiveArray = primitiveClassSymbol.owner.name.asString()
             // IntArray -> intArrayOf
-            val arrayOfFunName = name.decapitalizeAsciiOnly() + "Of"
-            Key(kotlinFqn, null, arrayOfFunName, listOf(primitiveClassSymbol.owner.fqNameWhenAvailable))
-        } + listOf(
-            Key(kotlinFqn, anyFqn, "toString", emptyList()),
-            Key(kotlinFqn, null, "arrayOf", listOf(arrayFqn)),
-            Key(stringFqn, null, "plus", listOf(anyFqn)),
-        )).map { it to IntrinsicShouldHaveBeenLowered }
+            val primitiveArrayOf = primitiveArray.decapitalizeAsciiOnly() + "Of"
+            [
+                Key(kotlinFqn, null, primitiveArrayOf, [fqPrimitiveArray]),
+                Key(fqPrimitiveArray, null, OperatorNameConventions.OF.asString(), [fqPrimitiveArray])
+            ]
+        }
+        addAll(primitiveArrayOfs)
+        add(Key(kotlinFqn, anyFqn, "toString", []))
+        add(Key(kotlinFqn, null, "arrayOf", [arrayFqn]))
+        add(Key(arrayFqn, null, OperatorNameConventions.OF.asString(), [arrayFqn]))
+        for (collection in collectionsFqnWithOf) {
+            add(Key(collection, null, OperatorNameConventions.OF.asString(), []))
+            add(Key(collection, null, OperatorNameConventions.OF.asString(), [FqName("E")]))
+            add(Key(collection, null, OperatorNameConventions.OF.asString(), [arrayFqn]))
+        }
+        for (collection in mutableCollectionFqnsWithOf) {
+            add(Key(collection, null, OperatorNameConventions.OF.asString(), []))
+            add(Key(collection, null, OperatorNameConventions.OF.asString(), [arrayFqn]))
+        }
+        add(Key(stringFqn, null, "plus", [anyFqn]))
+    }.map { it to IntrinsicShouldHaveBeenLowered }
 
     private val PrimitiveType.symbol
         get() = irBuiltIns.primitiveTypeToIrType[this]!!.classOrNull!!
@@ -189,8 +210,20 @@ class IrIntrinsicMethods(val irBuiltIns: IrBuiltIns, val symbols: JvmSymbols) {
         }
 
     private fun arrayMethods(): List<Pair<Key, IntrinsicMethod>> =
-        symbols.primitiveArraysToPrimitiveTypes.flatMap { (array, primitiveType) -> arrayMethods(primitiveType.symbol, array) } +
-                arrayMethods(symbols.array.owner.typeParameters.single().symbol, symbols.array)
+        irBuiltIns.primitiveArraysToPrimitiveTypes.flatMap { [array, primitiveType] -> arrayMethods(primitiveType.symbol, array) } +
+                arrayMethods(irBuiltIns.arrayClass.owner.typeParameters.single().symbol, irBuiltIns.arrayClass)
+
+    private fun atomicIntrinsicsForJdk8(): List<Pair<Key, IntrinsicMethod>> =
+        listOf(
+            Key(StandardNames.FqNames.atomicInt, null, "compareAndExchange", listOf(intFqn, intFqn)) to AtomicCompareAndExchange(Type.INT),
+            Key(StandardNames.FqNames.atomicLong, null, "compareAndExchange", listOf(longFqn, longFqn)) to AtomicCompareAndExchange(Type.LONG),
+            Key(StandardNames.FqNames.atomicBoolean, null, "compareAndExchange", listOf(booleanFqn, booleanFqn)) to AtomicCompareAndExchange(Type.BOOLEAN),
+            Key(StandardNames.FqNames.atomicReference, null, "compareAndExchange", listOf(FqName("T"), FqName("T"))) to AtomicCompareAndExchange(Type.OBJECT),
+
+            Key(StandardNames.FqNames.atomicIntArray, null, "compareAndExchangeAt", listOf(intFqn, intFqn, intFqn)) to AtomicArrayCompareAndExchange(Type.INT),
+            Key(StandardNames.FqNames.atomicLongArray, null, "compareAndExchangeAt", listOf(intFqn, longFqn, longFqn)) to AtomicArrayCompareAndExchange(Type.LONG),
+            Key(StandardNames.FqNames.atomicArray, null, "compareAndExchangeAt", listOf(intFqn, FqName("T"), FqName("T"))) to AtomicArrayCompareAndExchange(Type.OBJECT),
+        )
 
     private fun arrayMethods(elementClass: IrClassifierSymbol, arrayClass: IrClassSymbol) =
         listOf(
@@ -243,7 +276,7 @@ class IrIntrinsicMethods(val irBuiltIns: IrBuiltIns, val symbols: JvmSymbols) {
         }
 
         private fun IrFunction.computeExtensionReceiverFqName(): FqName? =
-            computeParameterFqName(extensionReceiverParameter)
+            computeParameterFqName(parameters.singleOrNull { it.kind == IrParameterKind.ExtensionReceiver })
 
         private fun computeParameterFqName(parameter: IrValueParameter?): FqName? =
             computeParameterFqName(parameter?.type?.classifierOrNull)
@@ -258,7 +291,7 @@ class IrIntrinsicMethods(val irBuiltIns: IrBuiltIns, val symbols: JvmSymbols) {
             }
 
         private fun IrFunction.computeValueParameterFqNames(): List<FqName?> =
-            valueParameters.map(::computeParameterFqName)
+            parameters.mapNotNull { if (it.kind == IrParameterKind.Regular) computeParameterFqName(it) else null }
 
         private fun createKeyMapping(
             intrinsic: IntrinsicMethod,

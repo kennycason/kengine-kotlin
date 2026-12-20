@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-69652
 // WITH_EXTRA_CHECKERS
 // EXPLICIT_API_MODE: STRICT
@@ -8,3 +8,5 @@ public data class Location private constructor(
     internal val ip: String,
     internal val port: Int,
 )
+
+/* GENERATED_FIR_TAGS: classDeclaration, data, primaryConstructor, propertyDeclaration */

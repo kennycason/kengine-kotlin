@@ -18,12 +18,14 @@ Tower Data Context:
             Classifiers:
                 FirRegularClassSymbol local final class Local : R|kotlin/Any|
     Element 8
+        Static scope owner symbol: FirRegularClassSymbol local final class Local : R|kotlin/Any|
+    Element 9
         Implicit receiver:
             FirRegularClassSymbol local final class Local : R|kotlin/Any|
                 Type: <local>.Local
 
 FILE: [ResolvedTo(IMPORTS)] localClass.kt
-    public final [ResolvedTo(BODY_RESOLVE)] fun test(): R|kotlin/Unit| {
+    public final [ResolvedTo(ANNOTATION_ARGUMENTS)] [PartialBodyAnalysisStateKey=1(1/2) #1] fun test(): R|kotlin/Unit| {
         local final [ResolvedTo(BODY_RESOLVE)] class Local : R|kotlin/Any| {
             public [ResolvedTo(BODY_RESOLVE)] constructor(): R|<local>/Local| {
                 super<R|kotlin/Any|>()
@@ -31,5 +33,5 @@ FILE: [ResolvedTo(IMPORTS)] localClass.kt
 
         }
 
-        R|<local>/Local.Local|()
+        Local#()
     }

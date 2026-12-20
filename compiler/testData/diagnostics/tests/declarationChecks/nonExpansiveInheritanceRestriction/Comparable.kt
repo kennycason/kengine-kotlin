@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-63649
 
 interface Kind
@@ -20,3 +19,5 @@ interface Measure<
         M : Measure<K, S, U, M>,
         >
     : Comparable<Measure<K, S, *, *>>
+
+/* GENERATED_FIR_TAGS: interfaceDeclaration, starProjection, typeConstraint, typeParameter */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 @Deprecated("", level = DeprecationLevel.ERROR)
 class DeprecatedClass
 
@@ -32,3 +32,6 @@ class C : I {
     @Suppress("OPT_IN_OVERRIDE_ERROR")
     override fun foo() {}
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, functionDeclaration, interfaceDeclaration, override,
+stringLiteral, typeAliasDeclaration */

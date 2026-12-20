@@ -8,8 +8,9 @@ package org.jetbrains.kotlin.fir.backend.jvm
 import org.jetbrains.kotlin.backend.jvm.JvmBackendContext
 import org.jetbrains.kotlin.backend.jvm.JvmBackendExtension
 import org.jetbrains.kotlin.backend.jvm.ModuleMetadataSerializer
+import org.jetbrains.kotlin.backend.jvm.metadata.BuiltinsSerializer
 import org.jetbrains.kotlin.backend.jvm.metadata.MetadataSerializer
-import org.jetbrains.kotlin.codegen.serialization.JvmSerializationBindings
+import org.jetbrains.kotlin.codegen.ClassBuilder
 import org.jetbrains.kotlin.fir.backend.Fir2IrComponents
 import org.jetbrains.kotlin.fir.backend.FirMetadataSource
 import org.jetbrains.kotlin.fir.declarations.FirClass
@@ -22,7 +23,7 @@ import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.MetadataSource
 import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.metadata.serialization.MutableVersionRequirementTable
-import org.jetbrains.kotlin.serialization.StringTableImpl
+import org.jetbrains.kotlin.serialization.SerializableStringTable
 import org.jetbrains.kotlin.serialization.deserialization.builtins.BuiltInSerializerProtocol
 import org.jetbrains.org.objectweb.asm.Type
 
@@ -31,17 +32,12 @@ class FirJvmBackendExtension(
     private val actualizedExpectDeclarations: Set<FirDeclaration>?
 ) : JvmBackendExtension {
     override fun createSerializer(
-        context: JvmBackendContext,
-        klass: IrClass,
-        type: Type,
-        bindings: JvmSerializationBindings,
-        parentSerializer: MetadataSerializer?
+        context: JvmBackendContext, klass: IrClass, type: Type, classBuilder: ClassBuilder, parentSerializer: MetadataSerializer?,
     ): MetadataSerializer {
         return makeFirMetadataSerializerForIrClass(
             components.session,
             context,
             klass,
-            bindings,
             components,
             parentSerializer,
             actualizedExpectDeclarations
@@ -49,24 +45,25 @@ class FirJvmBackendExtension(
     }
 
     override fun createModuleMetadataSerializer(context: JvmBackendContext): ModuleMetadataSerializer = object : ModuleMetadataSerializer {
-        override fun serializeOptionalAnnotationClass(metadata: MetadataSource.Class, stringTable: StringTableImpl): ProtoBuf.Class {
-
+        override fun serializeOptionalAnnotationClass(
+            metadata: MetadataSource.Class,
+            stringTable: SerializableStringTable
+        ): ProtoBuf.Class {
             require(metadata is FirMetadataSource.Class) { "Metadata is expected to be ${FirMetadataSource.Class::class.simpleName}" }
 
             val session = components.session
             val fir = metadata.fir
 
             val typeApproximator = TypeApproximatorForMetadataSerializer(session)
-            // Get rid of special serializer extension after KT-57919, i.e. when we serialize all the annotations by default
             val firSerializerExtension = object : FirJvmSerializerExtension(
                 session,
-                JvmSerializationBindings(),
+                emptyMap(),
                 context.state,
                 // annotation can't have local delegated properties, it is safe to pass empty list
                 localDelegatedProperties = emptyList(),
                 typeApproximator,
                 components,
-                object : FirElementAwareStringTable {
+                stringTable = object : FirElementAwareStringTable {
                     override fun getQualifiedClassNameIndex(className: String, isLocal: Boolean): Int =
                         stringTable.getQualifiedClassNameIndex(className, isLocal)
 
@@ -75,19 +72,26 @@ class FirJvmBackendExtension(
                     override fun getPackageFqNameIndexByString(fqName: String): Int = stringTable.getPackageFqNameIndexByString(fqName)
                 }
             ) {
+                override val isOptionalAnnotationClassSerialization: Boolean
+                    get() = true
+
                 override fun serializeClass(
                     klass: FirClass,
                     proto: ProtoBuf.Class.Builder,
                     versionRequirementTable: MutableVersionRequirementTable,
                     childSerializer: FirElementSerializer,
                 ) {
-                    klass.serializeAnnotations(
-                        session,
-                        additionalMetadataProvider,
-                        annotationSerializer,
-                        proto,
-                        BuiltInSerializerProtocol.classAnnotation
-                    )
+                    // Before 2.2, annotations were written to the `BuiltInsProtoBuf.classAnnotation` extension.
+                    // Starting from 2.2, they are written to the `ProtoBuf.Class.annotation` field (KT-57919).
+                    if (!context.config.metadataVersion.isAtLeast(2, 2, 0)) {
+                        klass.serializeAnnotations(
+                            session,
+                            additionalMetadataProvider,
+                            annotationSerializer,
+                            proto,
+                            BuiltInSerializerProtocol.classAnnotation
+                        )
+                    }
                     super.serializeClass(klass, proto, versionRequirementTable, childSerializer)
                 }
             }
@@ -103,4 +107,6 @@ class FirJvmBackendExtension(
             return serializer.classProto(fir).build()
         }
     }
+
+    override fun createBuiltinsSerializer(): BuiltinsSerializer = FirBuiltInsSerializer(components.session, components.scopeSession)
 }

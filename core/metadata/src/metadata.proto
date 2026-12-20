@@ -19,7 +19,7 @@ package org.jetbrains.kotlin.metadata;
 import "core/metadata/src/ext_options.proto";
 
 // Changes to this proto are tracked by versions of proto files that include `import metadata.proto`.
-// Namely BuiltInsBinaryVersion, JvmMetadataVersion, JsMetadataVersion, KlibMetadataVersion, and probably something else.
+// Namely BuiltInsBinaryVersion, MetadataVersion, JsMetadataVersion, KlibMetadataVersion, and probably something else.
 // See their KDocs.
 
 option java_outer_classname = "ProtoBuf";
@@ -169,7 +169,9 @@ message Type {
    */
   optional int32 flags = 1;
 
-  extensions 100 to 199;
+  repeated Annotation annotation = 100;
+
+  extensions 101 to 199;
 }
 
 message TypeParameter {
@@ -189,7 +191,12 @@ message TypeParameter {
   repeated Type upper_bound = 5;
   repeated int32 upper_bound_id = 6 [packed = true, (type_id_in_table) = true];
 
-  extensions 100 to 999;
+  repeated Annotation annotation = 100;
+
+  extensions 101 to 999;
+
+  // WARNING: Don't occupy index 171 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId type_param_uniq_id = 171;
 }
 
 message Class {
@@ -206,9 +213,9 @@ message Class {
 
   /*
     hasAnnotations
-    Visibility
-    Modality
-    ClassKind
+    Visibility (3 bits)
+    Modality (2 bits)
+    ClassKind (3 bits)
     isInner
     isData
     isExternal
@@ -247,9 +254,7 @@ message Class {
   optional Type inline_class_underlying_type = 18;
   optional int32 inline_class_underlying_type_id = 19 [(type_id_in_table) = true];
 
-  repeated int32 multi_field_value_class_underlying_name = 22 [packed = true, (name_id_in_table) = true];
-  repeated Type multi_field_value_class_underlying_type = 23;
-  repeated int32 multi_field_value_class_underlying_type_id = 24 [packed = true, (type_id_in_table) = true];
+  repeated Annotation annotation = 25;
 
   optional TypeTable type_table = 30;
 
@@ -257,8 +262,12 @@ message Class {
   repeated int32 version_requirement = 31;
 
   optional VersionRequirementTable version_requirement_table = 32;
+  repeated CompilerPluginData compiler_plugin_data = 33;
 
   extensions 100 to 18999;
+
+  // WARNING: Don't occupy index 171 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId class_uniq_id = 171;
 }
 
 message Package {
@@ -286,9 +295,10 @@ message TypeTable {
 message Constructor {
   /*
     hasAnnotations
-    Visibility
+    Visibility (2 bits)
     isSecondary
     hasNonStableParameterNames
+    ReturnValueStatus (2 bits)
   */
   optional int32 flags = 1 [default = 6 /* public constructor, no annotations */];
 
@@ -296,16 +306,22 @@ message Constructor {
 
   // Index into the VersionRequirementTable
   repeated int32 version_requirement = 31;
+  repeated CompilerPluginData compiler_plugin_data = 32;
+
+  repeated Annotation annotation = 3;
 
   extensions 100 to 18999;
+
+  // WARNING: Don't occupy index 172 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId constructor_uniq_id = 172;
 }
 
 message Function {
   /*
     hasAnnotations
-    Visibility
-    Modality
-    MemberKind
+    Visibility (3 bits)
+    Modality (2 bits)
+    MemberKind (2 bits)
     isOperator
     isInfix
     isInline
@@ -314,6 +330,8 @@ message Function {
     isSuspend
     isExpect
     hasNonStableParameterNames
+    ReturnValueStatus (2 bits)
+    isStatic
   */
   optional int32 flags = 9 [default = 6 /* public final function, no annotations */];
   optional int32 old_flags = 1 [default = 6];
@@ -328,8 +346,13 @@ message Function {
   optional Type receiver_type = 5;
   optional int32 receiver_type_id = 8 [(type_id_in_table) = true];
 
+  optional Type companion_extension_receiver_type = 14;
+  optional int32 companion_extension_receiver_type_id = 15 [(type_id_in_table) = true];
+
   repeated Type context_receiver_type = 10;
   repeated int32 context_receiver_type_id = 11 [packed = true, (type_id_in_table) = true];
+
+  repeated ValueParameter context_parameter = 13;
 
   repeated ValueParameter value_parameter = 6;
 
@@ -339,16 +362,23 @@ message Function {
   repeated int32 version_requirement = 31;
 
   optional Contract contract = 32;
+  repeated CompilerPluginData compiler_plugin_data = 33;
+
+  repeated Annotation annotation = 12;
+  repeated Annotation extension_receiver_annotation = 34;
 
   extensions 100 to 18999;
+
+  // WARNING: Don't occupy index 173 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId function_uniq_id = 173;
 }
 
 message Property {
   /*
     hasAnnotations
-    Visibility
-    Modality
-    MemberKind
+    Visibility (3 bits)
+    Modality (2 bits)
+    MemberKind (2 bits)
     isVar
     hasGetter
     hasSetter
@@ -358,6 +388,8 @@ message Property {
     isExternal
     isDelegated
     isExpect
+    ReturnValueStatus (2 bits)
+    isStatic
   */
   optional int32 flags = 11 [default = 518 /* public (6) final property with getter (512) */];
   optional int32 old_flags = 1 [default = 2054];
@@ -372,15 +404,20 @@ message Property {
   optional Type receiver_type = 5;
   optional int32 receiver_type_id = 10 [(type_id_in_table) = true];
 
+  optional Type companion_extension_receiver_type = 18;
+  optional int32 companion_extension_receiver_type_id = 19 [(type_id_in_table) = true];
+
   repeated Type context_receiver_type = 12;
   repeated int32 context_receiver_type_id = 13 [packed = true, (type_id_in_table) = true];
+
+  repeated ValueParameter context_parameter = 17;
 
   optional ValueParameter setter_value_parameter = 6;
 
   /*
     hasAnnotations
-    Visibility
-    Modality
+    Visibility (3 bits)
+    Modality (2 bits)
     isNotDefault
     isExternal
     isInline
@@ -394,8 +431,22 @@ message Property {
 
   // Index into the VersionRequirementTable
   repeated int32 version_requirement = 31;
+  repeated CompilerPluginData compiler_plugin_data = 32;
+
+  repeated Annotation annotation = 14;
+  repeated Annotation getter_annotation = 15;
+  repeated Annotation setter_annotation = 16;
+  repeated Annotation extension_receiver_annotation = 33;
+  repeated Annotation backing_field_annotation = 34;
+  repeated Annotation delegate_field_annotation = 35;
+
+  optional Contract getterContract = 40;
+  optional Contract setterContract = 41;
 
   extensions 100 to 18999;
+
+  // WARNING: Don't occupy index 179 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId property_uniq_id = 179;
 }
 
 message ValueParameter {
@@ -415,13 +466,20 @@ message ValueParameter {
   optional Type vararg_element_type = 4;
   optional int32 vararg_element_type_id = 6 [(type_id_in_table) = true];
 
+  repeated Annotation annotation = 7;
+
+  optional Annotation.Argument.Value annotation_parameter_default_value = 8;
+
+  optional Type equality_bound_type = 9;
+  optional int32 equality_bound_type_id = 10 [(type_id_in_table) = true];
+
   extensions 100 to 199;
 }
 
 message TypeAlias {
   /*
     hasAnnotations
-    Visibility
+    Visibility (2 bits)
   */
   optional int32 flags = 1 [default = 6 /* public, no annotations */];
 
@@ -439,14 +497,23 @@ message TypeAlias {
 
   // Index into the VersionRequirementTable
   repeated int32 version_requirement = 31;
+  repeated CompilerPluginData compiler_plugin_data = 32;
 
   extensions 100 to 199;
+
+  // WARNING: Don't occupy index 131 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId type_alias_uniq_id = 131;
 }
 
 message EnumEntry {
   optional int32 name = 1 [(name_id_in_table) = true];
 
+  repeated Annotation annotation = 2;
+
   extensions 100 to 199;
+
+  // WARNING: Don't occupy index 172 which was previously used for storing DescriptorUniqId.
+  // DescriptorUniqId enum_entry_uniq_id = 172;
 }
 
 enum Modality {
@@ -473,6 +540,16 @@ enum MemberKind {
   FAKE_OVERRIDE = 1;
   DELEGATION = 2;
   SYNTHESIZED = 3;
+}
+
+enum ReturnValueStatus {
+   UNSPECIFIED = 0;
+   MUST_USE = 1;
+   EXPLICITLY_IGNORABLE = 2;
+   /*
+    3 represents @MustUse AND @Ignorable state, which is semantically incorrect.
+    We can reserve this state for future potential extensions.
+    */
 }
 
 message VersionRequirement {
@@ -525,7 +602,13 @@ message PackageFragment {
 
   repeated Class class = 4;
 
+  repeated org.jetbrains.kotlin.metadata.Annotation file_annotation = 5;
+
   extensions 100 to 199;
+
+  // WARNING: Don't occupy index 170 which was previously used for storing package_fragment_files.
+  // int32 package_fragment_files = 170;
+
 }
 
 
@@ -550,12 +633,18 @@ message Effect {
 
     // ReturnsNotNull()
     RETURNS_NOT_NULL = 2;
+
+    // ReturnsResultOf(callable: ParameterReference)
+    RETURNS_RESULT_OF = 3;
+
+    // ReturnsParameter(callable: ParameterReference)
+    RETURNS_PARAMETER = 4;
   }
   optional EffectType effect_type = 1;
 
   repeated Expression effect_constructor_argument = 2;
 
-  // If present, then whole message is clause of form 'Effect -> Expression', where 'Effect'
+  // If present and condition_kind is 0 or absent, then whole message is clause of form 'Effect -> Expression', where 'Effect'
   // is given by other fields in this message, and 'Expression' is stored in this field.
   optional Expression conclusion_of_conditional_effect = 3;
 
@@ -565,6 +654,17 @@ message Effect {
     AT_LEAST_ONCE = 2;
   }
   optional InvocationKind kind = 4;
+
+  enum EffectConditionKind {
+    CONCLUSION_CONDITION = 0; // also default
+    RETURNS_CONDITION = 1; // "implies returns" condition. If condition_kind set to it, then then whole message is clause of form
+                           // 'Expression -> ReturnsEffect', where 'ReturnsEffect' is given by other fields
+                           // and 'Expression' is stored in the conclusion_of_conditional_effect
+    HOLDSIN_CONDITION = 2; // "holdsIn" condition. If condition_kind set to it, then then whole message is clause of form
+                           // 'Expression holdsIn Block ', where 'Block' where 'Block' is given by effect_constructor_argument
+                           // and 'Expression' is stored in the conclusion_of_conditional_effect
+  }
+  optional EffectConditionKind condition_kind = 5;
 }
 
 // We use some trickery to optimize memory footprint of contract-expressions:
@@ -601,4 +701,9 @@ message Expression {
   // Additionally, if first argument of formula is primitive expression (i.e. predicate or value),
   // it is optimized and embedded straight into this message.
   repeated Expression or_argument = 7;
+}
+
+message CompilerPluginData {
+  required int32 plugin_id = 1 [(string_id_in_table) = true];
+  required bytes data = 2;
 }

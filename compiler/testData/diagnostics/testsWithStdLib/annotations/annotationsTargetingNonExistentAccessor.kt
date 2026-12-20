@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // Please make sure that this test is consistent with the blackbox test "annotationsOnNonExistentAccessors.kt"
 
 import kotlin.reflect.KProperty
@@ -11,6 +12,9 @@ class Foo(
 ) {
     <!ANNOTATION_TARGETS_NON_EXISTENT_ACCESSOR!>@get:Ann<!>
     private val x1 = ""
+
+    <!ANNOTATION_TARGETS_NON_EXISTENT_ACCESSOR!>@get:JvmName("bar")<!>
+    private val x10: String = ""
 
     <!ANNOTATION_TARGETS_NON_EXISTENT_ACCESSOR!>@set:Ann<!>
     private var x2 = ""
@@ -112,3 +116,10 @@ class WithSource {
     private val x1 = ""
         @SourceAnn get
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, annotationUseSiteTargetField, annotationUseSiteTargetFieldDelegate,
+annotationUseSiteTargetParam, annotationUseSiteTargetProperty, annotationUseSiteTargetPropertyGetter,
+annotationUseSiteTargetPropertySetter, annotationUseSiteTargetReceiver, annotationUseSiteTargetSetterParameter,
+assignment, classDeclaration, companionObject, const, funWithExtensionReceiver, functionDeclaration, getter, in,
+integerLiteral, nestedClass, nullableType, objectDeclaration, operator, outProjection, primaryConstructor,
+propertyDeclaration, propertyDelegate, setter, starProjection, stringLiteral, typeParameter, vararg */

@@ -1,25 +1,38 @@
 pluginManagement {
-    apply(from = "../scripts/cache-redirector.settings.gradle.kts")
-    apply(from = "../scripts/kotlin-bootstrap.settings.gradle.kts")
+    includeBuild("../../repo/kotlin-build-helpers")
+    apply(from = "cache-redirector/src/main/kotlin/cache-redirector.settings.gradle.kts")
+    apply(from = "kotlin-bootstrap/src/main/kotlin/kotlin-bootstrap.settings.gradle.kts")
 
     repositories {
-        maven(url = "https://maven.pkg.jetbrains.space/kotlin/p/kotlin/kotlin-dependencies")
+        // duplicated from repositories.kt because pluginManagement block annot access to it.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = "kotlin-dependencies"
+                    setUrl("https://redirector.kotlinlang.org/maven/kotlin-dependencies")
+                }
+            }
+            filter {
+                includeModule("org.jetbrains.dukat", "dukat")
+                includeModule("org.jetbrains.kotlin", "android-dx")
+                includeModule("org.jetbrains.kotlin", "jcabi-aether")
+                includeModule("org.jetbrains.kotlin", "protobuf-lite")
+                includeModule("org.jetbrains.kotlin", "protobuf-relocated")
+                includeModule("org.jetbrains.kotlinx", "kotlinx-metadata-klib")
+            }
+        }
+
         mavenCentral()
         gradlePluginPortal()
     }
 }
 
-buildscript {
-    val buildGradlePluginVersion = extra.get("kotlin.build.gradlePlugin.version")
-    dependencies {
-        classpath("org.jetbrains.kotlin:kotlin-build-gradle-plugin:$buildGradlePluginVersion")
-    }
-}
-
 plugins {
+    id("kotlin-build-helpers")
     // Versions here should be also synced with the versions in 'libs.versions.toml'
-    id("org.gradle.toolchains.foojay-resolver-convention") version "0.4.0"
-    id("com.gradle.develocity") version("3.17.5")
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+    id("com.gradle.develocity") version ("4.3.3")
+    id("org.jetbrains.kotlin.ecosystem")
 }
 
 dependencyResolutionManagement {
@@ -28,40 +41,43 @@ dependencyResolutionManagement {
             from(files("../../gradle/libs.versions.toml"))
         }
     }
+    repositories {
+        maven(url = "https://redirector.kotlinlang.org/maven/kotlin-dependencies") {
+            name = "kotlin-dependencies"
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
 }
 
 include(":develocity")
 include(":jvm-toolchain-provisioning")
-include(":kotlin-daemon-config")
 include(":internal-gradle-setup")
+include(":cache-redirector")
+include(":kotlin-bootstrap")
 
 // Sync below to the content of develocity settings plugin
-val buildProperties = getKotlinBuildPropertiesForSettings(settings)
+val buildProperties = settings.kotlinBuildProperties
 
 develocity {
-    val isTeamCity = buildProperties.isTeamcityBuild
-    if (!buildProperties.buildScanServer.isNullOrEmpty()) {
-        server.set(buildProperties.buildScanServer)
-    }
+    server.set(buildProperties.buildScanServer)
     buildScan {
         capture {
-            uploadInBackground = !isTeamCity
+            uploadInBackground.set(buildProperties.isTeamcityBuild.map { !it })
         }
 
-        val overriddenUsername = (buildProperties.getOrNull("kotlin.build.scan.username") as? String)?.trim()
-        val overriddenHostname = (buildProperties.getOrNull("kotlin.build.scan.hostname") as? String)?.trim()
-        if (buildProperties.isJpsBuildEnabled) {
-            tag("JPS")
-        }
+        val overriddenUsername = buildProperties.stringProperty("kotlin.build.scan.username").map { it.trim() }
+        val overriddenHostname = buildProperties.stringProperty("kotlin.build.scan.hostname").map { it.trim() }
         obfuscation {
             ipAddresses { _ -> listOf("0.0.0.0") }
-            hostname { _ -> overriddenHostname ?: "concealed" }
+            hostname { _ -> overriddenHostname.orNull ?: "concealed" }
             username { originalUsername ->
                 when {
-                    isTeamCity -> "TeamCity"
-                    overriddenUsername.isNullOrEmpty() -> "concealed"
-                    overriddenUsername == "<default>" -> originalUsername
-                    else -> overriddenUsername
+                    buildProperties.isTeamcityBuild.get() -> "TeamCity"
+                    overriddenUsername.orNull.isNullOrEmpty() -> "concealed"
+                    overriddenUsername.orNull == "<default>" -> originalUsername
+                    else -> overriddenUsername.orNull
                 }
             }
         }
@@ -70,18 +86,25 @@ develocity {
 
 buildCache {
     local {
-        isEnabled = buildProperties.localBuildCacheEnabled
-        if (buildProperties.localBuildCacheDirectory != null) {
-            directory = buildProperties.localBuildCacheDirectory
+        isEnabled = buildProperties.localBuildCacheEnabled.get()
+        if (buildProperties.localBuildCacheDirectory.orNull != null) {
+            directory = buildProperties.localBuildCacheDirectory.get()
         }
     }
     if (develocity.server.isPresent) {
-        remote(develocity.buildCache) {
-            isPush = buildProperties.pushToBuildCache
-            val remoteBuildCacheUrl = buildProperties.buildCacheUrl?.trim()
-            isEnabled = remoteBuildCacheUrl != "" // explicit "" disables it
-            if (!remoteBuildCacheUrl.isNullOrEmpty()) {
-                server = remoteBuildCacheUrl.removeSuffix("/cache/")
+        if (System.getenv("TC_K8S_CLOUD_PROFILE_ID") == "kotlindev-kotlin-k8s") {
+            remote(develocity.buildCache) {
+                isPush = buildProperties.pushToBuildCache.get()
+                server = "https://kotlin-cache.eqx.k8s.intellij.net"
+            }
+        } else {
+            remote(develocity.buildCache) {
+                isPush = buildProperties.pushToBuildCache.get()
+                val remoteBuildCacheUrl = buildProperties.buildCacheUrl.orNull?.trim()
+                isEnabled = remoteBuildCacheUrl != "" // explicit "" disables it
+                if (!remoteBuildCacheUrl.isNullOrEmpty()) {
+                    server = remoteBuildCacheUrl.removeSuffix("/cache/")
+                }
             }
         }
     }

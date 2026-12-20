@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: A.java
 public class A {
     public static void main(String[] args) {}
@@ -8,3 +8,5 @@ public class A {
 fun main() {
     A.main(arrayOf())
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction */

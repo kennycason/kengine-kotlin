@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58135
 
 class Test(
@@ -29,3 +29,6 @@ class Test(
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, init, lambdaLiteral, primaryConstructor,
+propertyDeclaration, propertyWithExtensionReceiver, stringLiteral, thisExpression */

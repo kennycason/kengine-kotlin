@@ -1,26 +1,25 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.analysis.low.level.api.fir.diagnostics
 
+import com.intellij.openapi.progress.ProgressManager
 import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.analysis.low.level.api.fir.LLFirModuleResolveComponents
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.DiagnosticCheckerFilter
 import org.jetbrains.kotlin.analysis.low.level.api.fir.diagnostics.fir.PersistenceContextCollector
 import org.jetbrains.kotlin.analysis.low.level.api.fir.diagnostics.fir.PersistentCheckerContextFactory
-import org.jetbrains.kotlin.analysis.low.level.api.fir.file.structure.visitScriptDependentElements
+import org.jetbrains.kotlin.analysis.low.level.api.fir.file.structure.declarationsToIgnore
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContextForProvider
 import org.jetbrains.kotlin.fir.analysis.collectors.DiagnosticCollectorComponents
 import org.jetbrains.kotlin.fir.correspondingProperty
-import org.jetbrains.kotlin.fir.declarations.FirConstructor
-import org.jetbrains.kotlin.fir.declarations.FirDeclaration
-import org.jetbrains.kotlin.fir.declarations.FirFile
-import org.jetbrains.kotlin.fir.declarations.FirScript
+import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.impl.FirPrimaryConstructor
 import org.jetbrains.kotlin.fir.resolve.SessionHolderImpl
+import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.util.withSourceCodeAnalysisExceptionUnwrapping
 
 /**
@@ -35,6 +34,8 @@ internal sealed class FileStructureElementDiagnosticRetriever(
     private val moduleComponents: LLFirModuleResolveComponents,
 ) {
     fun retrieve(filter: DiagnosticCheckerFilter): FileStructureElementDiagnosticList {
+        forceBodyResolve()
+
         val sessionHolder = SessionHolderImpl(moduleComponents.session, moduleComponents.scopeSessionProvider.getScopeSession())
         val context = if (declaration is FirFile) {
             PersistentCheckerContextFactory.createEmptyPersistenceCheckerContext(sessionHolder)
@@ -50,48 +51,58 @@ internal sealed class FileStructureElementDiagnosticRetriever(
     }
 
     abstract fun createVisitor(context: CheckerContextForProvider, components: DiagnosticCollectorComponents): LLFirDiagnosticVisitor
+
+    private fun forceBodyResolve() {
+        ProgressManager.checkCanceled()
+
+        declaration.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+
+        // Generated members have no source, so they get no dedicated structure element to resolve them. They are not a part of the container
+        // body resolution either, as they cannot contribute to the container control flow graph. So the container has to resolve them itself.
+        when (declaration) {
+            is FirScript -> for (parameter in declaration.parameters) {
+                parameter.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+            }
+
+            is FirReplSnippet -> declaration.snippetClass.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+            else -> {}
+        }
+    }
+}
+
+/**
+ * The visitor is supposed to check the container itself and all declarations that belong to its structure element.
+ *
+ * @see org.jetbrains.kotlin.analysis.low.level.api.fir.file.structure.FirElementContainerRecorder
+ */
+private abstract class LLFirContainerDiagnosticVisitor(
+    private val declarationsToIgnore: Set<FirDeclaration>,
+    context: CheckerContextForProvider,
+    components: DiagnosticCollectorComponents,
+) : LLFirDiagnosticVisitor(context, components) {
+    override fun shouldVisitDeclaration(declaration: FirDeclaration): Boolean {
+        return declaration !in declarationsToIgnore
+    }
 }
 
 internal class ClassDiagnosticRetriever(
-    declaration: FirDeclaration,
+    declaration: FirRegularClass,
     file: FirFile,
     moduleComponents: LLFirModuleResolveComponents,
-) : FileStructureElementDiagnosticRetriever(
-    declaration,
-    file,
-    moduleComponents,
-) {
+) : FileStructureElementDiagnosticRetriever(declaration, file, moduleComponents) {
     override fun createVisitor(context: CheckerContextForProvider, components: DiagnosticCollectorComponents): LLFirDiagnosticVisitor {
-        return Visitor(declaration, context, components)
+        return Visitor(declaration as FirRegularClass, context, components)
     }
 
     private class Visitor(
-        private val structureElementDeclaration: FirDeclaration,
+        regularClass: FirRegularClass,
         context: CheckerContextForProvider,
         components: DiagnosticCollectorComponents,
-    ) : LLFirDiagnosticVisitor(context, components) {
-        override fun shouldVisitDeclaration(declaration: FirDeclaration): Boolean = when {
-            declaration === structureElementDeclaration -> true
-            insideFakeDeclaration -> true
-            declaration.isImplicitConstructor -> true
-            else -> false
-        }
-
-        private var insideFakeDeclaration: Boolean = false
-
-        override fun visitNestedElements(element: FirElement) {
-            if (element.isImplicitConstructor) {
-                insideFakeDeclaration = true
-                try {
-                    super.visitNestedElements(element)
-                } finally {
-                    insideFakeDeclaration = false
-                }
-            } else {
-                super.visitNestedElements(element)
-            }
-        }
-    }
+    ) : LLFirContainerDiagnosticVisitor(
+        declarationsToIgnore = regularClass.declarationsToIgnore,
+        context = context,
+        components = components,
+    )
 
     companion object {
         fun shouldDiagnosticsAlwaysBeCheckedOn(firElement: FirElement) = when (firElement.source?.kind) {
@@ -102,18 +113,11 @@ internal class ClassDiagnosticRetriever(
     }
 }
 
-internal val FirElement.isImplicitConstructor: Boolean
-    get() = this is FirConstructor && source?.kind == KtFakeSourceElementKind.ImplicitConstructor
-
 internal class SingleNonLocalDeclarationDiagnosticRetriever(
     declaration: FirDeclaration,
     file: FirFile,
     moduleComponents: LLFirModuleResolveComponents,
-) : FileStructureElementDiagnosticRetriever(
-    declaration,
-    file,
-    moduleComponents,
-) {
+) : FileStructureElementDiagnosticRetriever(declaration, file, moduleComponents) {
     override fun createVisitor(context: CheckerContextForProvider, components: DiagnosticCollectorComponents): LLFirDiagnosticVisitor {
         return Visitor(context, components)
     }
@@ -137,59 +141,60 @@ internal class SingleNonLocalDeclarationDiagnosticRetriever(
 }
 
 internal class FileDiagnosticRetriever(
-    declaration: FirDeclaration,
     file: FirFile,
     moduleComponents: LLFirModuleResolveComponents,
-) : FileStructureElementDiagnosticRetriever(
-    declaration,
-    file,
-    moduleComponents,
-) {
+) : FileStructureElementDiagnosticRetriever(file, file, moduleComponents) {
     override fun createVisitor(context: CheckerContextForProvider, components: DiagnosticCollectorComponents): LLFirDiagnosticVisitor {
-        return Visitor(context, components)
+        return Visitor(declaration as FirFile, context, components)
     }
 
     private class Visitor(
+        file: FirFile,
         context: CheckerContextForProvider,
         components: DiagnosticCollectorComponents,
-    ) : LLFirDiagnosticVisitor(context, components) {
-        override fun visitFile(file: FirFile, data: Nothing?) {
-            withAnnotationContainer(file) {
-                visitWithFile(file) {
-                    file.annotations.forEach { it.accept(this, data) }
-                    file.packageDirective.accept(this, data)
-                    file.imports.forEach { it.accept(this, data) }
-                    // do not visit declarations here
-                }
-            }
-        }
-    }
+    ) : LLFirContainerDiagnosticVisitor(
+        declarationsToIgnore = file.declarationsToIgnore,
+        context = context,
+        components = components,
+    )
 }
 
 internal class ScriptDiagnosticRetriever(
-    declaration: FirDeclaration,
+    declaration: FirScript,
     file: FirFile,
     moduleComponents: LLFirModuleResolveComponents,
-) : FileStructureElementDiagnosticRetriever(
-    declaration,
-    file,
-    moduleComponents,
-) {
+) : FileStructureElementDiagnosticRetriever(declaration, file, moduleComponents) {
     override fun createVisitor(context: CheckerContextForProvider, components: DiagnosticCollectorComponents): LLFirDiagnosticVisitor {
-        return Visitor(context, components)
+        return Visitor(declaration as FirScript, context, components)
     }
 
     private class Visitor(
+        script: FirScript,
         context: CheckerContextForProvider,
         components: DiagnosticCollectorComponents,
-    ) : LLFirDiagnosticVisitor(context, components) {
-        override fun visitScript(script: FirScript, data: Nothing?) {
-            withAnnotationContainer(script) {
-                checkElement(script)
-                withDeclaration(script) {
-                    visitScriptDependentElements(script, this, data)
-                }
-            }
-        }
+    ) : LLFirContainerDiagnosticVisitor(
+        declarationsToIgnore = script.declarationsToIgnore,
+        context = context,
+        components = components,
+    )
+}
+
+internal class ReplSnippetDiagnosticRetriever(
+    declaration: FirReplSnippet,
+    file: FirFile,
+    moduleComponents: LLFirModuleResolveComponents,
+) : FileStructureElementDiagnosticRetriever(declaration, file, moduleComponents) {
+    override fun createVisitor(context: CheckerContextForProvider, components: DiagnosticCollectorComponents): LLFirDiagnosticVisitor {
+        return Visitor(declaration as FirReplSnippet, context, components)
     }
+
+    private class Visitor(
+        replSnippet: FirReplSnippet,
+        context: CheckerContextForProvider,
+        components: DiagnosticCollectorComponents,
+    ) : LLFirContainerDiagnosticVisitor(
+        declarationsToIgnore = replSnippet.declarationsToIgnore,
+        context = context,
+        components = components,
+    )
 }

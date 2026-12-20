@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // ISSUE: KT-58757
 
 internal abstract class Foo {
@@ -9,3 +9,5 @@ internal abstract class Bar(protected val foo: Foo) {
     protected inline val inlineContext: String
         get() = foo.context as String
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, getter, primaryConstructor, propertyDeclaration */

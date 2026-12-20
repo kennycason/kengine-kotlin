@@ -1,7 +1,4 @@
-// FIR_IDENTICAL
-// SKIP_JAVAC
-// FIR_IDENTICAL
-// LANGUAGE: +InlineClasses
+// RUN_PIPELINE_TILL: CODEGEN
 // ALLOW_KOTLIN_PACKAGE
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
@@ -17,3 +14,6 @@ value class Foo(val x: Int) {
         val f = 1
     }
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, classDeclaration, init, integerLiteral, localProperty, primaryConstructor,
+propertyDeclaration, value */

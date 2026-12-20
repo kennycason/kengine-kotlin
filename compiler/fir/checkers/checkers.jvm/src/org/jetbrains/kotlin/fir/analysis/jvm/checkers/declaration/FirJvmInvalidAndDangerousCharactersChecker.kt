@@ -13,21 +13,40 @@ import org.jetbrains.kotlin.fir.analysis.jvm.FirJvmNamesChecker
 import org.jetbrains.kotlin.fir.declarations.*
 
 object FirJvmInvalidAndDangerousCharactersChecker : FirBasicDeclarationChecker(MppCheckerKind.Common) {
-    override fun check(declaration: FirDeclaration, context: CheckerContext, reporter: DiagnosticReporter) {
+    override val platformSpecificCheckerEnabledInMetadataCompilation: Boolean
+        get() = true
+
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirDeclaration) {
         val source = declaration.source
         when (declaration) {
-            is FirRegularClass -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source, context, reporter)
-            is FirSimpleFunction -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source, context, reporter)
-            is FirTypeParameter -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source, context, reporter)
-            is FirProperty -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source, context, reporter)
-            is FirTypeAlias -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source, context, reporter)
-            is FirValueParameter -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source, context, reporter)
+            is FirRegularClass -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
+            is FirNamedFunction -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
+            is FirTypeParameter -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
+            is FirProperty -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
+            is FirEnumEntry -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
+            is FirTypeAlias -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
+            is FirValueParameter -> FirJvmNamesChecker.checkNameAndReport(declaration.name, source)
             is FirFile -> {
                 declaration.packageDirective.packageFqName.pathSegments().forEach {
-                    FirJvmNamesChecker.checkNameAndReport(it, declaration.packageDirective.source, context, reporter)
+                    FirJvmNamesChecker.checkNameAndReport(it, declaration.packageDirective.source)
                 }
             }
-            else -> return
+            is FirAnonymousInitializer,
+            is FirCodeFragment,
+            is FirDanglingModifierList,
+            is FirAnonymousFunction,
+            is FirConstructor,
+            is FirErrorFunction,
+            is FirPropertyAccessor,
+            is FirBackingField,
+            is FirField,
+            is FirAnonymousObject,
+            is FirReceiverParameter,
+            is FirReplSnippet,
+            is FirScript,
+                -> {
+            }
         }
     }
 }

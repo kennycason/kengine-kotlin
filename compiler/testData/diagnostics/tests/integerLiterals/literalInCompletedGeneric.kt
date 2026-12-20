@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // WITH_STDLIB
 // FIR_DUMP
 
@@ -8,3 +8,6 @@ fun foo() {
 }
 
 fun <T : Comparable<T>> foo(vararg values: Pair<T, T>): List<T> = TODO()
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral, localProperty, propertyDeclaration, typeConstraint,
+typeParameter, vararg */

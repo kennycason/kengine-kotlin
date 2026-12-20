@@ -1,7 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ReadDeserializedContracts +UseReturnsEffect
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -INVISIBLE_REFERENCE, -INVISIBLE_MEMBER, -DEBUG_INFO_SMARTCAST
-// SKIP_TXT
 
 fun testRequireSmartcast(x: Any?) {
     require(x is String)
@@ -46,3 +44,6 @@ fun testRequireWithFailingMessageAndDefiniteReturn(x: Any, b: Boolean) {
     }
     x.length
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, ifExpression, isExpression, lambdaLiteral, nullableType, smartcast,
+stringLiteral */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 interface UAnnotationEx : UAnnotation, UAnchorOwner
 interface UAnchorOwner : UElement
@@ -14,3 +14,5 @@ interface UAnnotation : UElement {
 
 interface PsiElement
 interface PsiAnnotation : PsiElement
+
+/* GENERATED_FIR_TAGS: getter, interfaceDeclaration, nullableType, override, propertyDeclaration */

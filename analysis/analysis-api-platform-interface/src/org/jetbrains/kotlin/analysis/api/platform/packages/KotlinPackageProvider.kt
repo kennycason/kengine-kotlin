@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.analysis.api.platform.packages
 
+import org.jetbrains.kotlin.analysis.api.KaPlatformInterface
 import org.jetbrains.kotlin.analysis.api.platform.KotlinComposableProvider
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -22,7 +23,12 @@ import org.jetbrains.kotlin.platform.TargetPlatform
  * package providers, such as those created by [KotlinForwardDeclarationsPackageProviderFactory].
  *
  * Package providers are critical for performance, so implementations should cache results.
+ *
+ * ### Lifetime
+ *
+ * [KotlinPackageProvider] has the same lifetime guarantees as [KotlinDeclarationProvider][org.jetbrains.kotlin.analysis.api.platform.declarations.KotlinDeclarationProvider].
  */
+@KaPlatformInterface
 public interface KotlinPackageProvider : KotlinComposableProvider {
     /**
      * Checks if a package named [packageFqName] exists in the context of the given [platform]. This includes Kotlin packages as well as
@@ -46,31 +52,25 @@ public interface KotlinPackageProvider : KotlinComposableProvider {
     public fun doesPlatformSpecificPackageExist(packageFqName: FqName, platform: TargetPlatform): Boolean
 
     /**
-     * Returns the list of subpackages of a given package. The results must satisfy [nameFilter].
+     * Returns the list of subpackages of a given package.
      *
      * The returned subpackage list contains both Kotlin and [platform]-specific subpackages (e.g., for Kotlin/JVM, it should include Java
      * packages).
      *
-     * Generally, the result is equal to: [getKotlinOnlySubPackagesFqNames] union [getPlatformSpecificSubPackagesFqNames].
+     * Generally, the result is equal to: [getKotlinOnlySubpackageNames] union [getPlatformSpecificSubpackageNames].
      */
-    public fun getSubPackageFqNames(
-        packageFqName: FqName,
-        platform: TargetPlatform,
-        nameFilter: (Name) -> Boolean
-    ): Set<Name>
+    public fun getSubpackageNames(packageFqName: FqName, platform: TargetPlatform): Set<Name>
 
     /**
-     * Returns the list of subpackages of a given package which contain Kotlin declarations. The results must satisfy [nameFilter].
+     * Returns the list of subpackages of a given package which contain Kotlin declarations.
      */
-    public fun getKotlinOnlySubPackagesFqNames(packageFqName: FqName, nameFilter: (Name) -> Boolean): Set<Name>
+    public fun getKotlinOnlySubpackageNames(packageFqName: FqName): Set<Name>
 
     /**
-     * Returns the list of subpackages of a given package which contain [platform]-specific declarations. The results must satisfy
-     * [nameFilter].
+     * Returns the list of subpackages of a given package which contain [platform]-specific declarations.
      */
-    public fun getPlatformSpecificSubPackagesFqNames(
+    public fun getPlatformSpecificSubpackageNames(
         packageFqName: FqName,
         platform: TargetPlatform,
-        nameFilter: (Name) -> Boolean
     ): Set<Name>
 }

@@ -3,12 +3,9 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.unitTests
 
 import org.gradle.api.Project
-import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.diagnostics.KotlinToolingDiagnostics
@@ -32,12 +29,16 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
 
                 linuxX64()
                 mingwX64()
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 macosX64()
 
                 js { browser() }
 
                 wasmJs { browser() }
-                wasmWasi { nodejs() }
+                wasmWasi {
+                    @Suppress("DEPRECATION")
+                    nodejs()
+                }
             }
 
             configure()
@@ -51,7 +52,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         val project = setupKmpProject {}
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
 
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
         }
@@ -77,7 +78,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         }
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
 
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
         }
@@ -99,7 +100,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
 
         project.runLifecycleAwareTest {
             val diagnostics = project.kotlinToolingDiagnosticsCollector
-                .getDiagnosticsForProject(project)
+                .getDiagnosticsForProject(project.path)
 
             val actualWarning = diagnostics.assertContainsSingleDiagnostic(IncorrectCompileOnlyDependencyWarning)
 
@@ -140,7 +141,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         }
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
 
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
         }
@@ -172,7 +173,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
 
         project.runLifecycleAwareTest {
             val diagnostics = project.kotlinToolingDiagnosticsCollector
-                .getDiagnosticsForProject(project)
+                .getDiagnosticsForProject(project.path)
 
             val actualWarning = diagnostics.assertContainsSingleDiagnostic(IncorrectCompileOnlyDependencyWarning)
 
@@ -207,7 +208,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         }
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
         }
     }
@@ -241,7 +242,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         }
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
         }
 
@@ -266,7 +267,7 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         }
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
         }
     }
@@ -290,10 +291,10 @@ class MultiplatformIncorrectCompileOnlyDependenciesValidationTest {
         }
 
         project.runLifecycleAwareTest {
-            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(this)
+            val diagnostics = kotlinToolingDiagnosticsCollector.getDiagnosticsForProject(path)
             diagnostics.assertNoDiagnostics(IncorrectCompileOnlyDependencyWarning)
 
-            val deprecatedPropertyWarning = diagnostics.filter { it.id == KotlinToolingDiagnostics.DeprecatedGradleProperties.id }
+            val deprecatedPropertyWarning = diagnostics.filter { it.id == KotlinToolingDiagnostics.DeprecatedWarningGradleProperties.id }
                 .firstOrNull { it.message.contains("kotlin.native.ignoreIncorrectDependencies") }
             if (deprecatedPropertyWarning == null) {
                 fail("Expected warning regarding deprecated property `kotlin.native.ignoreIncorrectDependencies`, but found none.")

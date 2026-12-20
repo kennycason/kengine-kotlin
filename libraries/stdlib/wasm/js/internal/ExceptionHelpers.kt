@@ -3,24 +3,35 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
+@file:OptIn(ExperimentalWasmJsInterop::class)
+
 package kotlin.wasm.internal
 
-@Suppress("UNUSED_PARAMETER") // TODO: Remove after bootstrap update
-private fun throwJsError(message: String?, wasmTypeName: String?, stack: ExternalInterfaceType?): Nothing {
-    js("""
-    const error = new Error();
-    error.message = message;
-    error.name = wasmTypeName;
-    error.stack = stack;
-    throw error;
-    """)
+import kotlin.internal.UsedFromCompilerGeneratedCode
+
+@UsedFromCompilerGeneratedCode
+internal fun throwValue(t: Throwable): Nothing {
+    val v = if (t is JsException) t.thrownValue else t.jsError
+    jsThrow(v)
+    throw0(v)
 }
 
-internal fun throwAsJsException(t: Throwable): Nothing {
-    throwJsError(t.message, getSimpleName(t.typeInfo), t.jsStack)
+@UsedFromCompilerGeneratedCode
+internal fun getJsError(t: Throwable): JsAny? =
+    if (t is JsException) t.thrownValue else t.jsError
+
+// If WebAssembly.JSTag is going to be used for wasm exceptions, use a helper function throwing an exception from JS.
+// It's required to work around [an issue in JavaScriptCore](https://bugs.webkit.org/show_bug.cgi?id=297134)
+// Otherwise, an empty function is provided, and exceptions will be thrown from wasm code.
+@JsFun("wasmTag === wasmJsTag ? (e) => { throw e; } : () => {}")
+internal external fun jsThrow(e: JsAny?)
+
+@ExcludedFromCodegen
+@UsedFromCompilerGeneratedCode
+internal fun throw0(v: JsAny?): Nothing = implementedAsIntrinsic
+
+@UsedFromCompilerGeneratedCode
+internal fun getKotlinException(v: JsAny?): Throwable {
+    val kotlinException: JsReference<Any>? = (v as? JsError)?.kotlinException
+    return kotlinException?.get() as? Throwable ?: JsException(v)
 }
-
-internal fun createJsException(jsError: JsAny) = JsException(jsError)
-
-// TODO: remove after the next bootstrapping
-internal fun throwJsException(): Nothing = TODO("Should be never called")

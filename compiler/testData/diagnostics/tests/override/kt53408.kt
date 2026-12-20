@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface A {
     fun f() { }
 }
@@ -16,3 +16,5 @@ class D : C(), A, B {
         super.f() // Resolves to super<B>.f call, but should be error
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, override, superExpression */

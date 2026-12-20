@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-4321 invoke() on enum doesn't work
 
 import DOMElementTestClasses.cls2
@@ -34,3 +34,6 @@ fun main() {
     val cls = DOMElementTestClasses.cls2
     cls()
 }
+
+/* GENERATED_FIR_TAGS: enumDeclaration, enumEntry, functionDeclaration, interfaceDeclaration, localProperty, operator,
+propertyDeclaration */

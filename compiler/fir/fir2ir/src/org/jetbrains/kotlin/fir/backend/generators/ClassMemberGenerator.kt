@@ -6,6 +6,8 @@
 package org.jetbrains.kotlin.fir.backend.generators
 
 import org.jetbrains.kotlin.config.AnalysisFlags
+import org.jetbrains.kotlin.config.LanguageFeature
+import org.jetbrains.kotlin.config.isKotlinValhallaValueClass
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.backend.*
@@ -20,23 +22,24 @@ import org.jetbrains.kotlin.fir.declarations.impl.FirDefaultPropertySetter
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.expressions.FirDelegatedConstructorCall
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirReplExpressionReference
 import org.jetbrains.kotlin.fir.extensions.declarationGenerators
 import org.jetbrains.kotlin.fir.extensions.extensionService
 import org.jetbrains.kotlin.fir.extensions.generatedMembers
 import org.jetbrains.kotlin.fir.extensions.generatedNestedClassifiers
+import org.jetbrains.kotlin.fir.isDisabled
 import org.jetbrains.kotlin.fir.languageVersionSettings
 import org.jetbrains.kotlin.fir.moduleData
 import org.jetbrains.kotlin.fir.references.toResolvedConstructorSymbol
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.resultOrNull
 import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.ir.IrElement
-import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
+import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.declarations.impl.IrFactoryImpl
-import org.jetbrains.kotlin.ir.expressions.IrBlockBody
-import org.jetbrains.kotlin.ir.expressions.IrExpression
-import org.jetbrains.kotlin.ir.expressions.IrFieldAccessExpression
+import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.*
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
@@ -44,11 +47,14 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.resolve.DataClassResolver
+import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
 
 internal class ClassMemberGenerator(
     private val c: Fir2IrComponents,
     private val visitor: Fir2IrVisitor,
-    private val conversionScope: Fir2IrConversionScope
+    private val conversionScope: Fir2IrConversionScope,
+    private val cleaner: FirDeclarationsContentCleaner,
 ) : Fir2IrComponents by c {
     private fun <T : IrDeclaration> applyParentFromStackTo(declaration: T): T = conversionScope.applyParentFromStackTo(declaration)
 
@@ -72,16 +78,15 @@ internal class ClassMemberGenerator(
                     enterScope(irPrimaryConstructor.symbol)
                     irPrimaryConstructor.putParametersInScope(primaryConstructor)
                     convertFunctionContent(irPrimaryConstructor, primaryConstructor, containingClass = klass)
+                    cleaner.cleanConstructor(primaryConstructor)
                 }
             }
 
             allDeclarations.forEach { declaration ->
-                when {
-                    declaration is FirTypeAlias -> {
-                    }
-                    declaration is FirConstructor && declaration.isPrimary -> {
-                    }
-                    declaration is FirRegularClass && declaration.visibility == Visibilities.Local -> {
+                when (declaration) {
+                    is FirTypeAlias -> {}
+                    is FirConstructor if declaration.isPrimary -> {}
+                    is FirRegularClass if declaration.visibility == Visibilities.Local -> {
                         val irNestedClass = classifierStorage.getIrClass(declaration)
                         irNestedClass.parent = irClass
                         conversionScope.withParent(irNestedClass) {
@@ -90,6 +95,18 @@ internal class ClassMemberGenerator(
                     }
                     else -> declaration.accept(visitor, null)
                 }
+            }
+
+            // Move field-from-parameter initializations before the delegating super call for full value class primary
+            // constructors that must assign their fields before `super(...)`: those with a non-Any (value class) superclass,
+            // and — under Project Valhalla (JVM) — every full value class, since its strict fields (JEP 401) must be definitely
+            // assigned before `super()` even when it extends `Any`. Non-Valhalla backends (e.g. JS/ES6, where `this` may not be
+            // used before `super()`) keep the plain order for `Any`-extending value classes.
+            @OptIn(UnsafeDuringIrConstructionAPI::class)
+            if (!configuration.skipBodies && irPrimaryConstructor != null && irClass.isFullValueClass && irClass.isFinalClass &&
+                (irClass.superClass != null || irClass.isValhallaFullValueClass())
+            ) {
+                moveFieldFromParameterInitsBeforeSuperCall(irPrimaryConstructor, irClass)
             }
 
             annotationGenerator.generate(irClass, klass)
@@ -110,12 +127,13 @@ internal class ClassMemberGenerator(
                         irFunction.putParametersInScope(firFunction)
                     }
                 }
-                val irParameters = valueParameters.drop(firFunction.contextReceivers.size)
+                val irParameters = parameters.filter { it.kind == IrParameterKind.Regular }
                 val annotationMode = containingClass?.classKind == ClassKind.ANNOTATION_CLASS && irFunction is IrConstructor
-                for ((valueParameter, firValueParameter) in irParameters.zip(firFunction.valueParameters)) {
+                for ([valueParameter, firValueParameter] in irParameters.zip(firFunction.valueParameters)) {
                     visitor.withAnnotationMode(enableAnnotationMode = annotationMode) {
                         valueParameter.setDefaultValue(firValueParameter)
                     }
+                    cleaner.cleanValueParameter(firValueParameter)
                 }
                 annotationGenerator.generate(irFunction, firFunction)
             }
@@ -126,41 +144,21 @@ internal class ClassMemberGenerator(
                     val irClass = parent as IrClass
                     if (delegatedConstructor != null) {
                         val irDelegatingConstructorCall = conversionScope.forDelegatingConstructorCall(irFunction, irClass) {
-                            delegatedConstructor.toIrDelegatingConstructorCall()
+                            val sourceFirElement = if (firFunction.isPrimary) containingClass!! else delegatedConstructor
+                            sourceFirElement.convertWithOffsets { startOffset, endOffset ->
+                                delegatedConstructor.toIrDelegatingConstructorCall(startOffset, endOffset)
+                            }
                         }
                         body.statements += irDelegatingConstructorCall
                     }
 
-                    if (containingClass is FirRegularClass && containingClass.contextReceivers.isNotEmpty()) {
-                        val contextReceiverFields =
-                            c.classifierStorage.getFieldsWithContextReceiversForClass(irClass, containingClass)
-
-                        val thisParameter =
-                            conversionScope.dispatchReceiverParameter(irClass) ?: error("No found this parameter for $irClass")
-
-                        for (index in containingClass.contextReceivers.indices) {
-                            require(contextReceiverFields.size > index) {
-                                "Not defined context receiver #${index} for $irClass. " +
-                                        "Context receivers found: $contextReceiverFields"
-                            }
-                            val irValueParameter = valueParameters[index]
-                            body.statements.add(
-                                IrSetFieldImpl(
-                                    UNDEFINED_OFFSET, UNDEFINED_OFFSET,
-                                    contextReceiverFields[index].symbol,
-                                    IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, thisParameter.type, thisParameter.symbol),
-                                    IrGetValueImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, irValueParameter.type, irValueParameter.symbol),
-                                    c.builtins.unitType,
-                                )
+                    if (delegatedConstructor?.isThis == false) {
+                        val sourceFirElement = if (firFunction.isPrimary) containingClass!! else firFunction
+                        body.statements += sourceFirElement.convertWithOffsets { startOffset, endOffset ->
+                            IrInstanceInitializerCallImpl(
+                                startOffset, endOffset, irClass.symbol, this@ClassMemberGenerator.builtins.unitType,
                             )
                         }
-                    }
-
-                    if (delegatedConstructor?.isThis == false) {
-                        val instanceInitializerCall = IrInstanceInitializerCallImpl(
-                            startOffset, endOffset, irClass.symbol, irFunction.constructedClassType
-                        )
-                        body.statements += instanceInitializerCall
                     }
 
                     val regularBody = firFunction.body?.let { visitor.convertToIrBlockBody(it) }
@@ -218,20 +216,77 @@ internal class ClassMemberGenerator(
                     IrReturnImpl(startOffset, endOffset, builtins.nothingType, symbol, expression)
                 )
             }
-            else -> visitor.convertToIrBlockBody(firBody)
+            else -> visitor.convertToIrBlockBody(firBody, buildEqualityBoundPrologue(firFunction))
+        }
+    }
+
+    private fun IrFunction.buildEqualityBoundPrologue(firFunction: FirFunction?): List<IrStatement>? {
+        if (firFunction == null || configuration.skipBodies || LanguageFeature.StrictEquals.isDisabled()) return null
+        val equalityBoundConeType = (firFunction as? FirNamedFunction)?.equalityBoundTypeOfParameter
+            ?: return null
+        val irBoundType = equalityBoundConeType.toIrType()
+
+        val otherParam = parameters.singleOrNull { it.kind == IrParameterKind.Regular }
+            ?: return null
+        val thisReceiver = dispatchReceiverParameter
+            ?: return null
+        return buildList {
+            // if (this === other) return true — only for non-value classes
+            if ((parent as? IrClass)?.isValue == false) {
+                val eqeqeqCall = IrCallImplWithShape(
+                    startOffset, endOffset, builtins.booleanType, builtins.eqeqeqSymbol,
+                    typeArgumentsCount = 0, valueArgumentsCount = 2, contextParameterCount = 0,
+                    hasDispatchReceiver = false, hasExtensionReceiver = false,
+                    origin = IrStatementOrigin.EQEQEQ,
+                ).apply {
+                    arguments[0] = IrGetValueImpl(startOffset, endOffset, thisReceiver.type, thisReceiver.symbol)
+                    arguments[1] = IrGetValueImpl(startOffset, endOffset, otherParam.type, otherParam.symbol)
+                }
+                val returnTrue = IrReturnImpl(
+                    startOffset, endOffset, builtins.nothingType, symbol,
+                    IrConstImpl.boolean(startOffset, endOffset, builtins.booleanType, true),
+                )
+                this += IrWhenImpl(startOffset, endOffset, builtins.unitType, IrStatementOrigin.IF).apply {
+                    branches += IrBranchImpl(
+                        eqeqeqCall,
+                        IrBlockImpl(startOffset, endOffset, builtins.unitType).apply { statements += returnTrue }
+                    )
+                }
+            }
+
+            // if (other !is <equalityBoundType>) return false
+            val notIsCheck = IrTypeOperatorCallImpl(
+                startOffset, endOffset, builtins.booleanType,
+                IrTypeOperator.NOT_INSTANCEOF, irBoundType,
+                IrGetValueImpl(startOffset, endOffset, otherParam.type, otherParam.symbol),
+            )
+            val returnFalse = IrReturnImpl(
+                startOffset, endOffset, builtins.nothingType, symbol,
+                IrConstImpl.boolean(startOffset, endOffset, builtins.booleanType, false),
+            )
+            this += IrWhenImpl(startOffset, endOffset, builtins.unitType, IrStatementOrigin.IF).apply {
+                branches += IrBranchImpl(
+                    notIsCheck,
+                    IrBlockImpl(startOffset, endOffset, builtins.unitType).apply { statements += returnFalse }
+                )
+            }
         }
     }
 
     fun convertPropertyContent(irProperty: IrProperty, property: FirProperty): IrProperty {
         val initializer = property.backingField?.initializer ?: property.initializer
         val delegate = property.delegate
-        val propertyType = property.returnTypeRef.toIrType(c)
-        irProperty.initializeBackingField(property, initializerExpression = initializer ?: delegate)
+        val propertyType = property.returnTypeRef.toIrType()
+        // REPL snippet properties are initialized within the `$$eval` function.
+        val initializerExpression = (initializer ?: delegate)?.takeIf { it !is FirReplExpressionReference }
+        irProperty.initializeBackingField(property, initializerExpression = initializerExpression)
         val needGenerateDefaultGetter = property.getter is FirDefaultPropertyGetter ||
                 (property.getter == null && irProperty.parent is IrScript && property.destructuringDeclarationContainerVariable != null)
 
         irProperty.getter?.setPropertyAccessorContent(
-            property.getter, irProperty, propertyType, isDefault = needGenerateDefaultGetter
+            property.getter, irProperty,
+            fieldType = irProperty.backingField?.type?.takeIf { property.hasExplicitBackingField } ?: propertyType,
+            isDefault = needGenerateDefaultGetter
         )
         // Create fake body for Enum.entries
         if (irProperty.origin == IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER) {
@@ -241,7 +296,9 @@ internal class ClassMemberGenerator(
 
         if (property.isVar) {
             irProperty.setter?.setPropertyAccessorContent(
-                property.setter, irProperty, propertyType, property.setter is FirDefaultPropertySetter
+                property.setter, irProperty,
+                fieldType = irProperty.backingField?.type?.takeIf { property.hasExplicitBackingField } ?: propertyType,
+                isDefault = property.setter is FirDefaultPropertySetter
             )
         }
         annotationGenerator.generate(irProperty, property)
@@ -273,18 +330,12 @@ internal class ClassMemberGenerator(
                 if (initializer == null && initializerExpression != null) {
                     initializer = IrFactoryImpl.createExpressionBody(
                         run {
-                            val irExpression = visitor.convertToIrExpression(initializerExpression, isDelegate = property.delegate != null)
-                            if (property.delegate == null) {
-                                with(visitor.implicitCastInserter) {
-                                    irExpression.insertSpecialCast(
-                                        initializerExpression,
-                                        initializerExpression.resolvedType,
-                                        property.returnTypeRef.coneType
-                                    )
-                                }
-                            } else {
-                                irExpression
-                            }
+                            val isDelegate = property.delegate != null
+                            visitor.convertToIrExpression(
+                                initializerExpression,
+                                isDelegate = isDelegate,
+                                expectedType = runIf(!isDelegate) { property.returnTypeRef.coneType }
+                            )
                         }
                     )
                 }
@@ -297,7 +348,7 @@ internal class ClassMemberGenerator(
     private fun IrSimpleFunction.setPropertyAccessorContent(
         propertyAccessor: FirPropertyAccessor?,
         correspondingProperty: IrProperty,
-        propertyType: IrType,
+        fieldType: IrType,
         isDefault: Boolean
     ) {
         conversionScope.withFunction(this) {
@@ -316,12 +367,17 @@ internal class ClassMemberGenerator(
                                 if (isSetter) {
                                     IrSetFieldImpl(startOffset, endOffset, fieldSymbol, builtins.unitType).apply {
                                         setReceiver(declaration)
-                                        value = IrGetValueImpl(startOffset, endOffset, propertyType, valueParameters.first().symbol)
+                                        value = IrGetValueImpl(
+                                            startOffset,
+                                            endOffset,
+                                            fieldType,
+                                            parameters.first { it.kind == IrParameterKind.Regular }.symbol
+                                        )
                                     }
                                 } else {
                                     IrReturnImpl(
                                         startOffset, endOffset, builtins.nothingType, symbol,
-                                        IrGetFieldImpl(startOffset, endOffset, fieldSymbol, propertyType).setReceiver(declaration)
+                                        IrGetFieldImpl(startOffset, endOffset, fieldSymbol, fieldType).setReceiver(declaration)
                                     )
                                 }
                             )
@@ -331,6 +387,38 @@ internal class ClassMemberGenerator(
                 }
             }
         }
+    }
+
+    // A full value class is compiled as a Project Valhalla value class (with strict instance fields) starting from the mode that
+    // enables full value classes. The mode is JVM-only, so this is `false` on other backends. Inline value classes are handled
+    // separately in JvmInlineClassLowering.
+    private fun IrClass.isValhallaFullValueClass(): Boolean =
+        isFullValueClass && valueClassRepresentation.isKotlinValhallaValueClass(configuration.languageVersionSettings)
+
+    @OptIn(UnsafeDuringIrConstructionAPI::class)
+    private fun moveFieldFromParameterInitsBeforeSuperCall(irConstructor: IrConstructor, irClass: IrClass) {
+        val body = irConstructor.body ?: return
+        requireWithAttachment(condition = body is IrBlockBody, message = { "Expected IrBlockBody" }) {
+            withEntry("body", body.dump())
+        }
+        val fieldInits = buildList {
+            for (declaration in irClass.declarations) {
+                val field = (declaration as? IrProperty)?.backingField ?: continue
+                val initializer = field.initializer ?: continue
+                if ((initializer.expression as? IrGetValue)?.origin != IrStatementOrigin.INITIALIZE_PROPERTY_FROM_PARAMETER) continue
+                val fieldInitialization = IrSetFieldImpl(
+                    initializer.startOffset, initializer.endOffset,
+                    field.symbol,
+                    IrGetValueImpl(initializer.startOffset, initializer.endOffset, irClass.thisReceiver!!.symbol),
+                    initializer.expression,
+                    builtins.unitType,
+                    IrStatementOrigin.INITIALIZE_FIELD,
+                )
+                add(fieldInitialization)
+                field.initializer = null
+            }
+        }
+        body.statements.addAll(0, fieldInits)
     }
 
     private fun IrFieldAccessExpression.setReceiver(declaration: IrDeclaration): IrFieldAccessExpression {
@@ -343,80 +431,68 @@ internal class ClassMemberGenerator(
         return this
     }
 
-    internal fun FirDelegatedConstructorCall.toIrDelegatingConstructorCall(): IrExpression {
-        val constructedIrType = constructedTypeRef.toIrType(c)
+    internal fun FirDelegatedConstructorCall.toIrDelegatingConstructorCall(startOffset: Int, endOffset: Int): IrExpression {
+        val constructedIrType = constructedTypeRef.toIrType()
         val referencedSymbol = calleeReference.toResolvedConstructorSymbol()
-            ?: return convertWithOffsets { startOffset, endOffset ->
-                IrErrorCallExpressionImpl(
-                    startOffset, endOffset, constructedIrType, "Cannot find delegated constructor call"
-                )
-            }
+            ?: return IrErrorCallExpressionImpl(startOffset, endOffset, constructedIrType, "Cannot find delegated constructor call")
 
         // Unwrap substitution overrides from both derived class and a superclass
         val constructorSymbol = referencedSymbol
-            .unwrapCallRepresentative(c, referencedSymbol.containingClassLookupTag())
-            .unwrapCallRepresentative(c, referencedSymbol.resolvedReturnType.classLikeLookupTagIfAny)
+            .unwrapCallRepresentative(referencedSymbol.containingClassLookupTag())
+            .unwrapCallRepresentative(referencedSymbol.resolvedReturnType.classLikeLookupTagIfAny)
 
         check(constructorSymbol is FirConstructorSymbol)
 
-        val firDispatchReceiver = dispatchReceiver
-        return convertWithOffsets { startOffset, endOffset ->
-            val irConstructorSymbol = declarationStorage.getIrFunctionSymbol(constructorSymbol) as IrConstructorSymbol
-            val typeArguments = constructedTypeRef.coneType.fullyExpandedType(session).typeArguments
-            val constructor = constructorSymbol.fir
-            /*
-             * We should generate enum constructor call only if it is used to create new enum entry (so it's a super constructor call)
-             * If it is this constructor call that we are facing secondary constructor of enum, and should generate
-             *   regular delegating constructor call
-             *
-             * enum class Some(val x: Int) {
-             *   A(); // <---- super call, IrEnumConstructorCall
-             *
-             *   constructor() : this(10) // <---- this call, IrDelegatingConstructorCall
-             * }
-             */
-            @OptIn(UnexpandedTypeCheck::class)
-            if ((constructor.isFromEnumClass || constructor.returnTypeRef.isEnum) && this.isSuper) {
-                IrEnumConstructorCallImplWithShape(
-                    startOffset, endOffset,
-                    constructedIrType,
-                    irConstructorSymbol,
-                    typeArgumentsCount = constructor.typeParameters.size,
-                    valueArgumentsCount = constructor.valueParameters.size,
-                    contextParameterCount = constructor.contextReceivers.size,
-                    hasDispatchReceiver = constructor.dispatchReceiverType != null,
-                    hasExtensionReceiver = constructor.isExtension,
-                )
-            } else {
-                IrDelegatingConstructorCallImplWithShape(
-                    startOffset, endOffset,
-                    builtins.unitType,
-                    irConstructorSymbol,
-                    typeArgumentsCount = constructor.typeParameters.size,
-                    valueArgumentsCount = constructor.valueParameters.size + constructor.contextReceivers.size,
-                    contextParameterCount = constructor.contextReceivers.size,
-                    hasDispatchReceiver = constructor.dispatchReceiverType != null,
-                    hasExtensionReceiver = constructor.isExtension,
-                )
-            }.let {
-                if (constructor.typeParameters.isNotEmpty()) {
-                    if (typeArguments.isNotEmpty()) {
-                        for ((index, typeArgument) in typeArguments.withIndex()) {
-                            if (index >= constructor.typeParameters.size) break
-                            val irType = (typeArgument as ConeKotlinTypeProjection).type.toIrType(c)
-                            it.putTypeArgument(index, irType)
-                        }
-                    }
-                }
-                if (firDispatchReceiver != null) {
-                    it.dispatchReceiver = visitor.convertToIrExpression(firDispatchReceiver)
-                }
-                with(callGenerator) {
-                    declarationStorage.enterScope(irConstructorSymbol)
-                    val result = it.applyCallArguments(this@toIrDelegatingConstructorCall)
-                    declarationStorage.leaveScope(irConstructorSymbol)
-                    result
-                }
+        val irConstructorSymbol = declarationStorage.getIrFunctionSymbol(constructorSymbol) as IrConstructorSymbol
+        val typeArguments = constructedTypeRef.coneType.fullyExpandedType().typeArguments
+        val constructor = constructorSymbol.fir
+        /*
+         * We should generate enum constructor call only if it is used to create new enum entry (so it's a super constructor call)
+         * If it is this constructor call that we are facing secondary constructor of enum, and should generate
+         *   regular delegating constructor call
+         *
+         * enum class Some(val x: Int) {
+         *   A(); // <---- super call, IrEnumConstructorCall
+         *
+         *   constructor() : this(10) // <---- this call, IrDelegatingConstructorCall
+         * }
+         */
+        @OptIn(UnexpandedTypeCheck::class)
+        val call = if ((constructor.isFromEnumClass || constructor.returnTypeRef.isEnum) && this.isSuper) {
+            IrEnumConstructorCallImplWithShape(
+                startOffset, endOffset,
+                constructedIrType,
+                irConstructorSymbol,
+                typeArgumentsCount = constructor.typeParameters.size,
+                valueArgumentsCount = constructor.valueParameters.size,
+                contextParameterCount = constructor.contextParameters.size,
+                hasDispatchReceiver = constructor.dispatchReceiverType != null,
+                hasExtensionReceiver = constructor.isExtension,
+            )
+        } else {
+            IrDelegatingConstructorCallImplWithShape(
+                startOffset, endOffset,
+                builtins.unitType,
+                irConstructorSymbol,
+                typeArgumentsCount = constructor.typeParameters.size,
+                valueArgumentsCount = constructor.valueParameters.size + constructor.contextParameters.size,
+                contextParameterCount = constructor.contextParameters.size,
+                hasDispatchReceiver = constructor.dispatchReceiverType != null,
+                hasExtensionReceiver = constructor.isExtension,
+            )
+        }
+
+        if (constructor.typeParameters.isNotEmpty() && typeArguments.isNotEmpty()) {
+            for ([index, typeArgument] in typeArguments.withIndex()) {
+                if (index >= constructor.typeParameters.size) break
+                call.typeArguments[index] = (typeArgument as ConeKotlinTypeProjection).type.toIrType()
+            }
+        }
+
+        with(callGenerator) {
+            declarationStorage.enterScope(irConstructorSymbol)
+            return call.applyReceiversAndArguments(this@toIrDelegatingConstructorCall, constructorSymbol, null).also {
+                declarationStorage.leaveScope(irConstructorSymbol)
             }
         }
     }
@@ -429,7 +505,7 @@ internal class ClassMemberGenerator(
             return // TODO: Remove when KT-67381 is implemented
         }
 
-        val firDefaultValue = firValueParameter.defaultValue
+        val firDefaultValue = firValueParameter.evaluatedInitializer?.resultOrNull<FirExpression>() ?: firValueParameter.defaultValue
         if (firDefaultValue != null) {
             this.defaultValue = when {
                 configuration.skipBodies && parent.isDataClassCopy ->
@@ -441,7 +517,7 @@ internal class ClassMemberGenerator(
                     )
                 else ->
                     factory.createExpressionBody(
-                        visitor.convertToIrExpression(firDefaultValue)
+                        visitor.convertToIrExpression(firDefaultValue, expectedType = firValueParameter.returnTypeRef.coneType)
                     )
             }
         }

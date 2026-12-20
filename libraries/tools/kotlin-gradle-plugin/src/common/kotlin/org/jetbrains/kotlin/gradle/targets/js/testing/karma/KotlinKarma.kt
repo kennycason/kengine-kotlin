@@ -10,59 +10,80 @@ import jetbrains.buildServer.messages.serviceMessages.BaseTestSuiteMessage
 import org.gradle.api.Project
 import org.gradle.api.file.Directory
 import org.gradle.api.internal.tasks.testing.TestResultProcessor
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.internal.logging.progress.ProgressLogger
-import org.gradle.internal.service.ServiceRegistry
-import org.gradle.process.ProcessForkOptions
-import org.gradle.process.internal.ExecHandle
-import org.jetbrains.kotlin.gradle.internal.LogType
-import org.jetbrains.kotlin.gradle.internal.TeamCityMessageStackTraceProcessor
-import org.jetbrains.kotlin.gradle.internal.operation
-import org.jetbrains.kotlin.gradle.internal.processLogMessage
+import org.jetbrains.kotlin.gradle.internal.*
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesClientSettings
 import org.jetbrains.kotlin.gradle.internal.testing.TCServiceMessagesTestExecutionSpec
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.PropertiesProvider.Companion.kotlinPropertiesProvider
 import org.jetbrains.kotlin.gradle.targets.js.NpmPackageVersion
+import org.jetbrains.kotlin.gradle.targets.js.NpmVersions
 import org.jetbrains.kotlin.gradle.targets.js.RequiredKotlinJsDependency
-import org.jetbrains.kotlin.gradle.targets.js.appendConfigsFromDir
 import org.jetbrains.kotlin.gradle.targets.js.dsl.WebpackRulesDsl.Companion.webpackRulesContainer
+import org.jetbrains.kotlin.gradle.targets.js.internal.appendConfigsFromDir
+import org.jetbrains.kotlin.gradle.targets.js.internal.jsToolingProject
 import org.jetbrains.kotlin.gradle.targets.js.internal.parseNodeJsStackTraceAsJvm
 import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrCompilation
-import org.jetbrains.kotlin.gradle.targets.js.jsQuoted
+import org.jetbrains.kotlin.gradle.targets.js.ir.npmToolingDir
+import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsPlugin.Companion.kotlinNodeJsEnvSpec
 import org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin.Companion.kotlinNodeJsRootExtension
+import org.jetbrains.kotlin.gradle.targets.js.npm.NpmProject
+import org.jetbrains.kotlin.gradle.targets.js.npm.NpmProjectModules
 import org.jetbrains.kotlin.gradle.targets.js.npm.npmProject
 import org.jetbrains.kotlin.gradle.targets.js.testing.*
+import org.jetbrains.kotlin.gradle.targets.js.webTargetVariant
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
-import org.jetbrains.kotlin.gradle.tasks.KotlinTest
+import org.jetbrains.kotlin.gradle.targets.wasm.internal.isWasm
+import org.jetbrains.kotlin.gradle.targets.web.nodejs.BaseNodeJsEnvSpec
+import org.jetbrains.kotlin.gradle.targets.web.nodejs.BaseNodeJsRootExtension
 import org.jetbrains.kotlin.gradle.utils.appendLine
 import org.jetbrains.kotlin.gradle.utils.getFile
 import org.jetbrains.kotlin.gradle.utils.getValue
+import org.jetbrains.kotlin.gradle.utils.processes.ProcessLaunchOptions
 import org.jetbrains.kotlin.gradle.utils.property
 import org.jetbrains.kotlin.util.capitalizeDecapitalize.toLowerCaseAsciiOnly
 import org.slf4j.Logger
 import java.io.File
+import java.io.PrintWriter
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin.Companion.kotlinNodeJsEnvSpec as wasmKotlinNodeJsEnvSpec
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsRootPlugin.Companion.kotlinNodeJsRootExtension as wasmKotlinNodeJsRootExtension
 
-class KotlinKarma(
-    @Transient override val compilation: KotlinJsIrCompilation,
-    private val services: () -> ServiceRegistry,
+class KotlinKarma internal constructor(
+    @Transient
+    override val compilation: KotlinJsIrCompilation,
     private val basePath: String,
+    private val objects: ObjectFactory,
 ) : KotlinJsTestFramework {
+
     @Transient
     private val project: Project = compilation.target.project
-    private val npmProject = compilation.npmProject
+    private val npmProject: NpmProject = compilation.npmProject
 
-    private val platformType = compilation.platformType
+    private val platformType: KotlinPlatformType = compilation.platformType
 
     @Transient
-    private val nodeJs = project.rootProject.kotlinNodeJsRootExtension
-    private val nodeRootPackageDir by lazy { nodeJs.rootPackageDirectory }
-    private val versions = nodeJs.versions
+    private val nodeJsRoot: BaseNodeJsRootExtension = compilation.webTargetVariant(
+        { project.jsToolingProject().kotlinNodeJsRootExtension },
+        { project.jsToolingProject().wasmKotlinNodeJsRootExtension },
+    )
+
+    private val versions: NpmVersions by lazy {
+        nodeJsRoot.versions
+    }
+
+    @Transient
+    private val nodeJsEnvSpec: BaseNodeJsEnvSpec = compilation.webTargetVariant(
+        { project.kotlinNodeJsEnvSpec },
+        { project.wasmKotlinNodeJsEnvSpec },
+    )
 
     private val config: KarmaConfig = KarmaConfig()
     private val requiredDependencies = mutableSetOf<RequiredKotlinJsDependency>()
 
-    private val configurators = mutableListOf<(KotlinTest) -> Unit>()
+    private val configurators = mutableListOf<() -> Unit>()
     private val envJsCollector = mutableMapOf<String, String>()
     private val confJsWriters = mutableListOf<(Appendable) -> Unit>()
     private var sourceMaps = false
@@ -72,18 +93,40 @@ class KotlinKarma(
     }
     private val npmProjectDir by project.provider { npmProject.dir }
 
+    private val npmProjectNodeModulesDir by project.provider { npmProject.nodeModulesDir }
+
     override val requiredNpmDependencies: Set<RequiredKotlinJsDependency>
         get() = requiredDependencies + webpackConfig.getRequiredDependencies(versions)
 
     override val workingDir: Provider<Directory>
         get() = npmProjectDir
 
+    override val executable: Provider<String> = nodeJsEnvSpec.executable
+
+    @Deprecated("No longer used. Scheduled for removal in Kotlin 2.7.")
     override fun getPath() = "$basePath:kotlinKarma"
 
     override val settingsState: String
         get() = "KotlinKarma($config)"
 
+    internal val isWasm: Boolean = compilation.isWasm
+
+    internal val npmToolingDir: Provider<Directory> =
+        compilation.npmToolingDir()
+
+    /**
+     * Used by IntelliJ IDEA to determine which Karma URL should be opened in a browser when starting a debug session.
+     *
+     * Historically, debugging opened the dedicated Karma debug page "/debug.html". We now default to the main page "/".
+     * If you prefer the previous behavior, you can override this property to "/debug.html" (or any other valid Karma page).
+     *
+     * Note: This property is read by IntelliJ IDEA on debugging; changing it affects which page IDEA opens for Karma WASM/JS tests in debug case.
+     */
+    @Suppress("unused")
+    val debugPath: Property<String> = project.objects.property<String>().convention("/")
+
     val webpackConfig = KotlinWebpackConfig(
+        npmProjectDir = npmProjectDir.map { it.asFile },
         configDirectory = project.projectDir.resolve("webpack.config.d"),
         optimization = KotlinWebpackConfig.Optimization(
             runtimeChunk = null,
@@ -93,9 +136,10 @@ class KotlinKarma(
         devtool = null,
         export = false,
         progressReporter = true,
-        progressReporterPathFilter = nodeRootPackageDir.getFile(),
         rules = project.objects.webpackRulesContainer(),
-        experiments = mutableSetOf("topLevelAwait")
+        experiments = mutableSetOf("topLevelAwait"),
+        resolveLoadersFromKotlinToolingDir = isWasm,
+        defineNonBrowserEnvironmentProperties = objects.property<Boolean>().convention(isWasm),
     )
 
     init {
@@ -117,6 +161,7 @@ class KotlinKarma(
         val propValue = project.kotlinPropertiesProvider.jsKarmaBrowsers(compilation.target)
         val propBrowsers = propValue?.split(",")
         propBrowsers?.map(String::trim)?.forEach {
+            @Suppress("DEPRECATION_ERROR")
             when (it.toLowerCaseAsciiOnly()) {
                 "chrome" -> useChrome()
                 "chrome-canary" -> useChromeCanary()
@@ -135,7 +180,6 @@ class KotlinKarma(
                 "firefox-nightly-headless" -> useFirefoxNightlyHeadless()
                 "ie" -> useIe()
                 "opera" -> useOpera()
-                "phantom-js" -> usePhantomJS()
                 "safari" -> useSafari()
                 else -> project.logger.warn("Unrecognised `kotlin.js.browser.karma.browsers` value [$it]. Ignoring...")
             }
@@ -152,11 +196,11 @@ class KotlinKarma(
             it.appendLine(
                 """
                 config.plugins = config.plugins || [];
-                config.plugins.push('kotlin-web-helpers/dist/karma-kotlin-reporter.js');
+                config.plugins.push(require('kotlin-web-helpers/dist/karma-kotlin-reporter'));
                 
                 config.loggers = [
                     {
-                        type: 'kotlin-web-helpers/dist/tc-log-appender.js',
+                        type: require('kotlin-web-helpers/dist/tc-log-appender'),
                         //default layout
                         layout: { type: 'pattern', pattern: '%[%d{DATETIME}:%p [%c]: %]%m' }
                     }
@@ -176,7 +220,7 @@ class KotlinKarma(
             it.appendLine(
                 """
                 config.plugins = config.plugins || [];
-                config.plugins.push('kotlin-web-helpers/dist/karma-webpack-output.js');
+                config.plugins.push(require('kotlin-web-helpers/dist/karma-webpack-output'));
             """.trimIndent()
             )
         }
@@ -226,8 +270,6 @@ class KotlinKarma(
 
         useChromeLike(debuggableChrome)
     }
-
-    fun usePhantomJS() = useBrowser("PhantomJS", versions.karmaPhantomjsLauncher)
 
     private fun useFirefoxLike(id: String) = useBrowser(id, versions.karmaFirefoxLauncher)
 
@@ -336,49 +378,52 @@ class KotlinKarma(
 
     override fun createTestExecutionSpec(
         task: KotlinJsTest,
-        forkOptions: ProcessForkOptions,
+        launchOpts: ProcessLaunchOptions,
         nodeJsArgs: MutableList<String>,
         debug: Boolean,
     ): TCServiceMessagesTestExecutionSpec {
-        val file = task.inputFileProperty.getFile()
-        val fileString = file.toString()
+        val modules = NpmProjectModules(npmToolingDir.getFile())
 
-        config.files.add(npmProject.require("kotlin-web-helpers/dist/kotlin-test-karma-runner.js"))
-        if (!debug) {
-            if (platformType == KotlinPlatformType.wasm) {
-                config.files.add(
-                    createLoadWasm(npmProject.dir.getFile(), file).normalize().absolutePath
-                )
+        val cliArgs = KotlinTestRunnerCliArgs(
+            include = task.includePatterns,
+            exclude = task.excludePatterns
+        )
 
-                config.customContextFile = npmProject.require("kotlin-web-helpers/dist/static/context.html")
-                config.customDebugFile = npmProject.require("kotlin-web-helpers/dist/static/debug.html")
-            } else {
-                config.files.add(fileString)
-            }
-        } else {
-            config.singleRun = false
+        val karmaConfJs = npmProject.dir.getFile().resolve("karma.conf.js")
 
-            config.files.add(createDebuggerJs(fileString).normalize().absolutePath)
+        writeConfig(
+            config,
+            task.inputFileProperty.getFile(),
+            modules,
+            task.name,
+            cliArgs,
+            karmaConfJs.printWriter(),
+            configurators,
+            confJsWriters,
+            envJsCollector,
+            platformType,
+            npmProject.dir.getFile(),
+            debug,
+        ) { it.appendFromConfigDir() }
 
-            confJsWriters.add {
-                //language=ES6
-                it.appendLine(
-                    """
-                        if (!config.plugins) {
-                            config.plugins = config.plugins || [];
-                            config.plugins.push('karma-*'); // default
-                        }
-                        
-                        config.plugins.push('kotlin-web-helpers/dist/karma-kotlin-debug-plugin.js');
-                    """.trimIndent()
-                )
-            }
+        val karmaConfigAbsolutePath = karmaConfJs.absolutePath
+        val args = nodeJsArgs +
+                modules.require("karma/bin/karma") +
+                listOf("start", karmaConfigAbsolutePath)
 
-            config.frameworks.add("karma-kotlin-debug")
-        }
+        if (isWasm) {
+            launchOpts.environment.put(
+                "NODE_PATH",
+                listOf(
+                    npmProjectNodeModulesDir.getFile().normalize().absolutePath,
+                    npmToolingDir.getFile().resolve("node_modules").normalize().absolutePath
+                ).joinToString(File.pathSeparator)
+            )
 
-        if (config.browsers.isEmpty()) {
-            error("No browsers configured for $task")
+            launchOpts.environment.put(
+                "KOTLIN_TOOLING_DIR",
+                npmToolingDir.getFile().resolve("node_modules").normalize().absolutePath
+            )
         }
 
         val clientSettings = TCServiceMessagesClientSettings(
@@ -389,71 +434,17 @@ class KotlinKarma(
             ignoreOutOfRootNodes = true,
         )
 
-        config.basePath = npmProjectDir.getFile().absolutePath
-
-        configurators.forEach {
-            it(task)
-        }
-
-        val cliArgs = KotlinTestRunnerCliArgs(
-            include = task.includePatterns,
-            exclude = task.excludePatterns
-        )
-
-        config.client.args.addAll(cliArgs.toList())
-
-        val karmaConfJs = npmProject.dir.getFile().resolve("karma.conf.js")
-        karmaConfJs.printWriter().use { confWriter ->
-            envJsCollector.forEach { (envVar, value) ->
-                //language=JavaScript 1.8
-                confWriter.println("process.env.$envVar = $value")
-            }
-
-            confWriter.println()
-            confWriter.println("module.exports = function(config) {")
-            confWriter.println()
-
-            confWriter.print("config.set(")
-            GsonBuilder()
-                .setPrettyPrinting()
-                .disableHtmlEscaping()
-                .create()
-                .toJson(config, confWriter)
-            confWriter.println(");")
-
-            confJsWriters.forEach { it(confWriter) }
-
-            confWriter.appendFromConfigDir()
-
-            confWriter.println()
-            confWriter.println("}")
-        }
-
-        val nodeModules = listOf("karma/bin/karma")
-
-        val karmaConfigAbsolutePath = karmaConfJs.absolutePath
-        val args = if (debug) {
-            nodeJsArgs + listOf(
-                npmProject.require("kotlin-web-helpers/dist/karma-debug-runner.js"),
-                karmaConfigAbsolutePath
-            )
-        } else {
-            nodeJsArgs +
-                    nodeModules.map { npmProject.require(it) } +
-                    listOf("start", karmaConfigAbsolutePath)
-        }
-
         return object : JSServiceMessagesTestExecutionSpec(
-            forkOptions,
-            args,
-            true,
-            clientSettings
+            processLaunchOpts = launchOpts,
+            processArgs = args,
+            checkExitCode = true,
+            clientSettings = clientSettings
         ) {
             lateinit var progressLogger: ProgressLogger
 
             override fun wrapExecute(body: () -> Unit) {
-                services().operation("Running and building tests with karma and webpack") {
-                    progressLogger = this
+                progressLogger = objects.newBuildOpLogger()
+                progressLogger.operation("Running and building tests with karma and webpack") {
                     body()
                 }
             }
@@ -542,9 +533,9 @@ class KotlinKarma(
                             }
                     }
 
-                    override fun testFailedMessage(execHandle: ExecHandle, exitValue: Int): String {
+                    override fun testFailedMessage(displayName: String, exitValue: Int): String {
                         if (failedBrowsers.isEmpty()) {
-                            return super.testFailedMessage(execHandle, exitValue)
+                            return super.testFailedMessage(displayName, exitValue)
                         }
 
                         val failedBrowsers = failedBrowsers
@@ -600,20 +591,6 @@ class KotlinKarma(
         }
     }
 
-    private fun createDebuggerJs(
-        file: String,
-    ): File {
-        val adapterJs = npmProject.dir.getFile().resolve("debugger.js")
-        adapterJs.printWriter().use { writer ->
-            // It is necessary for debugger attaching (--inspect-brk analogue)
-            writer.println("debugger;")
-
-            writer.println("module.exports = require(${file.jsQuoted()})")
-        }
-
-        return adapterJs
-    }
-
     private fun Appendable.appendFromConfigDir() {
         if (!configDirectory.isDirectory) {
             return
@@ -643,9 +620,10 @@ internal fun createLoadWasm(npmProjectDir: File, file: File): File {
         val relativePath = file.relativeTo(static).invariantSeparatorsPath
         writer.println(
             """
-                import { startUnitTests } from "$relativePath"
+                import * as exports from "$relativePath"
                 try {
-                    startUnitTests()
+                    const startUnitTests = "startUnitTests"
+                    exports[startUnitTests]?.()
                     window.__karma__.loaded();
                 } catch (e) {
                     window.__karma__.error("Problem with loading", void 0, void 0, void 0, e)
@@ -655,6 +633,101 @@ internal fun createLoadWasm(npmProjectDir: File, file: File): File {
     }
 
     return loadJs
+}
+
+internal fun writeConfig(
+    config: KarmaConfig,
+    file: File,
+    modules: NpmProjectModules,
+    taskName: String,
+    cliArgs: KotlinTestRunnerCliArgs,
+    printWriter: PrintWriter,
+    configurators: List<() -> Unit>,
+    confJsWriters: List<(Appendable) -> Unit>,
+    envJsCollector: Map<String, String>,
+    platformType: KotlinPlatformType,
+    npmProjectDir: File,
+    debug: Boolean,
+    writerAction: (Appendable) -> Unit,
+) {
+    val fileString = file.toString()
+
+    config.files.add(modules.require("kotlin-web-helpers/dist/kotlin-test-karma-runner.js"))
+
+    val newConfJsWriters = confJsWriters.toMutableList()
+
+    if (debug) {
+        config.browsers.clear()
+
+        newConfJsWriters.add {
+            //language=ES6
+            it.appendLine(
+                """
+                        config.plugins = config.plugins || [];
+                        
+                        config.plugins.push(require('kotlin-web-helpers/dist/karma-kotlin-debug-plugin'));
+                    """.trimIndent()
+            )
+        }
+
+        config.frameworks.add("karma-kotlin-debug")
+    }
+
+    if (platformType != KotlinPlatformType.wasm) {
+        config.files.add(fileString)
+    } else {
+
+        config.files.add(
+            createLoadWasm(npmProjectDir, file).normalize().absolutePath
+        )
+
+        config.customContextFile = modules.require("kotlin-web-helpers/dist/static/context.html")
+        config.customDebugFile = modules.require("kotlin-web-helpers/dist/static/debug.html")
+
+        if (debug) {
+            config.webpackCopy.add(
+                file.parentFile.resolve(file.nameWithoutExtension + ".wasm.map").absolutePath
+            )
+        }
+    }
+
+    if (config.browsers.isEmpty() && !debug) {
+        error("No browsers configured for $taskName")
+    }
+
+    config.basePath = npmProjectDir.absolutePath
+
+    configurators.forEach {
+        it()
+    }
+
+    config.client.args.addAll(cliArgs.toList())
+
+    printWriter.use { confWriter ->
+        envJsCollector.forEach { (envVar, value) ->
+            //language=JavaScript 1.8
+            confWriter.println("process.env.$envVar = $value")
+        }
+
+        confWriter.println()
+        confWriter.println("module.exports = function(config) {")
+        confWriter.println()
+
+        confWriter.print("config.set(")
+        GsonBuilder()
+            .setPrettyPrinting()
+            .disableHtmlEscaping()
+            .create()
+            .toJson(config, confWriter)
+        confWriter.println(");")
+
+        newConfJsWriters.forEach { it(confWriter) }
+
+        writerAction(confWriter)
+
+        confWriter.println()
+        confWriter.println("}")
+    }
 }
 
 private val KARMA_MESSAGE = "^.*\\d{2} \\d{2} \\d{4,} \\d{2}:\\d{2}:\\d{2}.\\d{3}:(ERROR|WARN|INFO|DEBUG|LOG) \\[.*]: ([\\w\\W]*)\$"

@@ -1,4 +1,4 @@
-// LANGUAGE: +UnrestrictedBuilderInference
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -DEPRECATION -UNCHECKED_CAST -OPT_IN_IS_NOT_ENABLED
 // WITH_STDLIB
 // ISSUE: KT-61250 (for K2/PCLA difference)
@@ -29,18 +29,21 @@ fun <K> capture(x: Inv<K>): K = null as K
 fun main() {
     build {
         emit("")
-        <!DEBUG_INFO_EXPRESSION_TYPE("Inv<kotlin.String>")!>getInv()<!>
-        <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.String")!>captureOut(<!DEBUG_INFO_EXPRESSION_TYPE("Inv<kotlin.String>")!>getInv()<!>)<!>
-        <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.String")!>captureIn(<!DEBUG_INFO_EXPRESSION_TYPE("Inv<kotlin.String>")!>getInv()<!>)<!>
+        getInv()
+        captureOut(getInv())
+        captureIn(getInv())
 
         // K is fixed into CapturedType(out NotFixed: TypeVariable(R))
-        <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.String")!>capture(<!DEBUG_INFO_EXPRESSION_TYPE("Inv<out kotlin.String>")!>getOut()<!>)<!>
+        <!CANNOT_INFER_PARAMETER_TYPE!>capture<!>(<!ARGUMENT_TYPE_MISMATCH!>getOut()<!>)
         ""
     }
-    <!INFERRED_INTO_DECLARED_UPPER_BOUNDS!>build<!> {
+    build {
         emit("")
         // K is fixed into CapturedType(in NotFixed: TypeVariable(R))
-        <!DEBUG_INFO_EXPRESSION_TYPE("kotlin.Any?")!>capture(<!DEBUG_INFO_EXPRESSION_TYPE("Inv<in kotlin.Any?>")!>getIn()<!>)<!>
+        capture(getIn())
         ""
     }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, classReference, functionDeclaration, functionalType, inProjection,
+interfaceDeclaration, lambdaLiteral, nullableType, outProjection, stringLiteral, typeParameter, typeWithExtension */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: weatherForecast/Weather.java
 package weatherForecast;
 
@@ -20,3 +20,5 @@ public class A {
 package a
 
 fun test() = A().getWeather().test()
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType */

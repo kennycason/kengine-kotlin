@@ -1,5 +1,5 @@
-// FIR_IDENTICAL
-// SKIP_TXT
+// DISABLE_JAVA_FACADE
+// RUN_PIPELINE_TILL: CODEGEN
 // FILE: ExtensionPointName.java
 public final class ExtensionPointName<T> {}
 // FILE: ExtensionPoint.java
@@ -18,3 +18,5 @@ public class Area {
 private fun unregisterEverything(extensionPoint: ExtensionPointName<*>) {
     Area.getExtensionPoint(extensionPoint).foo().hashCode()
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaFunction, javaType, starProjection */

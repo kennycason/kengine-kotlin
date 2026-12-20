@@ -13,15 +13,17 @@ import org.junit.jupiter.api.DisplayName
 @DisplayName("Configuration cache in Android project")
 @AndroidGradlePluginTests
 class ConfigurationCacheForAndroidIT : AbstractConfigurationCacheIT() {
+
     @DisplayName("works in android plus kapt project")
     @GradleAndroidTest
+    @AndroidTestVersions(maxVersion = TestVersions.AGP.AGP_813)
     fun testAndroidKaptProject(
         gradleVersion: GradleVersion,
         agpVersion: String,
         jdkVersion: JdkVersions.ProvidedJdk,
     ) {
         project(
-            "kapt2/android-dagger",
+            "kapt/android-dagger",
             gradleVersion,
             buildOptions = defaultBuildOptions.copy(androidVersion = agpVersion),
             buildJdk = jdkVersion.location
@@ -31,7 +33,36 @@ class ConfigurationCacheForAndroidIT : AbstractConfigurationCacheIT() {
             testConfigurationCacheOf(
                 ":app:compileDebugKotlin",
                 ":app:kaptDebugKotlin",
-                ":app:kaptGenerateStubsDebugKotlin"
+                ":app:kaptGenerateStubsDebugKotlin",
+                suppressAgpWarnings = true,
+            )
+        }
+    }
+
+    @DisplayName("works in android plus com.android.legacy-kapt project on AGP 9 new DSL")
+    @GradleAndroidTest
+    @AndroidTestVersions(minVersion = TestVersions.AGP.AGP_90)
+    fun testAndroidLegacyKaptProject(
+        gradleVersion: GradleVersion,
+        agpVersion: String,
+        jdkVersion: JdkVersions.ProvidedJdk,
+    ) {
+        project(
+            "empty",
+            gradleVersion,
+            buildOptions = defaultBuildOptions.copy(
+                androidVersion = agpVersion,
+                enableLegacyAgpDsl = false,
+            ),
+            buildJdk = jdkVersion.location,
+        ) {
+            setUpLegacyKaptDaggerProject()
+            gradleProperties.append("\nkapt.incremental.apt=false")
+            testConfigurationCacheOf(
+                ":kaptGenerateStubsDebugKotlin",
+                ":kaptDebugKotlin",
+                ":compileDebugKotlin",
+                suppressAgpWarnings = true,
             )
         }
     }
@@ -51,7 +82,8 @@ class ConfigurationCacheForAndroidIT : AbstractConfigurationCacheIT() {
         ) {
             testConfigurationCacheOf(
                 ":Lib:compileFlavor1DebugKotlin",
-                ":Android:compileFlavor1DebugKotlin"
+                ":Android:compileFlavor1DebugKotlin",
+                suppressAgpWarnings = true,
             )
         }
     }
@@ -71,7 +103,8 @@ class ConfigurationCacheForAndroidIT : AbstractConfigurationCacheIT() {
         ) {
             testConfigurationCacheOf(
                 ":app:compileDebugAndroidTestKotlin",
-                ":app:compileDebugUnitTestKotlin"
+                ":app:compileDebugUnitTestKotlin",
+                suppressAgpWarnings = true,
             )
         }
     }

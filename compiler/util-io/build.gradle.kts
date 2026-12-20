@@ -1,12 +1,17 @@
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     kotlin("jvm")
-    id("jps-compatible")
+    id("test-inputs-check")
 }
 
 dependencies {
-    implementation(kotlinStdlib())
-    testImplementation(libs.junit4)
-    testImplementation(kotlin("test"))
+    val coreDepsVersion = libs.versions.kotlin.`for`.gradle.plugins.compilation.get()
+    implementation(kotlin("stdlib", coreDepsVersion))
+    testImplementation(kotlin("stdlib", coreDepsVersion))
+    testImplementation(libs.junit.jupiter.api)
+    testRuntimeOnly(libs.junit.jupiter.engine)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 sourceSets {
@@ -15,6 +20,10 @@ sourceSets {
 }
 
 configureKotlinCompileTasksGradleCompatibility()
+
+projectTests {
+    testTask()
+}
 
 publish()
 

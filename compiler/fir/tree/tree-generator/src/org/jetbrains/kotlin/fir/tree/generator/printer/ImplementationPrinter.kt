@@ -10,11 +10,16 @@ import org.jetbrains.kotlin.fir.tree.generator.*
 import org.jetbrains.kotlin.fir.tree.generator.model.*
 import org.jetbrains.kotlin.fir.tree.generator.model.ListField
 import org.jetbrains.kotlin.generators.tree.*
-import org.jetbrains.kotlin.generators.tree.printer.*
+import org.jetbrains.kotlin.generators.tree.printer.ImportCollectingPrinter
+import org.jetbrains.kotlin.generators.tree.printer.call
+import org.jetbrains.kotlin.generators.tree.printer.printAcceptChildrenMethod
+import org.jetbrains.kotlin.generators.tree.printer.printTransformChildrenMethod
+import org.jetbrains.kotlin.generators.util.printBlock
 import org.jetbrains.kotlin.utils.withIndent
 
 private class ImplementationFieldPrinter(printer: ImportCollectingPrinter) : AbstractFieldPrinter<Field>(printer) {
-    override fun forceMutable(field: Field): Boolean = field.isMutable && (field !is ListField || field.isMutableOrEmptyList)
+    override fun forceMutable(field: Field): Boolean =
+        field.isMutable && (field !is ListField || field.isMutableOrEmptyList || field.isAssignableList)
 
     override fun actualTypeOfField(field: Field) = field.getMutableType()
 
@@ -26,7 +31,7 @@ internal class ImplementationPrinter(
     printer: ImportCollectingPrinter
 ) : AbstractImplementationPrinter<Implementation, Element, Field>(printer) {
 
-    override val implementationOptInAnnotation: ClassRef<*>
+    override val implementationOptInAnnotation: PrintableAnnotation
         get() = firImplementationDetailType
 
 
@@ -35,13 +40,33 @@ internal class ImplementationPrinter(
 
     override fun makeFieldPrinter(printer: ImportCollectingPrinter): AbstractFieldPrinter<Field> = ImplementationFieldPrinter(printer)
 
+    private inline fun Implementation.anyParent(condition: (Element) -> Boolean): Boolean {
+        val visited = mutableSetOf<Element>()
+        val stack = this.allParents.toMutableList()
+
+        while (stack.isNotEmpty()) {
+            val next = stack.removeLast()
+
+            when {
+                !visited.add(next) -> continue
+                condition(next) -> return true
+                else -> stack += next.allParents
+            }
+        }
+
+        return false
+    }
+
     override fun ImportCollectingPrinter.printAdditionalMethods(implementation: Implementation) {
         fun Field.transform() {
             when (this) {
                 is SimpleField ->
                     println("$name = ${name}${call()}transform(transformer, data)")
 
-                is ListField -> {
+                is ListField -> if (isAssignableList) {
+                    addImport(transformSingleImport)
+                    println("$name = ${name}.map { it.transformSingle(transformer, data) }")
+                } else {
                     addImport(transformInPlaceImport)
                     println("${name}.transformInplace(transformer, data)")
                 }
@@ -71,6 +96,14 @@ internal class ImplementationPrinter(
                     for (customCall in customCalls) {
                         addAllImports(customCall.arbitraryImportables)
                         println("${customCall.name} = ${customCall.customInitializationCall}")
+                    }
+
+                    val sourceField = implementation.allFields.find { it.name == "source" }
+                    val originField = implementation.allFields.find { it.name == "origin" && it.typeRef == declarationOriginType }
+
+                    if (originField != null && sourceField != null && sourceField.typeRef.nullable) {
+                        println("@Suppress(\"SENSELESS_COMPARISON\")")
+                        println($$"require(source != null || origin != FirDeclarationOrigin.Source) { \"${this::class.simpleName} with Source origin was instantiated without a source element.\" }")
                     }
                 }
                 println("}")
@@ -105,30 +138,19 @@ internal class ImplementationPrinter(
                                     )
                                 }
 
-                                "dispatchReceiver", "extensionReceiver", "subjectVariable", "companionObject" -> {
-                                }
+                                // For most of the cases dispatch/extension receivers are handled with the `explicitReceiver` case above
+                                in setOf("dispatchReceiver", "extensionReceiver") if (walkableFields.any { it.name == "explicitReceiver" }) -> {}
+                                "companionObject" -> {}
+                                "contextSensitiveAlternative" -> {}
 
                                 else -> {
-                                    if (this.typeName == "FirWhenExpressionImpl" && field.name == "subject") {
-                                        println(
-                                            """
-                                        |val subjectVariable_ = subjectVariable
-                                        |        if (subjectVariable_ != null) {
-                                        |            subjectVariable_.accept(visitor, data)
-                                        |        } else {
-                                        |            subject?.accept(visitor, data)
-                                        |        }
-                                            """.trimMargin(),
-                                        )
-                                    } else {
-                                        when (field) {
-                                            is SimpleField -> {
-                                                println(field.acceptString())
-                                            }
+                                    when (field) {
+                                        is SimpleField -> {
+                                            println(field.acceptString())
+                                        }
 
-                                            is ListField -> {
-                                                println(field.name, field.call(), "forEach { it.accept(visitor, data) }")
-                                            }
+                                        is ListField -> {
+                                            println(field.name, field.call(), "forEach { it.accept(visitor, data) }")
                                         }
                                     }
                                 }
@@ -179,7 +201,11 @@ internal class ImplementationPrinter(
                                     }
                                 }
 
-                                field.name in setOf("dispatchReceiver", "extensionReceiver") -> {}
+                                // For most of the cases dispatch/extension receivers are handled with the `explicitReceiver` case above
+                                // But FirSuperReceiverExpressionImpl doesn't have explicitReceiver
+                                field.name == "dispatchReceiver" && this.typeName != "FirSuperReceiverExpressionImpl" -> {}
+                                field.name == "extensionReceiver" -> {}
+                                field.name == "contextSensitiveAlternative" -> {}
 
                                 field.withTransform -> {
                                     if (!(element.needTransformOtherChildren && field.needTransformInOtherChildren)) {
@@ -261,7 +287,7 @@ internal class ImplementationPrinter(
             ) {
                 println()
                 if (field.name == "source") {
-                    println("@${firImplementationDetailType.render()}")
+                    println(firImplementationDetailType.render())
                 }
                 replaceFunctionDeclaration(field, override = true, kind!!, overridenType, forceNullable)
                 if (isInterface || isAbstract) {
@@ -293,7 +319,7 @@ internal class ImplementationPrinter(
                     when {
                         field.implementationDefaultStrategy!!.withGetter -> {}
 
-                        field is ListField && !field.isMutableOrEmptyList -> {
+                        field is ListField && !field.isMutableOrEmptyList && !field.isAssignableList -> {
                             println("if (${field.name} === $newValue) return")
                             println("${field.name}.clear()")
                             println("${field.name}.addAll($newValue)")
@@ -304,7 +330,7 @@ internal class ImplementationPrinter(
                                 println("require($newValue != null)")
                             }
                             print("${field.name} = $newValue")
-                            if (field is ListField && field.isMutableOrEmptyList) {
+                            if (field is ListField && field.isMutableOrEmptyList && !field.isAssignableList) {
                                 addImport(toMutableOrEmptyImport)
                                 print(".toMutableOrEmpty()")
                             }

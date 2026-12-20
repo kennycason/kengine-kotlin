@@ -8,9 +8,11 @@ package org.jetbrains.kotlin.commonizer.hierarchical
 import org.jetbrains.kotlin.commonizer.AbstractInlineSourcesCommonizationTest
 import org.jetbrains.kotlin.commonizer.assertCommonized
 import org.jetbrains.kotlin.commonizer.utils.InlineSourceBuilder
+import org.junit.jupiter.api.Test
 
 class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSourcesCommonizationTest() {
 
+    @Test
     fun `test ObjCMethod annotation`() {
         val result = commonize {
             outputTarget("(a, b)", "(c, d)", "(a, b, c, d)")
@@ -21,8 +23,14 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "a", """
                     import kotlinx.cinterop.*
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("x", "xab", false)
                     fun x() {}
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("wrongSelector1", "", false)
                     fun y() {}
                 """.trimIndent()
@@ -31,8 +39,14 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "b", """
                     import kotlinx.cinterop.*
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("x", "xab", false)
                     fun x() {}
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("wrongSelector2", "", false)
                     fun y() {}
                 """.trimIndent()
@@ -41,6 +55,9 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "c", """
                     import kotlinx.cinterop.*
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("x", "xc", true)
                     fun x() {}
                 """.trimIndent()
@@ -49,6 +66,9 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "d", """
                     import kotlinx.cinterop.*
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("x", "xd")
                     fun x() {}
                 """.trimIndent()
@@ -59,6 +79,9 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             "(a, b)", """
                 import kotlin.commonizer.*
                 import kotlinx.cinterop.*
+
+                @Suppress("INVISIBLE_REFERENCE")
+                @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                 @ObjCCallable @ObjCMethod("x", "xab", false)
                 expect fun x()
                 @ObjCCallable
@@ -70,6 +93,9 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             "(c, d)", """
                 import kotlin.commonizer.*
                 import kotlinx.cinterop.*
+
+                @Suppress("INVISIBLE_REFERENCE")
+                @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                 @ObjCCallable @ObjCMethod("x", "")
                 expect fun x()
             """.trimIndent()
@@ -79,12 +105,16 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             "(a, b, c, d)", """
                 import kotlin.commonizer.*
                 import kotlinx.cinterop.*
+
+                @Suppress("INVISIBLE_REFERENCE")
+                @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                 @ObjCCallable @ObjCMethod("x", "")
                 expect fun x()
             """.trimIndent()
         )
     }
 
+    @Test
     fun `test only ObjCCallable annotation`() {
         val result = commonize {
             outputTarget("(a, b)")
@@ -118,6 +148,7 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
         )
     }
 
+    @Test
     fun `test multiple objC annotations`() {
         val result = commonize {
             outputTarget("(a, b)", "(c, d)", "(a, b, c, d)")
@@ -128,6 +159,8 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "a", """
                     import kotlinx.cinterop.*
+
+                    @OptIn(@Suppress("INVISIBLE_REFERENCE") kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("x", "xa")
                     fun x() {}
                 """.trimIndent()
@@ -136,6 +169,9 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "b", """
                     import kotlinx.cinterop.*
+
+                    @Suppress("INVISIBLE_REFERENCE", "WRONG_ANNOTATION_TARGET")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCConstructor("x", false)
                     fun x() {}
                 """.trimIndent()
@@ -144,6 +180,8 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "c", """
                     import kotlinx.cinterop.*
+
+                    @OptIn(@Suppress("INVISIBLE_REFERENCE") kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCFactory("x", "xa")
                     fun x() {}
                 """.trimIndent()
@@ -183,6 +221,7 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
         )
     }
 
+    @Test
     fun `test single platform not marked as objc`() {
         val result = commonize {
             registerDependency("a", "b", "c", "d", "(a, b)", "(c, d)") { objCAnnotations() }
@@ -191,7 +230,9 @@ class HierarchicalCInteropCallableAnnotationCommonizationTest : AbstractInlineSo
             simpleSingleSourceTarget(
                 "a", """
                     import kotlinx.cinterop.*
-                    
+
+                    @Suppress("INVISIBLE_REFERENCE")
+                    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
                     @ObjCMethod("x", "xa")
                     fun x() {}
                 """.trimIndent()

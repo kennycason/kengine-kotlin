@@ -5,12 +5,10 @@
 
 #include "ParallelMark.hpp"
 
-#include "MarkAndSweepUtils.hpp"
-#include "GCStatistics.hpp"
-#include "Utils.hpp"
-
-// required to access gc thread data
+#include "gc/MarkAndSweepUtils.hpp"
 #include "GCImpl.hpp"
+#include "gc/GCStatistics.hpp"
+#include "mm/ThreadData.hpp"
 
 using namespace kotlin;
 
@@ -75,7 +73,7 @@ gc::mark::ParallelMark::ParallelMark(bool mutatorsCooperate) {
     setParallelismLevel(maxParallelism, mutatorsCooperate);
 }
 
-void gc::mark::ParallelMark::beginMarkingEpoch(gc::GCHandle gcHandle) {
+void gc::mark::ParallelMark::setupBeforeSTW(gc::GCHandle gcHandle) {
     gcHandle_ = gcHandle;
 
     lockedMutatorsList_ = mm::ThreadRegistry::Instance().LockForIter();
@@ -85,6 +83,7 @@ void gc::mark::ParallelMark::beginMarkingEpoch(gc::GCHandle gcHandle) {
     if (!compiler::gcMarkSingleThreaded()) {
         std::unique_lock guard(workerCreationMutex_);
         pacer_.beginEpoch(gcHandle.getEpoch());
+        GCLogDebug(gcHandle.getEpoch(), "Main GC requested marking in mutators");
         // main worker is always accounted, so others would not be able to exhaust all the parallelism before main is instantiated
         activeWorkersCount_ = 1;
     }
@@ -106,7 +105,7 @@ void gc::mark::ParallelMark::endMarkingEpoch() {
     lockedMutatorsList_ = std::nullopt;
 }
 
-void gc::mark::ParallelMark::runMainInSTW() {
+void gc::mark::ParallelMark::markInSTW() {
     if (compiler::gcMarkSingleThreaded()) {
         ParallelProcessor::Worker worker(*parallelProcessor_);
         gc::collectRootSet<MarkTraits>(gcHandle(), worker, [] (mm::ThreadData&) { return true; });
@@ -118,18 +117,31 @@ void gc::mark::ParallelMark::runMainInSTW() {
 
         pacer_.begin(MarkPacer::Phase::kRootSet);
         completeMutatorsRootSet(mainWorker);
-        spinWait([this] {
-            return allMutators([](mm::ThreadData& mut) { return mut.gc().impl().gc().published(); });
-        });
+        spinWait([this] { return allMutators([](mm::ThreadData& mut) { return mut.gc().impl().markDispatcher_.published(); }); });
         // global root set must be collected after all the mutator's global data have been published
         collectRootSetGlobals<MarkTraits>(gcHandle(), mainWorker);
 
         pacer_.begin(MarkPacer::Phase::kParallelMark);
         parallelMark(mainWorker);
     }
+
+    endMarkingEpoch();
+
+    if (compiler::concurrentWeakSweep()) {
+        // Expected to happen inside STW.
+        EnableWeakRefBarriers(gcHandle().getEpoch());
+        resumeTheWorld(gcHandle());
+    }
+
+    gc::processWeaks<DefaultProcessWeaksTraits>(gcHandle(), mm::ExternalRCRefRegistry::instance());
+
+    if (compiler::concurrentWeakSweep()) {
+        stopTheWorld(gcHandle(), "GC stop the world: prepare heap for sweep");
+        DisableWeakRefBarriers();
+    }
 }
 
-void gc::mark::ParallelMark::runOnMutator(mm::ThreadData& mutatorThread) {
+void gc::mark::ParallelMark::markOnMutator(mm::ThreadData& mutatorThread) {
     if (compiler::gcMarkSingleThreaded() || !mutatorsCooperate_) return;
 
     auto parallelWorker = createWorker();
@@ -195,7 +207,7 @@ void gc::mark::ParallelMark::completeMutatorsRootSet(MarkTraits::MarkQueue& mark
 }
 
 void gc::mark::ParallelMark::tryCollectRootSet(mm::ThreadData& thread, MarkTraits::MarkQueue& markQueue) {
-    auto& gcData = thread.gc().impl().gc();
+    auto& gcData = thread.gc().impl().markDispatcher_;
     if (!gcData.tryLockRootSet()) return;
 
     GCLogDebug(gcHandle().getEpoch(), "Root set collection on thread %" PRIuPTR " for thread %" PRIuPTR,
@@ -225,11 +237,43 @@ std::optional<gc::mark::ParallelMark::ParallelProcessor::Worker> gc::mark::Paral
 
 void gc::mark::ParallelMark::resetMutatorFlags() {
     for (auto& mut: *lockedMutatorsList_) {
-        auto& gcData = mut.gc().impl().gc();
+        auto& gcData = mut.gc().impl().markDispatcher_;
         if (!compiler::gcMarkSingleThreaded()) {
             // single threaded mark do not use this flag
             RuntimeAssert(gcData.published(), "Must have been published during mark");
         }
         gcData.clearMarkFlags();
     }
+}
+
+gc::mark::ParallelMarkThreadData::ParallelMarkThreadData(gc::mark::ParallelMark& markDispatcher, mm::ThreadData& threadData) noexcept :
+    markDispatcher_(markDispatcher), threadData_(threadData) {}
+
+void gc::mark::ParallelMarkThreadData::onSuspendForGC() noexcept {
+    markDispatcher_.markOnMutator(threadData_);
+}
+
+bool gc::mark::ParallelMarkThreadData::tryLockRootSet() noexcept {
+    bool expected = false;
+    bool locked = rootSetLocked_.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+    if (locked) {
+        RuntimeLogDebug(
+                {kTagGC}, "Thread %" PRIuPTR " have exclusively acquired thread %" PRIuPTR "'s root set", konan::currentThreadId(),
+                threadData_.threadId());
+    }
+    return locked;
+}
+
+void gc::mark::ParallelMarkThreadData::publish() noexcept {
+    threadData_.Publish();
+    published_.store(true, std::memory_order_release);
+}
+
+bool gc::mark::ParallelMarkThreadData::published() const noexcept {
+    return published_.load(std::memory_order_acquire);
+}
+
+void gc::mark::ParallelMarkThreadData::clearMarkFlags() noexcept {
+    published_.store(false, std::memory_order_relaxed);
+    rootSetLocked_.store(false, std::memory_order_release);
 }

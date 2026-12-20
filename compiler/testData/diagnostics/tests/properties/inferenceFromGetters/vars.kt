@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 var x
     get() = 1
@@ -14,8 +15,12 @@ fun foo() {
     noSetter checkType { _<Int>() }
 
     x = 1
-    x = <!TYPE_MISMATCH!>""<!>
+    x <!ASSIGNMENT_TYPE_MISMATCH!>=<!> ""
 
     noSetter = 2
-    noSetter = <!TYPE_MISMATCH!>""<!>
+    noSetter <!ASSIGNMENT_TYPE_MISMATCH!>=<!> ""
 }
+
+/* GENERATED_FIR_TAGS: assignment, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+getter, infix, integerLiteral, lambdaLiteral, nullableType, propertyDeclaration, setter, stringLiteral, typeParameter,
+typeWithExtension */

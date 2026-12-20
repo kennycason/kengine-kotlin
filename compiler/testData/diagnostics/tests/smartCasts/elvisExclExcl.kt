@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // Based on KT-9100
 fun test(x: Any?, y: Any?): Any {
     val z = x ?: y!!
@@ -8,3 +8,6 @@ fun test(x: Any?, y: Any?): Any {
     y!!.hashCode()
     return z
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, elvisExpression, functionDeclaration, localProperty, nullableType,
+propertyDeclaration, safeCall */

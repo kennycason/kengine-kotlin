@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FIR2IR
 // FILE: A.java
 
 public interface A extends A {
@@ -27,3 +27,4 @@ fun foo() {
     object : B.B3 { override fun getFoo() = 1 }
 }
 
+/* GENERATED_FIR_TAGS: anonymousObjectExpression, functionDeclaration, integerLiteral, javaType, override */

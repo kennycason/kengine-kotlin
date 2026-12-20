@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //KT-4529 Lambdas are analyzed improperly in an infix call nested inside a println
 
 class G {
@@ -18,3 +18,6 @@ fun main() {
 }
 
 fun use(a: Any?) = a
+
+/* GENERATED_FIR_TAGS: additiveExpression, classDeclaration, functionDeclaration, functionalType, infix, integerLiteral,
+lambdaLiteral, nullableType */

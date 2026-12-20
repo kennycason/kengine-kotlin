@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 interface IFoo {
     fun foo()
 }
@@ -6,3 +6,5 @@ interface IFoo {
 fun outer() {
     fun IFoo.<!EXTENSION_SHADOWED_BY_MEMBER!>foo<!>() {}
 }
+
+/* GENERATED_FIR_TAGS: funWithExtensionReceiver, functionDeclaration, interfaceDeclaration, localFunction */

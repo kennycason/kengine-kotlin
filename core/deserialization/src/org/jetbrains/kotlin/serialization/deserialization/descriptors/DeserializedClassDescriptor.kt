@@ -5,6 +5,7 @@
 
 package org.jetbrains.kotlin.serialization.deserialization.descriptors
 
+import org.jetbrains.kotlin.K1Deprecation
 import org.jetbrains.kotlin.descriptors.*
 import org.jetbrains.kotlin.descriptors.annotations.Annotations
 import org.jetbrains.kotlin.descriptors.impl.AbstractClassDescriptor
@@ -16,12 +17,14 @@ import org.jetbrains.kotlin.incremental.components.NoLookupLocation
 import org.jetbrains.kotlin.incremental.record
 import org.jetbrains.kotlin.metadata.ProtoBuf
 import org.jetbrains.kotlin.metadata.deserialization.*
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.resolve.CliSealedClassInheritorsProvider
 import org.jetbrains.kotlin.resolve.DescriptorFactory
 import org.jetbrains.kotlin.resolve.NonReportingOverrideStrategy
 import org.jetbrains.kotlin.resolve.OverridingUtil
 import org.jetbrains.kotlin.resolve.descriptorUtil.classId
+import org.jetbrains.kotlin.resolve.scopes.ChainedMemberScope
 import org.jetbrains.kotlin.resolve.scopes.DescriptorKindFilter
 import org.jetbrains.kotlin.resolve.scopes.MemberScope
 import org.jetbrains.kotlin.resolve.scopes.StaticScopeForKotlinEnum
@@ -30,7 +33,9 @@ import org.jetbrains.kotlin.serialization.deserialization.*
 import org.jetbrains.kotlin.types.*
 import org.jetbrains.kotlin.types.checker.KotlinTypeRefiner
 import org.jetbrains.kotlin.utils.addToStdlib.flatMapToNullable
+import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
+@K1Deprecation
 class DeserializedClassDescriptor(
     outerContext: DeserializationContext,
     val classProto: ProtoBuf.Class,
@@ -54,13 +59,17 @@ class DeserializedClassDescriptor(
 
     val hasEnumEntriesMetadataFlag: Boolean = Flags.HAS_ENUM_ENTRIES.get(classProto.flags)
 
-    private val staticScope =
-        if (kind == ClassKind.ENUM_CLASS) {
-            val enumEntriesCanBeUsed = hasEnumEntriesMetadataFlag ||
-                    c.components.enumEntriesDeserializationSupport.canSynthesizeEnumEntries() == true
-            StaticScopeForKotlinEnum(c.storageManager, this, enumEntriesCanBeUsed)
-        } else {
-            MemberScope.Empty
+    private val staticScope: MemberScope =
+        DeserializedClassStaticScope().let { staticScope ->
+            if (kind == ClassKind.ENUM_CLASS) {
+                val enumEntriesCanBeUsed = hasEnumEntriesMetadataFlag ||
+                        c.components.enumEntriesDeserializationSupport.canSynthesizeEnumEntries() == true
+                ChainedMemberScope.create(
+                    name.asString(), staticScope, StaticScopeForKotlinEnum(c.storageManager, this, enumEntriesCanBeUsed),
+                )
+            } else {
+                staticScope
+            }
         }
 
     private val typeConstructor = DeserializedClassTypeConstructor()
@@ -202,9 +211,13 @@ class DeserializedClassDescriptor(
 
     private fun computeValueClassRepresentation(): ValueClassRepresentation<SimpleType>? {
         if (!isInline && !isValue) return null
-        classProto.loadValueClassRepresentation(c.nameResolver, c.typeTable, c.typeDeserializer::simpleType, ::getValueClassPropertyType)
-            ?.let { return it }
-        if (!metadataVersion.isAtLeast(1, 5, 1)) {
+        val hasInlineClassRepresentationInMetadata = metadataVersion.isAtLeast(1, 5, 1)
+        classProto.loadValueClassRepresentation(
+            // Before 2.4.0, the metadata of a JVM class file doesn't say whether it is annotated with `@JvmInline`.
+            tryLoadFullValueClass = metadataVersion.isAtLeast(2, 4, 0),
+            c.nameResolver, c.typeTable, c.typeDeserializer::simpleType, ::getValueClassPropertyType,
+        )?.let { return it }
+        if (!hasInlineClassRepresentationInMetadata) {
             // Before 1.5, inline classes did not have underlying property name & type in the metadata.
             // However, they were experimental, so supposedly this logic can be removed at some point in the future.
             val constructor = unsubstitutedPrimaryConstructor ?: error("Inline class has no primary constructor: $this")
@@ -217,7 +230,7 @@ class DeserializedClassDescriptor(
 
     private fun getValueClassPropertyType(propertyName: Name): SimpleType? =
         memberScope.getContributedVariables(propertyName, NoLookupLocation.FROM_DESERIALIZATION)
-            .singleOrNull { it.extensionReceiverParameter == null }?.type as SimpleType?
+            .singleOrNull { it.extensionReceiverParameter == null && it.contextReceiverParameters.isEmpty() && it.dispatchReceiverParameter != null }?.type as SimpleType?
 
     override fun toString() =
         "deserialized ${if (isExpect) "expect " else ""}class $name" // not using descriptor renderer to preserve laziness
@@ -269,8 +282,33 @@ class DeserializedClassDescriptor(
             get() = SupertypeLoopChecker.EMPTY
     }
 
+    private inner class DeserializedClassStaticScope : DeserializedMemberScope(
+        c,
+        classProto.functionList.filter { Flags.IS_STATIC_FUNCTION.get(it.flags) },
+        classProto.propertyList.filter { Flags.IS_STATIC_PROPERTY.get(it.flags) },
+        emptyList(),
+        { emptyList() },
+    ) {
+        private val allDescriptors = c.storageManager.createLazyValue {
+            computeDescriptors(DescriptorKindFilter.ALL, MemberScope.ALL_NAME_FILTER, NoLookupLocation.WHEN_GET_ALL_DESCRIPTORS)
+        }
+
+        override fun getContributedDescriptors(
+            kindFilter: DescriptorKindFilter, nameFilter: (Name) -> Boolean
+        ): Collection<DeclarationDescriptor> = allDescriptors()
+
+        override fun createClassId(name: Name): ClassId = shouldNotBeCalled()
+        override fun getNonDeclaredFunctionNames(): Set<Name> = emptySet()
+        override fun getNonDeclaredVariableNames(): Set<Name> = emptySet()
+        override fun getNonDeclaredClassifierNames(): Set<Name> = emptySet()
+        override fun addEnumEntryDescriptors(result: MutableCollection<DeclarationDescriptor>, nameFilter: (Name) -> Boolean) {}
+    }
+
     private inner class DeserializedClassMemberScope(private val kotlinTypeRefiner: KotlinTypeRefiner) : DeserializedMemberScope(
-        c, classProto.functionList, classProto.propertyList, classProto.typeAliasList,
+        c,
+        classProto.functionList.filterNot { Flags.IS_STATIC_FUNCTION.get(it.flags) },
+        classProto.propertyList.filterNot { Flags.IS_STATIC_PROPERTY.get(it.flags) },
+        classProto.typeAliasList,
         classProto.nestedClassNameList.map(c.nameResolver::getName).let { { it } } // workaround KT-13454
     ) {
         private val classDescriptor: DeserializedClassDescriptor get() = this@DeserializedClassDescriptor

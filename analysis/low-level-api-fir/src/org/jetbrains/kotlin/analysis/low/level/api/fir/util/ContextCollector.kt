@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -7,49 +7,69 @@ package org.jetbrains.kotlin.analysis.low.level.api.fir.util
 
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.analysis.api.KaImplementationDetail
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.FirDesignation
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.LLResolutionFacade
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.LLPartialBodyAnalysisState
+import org.jetbrains.kotlin.analysis.low.level.api.fir.api.targets.partialBodyAnalysisState
 import org.jetbrains.kotlin.analysis.low.level.api.fir.api.withFirDesignationEntry
 import org.jetbrains.kotlin.analysis.low.level.api.fir.element.builder.getNonLocalContainingOrThisDeclaration
-import org.jetbrains.kotlin.analysis.low.level.api.fir.element.builder.isAutonomousDeclaration
+import org.jetbrains.kotlin.analysis.low.level.api.fir.element.builder.isAutonomousElement
+import org.jetbrains.kotlin.analysis.low.level.api.fir.file.structure.FirElementsRecorder.Companion.anchorPsi
+import org.jetbrains.kotlin.analysis.low.level.api.fir.file.structure.LLPartialBodyElementMapper
+import org.jetbrains.kotlin.analysis.low.level.api.fir.sessions.llFirSession
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.ContextCollector.Context
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.ContextCollector.ContextKind
 import org.jetbrains.kotlin.analysis.low.level.api.fir.util.ContextCollector.FilterResponse
 import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.SessionAndScopeSessionHolder
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
+import org.jetbrains.kotlin.fir.declarations.utils.isScriptTopLevelDeclaration
 import org.jetbrains.kotlin.fir.declarations.utils.memberDeclarationNameOrNull
 import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.psi
-import org.jetbrains.kotlin.fir.resolve.ResolutionMode
-import org.jetbrains.kotlin.fir.resolve.SessionHolder
+import org.jetbrains.kotlin.fir.extensions.scriptResolutionHacksComponent
+import org.jetbrains.kotlin.fir.realPsi
+import org.jetbrains.kotlin.fir.references.toResolvedPropertySymbol
 import org.jetbrains.kotlin.fir.resolve.SessionHolderImpl
+import org.jetbrains.kotlin.fir.resolve.calls.ImplicitValue
 import org.jetbrains.kotlin.fir.resolve.dfa.DataFlowAnalyzerContext
+import org.jetbrains.kotlin.fir.resolve.dfa.FirLocalVariableAssignmentAnalyzer
+import org.jetbrains.kotlin.fir.resolve.dfa.Flow
 import org.jetbrains.kotlin.fir.resolve.dfa.RealVariable
 import org.jetbrains.kotlin.fir.resolve.dfa.cfg.CFGNode
+import org.jetbrains.kotlin.fir.resolve.dfa.cfg.CfgInternals
 import org.jetbrains.kotlin.fir.resolve.dfa.cfg.ClassExitNode
-import org.jetbrains.kotlin.fir.resolve.dfa.cfg.MergePostponedLambdaExitsNode
+import org.jetbrains.kotlin.fir.resolve.dfa.cfg.ControlFlowGraph
+import org.jetbrains.kotlin.fir.resolve.dfa.computeEffectiveStability
 import org.jetbrains.kotlin.fir.resolve.dfa.controlFlowGraph
 import org.jetbrains.kotlin.fir.resolve.dfa.smartCastedType
 import org.jetbrains.kotlin.fir.resolve.transformers.ReturnTypeCalculatorForFullBodyResolve
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.BodyResolveContext
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.addReceiversFromExtensions
-import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirLocalPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
+import org.jetbrains.kotlin.fir.types.refinedTypeForDataFlowOrSelf
+import org.jetbrains.kotlin.fir.types.resolvedType
 import org.jetbrains.kotlin.fir.types.typeContext
 import org.jetbrains.kotlin.fir.utils.exceptions.withFirEntry
 import org.jetbrains.kotlin.fir.visitors.FirDefaultVisitorVoid
 import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
+import org.jetbrains.kotlin.psi.KtClassBody
 import org.jetbrains.kotlin.psi.KtDeclaration
-import org.jetbrains.kotlin.psi.KtParameter
-import org.jetbrains.kotlin.psi.psiUtil.isPropertyParameter
+import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.psiUtil.getParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 import org.jetbrains.kotlin.types.SmartcastStability
 import org.jetbrains.kotlin.util.PrivateForInline
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
-import java.util.ArrayList
+import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
 
+@KaImplementationDetail
 object ContextCollector {
+    @KaImplementationDetail
     enum class ContextKind {
         /** Represents the context of the declaration itself. */
         SELF,
@@ -64,15 +84,29 @@ object ContextCollector {
      * @param towerDataContext a list of tower data elements that may define declaration scopes, implicit receivers,
      * and additional information applicable either to the context element or its semantic parents.
      *
-     * @param smartCasts a set of smart-casts (potentially) available to the context element. Note that the key, [RealVariable], includes
-     * stability. Only stable smart casts impact data flow. Check the "Smart cast sink stability" in the Kotlin language specification.
+     * @param smartCasts a list of smart-casts (potentially) available to the context element. Note that only smart casts with a
+     * [SmartcastStability.STABLE_VALUE] [SmartCast.stability] impact data flow.
+     * Check the ["Smart cast sink stability"](https://kotlinlang.org/spec/type-inference.html#smart-cast-sink-stability) in the Kotlin language specification.
      * Unstable smart casts are still provided for more precise checking and diagnosing.
+     *
+     * @param expressionStability the smart-cast sink stability of the expression corresponding to this context, if the expression can be
+     * represented as a real data-flow variable.
      */
+    @KaImplementationDetail
     class Context(
         val towerDataContext: FirTowerDataContext,
-        val smartCasts: Map<RealVariable, Set<ConeKotlinType>>,
+        val smartCasts: List<SmartCast>,
+        val expressionStability: SmartcastStability? = null,
     )
 
+    @KaImplementationDetail
+    class SmartCast(
+        val realVariable: RealVariable,
+        val upperTypes: Set<ConeKotlinType>,
+        val stability: SmartcastStability,
+    )
+
+    @KaImplementationDetail
     enum class FilterResponse {
         /** Store context for the element and continue the traversal. */
         CONTINUE,
@@ -87,19 +121,27 @@ object ContextCollector {
     /**
      * Get the most precise context available for the [targetElement] in the [file].
      *
+     * @param resolutionFacade A resolve session accessing the [file].
      * @param file The file to process.
-     * @param holder The [SessionHolder] for the session that owns a [file].
      * @param targetElement The most precise element for which the context is required.
-     * @param bodyElement An element for which the [ContextKind.BODY] context is preferred.
+     * @param preferBodyContext Whether a [ContextKind.BODY] context is preferred for the [targetElement].
+     * For parents of [targetElement], [ContextKind.BODY] is *never* returned.
      *
-     * Returns the context of the [targetElement] if available, or of one of its tree parents.
+     * @return The context of the [targetElement] if available, or of one of its tree parents.
      * Returns `null` if the context was not collected.
      */
-    fun process(file: FirFile, holder: SessionHolder, targetElement: PsiElement, bodyElement: PsiElement? = targetElement): Context? {
-        val isBodyContextCollected = bodyElement != null
+    fun process(
+        resolutionFacade: LLResolutionFacade,
+        file: FirFile,
+        targetElement: PsiElement,
+        preferBodyContext: Boolean = true,
+    ): Context? {
+        val designation = computeDesignation(file, targetElement)
+        val shouldTriggerBodyAnalysis = !partiallyResolveTargetElementIfPossible(resolutionFacade, designation, targetElement)
+
         val acceptedElements = targetElement.parentsWithSelf.toSet()
 
-        val contextProvider = process(file, holder, computeDesignation(file, targetElement), isBodyContextCollected) { candidate ->
+        val contextProvider = process(file, designation, preferBodyContext, shouldTriggerBodyAnalysis) { candidate ->
             when (candidate) {
                 targetElement -> FilterResponse.STOP
                 in acceptedElements -> FilterResponse.CONTINUE
@@ -108,7 +150,7 @@ object ContextCollector {
         }
 
         for (acceptedElement in acceptedElements) {
-            if (acceptedElement === bodyElement) {
+            if (preferBodyContext && acceptedElement === targetElement) {
                 val bodyContext = contextProvider[acceptedElement, ContextKind.BODY]
                 if (bodyContext != null) {
                     return bodyContext
@@ -124,7 +166,23 @@ object ContextCollector {
         return null
     }
 
-    fun computeDesignation(file: FirFile, targetElement: PsiElement): FirDesignation? {
+    private fun partiallyResolveTargetElementIfPossible(
+        resolutionFacade: LLResolutionFacade,
+        designation: FirDesignation?,
+        targetElement: PsiElement,
+    ): Boolean {
+        val declaration = designation?.target?.realPsi as? KtDeclaration ?: return false
+
+        val resolvedElement = targetElement
+            .getParentOfType<KtElement>(strict = false) // In case we got some leaf element
+            ?.takeIf { LLPartialBodyElementMapper.isPartiallyAnalyzable(it, declaration) }
+            ?: return false
+
+        /** [LLResolutionFacade.getOrBuildFirFor] will run partial body analysis if applicable. */
+        return resolutionFacade.getOrBuildFirFor(resolvedElement) != null
+    }
+
+    private fun computeDesignation(file: FirFile, targetElement: PsiElement): FirDesignation? {
         val contextKtDeclaration = targetElement.getNonLocalContainingOrThisDeclaration(::isValidTarget)
         if (contextKtDeclaration != null) {
             val designationPath = FirElementFinder.collectDesignationPath(file, contextKtDeclaration)
@@ -136,43 +194,58 @@ object ContextCollector {
         return null
     }
 
-    private fun isValidTarget(declaration: KtDeclaration): Boolean {
-        if (declaration.isAutonomousDeclaration) {
-            return true
-        }
+    private fun isValidTarget(declaration: KtDeclaration): Boolean =
+        declaration.isAutonomousElement
 
-        if (declaration is KtParameter && declaration.isPropertyParameter()) {
-            // Prefer context for primary constructor properties.
-            // Context of the constructor itself can be computed by passing the 'KtPrimaryConstructor' element.
-            return true
-        }
-
-        return false
+    /**
+     * Processes the [FirFile], collecting contexts for elements matching the [filter].
+     *
+     * @param file The file to process.
+     * @param targetElement The element whose non-local containing declaration is processed.
+     *     If there is no such declaration, all declarations in the [file] are processed.
+     * @param preferBodyContext If `true`, [ContextKind.BODY] is collected where available.
+     * @param filter The filter predicate. Context is collected only for [PsiElement]s for which the [filter] returns
+     *     [FilterResponse.CONTINUE] or [FilterResponse.STOP].
+     */
+    fun process(
+        file: FirFile,
+        targetElement: PsiElement,
+        preferBodyContext: Boolean,
+        shouldTriggerBodyAnalysis: Boolean,
+        filter: (PsiElement) -> FilterResponse,
+    ): ContextProvider {
+        val designation = computeDesignation(file, targetElement)
+        return process(file, designation, preferBodyContext, shouldTriggerBodyAnalysis, filter)
     }
 
     /**
      * Processes the [FirFile], collecting contexts for elements matching the [filter].
      *
      * @param file The file to process.
-     * @param holder The [SessionHolder] for the session that owns a [file].
      * @param designation The declaration to process. If `null`, all declarations in the [file] are processed.
-     * @param shouldCollectBodyContext If `true`, [ContextKind.BODY] is collected where available.
-     * @param filter The filter predicate. Context is collected only for [PsiElement]s for which the [filter] returns `true`.
+     * @param preferBodyContext If `true`, [ContextKind.BODY] is collected where available.
+     * @param filter The filter predicate. Context is collected only for [PsiElement]s for which the [filter] returns
+     *     [FilterResponse.CONTINUE] or [FilterResponse.STOP].
      */
-    fun process(
+    private fun process(
         file: FirFile,
-        holder: SessionHolder,
         designation: FirDesignation?,
-        shouldCollectBodyContext: Boolean,
+        preferBodyContext: Boolean,
+        shouldTriggerBodyAnalysis: Boolean,
         filter: (PsiElement) -> FilterResponse,
     ): ContextProvider {
+        val fileSession = file.llFirSession
+        val holder = SessionHolderImpl(fileSession, fileSession.getScopeSession())
+
         val interceptor = designation?.let(::DesignationInterceptor)
-        val visitor = ContextCollectorVisitor(holder, shouldCollectBodyContext, filter, interceptor)
+
+        val visitor = ContextCollectorVisitor(holder, preferBodyContext, shouldTriggerBodyAnalysis, filter, interceptor)
         visitor.collect(file)
 
         return ContextProvider { element, kind -> visitor[element, kind] }
     }
 
+    @KaImplementationDetail
     fun interface ContextProvider {
         operator fun get(element: PsiElement, kind: ContextKind): Context?
     }
@@ -187,9 +260,21 @@ private class DesignationInterceptor(val designation: FirDesignation) : () -> Fi
     override fun invoke(): FirElement? = if (targetIterator.hasNext()) targetIterator.next() else null
 }
 
+/**
+ * A visitor collecting the [Context] for elements.
+ *
+ * @param shouldCollectBodyContext Whether the visitor needs to accumulate [ContextKind.BODY] contexts.
+ *     If `false`, might stop processing elements if a [FilterResponse.STOP] match is found.
+ * @param shouldTriggerBodyAnalysis Whether the visitor forces complete body resolution for traversed declarations.
+ *     Can be `false` if the caller guarantees to pass already (partially or fully) resolved body.
+ * @param filter The filter predicate. Context is collected only for [PsiElement]s for which the [filter] returns
+ *     [FilterResponse.CONTINUE] or [FilterResponse.STOP].
+ * @param designationPathInterceptor An interceptor helping to skip unrelated parts of a [FirFile] if a designation is known.
+ */
 private class ContextCollectorVisitor(
-    private val bodyHolder: SessionHolder,
+    private val bodyHolder: SessionAndScopeSessionHolder,
     private val shouldCollectBodyContext: Boolean,
+    private val shouldTriggerBodyAnalysis: Boolean,
     private val filter: (PsiElement) -> FilterResponse,
     private val designationPathInterceptor: DesignationInterceptor?,
 ) : FirDefaultVisitorVoid() {
@@ -220,12 +305,13 @@ private class ContextCollectorVisitor(
 
     private val context = BodyResolveContext(
         returnTypeCalculator = ReturnTypeCalculatorForFullBodyResolve.Default,
-        dataFlowAnalyzerContext = DataFlowAnalyzerContext(bodyHolder.session)
+        dataFlowAnalyzerContext = DataFlowAnalyzerContext(bodyHolder.session),
+        isContextCollectorMode = true,
     )
 
     private val result = HashMap<ContextKey, Context>()
 
-    private fun getSessionHolder(declaration: FirDeclaration): SessionHolder {
+    private fun getSessionHolder(declaration: FirDeclaration): SessionAndScopeSessionHolder {
         return when (val session = declaration.moduleData.session) {
             bodyHolder.session -> bodyHolder
             else -> SessionHolderImpl(session, bodyHolder.scopeSession)
@@ -238,20 +324,18 @@ private class ContextCollectorVisitor(
         withParent(element) {
             dumpContext(element, ContextKind.BODY)
 
-            onActive {
-                element.acceptChildren(this)
-            }
+            element.acceptChildren(this)
         }
     }
 
-    private fun dumpContext(fir: FirElement, kind: ContextKind) {
+    private fun dumpContext(fir: FirElement, kind: ContextKind, hasBodyContext: Boolean = true) {
         ProgressManager.checkCanceled()
 
         if (kind == ContextKind.BODY && !shouldCollectBodyContext) {
             return
         }
 
-        val psi = fir.psi ?: return
+        val psi = fir.anchorPsi ?: return
 
         val key = ContextKey(psi, kind)
         if (key in result) {
@@ -264,51 +348,95 @@ private class ContextCollectorVisitor(
         }
 
         if (response == FilterResponse.STOP) {
-            isActive = false
+            // Wait until the body context is also collected if necessary (and available)
+            if (kind == ContextKind.BODY || !(hasBodyContext && shouldCollectBodyContext)) {
+                isActive = false
+            }
         }
     }
 
+    @OptIn(ImplicitValue.ImplicitValueInternals::class, CfgInternals::class)
     private fun computeContext(fir: FirElement, kind: ContextKind): Context {
-        val implicitReceiverStack = context.towerDataContext.implicitReceiverStack
-
-        val smartCasts = mutableMapOf<RealVariable, Set<ConeKotlinType>>()
+        val implicitReceiverStack = context.towerDataContext.implicitValueStorage
 
         val cfgNode = getClosestControlFlowNode(fir, kind)
+        val flow = cfgNode?.flow
+        val smartCasts = mutableListOf<ContextCollector.SmartCast>()
+        val expression = findExpression(fir)
+        val expressionStability = if (flow != null && expression != null) {
+            computeExpressionStability(expression, flow)
+        } else {
+            null
+        }
 
-        if (cfgNode != null) {
-            val flow = cfgNode.flow
-
-            val realVariables = flow.knownVariables
+        if (flow != null) {
+            val realVariables = flow.knownVariables.filterIsInstance<RealVariable>()
                 .sortedBy { it.symbol.memberDeclarationNameOrNull?.asString() }
 
             for (realVariable in realVariables) {
                 val typeStatement = flow.getTypeStatement(realVariable) ?: continue
-                val stability = realVariable.getStability(flow, bodyHolder.session)
+
+                val stability = context(bodyHolder, context.dataFlowAnalyzerContext) {
+                    realVariable.computeEffectiveStability(flow, typeStatement.upperTypes)
+                }
                 if (stability != SmartcastStability.STABLE_VALUE && stability != SmartcastStability.CAPTURED_VARIABLE) {
                     continue
                 }
 
-                smartCasts[typeStatement.variable] = typeStatement.exactType
+                val typeStatementVariable = typeStatement.variable
+                requireWithAttachment(
+                    typeStatementVariable is RealVariable,
+                    { "Expecting a ${RealVariable::class.simpleName}, got ${typeStatementVariable::class.simpleName}" },
+                ) {
+                    withEntry("variable", typeStatementVariable) { it.toString() }
+                }
+
+                smartCasts += ContextCollector.SmartCast(
+                    realVariable = typeStatementVariable,
+                    upperTypes = typeStatement.upperTypes,
+                    stability = stability,
+                )
 
                 // The compiler pushes smart-cast types for implicit receivers to ease later lookups.
                 // Here we emulate such behavior. Unlike the compiler, though, modified types are only reflected in the created snapshot.
                 // See other usages of 'replaceReceiverType()' for more information.
-                if (realVariable.isReceiver) {
+                if (realVariable.isImplicit) {
                     val smartCastedType = typeStatement.smartCastedType(bodyHolder.session.typeContext)
-                    implicitReceiverStack.replaceReceiverType(realVariable.symbol, smartCastedType)
+                    implicitReceiverStack.replaceImplicitValueType(realVariable.symbol, smartCastedType)
                 }
             }
         }
 
         val towerDataContextSnapshot = context.towerDataContext.createSnapshot(keepMutable = true)
 
-        for (realVariable in smartCasts.keys) {
-            if (realVariable.isReceiver) {
-                implicitReceiverStack.replaceReceiverType(realVariable.symbol, realVariable.originalType)
+        for (smartCast in smartCasts) {
+            val realVariable = smartCast.realVariable
+            if (realVariable.isImplicit) {
+                implicitReceiverStack.replaceImplicitValueType(realVariable.symbol, realVariable.originalType)
             }
         }
 
-        return Context(towerDataContextSnapshot, smartCasts)
+        return Context(towerDataContextSnapshot, smartCasts, expressionStability)
+    }
+
+    private fun findExpression(fir: FirElement): FirExpression? {
+        if (fir is FirExpression) {
+            return fir
+        }
+
+        val psi = fir.anchorPsi ?: return null
+        return parents.asReversed()
+            .filterIsInstance<FirExpression>()
+            .firstOrNull { it.anchorPsi == psi }
+    }
+
+    @OptIn(CfgInternals::class)
+    private fun computeExpressionStability(fir: FirExpression, flow: Flow): SmartcastStability? {
+        return context(bodyHolder, context.dataFlowAnalyzerContext) {
+            val realVariable = flow.getVariable(fir) as? RealVariable ?: return null
+            val targetTypes = flow.getTypeStatement(realVariable)?.upperTypes
+            realVariable.computeEffectiveStability(flow, targetTypes)
+        }
     }
 
     private fun getClosestControlFlowNode(fir: FirElement, kind: ContextKind): CFGNode<*>? {
@@ -328,51 +456,121 @@ private class ContextCollectorVisitor(
         return null
     }
 
+    private val nodesCache = HashMap<FirControlFlowGraphOwner, Map<FirElement, CFGNode<*>>>()
+
+    /**
+     * Returns the first occurrence of an [element] inside the [ControlFlowGraphData.graph].
+     *
+     * @param container a [FirControlFlowGraphOwner] where [element] should be searched
+     * @param element an [FirElement] to search
+     * @param data a [ControlFlowGraphData] from [container], either complete or incomplete.
+     */
+    private fun findNode(container: FirControlFlowGraphOwner, element: FirElement, data: ControlFlowGraphData): CFGNode<*>? {
+        when (data) {
+            is ControlFlowGraphData.Complete -> {
+                val map = nodesCache.getOrPut(container) { buildDeclarationNodesMapping(data.graph) }
+                return map[element]
+            }
+            is ControlFlowGraphData.Incomplete -> {
+                return data.nodes.firstOrNull { isAcceptedControlFlowNode(it) && it.fir === element }
+            }
+        }
+    }
+
+    /**
+     * @see findNode
+     */
+    private fun buildDeclarationNodesMapping(
+        flow: ControlFlowGraph,
+    ): Map<FirElement, CFGNode<*>> = HashMap<FirElement, CFGNode<*>>().apply {
+        for (node in flow.nodes) {
+            if (isAcceptedControlFlowNode(node)) {
+                val fir = node.fir
+                // We are interested only in the first one
+                putIfAbsent(fir, node)
+            }
+        }
+    }.ifEmpty(::emptyMap)
+
     private fun getControlFlowNode(fir: FirElement, kind: ContextKind): CFGNode<*>? {
         for (container in context.containers.asReversed()) {
-            val cfgOwner = container as? FirControlFlowGraphOwner ?: continue
-            val cfgReference = cfgOwner.controlFlowGraphReference ?: continue
-            val cfg = cfgReference.controlFlowGraph ?: continue
+            if (container !is FirControlFlowGraphOwner) {
+                continue
+            }
 
-            val nodes = cfg.nodes
+            val graphData = getControlFlowGraph(container) ?: continue
 
-            val node = nodes.firstOrNull { isAcceptedControlFlowNode(it) && it.fir === fir }
-            if (node != null) {
-                return when (kind) {
+            val node = findNode(container, fir, graphData)
+            when {
+                node != null -> return when (kind) {
                     ContextKind.SELF -> {
                         // For the 'SELF' mode, we need to find the state *before* the 'FirElement'
-                        node.previousNodes.singleOrNull()?.takeIf { it in nodes } ?: node
+                        node.previousNodes.singleOrNull()?.takeIf { it in graphData.nodes } ?: node
                     }
                     ContextKind.BODY -> {
                         node
                     }
                 }
-            } else if (!cfg.isSubGraph) {
-                return null
+                !graphData.graph.isSubGraph -> {
+                    return null
+                }
             }
         }
 
         return null
     }
 
-    private fun isAcceptedControlFlowNode(node: CFGNode<*>): Boolean = when {
-        node is ClassExitNode -> false
+    @OptIn(CfgInternals::class)
+    private fun getControlFlowGraph(container: FirControlFlowGraphOwner): ControlFlowGraphData? {
+        val graph = container.controlFlowGraphReference?.controlFlowGraph
+        if (graph != null) {
+            return ControlFlowGraphData.Complete(graph)
+        }
 
-        // TODO Remove as soon as KT-61728 is fixed
-        node is MergePostponedLambdaExitsNode && !node.flowInitialized -> false
+        if (container is FirDeclaration) {
+            /**
+             * If a declaration is only partially resolved, the graph is not yet available by using
+             * the [FirControlFlowGraphOwner.controlFlowGraphReference]. However, it's still possible to get the finalized part
+             * from the [FirDeclaration.partialBodyAnalysisState].
+             *
+             * A lock on the [container] isn't used here as the [LLPartialBodyAnalysisState], once added, can never disappear.
+             * The caller is responsible for resolving the required part of the [container]'s body, so the CFG for all relevant expressions
+             * should be there.
+             */
+            val snapshot = container.partialBodyAnalysisState?.analysisStateSnapshot
+            if (snapshot != null) {
+                val graph = snapshot.dataFlowAnalyzerContext.currentGraph
+                if (graph.declaration == container) {
+                    return ControlFlowGraphData.Incomplete(graph, snapshot.controlFlowGraphNodes)
+                }
+            }
+        }
 
-        else -> true
+        return null
     }
+
+    private sealed class ControlFlowGraphData(val graph: ControlFlowGraph) {
+        abstract val nodes: List<CFGNode<*>>
+
+        class Complete(graph: ControlFlowGraph) : ControlFlowGraphData(graph) {
+            override val nodes: List<CFGNode<*>>
+                get() = graph.nodes
+        }
+
+        class Incomplete(graph: ControlFlowGraph, override val nodes: List<CFGNode<*>>) : ControlFlowGraphData(graph)
+    }
+
+    private fun isAcceptedControlFlowNode(node: CFGNode<*>): Boolean = node !is ClassExitNode
 
     override fun visitScript(script: FirScript) = withProcessor(script) {
         dumpContext(script, ContextKind.SELF)
 
-        processSignatureAnnotations(script)
+        processAnnotations(script)
 
-        onActiveBody {
+        onActive {
             val holder = getSessionHolder(script)
 
-            context.withScript(script, holder) {
+            context.withScript(script, holder = holder) {
                 dumpContext(script, ContextKind.BODY)
 
                 onActive {
@@ -384,16 +582,37 @@ private class ContextCollectorVisitor(
         }
     }
 
+    override fun visitReplSnippet(replSnippet: FirReplSnippet) = withProcessor(replSnippet) {
+        dumpContext(replSnippet, ContextKind.SELF)
+
+        processAnnotations(replSnippet)
+
+        onActive {
+            val holder = getSessionHolder(replSnippet)
+
+            context.withReplSnippet(replSnippet, holder = holder) {
+                dumpContext(replSnippet, ContextKind.BODY)
+
+                onActive {
+                    withInterceptor {
+                        processChildren(replSnippet)
+                    }
+                }
+            }
+        }
+    }
+
     override fun visitFile(file: FirFile) = withProcessor(file) {
         val holder = getSessionHolder(file)
 
-        context.withFile(file, holder) {
-            dumpContext(file, ContextKind.SELF)
+        context.withFile(file, holder = holder) {
+            dumpContext(file, ContextKind.SELF, hasBodyContext = false)
 
             processFileHeader(file)
 
             onActive {
                 withInterceptor {
+                    skipUnrelatedDeclarations(file.declarations) { it.parent is KtFile }
                     processChildren(file)
                 }
             }
@@ -405,22 +624,25 @@ private class ContextCollectorVisitor(
 
         val holder = getSessionHolder(codeFragment)
 
-        context.withCodeFragment(codeFragment, holder) {
-            super.visitCodeFragment(codeFragment)
+        context.withCodeFragment(codeFragment, holder = holder) {
+            withLocalVariableHolder(
+                onEnter = { enterCodeFragment(codeFragment) },
+                onExit = { exitCodeFragment(codeFragment) }
+            ) {
+                super.visitCodeFragment(codeFragment)
+            }
         }
     }
 
     override fun visitAnnotationCall(annotationCall: FirAnnotationCall) {
         dumpContext(annotationCall, ContextKind.SELF)
 
-        onActiveBody {
-            context.forAnnotation {
-                dumpContext(annotationCall, ContextKind.BODY)
+        onActive {
+            dumpContext(annotationCall, ContextKind.BODY)
 
-                // Technically, annotation arguments might contain arbitrary expressions.
-                // However, such cases are very rare, as it's currently forbidden in Kotlin.
-                // Here we ignore declarations that might be inside such expressions, avoiding unnecessary tree traversal.
-            }
+            // Technically, annotation arguments might contain arbitrary expressions.
+            // However, such cases are very rare, as it's currently forbidden in Kotlin.
+            // Here we ignore declarations that might be inside such expressions, avoiding unnecessary tree traversal.
         }
     }
 
@@ -438,11 +660,19 @@ private class ContextCollectorVisitor(
     override fun visitFunctionCall(functionCall: FirFunctionCall) {
         onActive {
             withParent(functionCall) {
-                functionCall.acceptChildren(this)
+                withLocalVariableHolder(
+                    onEnter = {
+                        val lambdas = functionCall.arguments.mapNotNull { it.unwrapAnonymousFunctionExpression() }
+                        enterFunctionCall(lambdas)
+                    },
+                    onExit = { exitFunctionCall(true) }
+                ) {
+                    functionCall.acceptChildren(this)
+                }
             }
         }
 
-        dumpContext(functionCall, ContextKind.SELF)
+        dumpContext(functionCall, ContextKind.SELF, hasBodyContext = false)
 
         context.addReceiversFromExtensions(functionCall, bodyHolder)
     }
@@ -468,20 +698,23 @@ private class ContextCollectorVisitor(
             withParent(propertyAccessExpression) {
                 val calleeReference = propertyAccessExpression.calleeReference
 
-                propertyAccessExpression.acceptChildren(FilteringVisitor(this, elementsToSkip = setOf(calleeReference)))
+                val visitor = FilteringVisitor(this, elementsToSkip = setOf(calleeReference), checkIsActive = true)
+                propertyAccessExpression.acceptChildren(visitor)
                 calleeReference.accept(this)
             }
         }
 
-        dumpContext(propertyAccessExpression, ContextKind.SELF)
+        dumpContext(propertyAccessExpression, ContextKind.SELF, hasBodyContext = false)
     }
 
     override fun visitRegularClass(regularClass: FirRegularClass) = withProcessor(regularClass) {
         dumpContext(regularClass, ContextKind.SELF)
 
-        processSignatureAnnotations(regularClass)
+        context.withClassHeader(regularClass) {
+            processRawAnnotations(regularClass)
+        }
 
-        onActiveBody {
+        onActive {
             regularClass.lazyResolveToPhase(FirResolvePhase.STATUS)
 
             context.withContainingClass(regularClass) {
@@ -489,12 +722,15 @@ private class ContextCollectorVisitor(
 
                 val holder = getSessionHolder(regularClass)
 
-                context.withRegularClass(regularClass, holder) {
+                context.forRegularClassBody(regularClass, holder = holder) {
                     dumpContext(regularClass, ContextKind.BODY)
 
                     onActive {
-                        withInterceptor {
-                            processChildren(regularClass)
+                        withLocalVariableHolder(onEnter = { enterClass(regularClass) }, onExit = { exitClass() }) {
+                            withInterceptor {
+                                skipUnrelatedDeclarations(regularClass.declarations) { it.parent is KtClassBody }
+                                processChildren(regularClass)
+                            }
                         }
                     }
                 }
@@ -502,7 +738,64 @@ private class ContextCollectorVisitor(
         }
 
         if (regularClass.isLocal) {
-            context.storeClassIfNotNested(regularClass, regularClass.moduleData.session)
+            context.storeClassOrTypealiasIfNotNested(regularClass, regularClass.moduleData.session)
+        }
+    }
+
+    override fun visitTypeAlias(typeAlias: FirTypeAlias) {
+        context.forTypeAlias(typeAlias) {
+            super.visitTypeAlias(typeAlias)
+        }
+
+        if (typeAlias.isLocal) {
+            context.storeClassOrTypealiasIfNotNested(typeAlias, typeAlias.moduleData.session)
+        }
+    }
+
+    override fun visitWhileLoop(whileLoop: FirWhileLoop) = withProcessor(whileLoop) {
+        dumpContext(whileLoop, ContextKind.SELF)
+
+        onActive {
+            dumpContext(whileLoop, ContextKind.BODY)
+
+            withLocalVariableHolder(onEnter = { enterLoop(whileLoop) }, onExit = { exitLoop() }) {
+                processChildren(whileLoop)
+            }
+        }
+    }
+
+    override fun visitDoWhileLoop(doWhileLoop: FirDoWhileLoop) = withProcessor(doWhileLoop) {
+        dumpContext(doWhileLoop, ContextKind.SELF)
+
+        onActive {
+            dumpContext(doWhileLoop, ContextKind.BODY)
+
+            withLocalVariableHolder(onEnter = { enterLoop(doWhileLoop) }, onExit = { exitLoop() }) {
+                context.forBlock(bodyHolder.session) {
+                    process(doWhileLoop.block) { block ->
+                        doVisitBlock(block, isolateBlock = false)
+                    }
+
+                    process(doWhileLoop.condition)
+                }
+
+                processChildren(doWhileLoop)
+            }
+        }
+    }
+
+    override fun visitVariableAssignment(variableAssignment: FirVariableAssignment) {
+        withLocalVariableHolder(
+            onEnter = { /* empty */ },
+            onExit = exitBlock@{
+                val property = variableAssignment.calleeReference?.toResolvedPropertySymbol()?.fir
+                if (property != null && property.isEffectivelyLocal) {
+                    val type = variableAssignment.rValue.resolvedType.refinedTypeForDataFlowOrSelf
+                    this@exitBlock.visitAssignment(property, type) // Explicit receiver to avoid occasional clashes
+                }
+            }
+        ) {
+            super.visitVariableAssignment(variableAssignment)
         }
     }
 
@@ -515,160 +808,237 @@ private class ContextCollectorVisitor(
      */
     @OptIn(PrivateForInline::class)
     private fun Processor.processClassHeader(regularClass: FirRegularClass) {
-        context.withTypeParametersOf(regularClass) {
-            processList(regularClass.contextReceivers)
-            processList(regularClass.typeParameters)
-            processList(regularClass.superTypeRefs)
+        context.withClassHeader(regularClass) {
+            context.withTypeParametersOf(regularClass) {
+                processList(regularClass.contextParameters)
+                processList(regularClass.typeParameters)
+                processList(regularClass.superTypeRefs)
+            }
         }
     }
 
-    @OptIn(PrivateForInline::class)
+    /**
+     * Once the designation is exhausted or absent, skips [declarations] that don't contain the target:
+     * no context can be collected inside them, but visiting them would trigger their body analysis (KT-76375).
+     *
+     * Only declarations with a real source declared directly in a class body or a file ([isDirectMember]) are skipped,
+     * as FIR might put the target under members with a fake source (e.g., data class generated members) or declared
+     * outside the class body (e.g., constructor properties, delegate fields, or the primary constructor with its
+     * delegated constructor call). Each declaration is checked by its own PSI, as the FIR tree of such a declaration
+     * never leaves its PSI. Script and REPL snippet members are kept, as their statements drive the data flow.
+     */
+    private fun Processor.skipUnrelatedDeclarations(declarations: List<FirDeclaration>, isDirectMember: (PsiElement) -> Boolean) {
+        for (declaration in declarations) {
+            val psi = declaration.realPsi ?: continue
+            if (isDirectMember(psi) && filter(psi) == FilterResponse.SKIP) {
+                skip(declaration)
+            }
+        }
+    }
+
     private fun Processor.processFileHeader(file: FirFile) {
         process(file.packageDirective)
         processList(file.imports)
-        processList(file.annotations)
+        processRawAnnotations(file)
     }
 
     /**
      * Same as [processClassHeader], but for anonymous objects.
      *
-     * N.B. Anonymous classes cannot have its own explicit type parameters, so we do not process them.
+     * N.B. Anonymous classes cannot have their own explicit type parameters, so we do not process them.
      */
     private fun Processor.processAnonymousObjectHeader(anonymousObject: FirAnonymousObject) {
         processList(anonymousObject.superTypeRefs)
     }
 
+    override fun visitErrorPrimaryConstructor(errorPrimaryConstructor: FirErrorPrimaryConstructor) {
+        visitConstructor(errorPrimaryConstructor)
+    }
+
     override fun visitConstructor(constructor: FirConstructor) = withProcessor(constructor) {
         dumpContext(constructor, ContextKind.SELF)
 
-        processSignatureAnnotations(constructor)
+        context.forConstructor(constructor) {
+            processRawAnnotations(constructor)
 
-        onActiveBody {
-            constructor.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+            onActive {
+                constructor.performBodyAnalysis()
 
-            context.withConstructor(constructor) {
                 val holder = getSessionHolder(constructor)
                 val containingClass = context.containerIfAny as? FirRegularClass
 
-                context.forConstructorParameters(constructor, containingClass, holder) {
+                context.forConstructorParameters(constructor, containingClass, holder = holder) {
                     processList(constructor.valueParameters)
                 }
 
                 context.forConstructorBody(constructor, holder.session) {
-                    processList(constructor.valueParameters)
+                    withLocalVariableHolder(onEnter = { enterFunction(constructor) }, onExit = { exitFunction() }) {
+                        processList(constructor.valueParameters)
 
-                    dumpContext(constructor, ContextKind.BODY)
-
-                    onActive {
-                        process(constructor.body)
+                        dumpContext(constructor, ContextKind.BODY)
+                        processBody(constructor)
                     }
                 }
 
                 onActive {
-                    context.forDelegatedConstructorCall(constructor, owningClass = null, holder) {
-                        process(constructor.delegatedConstructor)
-                    }
-                }
-
-                onActive {
-                    processChildren(constructor)
+                    process(constructor.delegatedConstructor)
+                    process(constructor.contractDescription)
                 }
             }
         }
     }
 
-    override fun visitEnumEntry(enumEntry: FirEnumEntry) {
+    /**
+     * Same as [FirExpressionsResolveTransformer.transformDelegatedConstructorCall][org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirExpressionsResolveTransformer.transformDelegatedConstructorCall]:
+     * the call itself is resolved with the implicit receiver of the containing class (required for super calls to inner classes),
+     * while its children (e.g., arguments) are resolved without it.
+     */
+    override fun visitDelegatedConstructorCall(delegatedConstructorCall: FirDelegatedConstructorCall) = withProcessor(delegatedConstructorCall) {
+        val constructor = context.containerIfAny as? FirConstructor
+            ?: errorWithAttachment("Delegated constructor call is expected to be inside a constructor") {
+                withFirEntry("delegatedConstructorCall", delegatedConstructorCall)
+            }
+
+        context.forDelegatedConstructorCallResolution {
+            dumpContext(delegatedConstructorCall, ContextKind.SELF, hasBodyContext = false)
+        }
+
+        onActive {
+            context.forDelegatedConstructorCallChildren(constructor, owningClass = null, holder = getSessionHolder(constructor)) {
+                processChildren(delegatedConstructorCall)
+            }
+        }
+    }
+
+    override fun visitMultiDelegatedConstructorCall(multiDelegatedConstructorCall: FirMultiDelegatedConstructorCall) =
+        withProcessor(multiDelegatedConstructorCall) {
+            // The multi-call shares the source with its last delegated call, so its own context is not dumped
+            processChildren(multiDelegatedConstructorCall)
+        }
+
+    override fun visitEnumEntry(enumEntry: FirEnumEntry) = withProcessor(enumEntry) {
         dumpContext(enumEntry, ContextKind.SELF)
 
-        onActiveBody {
-            enumEntry.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
-
+        onActive {
+            // We have to wrap annotation processing into withEnumEntry as well as it provides the correct context
+            // Otherwise there will be the enum entry as an implicit receiver
             context.withEnumEntry(enumEntry) {
-                dumpContext(enumEntry, ContextKind.BODY)
+                processRawAnnotations(enumEntry)
 
                 onActive {
-                    super.visitEnumEntry(enumEntry)
+                    enumEntry.performBodyAnalysis()
+                    dumpContext(enumEntry, ContextKind.BODY)
+
+                    processChildren(enumEntry)
                 }
             }
         }
     }
 
-    override fun visitSimpleFunction(simpleFunction: FirSimpleFunction) = withProcessor(simpleFunction) {
-        dumpContext(simpleFunction, ContextKind.SELF)
+    override fun visitDanglingModifierList(danglingModifierList: FirDanglingModifierList) = withProcessor(danglingModifierList) {
+        dumpContext(danglingModifierList, ContextKind.SELF)
 
-        processSignatureAnnotations(simpleFunction)
+        processAnnotations(danglingModifierList)
 
-        onActiveBody {
-            simpleFunction.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+        onActive {
+            danglingModifierList.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
 
-            val holder = getSessionHolder(simpleFunction)
+            context.withDanglingModifierList(danglingModifierList) {
+                dumpContext(danglingModifierList, ContextKind.BODY)
+                processChildren(danglingModifierList)
+            }
+        }
+    }
 
-            context.withSimpleFunction(simpleFunction, holder.session) {
-                context.forFunctionBody(simpleFunction, holder) {
-                    processList(simpleFunction.valueParameters)
+    override fun visitNamedFunction(namedFunction: FirNamedFunction) = withProcessor(namedFunction) {
+        dumpContext(namedFunction, ContextKind.SELF)
 
-                    dumpContext(simpleFunction, ContextKind.BODY)
+        processAnnotations(namedFunction)
 
-                    onActive {
-                        process(simpleFunction.body)
-                    }
-                }
+        onActive {
+            namedFunction.performBodyAnalysis()
+
+            val holder = getSessionHolder(namedFunction)
+
+            context.withNamedFunction(namedFunction, holder.session) {
+                processList(namedFunction.typeParameters)
+                process(namedFunction.receiverParameter)
 
                 onActive {
-                    processChildren(simpleFunction)
+                    context.forFunctionBody(namedFunction, holder = holder) {
+                        dumpContext(namedFunction, ContextKind.BODY)
+
+                        withLocalVariableHolder(onEnter = { enterFunction(namedFunction) }, onExit = { exitFunction() }) {
+                            processList(namedFunction.contextParameters)
+                            processList(namedFunction.valueParameters)
+                            processBody(namedFunction)
+                        }
+                    }
+
+                    process(namedFunction.returnTypeRef)
+                    process(namedFunction.contractDescription)
                 }
             }
         }
+    }
+
+    override fun visitErrorProperty(errorProperty: FirErrorProperty) {
+        visitProperty(errorProperty)
     }
 
     override fun visitProperty(property: FirProperty) = withProcessor(property) {
         dumpContext(property, ContextKind.SELF)
 
-        processSignatureAnnotations(property)
+        processAnnotations(property)
 
-        onActiveBody {
-            property.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+        onActive {
+            property.performBodyAnalysis()
 
             context.withProperty(property) {
-                dumpContext(property, ContextKind.BODY)
+                processList(property.typeParameters)
+                process(property.receiverParameter)
 
                 onActive {
-                    context.forPropertyInitializerIfNonLocal(property) {
-                        process(property.initializer)
+                    dumpContext(property, ContextKind.BODY)
 
-                        onActive {
+                    context.withParameters(property, holder = getSessionHolder(property)) {
+                        processList(property.contextParameters)
+                    }
+
+                    onActive {
+                        context.forPropertyInitializerIfNonLocal(property) {
+                            process(property.initializer)
                             process(property.delegate)
-                        }
-
-                        onActive {
                             process(property.backingField)
                         }
-                    }
-                }
 
-                onActive {
-                    processChildren(property)
+                        processChildren(property)
+                    }
                 }
             }
         }
 
-        if (property.isLocal) {
+        if (property.symbol is FirLocalPropertySymbol) {
             context.storeVariable(property, property.moduleData.session)
         }
     }
 
     /**
      * Executes [f] wrapped with [BodyResolveContext.forPropertyInitializer] if the [property] is not local.
-     * Note that [BodyResolveContext.forPropertyInitializer] performs the tower data cleanup in the [BodyResolveContext].
+     * Note that [BodyResolveContext.forPropertyInitializer] performs the tower data cleanup in the [BodyResolveContext], unless
+     * the `skipCleanup` is set to `true`.
      *
-     * Otherwise, just calls [f] with no the cleanup.
+     * Otherwise, just calls [f] with no cleanup.
      *
      * We need to disable the context cleanup for local properties
      * to preserve the implicit receivers introduced by the [addReceiversFromExtensions].
      */
     private fun BodyResolveContext.forPropertyInitializerIfNonLocal(property: FirProperty, f: () -> Unit) {
-        if (!property.isLocal) {
-            forPropertyInitializer(f)
+        if (property.symbol is FirRegularPropertySymbol) {
+            // TODO: the [skipCleanup] hack should be reverted on fixing KT-79107
+            val skipCleanup = property.isScriptTopLevelDeclaration == true &&
+                    getSessionHolder(property).session.scriptResolutionHacksComponent?.skipTowerDataCleanupForTopLevelInitializers == true
+            forPropertyInitializer(skipCleanup, f)
         } else {
             f()
         }
@@ -696,17 +1066,14 @@ private class ContextCollectorVisitor(
     override fun visitField(field: FirField) = withProcessor(field) {
         dumpContext(field, ContextKind.SELF)
 
-        processSignatureAnnotations(field)
+        processAnnotations(field)
 
-        onActiveBody {
-            field.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+        onActive {
+            field.performBodyAnalysis()
 
             context.withField(field) {
                 dumpContext(field, ContextKind.BODY)
-
-                onActive {
-                    process(field.initializer)
-                }
+                process(field.initializer)
             }
         }
     }
@@ -714,17 +1081,14 @@ private class ContextCollectorVisitor(
     override fun visitPropertyAccessor(propertyAccessor: FirPropertyAccessor) = withProcessor(propertyAccessor) {
         dumpContext(propertyAccessor, ContextKind.SELF)
 
-        processSignatureAnnotations(propertyAccessor)
+        processAnnotations(propertyAccessor)
 
-        onActiveBody {
+        onActive {
             val holder = getSessionHolder(propertyAccessor)
 
-            context.withPropertyAccessor(propertyAccessor.propertySymbol.fir, propertyAccessor, holder) {
+            context.withPropertyAccessor(propertyAccessor.propertySymbol.fir, propertyAccessor, holder = holder) {
                 dumpContext(propertyAccessor, ContextKind.BODY)
-
-                onActive {
-                    processChildren(propertyAccessor)
-                }
+                processChildren(propertyAccessor)
             }
         }
     }
@@ -732,32 +1096,33 @@ private class ContextCollectorVisitor(
     override fun visitValueParameter(valueParameter: FirValueParameter) = withProcessor(valueParameter) {
         dumpContext(valueParameter, ContextKind.SELF)
 
-        processSignatureAnnotations(valueParameter)
+        processAnnotations(valueParameter)
 
-        onActiveBody {
+        onActive {
             context.withValueParameter(valueParameter, valueParameter.moduleData.session) {
                 dumpContext(valueParameter, ContextKind.BODY)
-
-                onActive {
-                    processChildren(valueParameter)
-                }
+                processChildren(valueParameter)
             }
         }
-
     }
 
     override fun visitAnonymousInitializer(anonymousInitializer: FirAnonymousInitializer) = withProcessor(anonymousInitializer) {
         dumpContext(anonymousInitializer, ContextKind.SELF)
 
-        processSignatureAnnotations(anonymousInitializer)
+        processAnnotations(anonymousInitializer)
 
-        onActiveBody {
+        onActive {
             context.withAnonymousInitializer(anonymousInitializer, anonymousInitializer.moduleData.session) {
                 dumpContext(anonymousInitializer, ContextKind.BODY)
 
                 onActive {
-                    anonymousInitializer.lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
-                    processChildren(anonymousInitializer)
+                    anonymousInitializer.performBodyAnalysis()
+                    withLocalVariableHolder(
+                        onEnter = { enterAnonymousInitializer(anonymousInitializer) },
+                        onExit = { exitAnonymousInitializer(anonymousInitializer) }
+                    ) {
+                        processBody(anonymousInitializer)
+                    }
                 }
             }
         }
@@ -766,65 +1131,108 @@ private class ContextCollectorVisitor(
     override fun visitAnonymousFunction(anonymousFunction: FirAnonymousFunction) = withProcessor(anonymousFunction) {
         dumpContext(anonymousFunction, ContextKind.SELF)
 
-        processSignatureAnnotations(anonymousFunction)
+        processAnnotations(anonymousFunction)
 
-        onActiveBody {
-            context.withAnonymousFunction(anonymousFunction, bodyHolder, ResolutionMode.ContextIndependent) {
-                for (parameter in anonymousFunction.valueParameters) {
-                    process(parameter)
-                    context.storeVariable(parameter, bodyHolder.session)
-                }
-
-                dumpContext(anonymousFunction, ContextKind.BODY)
+        onActive {
+            @OptIn(PrivateForInline::class)
+            context.withTypeParametersOf(anonymousFunction) {
+                processList(anonymousFunction.typeParameters)
+                process(anonymousFunction.receiverParameter)
 
                 onActive {
-                    process(anonymousFunction.body)
-                }
+                    withLocalVariableHolder(onEnter = { enterFunction(anonymousFunction) }, onExit = { exitFunction() }) {
+                        context.withAnonymousFunction(anonymousFunction, holder = bodyHolder) {
+                            for (contextParameter in anonymousFunction.contextParameters) {
+                                context.storeValueParameterIfNeeded(contextParameter, bodyHolder.session)
+                            }
 
-                onActive {
-                    processChildren(anonymousFunction)
+                            for (valueParameter in anonymousFunction.valueParameters) {
+                                context.storeValueParameterIfNeeded(valueParameter, bodyHolder.session)
+                            }
+
+                            dumpContext(anonymousFunction, ContextKind.BODY)
+
+                            processList(anonymousFunction.contextParameters)
+                            processList(anonymousFunction.valueParameters)
+                            process(anonymousFunction.body)
+                        }
+
+                        processChildren(anonymousFunction)
+                    }
                 }
             }
         }
-
     }
 
     override fun visitAnonymousObject(anonymousObject: FirAnonymousObject) = withProcessor(anonymousObject) {
         dumpContext(anonymousObject, ContextKind.SELF)
 
-        processSignatureAnnotations(anonymousObject)
+        processAnnotations(anonymousObject)
 
-        onActiveBody {
+        onActive {
             processAnonymousObjectHeader(anonymousObject)
 
-            context.withAnonymousObject(anonymousObject, bodyHolder) {
+            context.withAnonymousObject(anonymousObject, holder = bodyHolder) {
                 dumpContext(anonymousObject, ContextKind.BODY)
-
-                onActive {
+                withLocalVariableHolder(onEnter = { enterClass(anonymousObject) }, onExit = { exitClass() }) {
                     processChildren(anonymousObject)
                 }
             }
         }
     }
 
-    override fun visitBlock(block: FirBlock) = withProcessor(block) {
+    override fun visitBlock(block: FirBlock) {
+        doVisitBlock(block)
+    }
+
+    /**
+     * @param isolateBlock whether to wrap the block into a [BodyResolveContext.forBlock]
+     */
+    private fun doVisitBlock(block: FirBlock, isolateBlock: Boolean = true) = withProcessor(block) {
         dumpContext(block, ContextKind.SELF)
 
-        onActiveBody {
-            context.forBlock(bodyHolder.session) {
-                processChildren(block)
-
-                dumpContext(block, ContextKind.BODY)
+        onActive {
+            if (isolateBlock) {
+                context.forBlock(bodyHolder.session) {
+                    processBlockBody(block)
+                }
+            } else {
+                processBlockBody(block)
             }
         }
     }
 
-    @ContextCollectorDsl
-    private fun Processor.processSignatureAnnotations(declaration: FirDeclaration) {
+    private fun Processor.processBlockBody(block: FirBlock) {
+        // Process all children so we can dump the body context
+        processChildren(block, checkIsActive = false)
+        dumpContext(block, ContextKind.BODY)
+    }
+
+    /**
+     * Iterates directly through annotations without any [context] adjustments.
+     *
+     * This function is needed in the case if special modification of [context] is required.
+     * In this case such adjustments have to be done before this function.
+     *
+     * [processAnnotations] should be used by default.
+     *
+     * @see processAnnotations
+     */
+    private fun Processor.processRawAnnotations(declaration: FirDeclaration) {
         for (annotation in declaration.annotations) {
-            onActive {
-                process(annotation)
-            }
+            process(annotation)
+        }
+    }
+
+    /**
+     * Processes [FirDeclaration.annotations] in the context of [declaration].
+     *
+     * @see org.jetbrains.kotlin.fir.resolve.transformers.plugin.FirAnnotationArgumentsTransformer
+     */
+    private fun Processor.processAnnotations(declaration: FirDeclaration) {
+        @OptIn(PrivateForInline::class)
+        context.withContainer(declaration) {
+            processRawAnnotations(declaration)
         }
     }
 
@@ -834,37 +1242,115 @@ private class ContextCollectorVisitor(
         }
     }
 
-    private class Processor(private val delegate: FirVisitorVoid) {
+    private inner class Processor(private val delegate: FirVisitorVoid) {
         private val elementsToSkip = HashSet<FirElement>()
 
-        @ContextCollectorDsl
         fun process(element: FirElement?) {
-            if (element != null) {
+            if (isActive && element != null) {
                 element.accept(delegate)
                 elementsToSkip += element
             }
         }
 
-        @ContextCollectorDsl
+        fun <T : FirElement?> process(element: T?, customVisit: (T & Any) -> Unit) {
+            if (element != null) {
+                customVisit(element)
+                elementsToSkip += element
+            }
+        }
+
         fun processList(elements: Collection<FirElement>) {
             for (element in elements) {
+                if (!isActive) {
+                    break
+                }
                 process(element)
                 elementsToSkip += element
             }
         }
 
-        @ContextCollectorDsl
-        fun processChildren(element: FirElement) {
-            val visitor = FilteringVisitor(delegate, elementsToSkip)
+        fun skip(element: FirElement) {
+            elementsToSkip += element
+        }
+
+        fun processChildren(element: FirElement, checkIsActive: Boolean = true) {
+            if (checkIsActive && !isActive) {
+                return
+            }
+            val visitor = FilteringVisitor(delegate, elementsToSkip, checkIsActive)
             element.acceptChildren(visitor)
         }
     }
 
-    private class FilteringVisitor(val delegate: FirVisitorVoid, val elementsToSkip: Set<FirElement>) : FirVisitorVoid() {
+    private inner class FilteringVisitor(
+        val delegate: FirVisitorVoid,
+        val elementsToSkip: Set<FirElement>,
+        val checkIsActive: Boolean,
+    ) : FirVisitorVoid() {
         override fun visitElement(element: FirElement) {
+            if (checkIsActive && !isActive) {
+                return
+            }
+
             if (element !in elementsToSkip) {
                 element.accept(delegate)
             }
+        }
+    }
+
+    /**
+     * Analyze the body of the given declaration, unless the caller asked to avoid it by setting [shouldTriggerBodyAnalysis], and
+     * we can verify that at least some part of the declaration's body is already analyzed.
+     */
+    private fun FirDeclaration.performBodyAnalysis() {
+        if (!shouldTriggerBodyAnalysis && partialBodyAnalysisState != null) {
+            // The declaration body is partially resolved as the caller guaranteed. The check is optimistic.
+            return
+        }
+
+        lazyResolveToPhase(FirResolvePhase.BODY_RESOLVE)
+    }
+
+    /**
+     * Visit the already resolved parts of the body.
+     */
+    @OptIn(CfgInternals::class)
+    private fun Processor.processBody(declaration: FirDeclaration) {
+        if (!isActive) {
+            return
+        }
+
+        val snapshot = declaration.partialBodyAnalysisState?.analysisStateSnapshot
+        if (snapshot != null) {
+            context.forBlock(bodyHolder.session) {
+                context.dataFlowAnalyzerContext.variableAssignmentAnalyzer
+                    .initializeForContextCollectionOnPartiallyResolvedBody(snapshot.dataFlowAnalyzerContext.variableAssignmentAnalyzer)
+
+                for (statement in snapshot.result.statements) {
+                    statement.accept(this@ContextCollectorVisitor)
+                    if (!isActive) {
+                        break
+                    }
+                }
+            }
+
+            return
+        }
+
+        process(declaration.body)
+    }
+
+    @OptIn(CfgInternals::class)
+    private inline fun withLocalVariableHolder(
+        onEnter: FirLocalVariableAssignmentAnalyzer.() -> Unit,
+        onExit: FirLocalVariableAssignmentAnalyzer.() -> Unit,
+        block: () -> Unit
+    ) {
+        onEnter(context.dataFlowAnalyzerContext.variableAssignmentAnalyzer)
+        try {
+            block()
+        } finally {
+            onExit(context.dataFlowAnalyzerContext.variableAssignmentAnalyzer)
         }
     }
 
@@ -896,13 +1382,4 @@ private class ContextCollectorVisitor(
             block()
         }
     }
-
-    private inline fun onActiveBody(block: () -> Unit) {
-        if (isActive || shouldCollectBodyContext) {
-            block()
-        }
-    }
 }
-
-@DslMarker
-private annotation class ContextCollectorDsl

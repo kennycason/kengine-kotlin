@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 annotation class Anno(val position: String)
 
 interface OriginalInterface {
@@ -8,3 +8,6 @@ interface OriginalInterface {
 
     @Anno("dangling $prop")<!SYNTAX!><!>
 }
+
+/* GENERATED_FIR_TAGS: annotationDeclaration, companionObject, const, integerLiteral, interfaceDeclaration,
+objectDeclaration, primaryConstructor, propertyDeclaration, stringLiteral */

@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "GC.hpp"
+#include "gc/GC.hpp"
 
 namespace kotlin::gc {
 
@@ -13,7 +13,7 @@ class GC::Impl {};
 class GC::ThreadData::Impl {};
 
 namespace barriers {
-class SpecialRefReleaseGuard::Impl {};
+class ExternalRCRefReleaseGuard::Impl {};
 }
 
 } // namespace kotlin::gc

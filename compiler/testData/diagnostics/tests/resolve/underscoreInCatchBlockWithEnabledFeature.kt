@@ -1,4 +1,4 @@
-// LANGUAGE: +ForbidReferencingToUnderscoreNamedParameterOfCatchBlock
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_VARIABLE -UNUSED_ANONYMOUS_PARAMETER -UNUSED_EXPRESSION
 // FULL_JDK
 
@@ -6,7 +6,7 @@ fun foo() {
     try {
         TODO()
     } catch (_: Exception) {
-        <!UNRESOLVED_REFERENCE!>`_`<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>stackTrace<!>
+        <!UNRESOLVED_REFERENCE!>`_`<!>.stackTrace
     }
     try {
         TODO()
@@ -28,7 +28,7 @@ fun foo() {
             }
         }
     } catch (_: Exception) {
-        <!UNRESOLVED_REFERENCE!>`_`<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>stackTrace<!>
+        <!UNRESOLVED_REFERENCE!>`_`<!>.stackTrace
         val y1 = <!UNRESOLVED_REFERENCE!>_<!>
         val y2 = (<!UNRESOLVED_REFERENCE!>`_`<!>)
     }
@@ -38,7 +38,7 @@ fun foo() {
         try {
             TODO()
         } catch (x: Exception) {
-            <!UNRESOLVED_REFERENCE!>`_`<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>stackTrace<!>
+            <!UNRESOLVED_REFERENCE!>`_`<!>.stackTrace
         }
     }
     val boo1 = { `_`: Exception ->
@@ -52,7 +52,11 @@ fun foo() {
         try {
             TODO()
         } catch (x: Exception) {
-            <!UNRESOLVED_REFERENCE!>`_`<!>.<!DEBUG_INFO_MISSING_UNRESOLVED!>stackTrace<!>
+            <!UNRESOLVED_REFERENCE!>`_`<!>.stackTrace
         }
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, functionDeclaration, inner, integerLiteral, javaProperty,
+lambdaLiteral, localClass, localFunction, localProperty, primaryConstructor, propertyDeclaration, tryExpression,
+unnamedLocalVariable */

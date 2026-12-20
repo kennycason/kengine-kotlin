@@ -1,15 +1,14 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.builder
 
 import com.intellij.psi.PsiElement
-import com.intellij.psi.tree.IElementType
 import org.jetbrains.kotlin.*
-import org.jetbrains.kotlin.KtNodeTypes.*
 import org.jetbrains.kotlin.builtins.StandardNames
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.EffectiveVisibility
 import org.jetbrains.kotlin.descriptors.Modality
@@ -20,179 +19,395 @@ import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.builder.*
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.declarations.impl.FirResolvedDeclarationStatusImpl
-import org.jetbrains.kotlin.fir.declarations.utils.*
+import org.jetbrains.kotlin.fir.declarations.utils.addDeclaration
+import org.jetbrains.kotlin.fir.declarations.utils.componentFunctionSymbol
+import org.jetbrains.kotlin.fir.declarations.utils.isCompanion
+import org.jetbrains.kotlin.fir.declarations.utils.isConst
+import org.jetbrains.kotlin.fir.declarations.utils.isReplSnippetDeclaration
+import org.jetbrains.kotlin.fir.declarations.utils.replSnippetDelegatedPropertyCopies
+import org.jetbrains.kotlin.fir.declarations.utils.visibility
 import org.jetbrains.kotlin.fir.diagnostics.*
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.expressions.builder.*
+import org.jetbrains.kotlin.fir.extensions.extensionService
+import org.jetbrains.kotlin.fir.references.builder.buildExplicitSuperReference
 import org.jetbrains.kotlin.fir.references.builder.buildImplicitThisReference
 import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
 import org.jetbrains.kotlin.fir.references.builder.buildSimpleNamedReference
+import org.jetbrains.kotlin.fir.scopes.FirScopeProvider
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.builder.buildErrorTypeRef
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
-import org.jetbrains.kotlin.fir.types.impl.ConeClassLikeTypeImpl
-import org.jetbrains.kotlin.fir.types.impl.ConeTypeParameterTypeImpl
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitBuiltinTypeRef
-import org.jetbrains.kotlin.lexer.KtTokens.*
+import org.jetbrains.kotlin.fir.types.impl.FirImplicitTypeRefImplWithoutSource
+import org.jetbrains.kotlin.fir.types.impl.ResolvedImplicitTypeRef
 import org.jetbrains.kotlin.name.*
 import org.jetbrains.kotlin.parsing.*
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.utils.hasIllegallyPositionedUnderscore
+import org.jetbrains.kotlin.psi.utils.parseNumericLiteral
 import org.jetbrains.kotlin.types.ConstantValueKind
 import org.jetbrains.kotlin.util.OperatorNameConventions
 import org.jetbrains.kotlin.utils.exceptions.ExceptionAttachmentBuilder
 import org.jetbrains.kotlin.utils.exceptions.errorWithAttachment
+import org.jetbrains.kotlin.utils.exceptions.requireWithAttachment
 import org.jetbrains.kotlin.utils.exceptions.withPsiEntry
 
-//T can be either PsiElement, or LighterASTNode
-abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context: Context<T> = Context()) {
-    val baseModuleData: FirModuleData = baseSession.moduleData
+/**
+ * Abstract class for all FIR builders.
+ *
+ * [Node] can be either PsiElement, LighterASTNode or LightNode
+ * [Type] can be either IElementType or SyntaxElementType
+ */
+abstract class AbstractRawFirBuilder<Node : Any, Type : Any>(
+    val baseSession: FirSession,
+    val context: Context<Node> = Context(),
+) {
+    companion object {
+        fun firScriptName(fileName: String): Name = Name.special("<script-$fileName>")
+        fun firSnippetName(fileName: String): Name = Name.special("<snippet-$fileName>")
+    }
 
-    abstract fun T.toFirSourceElement(kind: KtFakeSourceElementKind? = null): KtSourceElement
+    protected val baseModuleData: FirModuleData = baseSession.moduleData
 
+    protected val implicitType: FirImplicitTypeRef = FirImplicitTypeRefImplWithoutSource
     protected val implicitUnitType: FirImplicitBuiltinTypeRef = baseSession.builtinTypes.unitType
     protected val implicitAnyType: FirImplicitBuiltinTypeRef = baseSession.builtinTypes.anyType
+    protected val implicitRichErrorType: FirImplicitBuiltinTypeRef = baseSession.builtinTypes.richErrorType
     protected val implicitEnumType: FirImplicitBuiltinTypeRef = baseSession.builtinTypes.enumType
     protected val implicitAnnotationType: FirImplicitBuiltinTypeRef = baseSession.builtinTypes.annotationType
 
-    abstract val T.elementType: IElementType
-    abstract val T.asText: String
-    abstract val T.unescapedValue: String
-    abstract fun T.getReferencedNameAsName(): Name
-    abstract fun T.getLabelName(): String?
-    abstract fun T.getExpressionInParentheses(): T?
-    abstract fun T.getAnnotatedExpression(): T?
-    abstract fun T.getLabeledExpression(): T?
-    abstract fun T.getChildNodeByType(type: IElementType): T?
-    abstract val T?.receiverExpression: T?
-    abstract val T?.selectorExpression: T?
-    abstract val T?.arrayExpression: T?
-    abstract val T?.indexExpressions: List<T>?
-    abstract val T.isVararg: Boolean
+    protected val imitateLambdaSuspendModifier: Boolean =
+        baseSession.languageVersionSettings.supportsFeature(LanguageFeature.ParseLambdaWithSuspendModifier)
 
-    /**** Class name utils ****/
-    inline fun <T> withChildClassName(
-        name: Name,
-        isExpect: Boolean,
-        forceLocalContext: Boolean = false,
-        l: () -> T,
-    ): T = when {
-        forceLocalContext -> withForcedLocalContext {
-            withChildClassNameRegardlessLocalContext(name, isExpect, l)
+    private val nameBasedDestructuringShortFormEnabled: Boolean =
+        baseSession.languageVersionSettings.supportsFeature(LanguageFeature.EnableNameBasedDestructuringShortForm)
+
+    protected val isDirectlyInsideCompanionBlock: Boolean
+        get() = context.currentCompanionBlockOwnerOrNull.let { it != null && it == context.containerSymbolIfAny }
+
+    abstract fun Node.toFirSourceElement(kind: KtFakeSourceElementKind? = null): KtSourceElement
+    abstract val Node.elementType: Type
+    abstract val Node.asText: String
+
+    protected abstract fun Node.isStringInterpolationPrefixOrQuote(): Boolean
+    protected abstract fun Node.isLiteralStringTemplateEntry(): Boolean
+    protected abstract fun Node.isEscapeStringTemplateEntry(): Boolean
+    protected abstract fun Node.isShortOrLongStringTemplateEntry(): Boolean
+
+    protected abstract fun Node.getLabelName(): String?
+
+    abstract val Node.receiverExpression: Node?
+    abstract val Node.selectorExpression: Node?
+    abstract val Node.indexExpressions: List<Node>?
+    protected abstract val Node.arrayExpression: Node?
+    protected abstract val Node.isVararg: Boolean
+
+    protected abstract fun Node.getExpressionInParentheses(): Node?
+    protected abstract fun Node.getAnnotatedExpression(): Node?
+    protected abstract fun Node.getLabeledExpression(): Node?
+
+    protected abstract fun Type.toConstantValueKind(): ConstantValueKind?
+
+    protected abstract fun Node.unwrap(): Node?
+    protected abstract fun Node.isArrayAccessExpression(): Boolean
+    protected abstract fun Node.isSafeAccessExpression(): Boolean
+
+    abstract fun convertScript(
+        script: Node,
+        scriptSource: KtSourceElement,
+        fileName: String,
+        setup: FirScriptBuilder.() -> Unit,
+    ): FirScript
+
+    protected abstract fun convertReplSnippet(
+        script: Node,
+        scriptSource: KtSourceElement,
+        fileName: String,
+        snippetSetup: FirReplSnippetBuilder.() -> Unit,
+        functionBodySetup: FirBlockBuilder.() -> Unit,
+        statementsSetup: MutableList<FirElement>.() -> Unit,
+    ): FirReplSnippet
+
+    protected fun buildLabel(rawName: String, source: KtSourceElement): FirLabel {
+        val firLabel = buildLabel {
+            name = KtPsiUtil.unquoteIdentifier(rawName)
+            this.source = source
         }
-        else -> {
-            withChildClassNameRegardlessLocalContext(name, isExpect, l)
+
+        return firLabel
+    }
+
+    protected fun Node.toDelegatedSelfType(firClass: FirRegularClassBuilder): FirResolvedTypeRef =
+        toDelegatedSelfType(firClass.typeParameters, firClass.symbol)
+
+    protected fun Node.toDelegatedSelfType(firObject: FirAnonymousObjectBuilder): FirResolvedTypeRef =
+        toDelegatedSelfType(firObject.typeParameters, firObject.symbol)
+
+    protected fun Node.toDelegatedSelfType(typeParameters: List<FirTypeParameterRef>, symbol: FirClassLikeSymbol<*>): FirResolvedTypeRef {
+        return buildResolvedTypeRef {
+            source = this@toDelegatedSelfType.toFirSourceElement(KtFakeSourceElementKind.ClassSelfTypeRef)
+            coneType = ConeClassLikeTypeImpl(
+                symbol.toLookupTag(),
+                typeParameters.map { ConeTypeParameterType(it.symbol.toLookupTag(), false) }.toTypedArray(),
+                false
+            )
         }
     }
 
-    inline fun <T> withChildClassNameRegardlessLocalContext(
-        name: Name,
-        isExpect: Boolean,
-        l: () -> T,
-    ): T {
-        context.className = context.className.child(name)
-        val previousIsExpect = context.containerIsExpect
-        context.containerIsExpect = previousIsExpect || isExpect
-        val dispatchReceiversNumber = context.dispatchReceiverTypesStack.size
-        return try {
-            l()
-        } finally {
-            require(context.dispatchReceiverTypesStack.size <= dispatchReceiversNumber + 1) {
-                "Wrong number of ${context.dispatchReceiverTypesStack.size}"
+    protected fun isImplicitlyActual(status: FirDeclarationStatus, classKind: ClassKind): Boolean {
+        return status.isActual && (status.isInline || status.isValue || classKind == ClassKind.ANNOTATION_CLASS)
+    }
+
+    protected fun configureScriptDestructuringDeclarationEntry(declaration: FirVariable, container: FirVariable) {
+        (declaration as FirProperty).destructuringDeclarationContainerVariable = container.symbol
+    }
+
+    protected fun createNoTypeForParameterTypeRef(parameterSource: KtSourceElement): FirErrorTypeRef {
+        return buildErrorTypeRef {
+            source = parameterSource
+            diagnostic = ConeSimpleDiagnostic("No type for parameter", DiagnosticKind.ValueParameterWithNoTypeAnnotation)
+        }
+    }
+
+    protected fun convertValueParameterName(
+        safeName: Name,
+        valueParameterDeclaration: ValueParameterDeclaration,
+        rawName: () -> String?,
+    ): Name {
+        return when (valueParameterDeclaration) {
+            ValueParameterDeclaration.LAMBDA if (rawName() == "_")
+                -> SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
+            ValueParameterDeclaration.CATCH, ValueParameterDeclaration.CONTEXT_PARAMETER
+                -> if (safeName.asString() == "_") SpecialNames.UNDERSCORE_FOR_UNUSED_VAR else safeName
+            else -> safeName
+        }
+    }
+
+    enum class ValueParameterDeclaration(val shouldExplicitParameterTypeBePresent: Boolean, val isAnnotationOwner: Boolean) {
+        FUNCTION(shouldExplicitParameterTypeBePresent = true, isAnnotationOwner = true),
+        CATCH(shouldExplicitParameterTypeBePresent = true, isAnnotationOwner = false),
+        PRIMARY_CONSTRUCTOR(shouldExplicitParameterTypeBePresent = true, isAnnotationOwner = false),
+        SETTER(shouldExplicitParameterTypeBePresent = false, isAnnotationOwner = false),
+        LAMBDA(shouldExplicitParameterTypeBePresent = false, isAnnotationOwner = false),
+        FOR_LOOP(shouldExplicitParameterTypeBePresent = false, isAnnotationOwner = false),
+        CONTEXT_PARAMETER(shouldExplicitParameterTypeBePresent = true, isAnnotationOwner = true),
+    }
+
+    protected fun constructorTypeParametersFromConstructedClass(ownerTypeParameters: List<FirTypeParameterRef>): List<FirTypeParameterRef> {
+        return ownerTypeParameters.mapNotNull {
+            val declaredTypeParameter = (it as? FirTypeParameter) ?: return@mapNotNull null
+            buildConstructedClassTypeParameterRef {
+                source = declaredTypeParameter.symbol.source?.fakeElement(KtFakeSourceElementKind.ConstructorTypeParameter)
+                symbol = declaredTypeParameter.symbol
             }
+        }
+    }
 
-            if (context.dispatchReceiverTypesStack.size > dispatchReceiversNumber) {
-                context.dispatchReceiverTypesStack.removeAt(context.dispatchReceiverTypesStack.lastIndex)
+    protected fun createErrorConstructorBuilder(diagnostic: ConeDiagnostic): FirErrorPrimaryConstructorBuilder =
+        FirErrorPrimaryConstructorBuilder().apply { this.diagnostic = diagnostic }
+
+    protected fun buildErrorNonLocalDestructuringDeclaration(
+        source: KtSourceElement,
+        initializer: FirExpression?,
+        baseModuleData: FirModuleData,
+        extractAnnotationsTo: (FirAnnotationContainerBuilder) -> Unit,
+    ): FirErrorProperty = buildErrorProperty {
+        this.source = source
+        moduleData = baseModuleData
+        origin = FirDeclarationOrigin.Source
+        name = Name.special("<destructuring>")
+        diagnostic = ConeDestructuringDeclarationsOnTopLevel
+        symbol = FirErrorPropertySymbol(diagnostic)
+        context.withContainerSymbol(symbol) {
+            extractAnnotationsTo(this)
+        }
+
+        this.initializer = initializer ?: buildErrorExpression {
+            this.source = source
+            diagnostic = ConeSyntaxDiagnostic("Initializer required for destructuring declaration")
+        }
+    }
+
+    protected fun buildExpressionHandlingLabelErrors(
+        element: FirElement?,
+        elementSource: KtSourceElement,
+        forbiddenLabelKind: ForbiddenLabelKind?,
+        forbiddenLabelSource: KtSourceElement?,
+    ): FirElement {
+        if (element == null) return buildErrorExpression(
+            elementSource,
+            ConeSyntaxDiagnostic("Empty label")
+        )
+        if (forbiddenLabelKind == null) return element
+
+        require(forbiddenLabelSource != null)
+        return buildErrorExpression {
+            this.source = element.source
+            this.expression = element as? FirExpression
+            this.nonExpressionElement = element.takeUnless { it is FirExpression }
+            diagnostic = when (forbiddenLabelKind) {
+                ForbiddenLabelKind.UNDERSCORE_IS_RESERVED -> ConeUnderscoreIsReserved(forbiddenLabelSource)
+                ForbiddenLabelKind.MULTIPLE_LABEL -> ConeMultipleLabelsAreForbidden(forbiddenLabelSource)
             }
-
-            context.className = context.className.parent()
-            context.containerIsExpect = previousIsExpect
         }
     }
 
-    inline fun <R> withForcedLocalContext(block: () -> R): R {
-        val oldForcedLocalContext = context.inLocalContext
-        context.inLocalContext = true
-        val oldClassNameBeforeLocalContext = context.classNameBeforeLocalContext
-        if (!oldForcedLocalContext) {
-            context.classNameBeforeLocalContext = context.className
+    protected fun convertUnaryPlusMinusCallOnIntegerLiteralIfNecessary(
+        source: Node,
+        receiver: FirExpression,
+        operationName: Name?,
+    ): FirExpression? {
+        if (receiver !is FirLiteralExpression) return null
+        if (receiver.kind != ConstantValueKind.IntegerLiteral) return null
+
+        val convertedValue = when (operationName) {
+            OperatorNameConventions.UNARY_MINUS -> -(receiver.value as Long)
+            OperatorNameConventions.UNARY_PLUS -> receiver.value as Long
+            else -> return null
         }
-        val oldClassName = context.className
-        context.className = FqName.ROOT
-        return try {
-            block()
-        } finally {
-            context.classNameBeforeLocalContext = oldClassNameBeforeLocalContext
-            context.inLocalContext = oldForcedLocalContext
-            context.className = oldClassName
+
+        return buildLiteralExpression(
+            source.toFirSourceElement(),
+            ConstantValueKind.IntegerLiteral,
+            convertedValue,
+            setType = false
+        )
+    }
+
+    protected fun convertFirSelector(
+        firSelector: FirQualifiedAccessExpression,
+        source: KtSourceElement?,
+        receiver: FirExpression,
+    ): FirQualifiedAccessExpression {
+        return if (firSelector is FirImplicitInvokeCall) {
+            buildImplicitInvokeCall {
+                this.source = source
+                annotations.addAll(firSelector.annotations)
+                typeArguments.addAll(firSelector.typeArguments)
+                explicitReceiver = firSelector.explicitReceiver
+                argumentList = buildArgumentList {
+                    arguments.add(receiver)
+                    arguments.addAll(firSelector.arguments)
+                }
+                isCallWithExplicitReceiver = true
+                calleeReference = firSelector.calleeReference
+            }
+        } else {
+            firSelector.replaceExplicitReceiver(receiver)
+            @OptIn(FirImplementationDetail::class)
+            firSelector.replaceSource(source)
+            firSelector
         }
     }
 
-    fun registerSelfType(selfType: FirResolvedTypeRef) {
+    protected fun List<Node?>.toInterpolatingCall(
+        base: Node,
+        convertTemplateEntry: Node?.(String) -> Collection<FirExpression>,
+        prefix: () -> String,
+    ): FirExpression {
+        return buildStringConcatenationCall {
+            val sb = StringBuilder()
+            var hasExpressions = false
+            argumentList = buildArgumentList {
+                L@ for (entry in this@toInterpolatingCall) {
+                    if (entry == null) continue
+                    when {
+                        entry.isStringInterpolationPrefixOrQuote() -> continue@L
+                        entry.isLiteralStringTemplateEntry() -> {
+                            sb.append(entry.asText)
+                            arguments += buildLiteralExpression(
+                                entry.toFirSourceElement(), ConstantValueKind.String, entry.asText, setType = false
+                            )
+                        }
+                        entry.isEscapeStringTemplateEntry() -> {
+                            val entryText = entry.asText
+                            val characterWithDiagnostic = escapedStringToCharacter(entryText)
+                            val unescapedCharacter = characterWithDiagnostic.value
+                            if (unescapedCharacter != null) {
+                                sb.append(unescapedCharacter)
+                            }
+
+                            arguments += buildConstOrErrorExpression(
+                                entry.toFirSourceElement(),
+                                ConstantValueKind.String,
+                                unescapedCharacter?.toString(),
+                                "character",
+                                entryText,
+                                characterWithDiagnostic.getDiagnostic() ?: DiagnosticKind.IllegalConstExpression
+                            )
+                        }
+                        entry.isShortOrLongStringTemplateEntry() -> {
+                            hasExpressions = true
+                            val expressions = entry.convertTemplateEntry("Incorrect template argument")
+                            if (expressions.isNotEmpty()) {
+                                arguments += expressions
+                            } else {
+                                arguments += buildErrorExpression {
+                                    source = entry.toFirSourceElement()
+                                    diagnostic = ConeSyntaxDiagnostic("Incorrect template argument")
+                                }
+                            }
+                        }
+                        else -> {
+                            hasExpressions = true
+                            arguments += buildErrorExpression {
+                                source = entry.toFirSourceElement()
+                                diagnostic = ConeSyntaxDiagnostic("Incorrect template entry: ${entry.asText}")
+                            }
+                        }
+                    }
+                }
+            }
+            source = base.toFirSourceElement()
+            interpolationPrefix = prefix()
+            // Fast-pass if there is no errors and non-const string expressions
+            if (!hasExpressions && !argumentList.arguments.any { it is FirErrorExpression })
+                return buildLiteralExpression(
+                    source,
+                    ConstantValueKind.String,
+                    sb.toString(),
+                    setType = false,
+                    prefix = interpolationPrefix.takeIf { it.isNotEmpty() }
+                )
+        }
+    }
+
+    fun destructuringKindOf(hasSquareBrackets: Boolean, isFullForm: Boolean): DestructuringKind {
+        return when {
+            hasSquareBrackets -> DestructuringKind.PositionalWithSquareBrackets
+            isFullForm || nameBasedDestructuringShortFormEnabled -> DestructuringKind.NameBased
+            else -> DestructuringKind.PositionalWithParentheses
+        }
+    }
+
+    protected fun registerSelfType(selfType: FirResolvedTypeRef) {
         context.dispatchReceiverTypesStack.add(selfType.coneType as ConeClassLikeType)
     }
 
-    protected inline fun <T> withCapturedTypeParameters(
-        status: Boolean,
-        declarationSource: KtSourceElement? = null,
-        currentFirTypeParameters: List<FirTypeParameterRef>,
+    inline fun <T> withContainerReplSymbol(
+        symbol: FirReplSnippetSymbol,
         block: () -> T,
     ): T {
-        addCapturedTypeParameters(status, declarationSource, currentFirTypeParameters)
+        require(context.containingReplSymbol == null) { "Nested snippets are not supported" }
+        context.containingReplSymbol = symbol
         return try {
             block()
         } finally {
-            context.popFirTypeParameters()
+            context.containingReplSymbol = null
         }
     }
+
+    protected fun currentDispatchReceiverType(): ConeClassLikeType? = currentDispatchReceiverType(context)
 
     /**
-     * @param isLocal if true [symbol] will be ignored
-     *
-     * @see Context.containerSymbol
-     * @see Context.pushContainerSymbol
-     * @see Context.popContainerSymbol
+     * @return second from the end dispatch receiver. For the inner class constructor, it would be the outer class.
      */
-    inline fun <T> withContainerSymbol(
-        symbol: FirBasedSymbol<*>,
-        isLocal: Boolean = false,
-        block: () -> T,
-    ): T {
-        if (!isLocal) {
-            context.pushContainerSymbol(symbol)
-        }
-
-        return try {
-            block()
-        } finally {
-            if (!isLocal) {
-                context.popContainerSymbol(symbol)
-            }
-        }
-    }
-
-    inline fun <T> withContainerScriptSymbol(
-        symbol: FirScriptSymbol,
-        block: () -> T,
-    ): T {
-        require(context.containingScriptSymbol == null) { "Nested scripts are not supported" }
-        context.containingScriptSymbol = symbol
-        context.pushContainerSymbol(symbol)
-        return try {
-            block()
-        } finally {
-            context.popContainerSymbol(symbol)
-            context.containingScriptSymbol = null
-        }
-    }
-
-    protected open fun addCapturedTypeParameters(
-        status: Boolean,
-        declarationSource: KtSourceElement?,
-        currentFirTypeParameters: List<FirTypeParameterRef>,
-    ) {
-        context.pushFirTypeParameters(status, currentFirTypeParameters)
+    protected fun dispatchReceiverForInnerClassConstructor(): ConeClassLikeType? {
+        val dispatchReceivers = context.dispatchReceiverTypesStack
+        return dispatchReceivers.getOrNull(dispatchReceivers.lastIndex - 1)
     }
 
     fun callableIdForName(name: Name): CallableId =
@@ -220,17 +435,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
             else -> CallableId(context.packageFqName, context.className, name)
         }
 
-    fun currentDispatchReceiverType(): ConeClassLikeType? = currentDispatchReceiverType(context)
-
-    /**
-     * @return second from the end dispatch receiver. For the inner class constructor it would be the outer class.
-     */
-    protected fun dispatchReceiverForInnerClassConstructor(): ConeClassLikeType? {
-        val dispatchReceivers = context.dispatchReceiverTypesStack
-        return dispatchReceivers.getOrNull(dispatchReceivers.lastIndex - 1)
-    }
-
-    fun callableIdForClassConstructor(): CallableId {
+    protected fun callableIdForClassConstructor(): CallableId {
         val packageName = if (context.inLocalContext) {
             CallableId.PACKAGE_FQ_NAME_FOR_LOCAL
         } else {
@@ -246,11 +451,11 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
 
 
     /**** Function utils ****/
-    fun <T> MutableList<T>.removeLast(): T {
+    protected fun <T> MutableList<T>.removeLast(): T {
         return removeAt(size - 1)
     }
 
-    fun <T> MutableList<T>.pop(): T? {
+    protected fun <T> MutableList<T>.pop(): T? {
         val result = lastOrNull()
         if (result != null) {
             removeAt(size - 1)
@@ -258,7 +463,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         return result
     }
 
-    fun FirExpression.toReturn(
+    protected fun FirExpression.toReturn(
         baseSource: KtSourceElement? = source,
         labelName: String? = null,
         fromKtReturnExpression: Boolean = false,
@@ -302,46 +507,16 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         }
     }
 
-    fun T?.toDelegatedSelfType(firClass: FirRegularClassBuilder): FirResolvedTypeRef =
-        toDelegatedSelfType(firClass.typeParameters, firClass.symbol)
+    protected fun FirLoopBuilder.prepareTarget(firLabelUser: Any): FirLoopTarget = prepareTarget(context.getLastLabel(firLabelUser))
 
-    fun T?.toDelegatedSelfType(firObject: FirAnonymousObjectBuilder): FirResolvedTypeRef =
-        toDelegatedSelfType(firObject.typeParameters, firObject.symbol)
-
-    protected fun T?.toDelegatedSelfType(typeParameters: List<FirTypeParameterRef>, symbol: FirClassLikeSymbol<*>): FirResolvedTypeRef {
-        return buildResolvedTypeRef {
-            source = this@toDelegatedSelfType?.toFirSourceElement(KtFakeSourceElementKind.ClassSelfTypeRef)
-            coneType = ConeClassLikeTypeImpl(
-                symbol.toLookupTag(),
-                typeParameters.map { ConeTypeParameterTypeImpl(it.symbol.toLookupTag(), false) }.toTypedArray(),
-                false
-            )
-        }
-    }
-
-    fun constructorTypeParametersFromConstructedClass(ownerTypeParameters: List<FirTypeParameterRef>): List<FirTypeParameterRef> {
-        return ownerTypeParameters.mapNotNull {
-            val declaredTypeParameter = (it as? FirTypeParameter) ?: return@mapNotNull null
-            buildConstructedClassTypeParameterRef {
-                source = declaredTypeParameter.symbol.source?.fakeElement(KtFakeSourceElementKind.ConstructorTypeParameter)
-                symbol = declaredTypeParameter.symbol
-            }
-        }
-    }
-
-    fun createErrorConstructorBuilder(diagnostic: ConeDiagnostic): FirErrorPrimaryConstructorBuilder =
-        FirErrorPrimaryConstructorBuilder().apply { this.diagnostic = diagnostic }
-
-    fun FirLoopBuilder.prepareTarget(firLabelUser: Any): FirLoopTarget = prepareTarget(context.getLastLabel(firLabelUser))
-
-    fun FirLoopBuilder.prepareTarget(label: FirLabel?): FirLoopTarget {
+    private fun FirLoopBuilder.prepareTarget(label: FirLabel?): FirLoopTarget {
         this.label = label
         val target = FirLoopTarget(label?.name)
         context.firLoopTargets += target
         return target
     }
 
-    fun FirLoopBuilder.configure(target: FirLoopTarget, generateBlock: () -> FirBlock): FirLoop {
+    protected fun FirLoopBuilder.configure(target: FirLoopTarget, generateBlock: () -> FirBlock): FirLoop {
         block = generateBlock()
         val loop = build()
         val stackTopTarget = context.firLoopTargets.removeLast()
@@ -352,7 +527,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         return loop
     }
 
-    fun FirLoopJumpBuilder.bindLabel(expression: T): FirLoopJumpBuilder {
+    protected fun FirLoopJumpBuilder.bindLabel(expression: Node): FirLoopJumpBuilder {
         val labelName = expression.getLabelName()
         val lastLoopTarget = context.firLoopTargets.lastOrNull()
         val sourceElement = expression.toFirSourceElement()
@@ -387,7 +562,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         return this
     }
 
-    fun generateConstantExpressionByLiteral(expression: T): FirExpression {
+    protected fun generateConstantExpressionByLiteral(expression: Node): FirExpression {
         val type = expression.elementType
         val text: String = expression.asText
         val sourceElement = expression.toFirSourceElement()
@@ -399,18 +574,19 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
             }
         }
 
-        val convertedText: Any? = when (type) {
-            INTEGER_CONSTANT, FLOAT_CONSTANT -> when {
-                hasIllegalUnderscore(text, type) -> return reportIncorrectConstant(DiagnosticKind.IllegalUnderscore)
-                else -> parseNumericLiteral(text, type)
+        val constantKind = type.toConstantValueKind()
+        val convertedText: Any? = when (constantKind) {
+            ConstantValueKind.Int, ConstantValueKind.Float -> when {
+                text.hasIllegalUnderscore(constantKind) -> return reportIncorrectConstant(DiagnosticKind.IllegalUnderscore)
+                else -> text.parseNumericLiteral(constantKind)
             }
-            BOOLEAN_CONSTANT -> parseBoolean(text)
+            ConstantValueKind.Boolean -> parseBoolean(text)
             else -> null
         }
-        return when (type) {
-            INTEGER_CONSTANT -> {
+        return when (constantKind) {
+            ConstantValueKind.Int -> {
                 var diagnostic: DiagnosticKind = DiagnosticKind.IllegalConstExpression
-                val number: Long?
+                var number: Long?
 
                 val kind = when {
                     convertedText == null -> {
@@ -450,49 +626,59 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
                     }
                 }
 
+                if (hasLeadingZeros(text)) {
+                    diagnostic = DiagnosticKind.IntLiteralWithLeadingZeros
+                    number = null
+                }
+
                 buildConstOrErrorExpression(
                     sourceElement,
                     kind,
                     number,
-                    ConeSimpleDiagnostic("Incorrect integer literal: $text", diagnostic)
+                    "integer",
+                    text,
+                    diagnostic,
                 )
             }
-            FLOAT_CONSTANT ->
+            ConstantValueKind.Float ->
                 if (convertedText is Float) {
                     buildConstOrErrorExpression(
                         sourceElement,
                         ConstantValueKind.Float,
                         convertedText,
-                        ConeSimpleDiagnostic("Incorrect float: $text", DiagnosticKind.FloatLiteralOutOfRange)
+                        "float",
+                        text,
+                        DiagnosticKind.FloatLiteralOutOfRange,
                     )
                 } else {
                     buildConstOrErrorExpression(
                         sourceElement,
                         ConstantValueKind.Double,
                         convertedText as? Double,
-                        ConeSimpleDiagnostic("Incorrect double: $text", DiagnosticKind.FloatLiteralOutOfRange)
+                        "double",
+                        text,
+                        DiagnosticKind.FloatLiteralOutOfRange,
                     )
                 }
-            CHARACTER_CONSTANT -> {
+            ConstantValueKind.Char -> {
                 val characterWithDiagnostic = text.parseCharacter()
                 buildConstOrErrorExpression(
                     sourceElement,
                     ConstantValueKind.Char,
                     characterWithDiagnostic.value,
-                    ConeSimpleDiagnostic(
-                        "Incorrect character: $text",
-                        characterWithDiagnostic.getDiagnostic() ?: DiagnosticKind.IllegalConstExpression
-                    )
+                    "character",
+                    text,
+                    characterWithDiagnostic.getDiagnostic() ?: DiagnosticKind.IllegalConstExpression
                 )
             }
-            BOOLEAN_CONSTANT ->
+            ConstantValueKind.Boolean ->
                 buildLiteralExpression(
                     sourceElement,
                     ConstantValueKind.Boolean,
                     convertedText as Boolean,
                     setType = false
                 )
-            NULL ->
+            ConstantValueKind.Null ->
                 buildLiteralExpression(
                     sourceElement,
                     ConstantValueKind.Null,
@@ -506,121 +692,44 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         }
     }
 
-    protected fun ExceptionAttachmentBuilder.withSourceElementEntry(name: String, element: T?) {
+    private fun hasLeadingZeros(text: String): Boolean {
+        return text.length > 1 && text[0] == '0' && text[1].let { it.isDigit() || it == '_' }
+    }
+
+    protected fun ExceptionAttachmentBuilder.withSourceElementEntry(name: String, element: Node?) {
         when (element) {
             is PsiElement -> withPsiEntry(name, element)
             else -> withEntry(name, element) { it.asText }
         }
     }
 
-
-    fun convertUnaryPlusMinusCallOnIntegerLiteralIfNecessary(
-        source: T,
-        receiver: FirExpression,
-        operationToken: IElementType,
-    ): FirExpression? {
-        if (receiver !is FirLiteralExpression) return null
-        if (receiver.kind != ConstantValueKind.IntegerLiteral) return null
-        if (operationToken != PLUS && operationToken != MINUS) return null
-
-        val value = receiver.value as Long
-        val convertedValue = when (operationToken) {
-            MINUS -> -value
-            PLUS -> value
-            else -> error("Should not be here")
-        }
-
-        return buildLiteralExpression(
-            source.toFirSourceElement(),
-            ConstantValueKind.IntegerLiteral,
-            convertedValue,
-            setType = false
-        )
+    private fun String.hasIllegalUnderscore(kind: ConstantValueKind): Boolean {
+        return hasIllegallyPositionedUnderscore(this, isFloatingPoint = kind == ConstantValueKind.Float)
     }
 
-    fun Array<out T?>.toInterpolatingCall(
-        base: T,
-        getElementType: (T) -> IElementType = { it.elementType },
-        convertTemplateEntry: T?.(String) -> Collection<FirExpression>,
-        prefix: () -> String,
-    ): FirExpression {
-        return buildStringConcatenationCall {
-            val sb = StringBuilder()
-            var hasExpressions = false
-            argumentList = buildArgumentList {
-                L@ for (entry in this@toInterpolatingCall) {
-                    if (entry == null) continue
-                    when (getElementType(entry)) {
-                        INTERPOLATION_PREFIX, OPEN_QUOTE, CLOSING_QUOTE -> continue@L
-                        LITERAL_STRING_TEMPLATE_ENTRY -> {
-                            sb.append(entry.asText)
-                            arguments += buildLiteralExpression(
-                                entry.toFirSourceElement(), ConstantValueKind.String, entry.asText, setType = false
-                            )
-                        }
-                        ESCAPE_STRING_TEMPLATE_ENTRY -> {
-                            sb.append(entry.unescapedValue)
-                            val characterWithDiagnostic = escapedStringToCharacter(entry.asText)
-                            arguments += buildConstOrErrorExpression(
-                                entry.toFirSourceElement(),
-                                ConstantValueKind.String,
-                                characterWithDiagnostic.value?.toString(),
-                                ConeSimpleDiagnostic(
-                                    "Incorrect character: ${entry.asText}",
-                                    characterWithDiagnostic.getDiagnostic() ?: DiagnosticKind.IllegalConstExpression
-                                )
-                            )
-                        }
-                        SHORT_STRING_TEMPLATE_ENTRY, LONG_STRING_TEMPLATE_ENTRY -> {
-                            hasExpressions = true
-                            val expressions = entry.convertTemplateEntry("Incorrect template argument")
-                            if (expressions.isNotEmpty()) {
-                                arguments += expressions
-                            } else {
-                                arguments += buildErrorExpression {
-                                    source = entry.toFirSourceElement()
-                                    diagnostic = ConeSyntaxDiagnostic("Incorrect template argument")
-                                }
-                            }
-                        }
-                        else -> {
-                            hasExpressions = true
-                            arguments += buildErrorExpression {
-                                source = entry.toFirSourceElement()
-                                diagnostic = ConeSyntaxDiagnostic("Incorrect template entry: ${entry.asText}")
-                            }
-                        }
-                    }
-                }
-            }
-            source = base?.toFirSourceElement()
-            interpolationPrefix = prefix()
-            // Fast-pass if there is no errors and non-const string expressions
-            if (!hasExpressions && !argumentList.arguments.any { it is FirErrorExpression })
-                return buildLiteralExpression(
-                    source,
-                    ConstantValueKind.String,
-                    sb.toString(),
-                    setType = false,
-                    prefix = interpolationPrefix.takeIf { it.isNotEmpty() }
-                )
+    private fun String.parseNumericLiteral(kind: ConstantValueKind): Number? {
+        return when (kind) {
+            ConstantValueKind.Int -> parseNumericLiteral(this, isFloatingPointLiteral = false)
+            ConstantValueKind.Float -> parseNumericLiteral(this, isFloatingPointLiteral = true)
+            else -> null
         }
     }
 
-    fun generateIncrementOrDecrementBlock(
-        // Used to obtain source-element or text
-        wholeExpression: T,
-        operationReference: T?,
-        receiver: T?,
+    protected fun generateIncrementOrDecrementBlock(
+        // Used to get source-element or text
+        wholeExpression: Node,
+        operationReference: Node?,
+        receiver: Node?,
         callName: Name,
         prefix: Boolean,
-        convert: T.() -> FirExpression,
+        convert: Node.() -> FirExpression,
     ): FirExpression {
-        val unwrappedReceiver = receiver.unwrap() ?: return buildErrorExpression {
+        val unwrappedReceiver = receiver?.unwrap() ?: return buildErrorExpression {
+            source = wholeExpression.toFirSourceElement()
             diagnostic = ConeSyntaxDiagnostic("Inc/dec without operand")
         }
 
-        if (unwrappedReceiver.elementType == ARRAY_ACCESS_EXPRESSION) {
+        if (unwrappedReceiver.isArrayAccessExpression()) {
             return generateIncrementOrDecrementBlockForArrayAccess(
                 wholeExpression,
                 operationReference,
@@ -632,7 +741,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         }
 
         return buildIncrementDecrementExpression {
-            val baseSource = wholeExpression?.toFirSourceElement()
+            val baseSource = wholeExpression.toFirSourceElement()
             source = baseSource
             operationSource = operationReference?.toFirSourceElement()
             operationName = callName
@@ -644,20 +753,37 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         )
     }
 
+    protected fun FirQualifiedAccessExpression.pullUpSafeCallIfNecessary(): FirExpression =
+        pullUpSafeCallIfNecessary(
+            FirQualifiedAccessExpression::explicitReceiver,
+            FirQualifiedAccessExpression::replaceExplicitReceiver
+        )
 
-    private fun T?.unwrap(): T? {
-        // NOTE: By removing surrounding parentheses and labels, FirLabels will NOT be created for those labels.
-        // This should be fine since the label is meaningless and unusable for a ++/-- argument or assignment LHS.
-        var unwrapped = this
-        while (true) {
-            unwrapped = when (unwrapped?.elementType) {
-                PARENTHESIZED -> unwrapped?.getExpressionInParentheses()
-                LABELED_EXPRESSION -> unwrapped?.getLabeledExpression()
-                ANNOTATED_EXPRESSION -> unwrapped?.getAnnotatedExpression()
-                else -> return unwrapped
-            }
-        }
+    // Turns a?.b.f(...) to a?.{ b.f(...) ) -- for any qualified access `.f(...)`
+    // Other patterns remain unchanged
+    private fun <F : FirExpression> F.pullUpSafeCallIfNecessary(
+        obtainReceiver: F.() -> FirExpression?,
+        replaceReceiver: F.(FirExpression) -> Unit,
+    ): FirExpression {
+        val safeCall = obtainReceiver() as? FirSafeCallExpression ?: return this
+        val safeCallSelector = safeCall.selector as? FirExpression ?: return this
+
+        // (a?.b).f and `(a?.b)[3]` should be left as is
+        if (safeCall.isChildInParentheses()) return this
+
+        replaceReceiver(safeCallSelector)
+        safeCall.replaceSelector(this)
+
+        return safeCall
     }
+
+    private fun FirStatement.isChildInParentheses(): Boolean {
+        val sourceElement = source ?: error("Nullable source")
+        return sourceElement.isChildInParentheses()
+    }
+
+    open fun KtSourceElement.isChildInParentheses(): Boolean =
+        treeStructure.getParent(lighterASTNode)?.tokenType == KtNodeTypes.PARENTHESIZED
 
     /**
      * given:
@@ -687,29 +813,25 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
      *
      */
     private fun generateIncrementOrDecrementBlockForArrayAccess(
-        wholeExpression: T,
-        operationReference: T?,
-        receiver: T,
+        wholeExpression: Node,
+        operationReference: Node?,
+        receiver: Node,
         callName: Name,
         prefix: Boolean,
-        convert: T.() -> FirExpression,
+        convert: Node.() -> FirExpression,
     ): FirExpression {
         val array = receiver.arrayExpression
-        val isInc = when (callName) {
-            OperatorNameConventions.INC -> true
-            OperatorNameConventions.DEC -> false
-            else -> error("Unexpected operator: $callName")
-        }
         val sourceKind = sourceKindForIncOrDec(callName, prefix)
         val receiverSourceElement = receiver.toFirSourceElement()
         return buildBlockPossiblyUnderSafeCall(
             array, convert,
             // For (a?.b[3])++ and (a?.b)[3]++ we should not pull `++` inside safe call
-            isChildInParentheses = receiverSourceElement.isChildInParentheses() || array?.toFirSourceElement()?.isChildInParentheses() == true,
+            isChildInParentheses = receiverSourceElement.isChildInParentheses() ||
+                    array?.toFirSourceElement()?.isChildInParentheses() == true,
             sourceElementForError = receiverSourceElement,
         ) { arrayReceiver ->
-            val baseSource = wholeExpression?.toFirSourceElement()
-            val desugaredSource = baseSource?.fakeElement(sourceKind)
+            val baseSource = wholeExpression.toFirSourceElement()
+            val desugaredSource = baseSource.fakeElement(sourceKind)
             source = desugaredSource
 
             val indices = receiver.indexExpressions
@@ -733,7 +855,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
 
             fun buildGetCall(sourceKind: KtFakeSourceElementKind) =
                 buildFunctionCall {
-                    val fakeSource = receiver?.toFirSourceElement(sourceKind)
+                    val fakeSource = receiver.toFirSourceElement(sourceKind)
                     source = fakeSource
                     calleeReference = buildSimpleNamedReference {
                         source = fakeSource
@@ -754,7 +876,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
                     source = receiver.toFirSourceElement(sourceElementKind)
                     name = OperatorNameConventions.SET
                 }
-                explicitReceiver = generateResolvedAccessExpression(arrayVariable.source, arrayVariable)
+                explicitReceiver = generateResolvedAccessExpression(arrayVariable.source, variable = arrayVariable)
                 argumentList = buildArgumentList {
                     for (indexVar in indexVariables) {
                         arguments += generateResolvedAccessExpression(indexVar.source, indexVar)
@@ -782,17 +904,12 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
                     ),
                     sourceKind
                 )
-                statements += buildGetCall(
-                    if (isInc) {
-                        KtFakeSourceElementKind.DesugaredPrefixIncSecondGetReference
-                    } else {
-                        KtFakeSourceElementKind.DesugaredPrefixDecSecondGetReference
-                    }
-                )
+                statements += buildGetCall(sourceKind.forSecondGetReference)
             } else {
+                val unaryVariableSource = baseSource.fakeElement(sourceKind.forUnaryVariable)
                 val initialValueVar = generateTemporaryVariable(
                     baseModuleData,
-                    desugaredSource,
+                    unaryVariableSource,
                     SpecialNames.UNARY,
                     buildGetCall(sourceKind)
                 )
@@ -812,10 +929,10 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
     }
 
     private fun buildBlockPossiblyUnderSafeCall(
-        receiver: T?,
-        convert: T.() -> FirExpression,
+        receiver: Node?,
+        convert: Node.() -> FirExpression,
         isChildInParentheses: Boolean,
-        sourceElementForError: KtSourceElement?,
+        sourceElementForError: KtSourceElement,
         init: FirBlockBuilder.(receiver: FirExpression) -> Unit = {},
     ): FirExpression {
         val receiverFir = receiver?.convert() ?: buildErrorExpression {
@@ -857,10 +974,9 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         return buildSelector(receiver)
     }
 
-    // T is a PSI or a light-tree node
     @OptIn(FirContractViolation::class)
-    fun T?.generateAssignment(
-        baseSource: KtSourceElement?,
+    protected fun Node?.generateAssignment(
+        baseSource: KtSourceElement,
         arrayAccessSource: KtSourceElement?,
         rhsExpression: FirExpression,
         operation: FirOperation,
@@ -868,15 +984,16 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         // Effectively `value = rhs?.convert()`, but at generateIndexedAccessAugmentedAssignment we need to recreate FIR for rhs
         // since there should be different nodes for desugaring as `.set(.., get().plus($rhs1))` and `.get(...).plusAssign($rhs2)`
         // Once KT-50861 is fixed, those two parameters shall be eliminated
-        rhsAST: T?,
-        convert: T.() -> FirExpression,
+        rhsAST: Node?,
+        isLhsParenthesized: Boolean,
+        convert: Node.() -> FirExpression,
     ): FirStatement {
-        val unwrappedLhs = this.unwrap() ?: return buildErrorExpression {
+        val unwrappedLhs = this?.unwrap() ?: return buildErrorExpression {
+            source = baseSource
             diagnostic = ConeSyntaxDiagnostic("Inc/dec without operand")
         }
 
-        val tokenType = unwrappedLhs.elementType
-        if (tokenType == ARRAY_ACCESS_EXPRESSION) {
+        if (unwrappedLhs.isArrayAccessExpression()) {
             if (operation == FirOperation.ASSIGN) {
                 context.arraySetArgument[unwrappedLhs] = rhsExpression
             }
@@ -895,52 +1012,52 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
                         sourceElementForErrorIfSafeCallSelectorIsNotExpression = receiver.source,
                     ) { actualReceiver ->
                         generateIndexedAccessAugmentedAssignment(
-                            actualReceiver, baseSource, arrayAccessSource, operation, annotations, rhsAST, convert
+                            actualReceiver, baseSource, arrayAccessSource, operation, annotations, rhsAST, convert, isLhsParenthesized,
                         )
                     }
                     source = result.source?.fakeElement(KtFakeSourceElementKind.IndexedAssignmentCoercionBlock)
                     statements += result
                 }
                 statements += buildUnitExpression {
-                    source = this@buildBlock.source?.fakeElement(KtFakeSourceElementKind.ImplicitUnit.IndexedAssignmentCoercion)
+                    source = baseSource.fakeElement(KtFakeSourceElementKind.ImplicitUnit.IndexedAssignmentCoercion)
                 }
             }
         }
 
         if (operation in FirOperation.ASSIGNMENTS && operation != FirOperation.ASSIGN) {
-            val lhsReceiver = this@generateAssignment?.convert()
+            val lhsReceiver = this@generateAssignment.convert()
             if (lhsReceiver is FirQualifiedAccessExpression) {
                 @OptIn(FirImplementationDetail::class)
                 lhsReceiver.replaceSource(lhsReceiver.source?.fakeElement(operation.toAugmentedAssignSourceKind()))
             }
 
-            val receiverToUse =
-                lhsReceiver ?: buildErrorExpression {
-                    source = null
-                    diagnostic = ConeSimpleDiagnostic(
-                        "Unsupported left value of assignment: ${baseSource?.psi?.text}", DiagnosticKind.ExpressionExpected
-                    )
-                }
+            val prohibitSetCallsForParenthesizedLhs = this@AbstractRawFirBuilder.baseSession.languageVersionSettings.supportsFeature(
+                LanguageFeature.ForbidParenthesizedLhsInAssignments
+            )
 
             return buildPossiblyUnderSafeCall(
-                receiverToUse,
+                lhsReceiver,
                 // For (a?.b) += 1 we don't want to pull `+=` under a safe call
-                isReceiverIsWrappedWithParentheses = lhsReceiver?.isChildInParentheses() == true,
+                isReceiverIsWrappedWithParentheses = isLhsParenthesized,
                 sourceElementForErrorIfSafeCallSelectorIsNotExpression = null
             ) { actualReceiver ->
-                buildAugmentedAssignment {
-                    source = baseSource
-                    this.operation = operation
-                    leftArgument = actualReceiver
-                    rightArgument = rhsExpression
-                    this.annotations += annotations
+                // Disable `set` resolution for `(c?.p) += ...` where `p` has an extension operator `plus()`.
+                if (isLhsParenthesized && prohibitSetCallsForParenthesizedLhs) {
+                    generateAssignmentOperatorCall(operation, baseSource, lhsReceiver, rhsExpression, annotations)
+                } else {
+                    buildAugmentedAssignment {
+                        source = baseSource
+                        this.operation = operation
+                        leftArgument = actualReceiver
+                        rightArgument = rhsExpression
+                        this.annotations += annotations
+                    }
                 }
             }
         }
         require(operation == FirOperation.ASSIGN)
 
-        @Suppress("SENSELESS_COMPARISON") // K2 warning suppression, TODO: KT-62472
-        if (this?.elementType == SAFE_ACCESS_EXPRESSION && this != null) {
+        if (isSafeAccessExpression()) {
             val safeCallNonAssignment = convert() as? FirSafeCallExpression
             if (safeCallNonAssignment != null) {
                 return putAssignmentToSafeCall(safeCallNonAssignment, baseSource, rhsExpression, annotations)
@@ -950,10 +1067,12 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         val assignmentLValue = unwrappedLhs.convert()
         return buildVariableAssignment {
             source = baseSource
-            lValue = if (baseSource?.kind is KtFakeSourceElementKind.DesugaredIncrementOrDecrement) {
+            lValue = if (baseSource.kind is KtFakeSourceElementKind.DesugaredIncrementOrDecrement) {
                 buildDesugaredAssignmentValueReferenceExpression {
                     expressionRef = FirExpressionRef<FirExpression>().apply { bind(assignmentLValue) }
-                    source = assignmentLValue.source?.fakeElement(baseSource.kind as KtFakeSourceElementKind.DesugaredIncrementOrDecrement)
+                    source =
+                        assignmentLValue.source?.fakeElement(baseSource.kind as KtFakeSourceElementKind.DesugaredIncrementOrDecrement)
+                            ?: baseSource.fakeElement(KtFakeSourceElementKind.DesugaredAssignmentLValueSourceIsNull)
                 }
             } else {
                 assignmentLValue
@@ -988,34 +1107,28 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
 
     private fun generateIndexedAccessAugmentedAssignment(
         receiver: FirExpression, // a.get(x,y)
-        baseSource: KtSourceElement?,
+        baseSource: KtSourceElement,
         arrayAccessSource: KtSourceElement?,
         operation: FirOperation,
         annotations: List<FirAnnotation>,
-        rhs: T?,
-        convert: T.() -> FirExpression,
+        rhs: Node?,
+        convert: Node.() -> FirExpression,
+        isLhsParenthesized: Boolean,
     ): FirStatement {
+        val prohibitSetCallsForParenthesizedLhs = this@AbstractRawFirBuilder.baseSession.languageVersionSettings.supportsFeature(
+            LanguageFeature.ForbidParenthesizedLhsInAssignments
+        )
+
         // For case of LHS is a parenthesized safe call, like (a?.b[3]) += 1
         // Here, we explicitly declare that it can't be desugared as `a?.{ b[3] = b[3] + 1 }` or
         // as some other sort of `plus` + set, thus we leave only `plusAssign` form.
-        if (receiver is FirSafeCallExpression) {
-            return buildFunctionCall {
-                this.source = source
-                explicitReceiver = receiver
-                argumentList = buildUnaryArgumentList(
-                    rhs?.convert() ?: buildErrorExpression(
-                        null,
-                        ConeSyntaxDiagnostic("No value for array set")
-                    )
-                )
-
-                calleeReference = buildSimpleNamedReference {
-                    this.source = baseSource
-                    this.name = FirOperationNameConventions.ASSIGNMENTS.getValue(operation)
-                }
-                origin = FirFunctionCallOrigin.Operator
-                this.annotations.addAll(annotations)
-            }
+        // Also, disable `set` resolution for `(a[0]) += ...` where `a: Array<A>`.
+        if (receiver is FirSafeCallExpression || isLhsParenthesized && prohibitSetCallsForParenthesizedLhs) {
+            val argument = rhs?.convert() ?: buildErrorExpression(
+                baseSource,
+                ConeSyntaxDiagnostic("No value for array set")
+            )
+            return generateAssignmentOperatorCall(operation, baseSource, receiver, argument, annotations)
         }
 
         require(receiver is FirFunctionCall) {
@@ -1027,7 +1140,7 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
             this.operation = operation
             this.lhsGetCall = receiver
             this.rhs = rhs?.convert() ?: buildErrorExpression(
-                null,
+                baseSource,
                 ConeSyntaxDiagnostic("No value for array set")
             )
             this.arrayAccessSource = arrayAccessSource
@@ -1035,15 +1148,41 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         }
     }
 
+    private fun generateAssignmentOperatorCall(
+        operation: FirOperation,
+        source: KtSourceElement?,
+        receiver: FirExpression?,
+        rhsExpression: FirExpression,
+        annotations: List<FirAnnotation>,
+    ): FirFunctionCall {
+        return buildFunctionCall {
+            this.source = source
+            explicitReceiver = receiver
+            argumentList = buildUnaryArgumentList(rhsExpression)
+
+            calleeReference = buildSimpleNamedReference {
+                this.source = source
+                this.name = FirOperationNameConventions.ASSIGNMENTS.getValue(operation)
+            }
+            origin = FirFunctionCallOrigin.Operator
+            this.annotations.addAll(annotations)
+        }
+    }
+
+    /**
+     * Generates the synthetic members of a data class.
+     *
+     * The fake source elements of the generated members should be distinct per the contract of [KtSourceElement]. Hence, the generator must
+     * ensure that each pair of `(realSource, fakeElementKind)` is distinct.
+     */
     inner class DataClassMembersGenerator(
-        private val source: T,
+        private val source: Node,
         private val classBuilder: FirRegularClassBuilder,
-        private val zippedParameters: List<Pair<T, FirProperty>>,
+        private val firPrimaryConstructor: FirConstructor,
+        private val zippedParameters: List<Pair<Node, FirProperty>>,
         private val packageFqName: FqName,
         private val classFqName: FqName,
-        private val createClassTypeRefWithSourceKind: (KtFakeSourceElementKind) -> FirTypeRef,
-        private val createParameterTypeRefWithSourceKind: (FirProperty, KtFakeSourceElementKind) -> FirTypeRef,
-        private val addValueParameterAnnotations: FirValueParameterBuilder.(T) -> Unit,
+        private val addValueParameterAnnotations: FirValueParameterBuilder.(Node) -> Unit,
     ) {
         fun generate() {
             if (classBuilder.classKind != ClassKind.OBJECT) {
@@ -1055,19 +1194,28 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
 
         private fun generateComponentFunctions() {
             var componentIndex = 1
-            for ((sourceNode, firProperty) in zippedParameters) {
+            for ([sourceNode, firProperty] in zippedParameters) {
                 if (!firProperty.isVal && !firProperty.isVar) continue
                 val name = Name.identifier("component$componentIndex")
                 componentIndex++
-                val componentFunction = buildSimpleFunction {
-                    source = sourceNode?.toFirSourceElement(KtFakeSourceElementKind.DataClassGeneratedMembers)
+                val componentSource =
+                    sourceNode.toFirSourceElement(KtFakeSourceElementKind.DataClassGeneratedMembers.ComponentFunction)
+
+                val componentFunction = buildNamedFunction {
+                    source = componentSource
                     moduleData = baseModuleData
                     origin = FirDeclarationOrigin.Synthetic.DataClassMember
-                    returnTypeRef = firProperty.returnTypeRef.copyWithNewSourceKind(KtFakeSourceElementKind.DataClassGeneratedMembers)
+
+                    // The return type reference has a different real source than the component function, so we can reuse
+                    // `ComponentFunction`.
+                    returnTypeRef = firProperty.returnTypeRef
+                        .copyWithNewSourceKind(KtFakeSourceElementKind.DataClassGeneratedMembers.ComponentFunction)
+
                     this.name = name
                     status = FirDeclarationStatusImpl(firProperty.visibility, Modality.FINAL).apply {
                         isOperator = true
                     }
+                    isLocal = firPrimaryConstructor.isLocal
                     symbol = FirNamedFunctionSymbol(CallableId(packageFqName, classFqName, name))
                     dispatchReceiverType = currentDispatchReceiverType()
                     // Refer to FIR backend ClassMemberGenerator for body generation.
@@ -1086,9 +1234,8 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
                     currentDispatchReceiverType(),
                     zippedParameters,
                     isFromLibrary = false,
-                    createClassTypeRefWithSourceKind,
-                    createParameterTypeRefWithSourceKind,
-                    { src, kind -> src?.toFirSourceElement(kind) },
+                    firPrimaryConstructor,
+                    { src, kind -> src.toFirSourceElement(kind) },
                     addValueParameterAnnotations,
                     { it.isVararg },
                 )
@@ -1096,7 +1243,11 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         }
     }
 
-    protected fun FirRegularClass.initContainingClassForLocalAttr() {
+    protected fun FirRegularClassBuilder.initCompanionObjectSymbolAttr() {
+        companionObjectSymbol = (declarations.firstOrNull { it is FirRegularClass && it.isCompanion } as FirRegularClass?)?.symbol
+    }
+
+    protected fun FirClassLikeDeclaration.initContainingClassForLocalAttr() {
         if (isLocal) {
             val currentDispatchReceiverType = currentDispatchReceiverType()
             if (currentDispatchReceiverType != null) {
@@ -1105,21 +1256,17 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         }
     }
 
-    protected fun FirRegularClassBuilder.initCompanionObjectSymbolAttr() {
-        companionObjectSymbol = (declarations.firstOrNull { it is FirRegularClass && it.isCompanion } as FirRegularClass?)?.symbol
+    protected fun FirRegularClass.initContainingScriptOrReplAttr() {
+        context.containingScriptSymbol?.let { script ->
+            containingScriptSymbolAttr = script
+        }
+        context.containingReplSymbol?.let { repl ->
+            containingReplSymbolAttr = repl
+        }
     }
 
     protected fun FirCallableDeclaration.initContainingClassAttr() {
         initContainingClassAttr(context)
-    }
-
-    protected fun buildLabel(rawName: String, source: KtSourceElement): FirLabel {
-        val firLabel = buildLabel {
-            name = KtPsiUtil.unquoteIdentifier(rawName)
-            this.source = source
-        }
-
-        return firLabel
     }
 
     protected fun getForbiddenLabelKind(rawName: String, isMultipleLabel: Boolean): ForbiddenLabelKind? = when {
@@ -1128,115 +1275,326 @@ abstract class AbstractRawFirBuilder<T>(val baseSession: FirSession, val context
         else -> null
     }
 
-    protected enum class ForbiddenLabelKind {
+    enum class ForbiddenLabelKind {
         UNDERSCORE_IS_RESERVED, MULTIPLE_LABEL
     }
 
-    protected fun buildExpressionHandlingErrors(
-        element: FirElement?,
-        elementSource: KtSourceElement,
-        forbiddenLabelKind: ForbiddenLabelKind?,
-        forbiddenLabelSource: KtSourceElement?,
-    ): FirElement {
-        return if (element != null) {
-            if (forbiddenLabelKind != null) {
-                require(forbiddenLabelSource != null)
-                buildErrorExpression {
-                    this.source = element.source
-                    this.expression = element as? FirExpression
-                    diagnostic = when (forbiddenLabelKind) {
-                        ForbiddenLabelKind.UNDERSCORE_IS_RESERVED -> ConeUnderscoreIsReserved(forbiddenLabelSource)
-                        ForbiddenLabelKind.MULTIPLE_LABEL -> ConeMultipleLabelsAreForbidden(forbiddenLabelSource)
+    protected open fun isReplSnippet(script: Node, sourceFile: KtSourceFile): Boolean {
+        val scriptSource = script.toFirSourceElement()
+        return baseSession.extensionService.replSnippetConfigurators.any {
+            it.isReplSnippetsSource(sourceFile, scriptSource)
+        }
+    }
+
+    /**
+     * Converts the [declaration] to a [FirScript] or [FirReplSnippet] depending on the [sourceFile].
+     *
+     * If [fileBuilder] is provided, it will be used to configure the file containing the script or snippet.
+     */
+    protected fun convertScriptOrSnippets(declaration: Node, sourceFile: KtSourceFile, fileBuilder: FirFileBuilder?): FirDeclaration {
+        val scriptSource = declaration.toFirSourceElement()
+
+        return if (isReplSnippet(declaration, sourceFile)) {
+            val repSnippetConfigurator = baseSession.extensionService.replSnippetConfigurators.filter {
+                it.isReplSnippetsSource(sourceFile, scriptSource)
+            }.let { snippetConfiguratorExtensions ->
+                requireWithAttachment(
+                    snippetConfiguratorExtensions.size <= 1,
+                    message = { "More than one REPL snippet configurator is found for the file" },
+                ) {
+                    withEntry("fileName", sourceFile.name)
+                    withEntry("configurators", snippetConfiguratorExtensions.joinToString { "${it::class.java.name}" })
+                }
+
+                snippetConfiguratorExtensions.firstOrNull()
+            }
+
+            convertReplSnippet(
+                script = declaration,
+                scriptSource = scriptSource,
+                fileName = sourceFile.name,
+                snippetSetup = {
+                    if (repSnippetConfigurator != null) {
+                        with(repSnippetConfigurator) {
+                            fileBuilder?.let { configureContainingFile(it) }
+                            configure(sourceFile, context)
+                        }
+                    }
+                },
+                functionBodySetup = {
+                    if (repSnippetConfigurator != null) {
+                        with(repSnippetConfigurator) {
+                            configureEvalBody(sourceFile, scriptSource, context)
+                        }
+                    }
+                },
+                statementsSetup = {
+                    if (repSnippetConfigurator != null) {
+                        with(repSnippetConfigurator) {
+                            configure(sourceFile, scriptSource, context)
+                        }
+                    }
+                },
+            )
+        } else {
+            val scriptConfigurator = baseSession.extensionService.scriptConfigurators.firstOrNull {
+                it.accepts(sourceFile, scriptSource)
+            }
+
+            convertScript(declaration, scriptSource, sourceFile.name) {
+                if (scriptConfigurator != null) {
+                    with(scriptConfigurator) {
+                        fileBuilder?.let { configureContainingFile(it) }
+                        configure(sourceFile, context)
                     }
                 }
-            } else {
-                element
             }
-        } else {
-            buildErrorExpression(elementSource, ConeSyntaxDiagnostic("Empty label"))
         }
     }
 
-    protected fun convertFirSelector(
-        firSelector: FirQualifiedAccessExpression,
-        source: KtSourceElement?,
-        receiver: FirExpression,
-    ): FirQualifiedAccessExpression {
-        return if (firSelector is FirImplicitInvokeCall) {
-            buildImplicitInvokeCall {
-                this.source = source
-                annotations.addAll(firSelector.annotations)
-                typeArguments.addAll(firSelector.typeArguments)
-                explicitReceiver = firSelector.explicitReceiver
-                argumentList = buildArgumentList {
-                    arguments.add(receiver)
-                    arguments.addAll(firSelector.arguments)
+    protected open fun bindFunctionTarget(target: FirFunctionTarget, function: FirFunction) {
+        target.bind(function)
+    }
+
+    protected open fun <D : FirDeclaration, R : FirBasedSymbol<D>> replSnippetDeclarationSymbol(declaration: D): R {
+        @Suppress("UNCHECKED_CAST")
+        return declaration.symbol as R
+    }
+
+    protected fun convertReplSnippetImpl(
+        script: Node,
+        scriptSource: KtSourceElement,
+        fileName: String,
+        scopeProvider: FirScopeProvider,
+        snippetSetup: FirReplSnippetBuilder.() -> Unit,
+        functionBodySetup: FirBlockBuilder.() -> Unit,
+        statementsSetup: MutableList<FirElement>.() -> Unit,
+        extractReplElements: (
+            containingDeclarationSymbol: FirRegularClassSymbol,
+            copiedDelegatedProperties: MutableMap<FirPropertySymbol, FirProperty>,
+        ) -> List<FirElement>,
+        buildEvalBody: (build: () -> FirBlock) -> FirBlock = { it() },
+    ): FirReplSnippet {
+        val snippetName = firSnippetName(fileName)
+        val snippetClassName = NameUtils.getSnippetTargetClassName(snippetName)
+        val classSymbol = FirRegularClassSymbol(ClassId(context.packageFqName, snippetClassName))
+
+        val snippetSymbol = FirReplSnippetSymbol(classSymbol)
+
+        val evalName = Name.identifier($$$"$$eval")
+        val [klass, evalSymbol] = withContainerReplSymbol(snippetSymbol) {
+            context.withChildClassName(snippetClassName, isExpect = false) {
+                context.withContainerSymbol(classSymbol) {
+                    val evalSymbol = FirNamedFunctionSymbol(callableIdForName(evalName))
+                    val klass = buildRegularClass {
+                        source = script.toFirSourceElement(KtFakeSourceElementKind.ReplBaseClass)
+                        moduleData = baseModuleData
+                        origin = FirDeclarationOrigin.Synthetic.ReplContainerClass
+                        name = snippetClassName
+                        status = FirDeclarationStatusImpl(Visibilities.Public, Modality.FINAL)
+                        classKind = ClassKind.OBJECT
+                        this.scopeProvider = scopeProvider
+                        symbol = classSymbol
+                        superTypeRefs += implicitAnyType
+
+                        context.appendOuterTypeParameters(ignoreLastLevel = true, typeParameters)
+
+                        val delegatedSelfType = script.toDelegatedSelfType(this)
+                        registerSelfType(delegatedSelfType)
+
+                        val replClassMembers = mutableListOf<FirDeclaration>()
+
+                        val evalFunction = context.withContainerSymbol(evalSymbol) {
+                            val copiedDelegatedProperties = mutableMapOf<FirPropertySymbol, FirProperty>()
+
+                            // Extraction of REPL elements needs to happen within the eval function.
+                            // Temporary variables for property-destructing statements need to be
+                            // located within the eval function and not class members.
+                            val replElements = extractReplElements(classSymbol, copiedDelegatedProperties)
+                                .let { it.toMutableList().apply { statementsSetup() } }
+                                .map { convertReplElement(it) }
+
+                            // Gather what elements need to be extracted as class member declarations.
+                            for (element in replElements) {
+                                val member = when (element) {
+                                    is FirReplDeclarationReference -> element.symbol.fir
+                                    is FirReplPropertyInitializer -> element.propertySymbol.fir
+                                    is FirReplPropertyDelegate -> element.propertySymbol.fir
+                                    else -> continue
+                                }
+
+                                member.isReplSnippetDeclaration = true
+                                replClassMembers.add(member)
+                            }
+
+                            createReplEvalFunction(script, evalSymbol, replElements, functionBodySetup, buildEvalBody).also { function ->
+                                if (copiedDelegatedProperties.isNotEmpty()) {
+                                    // See documentation on `replSnippetDelegatedPropertyCopies` attribute for why this is needed.
+                                    @OptIn(FirImplementationDetail::class)
+                                    function.replSnippetDelegatedPropertyCopies = copiedDelegatedProperties
+                                }
+                            }
+                        }
+
+                        val constructorSymbol = FirConstructorSymbol(callableIdForClassConstructor())
+                        val constructorSource = script.toFirSourceElement(KtFakeSourceElementKind.ImplicitConstructor)
+                        val constructor = buildPrimaryConstructor {
+                            source = constructorSource
+                            moduleData = baseModuleData
+                            origin = FirDeclarationOrigin.Source
+                            returnTypeRef = delegatedSelfType
+                            status = FirDeclarationStatusImpl(Visibilities.Public, Modality.FINAL)
+                            dispatchReceiverType = currentDispatchReceiverType()
+                            isLocal = false
+                            symbol = constructorSymbol
+                            delegatedConstructor = buildDelegatedConstructorCall {
+                                source = constructorSource.fakeElement(KtFakeSourceElementKind.DelegatingConstructorCall)
+                                constructedTypeRef = implicitAnyType
+                                isThis = false
+                                calleeReference = buildExplicitSuperReference {
+                                    source = constructorSource.fakeElement(KtFakeSourceElementKind.DelegatingConstructorCall)
+                                    superTypeRef = implicitAnyType
+                                }
+                            }
+                        }
+
+                        declarations += listOf(constructor, evalFunction) + replClassMembers
+                    }
+
+                    klass to evalSymbol
                 }
-                isCallWithExplicitReceiver = true
-                calleeReference = firSelector.calleeReference
             }
-        } else {
-            firSelector.replaceExplicitReceiver(receiver)
-            @OptIn(FirImplementationDetail::class)
-            firSelector.replaceSource(source)
-            firSelector
+        }
+
+        return buildReplSnippet {
+            source = scriptSource
+            moduleData = baseModuleData
+            origin = FirDeclarationOrigin.Source
+            name = snippetName
+            symbol = snippetSymbol
+
+            snippetClass = klass
+            evalFunctionSymbol = evalSymbol
+
+            snippetSetup()
         }
     }
 
-    protected fun convertValueParameterName(
-        safeName: Name,
-        valueParameterDeclaration: ValueParameterDeclaration,
-        rawName: () -> String?,
-    ): Name {
-        return if (valueParameterDeclaration == ValueParameterDeclaration.LAMBDA && rawName() == "_"
-            ||
-            valueParameterDeclaration == ValueParameterDeclaration.CATCH &&
-            safeName.asString() == "_"
-        ) {
-            SpecialNames.UNDERSCORE_FOR_UNUSED_VAR
-        } else {
-            safeName
+    private fun createReplEvalFunction(
+        script: Node,
+        evalSymbol: FirNamedFunctionSymbol,
+        replElements: List<FirElement>,
+        functionBodySetup: FirBlockBuilder.() -> Unit,
+        buildEvalBody: (build: () -> FirBlock) -> FirBlock,
+    ): FirNamedFunction {
+        val evalTarget = FirFunctionTarget(labelName = null, isLambda = false)
+        return buildNamedFunction {
+            source = script.toFirSourceElement(KtFakeSourceElementKind.ReplEvalFunction)
+            moduleData = baseModuleData
+            origin = FirDeclarationOrigin.Synthetic.ReplEvalFunction
+            name = evalSymbol.name
+            symbol = evalSymbol
+            dispatchReceiverType = currentDispatchReceiverType()
+            status = FirDeclarationStatusImpl(Visibilities.Public, Modality.FINAL)
+            returnTypeRef = ResolvedImplicitTypeRef(implicitUnitType)
+            isLocal = false
+
+            context.firFunctionTargets += evalTarget
+
+            body = buildEvalBody {
+                buildBlock {
+                    for (element in replElements) {
+                        when (element) {
+                            is FirAnonymousInitializer -> this.statements += element.body!!.statements
+                            is FirStatement -> this.statements += element
+                            else -> error("unexpected element type in REPL snippet: ${element::class}")
+                        }
+                    }
+                    functionBodySetup()
+                }
+            }
+
+            context.firFunctionTargets.removeLast()
+        }.also {
+            bindFunctionTarget(evalTarget, it)
         }
     }
 
-    protected fun buildErrorTopLevelDestructuringDeclaration(source: KtSourceElement): FirErrorProperty = buildErrorProperty {
-        this.source = source
-        moduleData = baseModuleData
-        origin = FirDeclarationOrigin.Source
-        name = Name.special("<destructuring>")
-        diagnostic = ConeDestructuringDeclarationsOnTopLevel
-        symbol = FirErrorPropertySymbol(diagnostic)
-    }
+    private fun convertReplElement(
+        element: FirElement,
+    ): FirElement = when (element) {
+        is FirProperty -> {
+            val statementInitializer = element.initializer
+            val statementDelegate = element.delegate
 
-    protected fun createNoTypeForParameterTypeRef(parameterSource: KtSourceElement): FirErrorTypeRef {
-        return buildErrorTypeRef {
-            source = parameterSource
-            diagnostic = ConeSimpleDiagnostic("No type for parameter", DiagnosticKind.ValueParameterWithNoTypeAnnotation)
+            @OptIn(FirContractViolation::class)
+            when {
+                element.isLocal -> element
+                element.isConst -> {
+                    // Constant properties are just properties
+                    buildReplDeclarationReference {
+                        source = element.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                        symbol = replSnippetDeclarationSymbol(element)
+                    }
+                }
+                statementDelegate != null -> {
+                    element.replaceDelegate(buildReplExpressionReference {
+                        source = statementDelegate.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                        expressionRef = FirExpressionRef<FirExpression>().apply { bind(statementDelegate) }
+                    })
+
+                    buildReplPropertyDelegate {
+                        source = statementDelegate.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                        propertySymbol = replSnippetDeclarationSymbol(element)
+                        delegate = statementDelegate
+                    }
+                }
+                statementInitializer != null -> {
+                    element.replaceInitializer(buildReplExpressionReference {
+                        source = statementInitializer.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                        expressionRef = FirExpressionRef<FirExpression>().apply { bind(statementInitializer) }
+                    })
+
+                    buildReplPropertyInitializer {
+                        source = statementInitializer.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                        propertySymbol = replSnippetDeclarationSymbol(element)
+                        initializer = statementInitializer
+                    }
+                }
+                else -> {
+                    buildReplDeclarationReference {
+                        source = element.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                        symbol = replSnippetDeclarationSymbol(element)
+                    }
+                }
+            }
         }
-    }
 
-    enum class ValueParameterDeclaration(val shouldExplicitParameterTypeBePresent: Boolean) {
-        FUNCTION(shouldExplicitParameterTypeBePresent = true),
-        CATCH(shouldExplicitParameterTypeBePresent = true),
-        PRIMARY_CONSTRUCTOR(shouldExplicitParameterTypeBePresent = true),
-        SETTER(shouldExplicitParameterTypeBePresent = false),
-        LAMBDA(shouldExplicitParameterTypeBePresent = false),
-        FOR_LOOP(shouldExplicitParameterTypeBePresent = false),
+        is FirNamedFunction,
+        is FirRegularClass,
+        is FirTypeAlias,
+            -> {
+            buildReplDeclarationReference {
+                source = element.source?.fakeElement(KtFakeSourceElementKind.ReplEvalFunction)
+                symbol = replSnippetDeclarationSymbol(element)
+            }
+        }
+
+        else -> element
     }
 }
 
-fun <TBase, TSource : TBase, TParameter : TBase> FirRegularClassBuilder.createDataClassCopyFunction(
+fun <Node : Any> FirRegularClassBuilder.createDataClassCopyFunction(
     classId: ClassId,
-    sourceElement: TSource,
+    sourceElement: Node,
     dispatchReceiver: ConeClassLikeType?,
-    zippedParameters: List<Pair<TParameter, FirProperty>>,
+    zippedParameters: List<Pair<Node, FirProperty>>,
     isFromLibrary: Boolean,
-    createClassTypeRefWithSourceKind: (KtFakeSourceElementKind) -> FirTypeRef,
-    createParameterTypeRefWithSourceKind: (FirProperty, KtFakeSourceElementKind) -> FirTypeRef,
-    toFirSource: (TBase?, KtFakeSourceElementKind) -> KtSourceElement?,
-    addValueParameterAnnotations: FirValueParameterBuilder.(TParameter) -> Unit,
-    isVararg: (TParameter) -> Boolean,
-): FirSimpleFunction {
+    firConstructor: FirConstructor,
+    toFirSource: (Node, KtFakeSourceElementKind) -> KtSourceElement,
+    addValueParameterAnnotations: FirValueParameterBuilder.(Node) -> Unit,
+    isVararg: (Node) -> Boolean,
+): FirNamedFunction {
     fun generateComponentAccess(
         parameterSource: KtSourceElement?,
         firProperty: FirProperty,
@@ -1262,9 +1620,14 @@ fun <TBase, TSource : TBase, TParameter : TBase> FirRegularClassBuilder.createDa
 
     val declarationOrigin = if (isFromLibrary) FirDeclarationOrigin.Library else FirDeclarationOrigin.Synthetic.DataClassMember
 
-    return buildSimpleFunction {
-        val classTypeRef = createClassTypeRefWithSourceKind(KtFakeSourceElementKind.DataClassGeneratedMembers)
-        this.source = toFirSource(sourceElement, KtFakeSourceElementKind.DataClassGeneratedMembers)
+    return buildNamedFunction {
+        val copySourceElement = toFirSource(sourceElement, KtFakeSourceElementKind.DataClassGeneratedMembers.CopyFunction)
+
+        // The return type reference has a different real source than the copy function, so we can reuse `CopyFunction`.
+        val classTypeRef = firConstructor.returnTypeRef
+            .copyWithNewSourceKind(KtFakeSourceElementKind.DataClassGeneratedMembers.CopyFunction)
+
+        this.source = copySourceElement
         moduleData = this@createDataClassCopyFunction.moduleData
         origin = declarationOrigin
         returnTypeRef = classTypeRef
@@ -1272,27 +1635,32 @@ fun <TBase, TSource : TBase, TParameter : TBase> FirRegularClassBuilder.createDa
         symbol = FirNamedFunctionSymbol(CallableId(classId.packageFqName, classId.relativeClassName, StandardNames.DATA_CLASS_COPY))
         dispatchReceiverType = dispatchReceiver
         resolvePhase = this@createDataClassCopyFunction.resolvePhase
-        // We need to resolve annotations on the data class. It's not possible to do it on RAW_FIR phase.
+        // We need to resolve annotations on the data class. It's not possible to do it in the RAW_FIR phase.
         // We will resolve the visibility later in the STATUS phase
         status = if (isFromLibrary) {
             FirResolvedDeclarationStatusImpl(Visibilities.Unknown, Modality.FINAL, EffectiveVisibility.Unknown)
         } else {
             FirDeclarationStatusImpl(Visibilities.Unknown, Modality.FINAL)
         }
-        for ((ktParameter, firProperty) in zippedParameters) {
+        isLocal = firConstructor.isLocal
+
+        for ([ktParameter, firProperty] in zippedParameters) {
             val propertyName = firProperty.name
-            val parameterSource = toFirSource(ktParameter, KtFakeSourceElementKind.DataClassGeneratedMembers)
-            val propertyReturnTypeRef =
-                createParameterTypeRefWithSourceKind(firProperty, KtFakeSourceElementKind.DataClassGeneratedMembers)
+            val parameterSource = toFirSource(ktParameter, KtFakeSourceElementKind.DataClassGeneratedMembers.CopyFunction.Parameter)
+
+            // The return type reference has a different real source than the parameter, so we can reuse `CopyFunction.Parameter`.
+            val propertyReturnTypeRef = firProperty.returnTypeRef
+                .copyWithNewSourceKind(KtFakeSourceElementKind.DataClassGeneratedMembers.CopyFunction.Parameter)
+
             valueParameters += buildValueParameter {
                 resolvePhase = this@createDataClassCopyFunction.resolvePhase
                 source = parameterSource
-                containingFunctionSymbol = this@buildSimpleFunction.symbol
+                containingDeclarationSymbol = this@buildNamedFunction.symbol
                 moduleData = this@createDataClassCopyFunction.moduleData
                 origin = declarationOrigin
                 returnTypeRef = propertyReturnTypeRef
                 name = propertyName
-                symbol = FirValueParameterSymbol(propertyName)
+                symbol = FirValueParameterSymbol()
                 defaultValue = generateComponentAccess(parameterSource, firProperty, classTypeRef, propertyReturnTypeRef)
                 isCrossinline = false
                 isNoinline = false
@@ -1312,12 +1680,12 @@ fun <TBase, TSource : TBase, TParameter : TBase> FirRegularClassBuilder.createDa
  * primary constructor value parameters annotations should go to the
  * [FirValueParameter] first.
  */
-fun List<FirAnnotationCall>.filterConstructorPropertyRelevantAnnotations(isVar: Boolean) = filter {
-    it.useSiteTarget == null || it.useSiteTarget == AnnotationUseSiteTarget.PROPERTY
+fun List<FirAnnotationCall>.filterConstructorPropertyRelevantAnnotations(isVar: Boolean): List<FirAnnotationCall> = filter {
+    it.useSiteTarget == null || it.useSiteTarget == AnnotationUseSiteTarget.PROPERTY || it.useSiteTarget == AnnotationUseSiteTarget.ALL
             || !isVar && (it.useSiteTarget == AnnotationUseSiteTarget.SETTER_PARAMETER || it.useSiteTarget == AnnotationUseSiteTarget.PROPERTY_SETTER)
 }
 
-fun List<FirAnnotationCall>.filterStandalonePropertyRelevantAnnotations(isVar: Boolean) = filter {
+fun List<FirAnnotationCall>.filterStandalonePropertyRelevantAnnotations(isVar: Boolean): List<FirAnnotationCall> = filter {
     it.useSiteTarget != AnnotationUseSiteTarget.FIELD && it.useSiteTarget != AnnotationUseSiteTarget.PROPERTY_DELEGATE_FIELD && it.useSiteTarget != AnnotationUseSiteTarget.PROPERTY_GETTER &&
             (!isVar || it.useSiteTarget != AnnotationUseSiteTarget.SETTER_PARAMETER && it.useSiteTarget != AnnotationUseSiteTarget.PROPERTY_SETTER)
 }

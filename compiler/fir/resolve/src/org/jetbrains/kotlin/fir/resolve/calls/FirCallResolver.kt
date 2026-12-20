@@ -1,23 +1,24 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
 package org.jetbrains.kotlin.fir.resolve.calls
 
+import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
+import org.jetbrains.kotlin.config.AnalysisFlags
+import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.fir.*
 import org.jetbrains.kotlin.fir.declarations.*
-import org.jetbrains.kotlin.fir.declarations.utils.hasExplicitBackingField
+import org.jetbrains.kotlin.fir.declarations.utils.isExpect
 import org.jetbrains.kotlin.fir.declarations.utils.isInner
 import org.jetbrains.kotlin.fir.declarations.utils.isInterface
 import org.jetbrains.kotlin.fir.declarations.utils.isReferredViaField
 import org.jetbrains.kotlin.fir.diagnostics.*
 import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
 import org.jetbrains.kotlin.fir.expressions.builder.buildResolvedReifiedParameterReference
-import org.jetbrains.kotlin.fir.expressions.unwrapSmartcastExpression
 import org.jetbrains.kotlin.fir.references.*
 import org.jetbrains.kotlin.fir.references.builder.buildBackingFieldReference
 import org.jetbrains.kotlin.fir.references.builder.buildResolvedNamedReference
@@ -25,6 +26,7 @@ import org.jetbrains.kotlin.fir.references.impl.FirSimpleNamedReference
 import org.jetbrains.kotlin.fir.resolve.*
 import org.jetbrains.kotlin.fir.resolve.calls.candidate.*
 import org.jetbrains.kotlin.fir.resolve.calls.overloads.ConeCallConflictResolver
+import org.jetbrains.kotlin.fir.resolve.calls.overloads.ConeEquivalentCallConflictResolver
 import org.jetbrains.kotlin.fir.resolve.calls.overloads.FirOverloadByLambdaReturnTypeResolver
 import org.jetbrains.kotlin.fir.resolve.calls.overloads.callConflictResolverFactory
 import org.jetbrains.kotlin.fir.resolve.calls.stages.ResolutionStageRunner
@@ -34,13 +36,14 @@ import org.jetbrains.kotlin.fir.resolve.calls.tower.TowerResolveManager
 import org.jetbrains.kotlin.fir.resolve.diagnostics.*
 import org.jetbrains.kotlin.fir.resolve.inference.csBuilder
 import org.jetbrains.kotlin.fir.resolve.inference.inferenceComponents
-import org.jetbrains.kotlin.fir.resolve.substitution.ConeSubstitutor
-import org.jetbrains.kotlin.fir.resolve.transformers.addNonFatalDiagnostic
+import org.jetbrains.kotlin.fir.resolve.substitution.asCone
+import org.jetbrains.kotlin.fir.resolve.transformers.addNonFatalDiagnostics
+import org.jetbrains.kotlin.fir.resolve.transformers.appendNonFatalDiagnostics
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirAbstractBodyResolveTransformer
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.FirExpressionsResolveTransformer
 import org.jetbrains.kotlin.fir.resolve.transformers.body.resolve.resultType
 import org.jetbrains.kotlin.fir.resolve.transformers.doesResolutionResultOverrideOtherToPreserveCompatibility
-import org.jetbrains.kotlin.fir.scopes.impl.originalConstructorIfTypeAlias
+import org.jetbrains.kotlin.fir.scopes.impl.typeAliasConstructorInfo
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.symbols.lazyResolveToPhase
@@ -50,22 +53,24 @@ import org.jetbrains.kotlin.fir.types.builder.buildStarProjection
 import org.jetbrains.kotlin.fir.types.builder.buildTypeProjectionWithVariance
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
-import org.jetbrains.kotlin.resolve.calls.inference.ConstraintSystemBuilder
-import org.jetbrains.kotlin.resolve.calls.inference.runTransaction
-import org.jetbrains.kotlin.resolve.calls.results.TypeSpecificityComparator
 import org.jetbrains.kotlin.resolve.calls.tasks.ExplicitReceiverKind
 import org.jetbrains.kotlin.resolve.calls.tower.ApplicabilityDetail
 import org.jetbrains.kotlin.resolve.calls.tower.CandidateApplicability
 import org.jetbrains.kotlin.resolve.calls.tower.isSuccess
+import org.jetbrains.kotlin.resolve.calls.tower.shouldStopResolve
 import org.jetbrains.kotlin.types.Variance
-import org.jetbrains.kotlin.util.OperatorNameConventions
+import org.jetbrains.kotlin.util.ArrayLiteralResolution
+import org.jetbrains.kotlin.util.OnlyForDefaultLanguageFeatureDisabled
 import org.jetbrains.kotlin.utils.addToStdlib.runIf
+import org.jetbrains.kotlin.utils.addToStdlib.shouldNotBeCalled
 
 class FirCallResolver(
     private val components: FirAbstractBodyResolveTransformer.BodyResolveTransformerComponents,
     private val towerResolver: FirTowerResolver = FirTowerResolver(components, components.resolutionStageRunner)
-) {
-    private val session = components.session
+) : SessionHolder {
+    override val session: FirSession = components.session
+
+    @OnlyForDefaultLanguageFeatureDisabled(LanguageFeature.EagerLambdaAnalysis)
     private val overloadByLambdaReturnTypeResolver = FirOverloadByLambdaReturnTypeResolver(components)
 
     private lateinit var transformer: FirExpressionsResolveTransformer
@@ -75,14 +80,24 @@ class FirCallResolver(
     }
 
     val conflictResolver: ConeCallConflictResolver =
-        session.callConflictResolverFactory.create(TypeSpecificityComparator.NONE, session.inferenceComponents, components)
+        session.callConflictResolverFactory.create(session.inferenceComponents, components)
 
-    fun resolveCallAndSelectCandidate(functionCall: FirFunctionCall, resolutionMode: ResolutionMode): FirFunctionCall {
+    fun resolveCallAndSelectCandidate(
+        functionCall: FirFunctionCall,
+        resolutionMode: ResolutionMode,
+        outerCandidateForCollectionLiteral: Candidate? = null,
+    ): FirFunctionCall {
+        val isCollectionLiteralCall = outerCandidateForCollectionLiteral != null
         val name = functionCall.calleeReference.name
-        val result = collectCandidates(functionCall, name, origin = functionCall.origin, resolutionMode = resolutionMode)
+        val result = collectCandidates(
+            functionCall, name,
+            origin = functionCall.origin,
+            resolutionMode = resolutionMode,
+            outerCandidateForCollectionLiteral = outerCandidateForCollectionLiteral
+        )
 
         var forceCandidates: Collection<Candidate>? = null
-        if (result.candidates.isEmpty()) {
+        if (result.candidates.isEmpty() && !isCollectionLiteralCall) {
             val newResult = collectCandidates(
                 functionCall,
                 name,
@@ -107,12 +122,13 @@ class FirCallResolver(
         )
 
         functionCall.replaceCalleeReference(nameReference)
-        val candidate = (nameReference as? FirNamedReferenceWithCandidate)?.candidate
-        val resolvedReceiver = functionCall.explicitReceiver?.unwrapSmartcastExpression()
-        if (candidate != null && resolvedReceiver is FirResolvedQualifier) {
-            resolvedReceiver.replaceResolvedToCompanionObject(candidate.isFromCompanionObjectTypeScope)
-        }
 
+        processContextSensitiveResolutionAlternatives(result)
+
+        if (result.forwardedDiagnostics.isNotEmpty()) {
+            functionCall.appendNonFatalDiagnostics(convertForwardedDiagnostics(result))
+        }
+        val candidate = (nameReference as? FirNamedReferenceWithCandidate)?.candidate
         candidate?.updateSourcesOfReceivers()
 
         // We need desugaring
@@ -122,12 +138,28 @@ class FirCallResolver(
                 dispatchReceiver = candidate.dispatchReceiverExpression()
                 extensionReceiver = candidate.chosenExtensionReceiverExpression()
                 argumentList = candidate.callInfo.argumentList
-                contextReceiverArguments.addAll(candidate.contextReceiverArguments())
+                contextArguments.addAll(candidate.contextArguments())
             }
         } else {
             functionCall
         }
-        val type = components.typeFromCallee(resultFunctionCall).coneType
+
+        val resolvedReceiver = resultFunctionCall.explicitReceiver?.unwrapSmartcastExpression()
+        if (resolvedReceiver is FirResolvedQualifier) {
+            if (candidate != null) {
+                if (!candidate.isFromCompanionObjectTypeScope) {
+                    resolvedReceiver.appendNonFatalDiagnostics(ConeResolvedToCompanionObjectWasRecentlyFixed)
+                }
+                resolvedReceiver.markNotUsedAsExpressionIf(
+                    candidate.isSuccessful &&
+                            !resolvedReceiver.isUsedAsExpressionReceiverIn(candidate)
+                )
+            }
+            // In case of implicit invoke on explicit companion `Foo.Companion()`, we haven't processed `Foo` yet and need to do it here.
+            resolvedReceiver.explicitParent?.markNotUsedAsExpression()
+        }
+
+        val type = components.typeFromCallee(resultFunctionCall)
         if (type is ConeErrorType) {
             resultFunctionCall.resultType = type
         }
@@ -135,9 +167,64 @@ class FirCallResolver(
         return resultFunctionCall
     }
 
+    private fun convertForwardedDiagnostics(result: ResolutionResult): List<ConeDiagnostic> =
+        result.forwardedDiagnostics.map {
+            when (it) {
+                is ImplicitPropertyTypeMakesBehaviorOrderDependant -> ConeImplicitPropertyTypeMakesBehaviorOrderDependant(it.candidateSymbol)
+                else -> shouldNotBeCalled("Implement conversion of the $it forwarded diagnostic")
+            }
+        }
+
+    /**
+     * Prevents from resolving the context-sensitive resolution alternatives if some candidates were inapplicable during resolution.
+     * It's necessary because if there are two candidates like
+     * fun foo(x: String) {} // (1)
+     * fun foo(x: MyEnum) {} // (2)
+     *
+     * And the call is `foo(MyEnum.X)`, we discriminate (1) just because `MyEnum.X` is not a String, while we cannot do
+     * the same for a context-sensitive version foo(X) because it wouldn't just work for multiple potential candidates.
+     *
+     * NB1: Its current implementation is very conservative and might lead to some false negatives, i.e., it might
+     * decline some of the alternatives which potentially might be resolved.
+     *
+     * NB2: It should not work just for candidates at the same tower level, but on the previous ones as well:
+     * fun foobar(x: MyEnum3) {}
+     *
+     * fun main() {
+     *     fun foobar(x: String) {}
+     *
+     *     // Do not report DEBUG_INFO_CSR_MIGHT_BE_USED because otherwise we would stop on the local overload as no contradictory constraints
+     *     // are present there.
+     *     foobar(MyEnum3.X)
+     * }
+     */
+    private fun processContextSensitiveResolutionAlternatives(result: ResolutionResult) {
+        if (!AnalysisFlags.ideMode.isSet() || !result.metInapplicableCandidate) return
+        val callee = result.info.callSite as? FirExpression ?: return
+
+        for (candidate in result.candidates) {
+            ConeAtomWithCandidate(callee, candidate).processPostponedAtoms { atom ->
+                if (atom is ConeContextSensitiveAlternativeForQualifierAtom) {
+                    atom.markDiscarded()
+                }
+            }
+        }
+    }
+
     private data class ResolutionResult(
-        val info: CallInfo, val applicability: CandidateApplicability, val candidates: Collection<Candidate>,
+        val info: CallInfo,
+        val applicability: CandidateApplicability,
+        val candidates: Collection<Candidate>,
+        val forwardedDiagnostics: List<ResolutionDiagnostic>,
+        val metInapplicableCandidate: Boolean,
     )
+
+    /**
+     * See [CandidateApplicability.isSuccess].
+     */
+    @ApplicabilityDetail
+    private val ResolutionResult.isSuccess: Boolean
+        get() = applicability.isSuccess
 
     /** WARNING: This function is public for the analysis API and should only be used there. */
     fun collectAllCandidates(
@@ -168,7 +255,14 @@ class FirCallResolver(
             }
         }
 
-        return collector.allCandidates.map { candidate ->
+        // This function collects *all* candidates, so it doesn't benefit from the deduplication performed by
+        // `ConeEquivalentCallConflictResolver` during resolution. However, such duplicates aren't useful to an Analysis API user calling
+        // `resolveToCallCandidates` at all. They are confusing and can lead to bugs, as users expect candidates to originate from different
+        // underlying pieces of code. Hence, we filter out such duplicates with `ConeEquivalentCallConflictResolver`.
+        val equivalentCallConflictResolver = ConeEquivalentCallConflictResolver(session)
+        val deduplicatedCandidates = equivalentCallConflictResolver.chooseMaximallySpecificCandidates(collector.allCandidates)
+
+        return deduplicatedCandidates.map { candidate ->
             OverloadCandidate(candidate, isInBestCandidates = candidate in result.candidates)
         }
     }
@@ -184,20 +278,40 @@ class FirCallResolver(
         collector: CandidateCollector? = null,
         callSite: FirElement = qualifiedAccess,
         resolutionMode: ResolutionMode,
+        outerCandidateForCollectionLiteral: Candidate? = null,
+        /**
+         * Might be `true` for CSR or CLs.
+         * Also, it seems like being always `true` doesn't change the semantics,
+         * but just helps to reuse TowerResolveManager/CandidateCollector.
+         *
+         * So, it's some sort of questionable performance optimization.
+         */
+        isNestedIntoOuterCallResolution: Boolean = outerCandidateForCollectionLiteral != null,
     ): ResolutionResult {
+        assert(outerCandidateForCollectionLiteral == null || forceCallKind == null) {
+            "We only force call kind in cases we resolve incorrect variable access as though it was function call (or vice versa)," +
+                    " it does not have sense for collection literal"
+        }
+
         val explicitReceiver = qualifiedAccess.explicitReceiver
         val argumentList = (qualifiedAccess as? FirFunctionCall)?.argumentList ?: FirEmptyArgumentList
         val typeArguments = if (qualifiedAccess is FirFunctionCall || forceCallKind == CallKind.Function) {
             qualifiedAccess.typeArguments
         } else emptyList()
 
+        val callKind = when {
+            forceCallKind != null -> forceCallKind
+            outerCandidateForCollectionLiteral != null -> CallKind.CollectionLiteral
+            qualifiedAccess is FirFunctionCall -> CallKind.Function
+            else -> CallKind.VariableAccess
+        }
+
         val info = CallInfo(
             callSite,
-            forceCallKind ?: if (qualifiedAccess is FirFunctionCall) CallKind.Function else CallKind.VariableAccess,
+            callKind,
             name,
             explicitReceiver,
             argumentList,
-            isImplicitInvoke = qualifiedAccess is FirImplicitInvokeCall,
             isUsedAsGetClassReceiver = isUsedAsGetClassReceiver,
             typeArguments,
             session,
@@ -205,14 +319,40 @@ class FirCallResolver(
             containingDeclarations,
             origin = origin,
             resolutionMode = resolutionMode,
+            implicitInvokeMode = if (qualifiedAccess is FirImplicitInvokeCall) ImplicitInvokeMode.Regular else ImplicitInvokeMode.None,
+            containingCandidateForCollectionLiteral = outerCandidateForCollectionLiteral,
         )
-        towerResolver.reset()
+        val resultCollector = if (isNestedIntoOuterCallResolution) {
+            // Collection literals and CSR may be resolved during resolve of outer call,
+            // thus we use fresh instances instead of resetting.
+            val collectorForNestedCall = CandidateCollector(components, components.resolutionStageRunner)
+            val managerForNestedCall = TowerResolveManager(collectorForNestedCall)
 
-        val result = towerResolver.runResolver(info, resolutionContext, collector)
-        var (reducedCandidates, applicability) = reduceCandidates(result, explicitReceiver, resolutionContext)
-        reducedCandidates = overloadByLambdaReturnTypeResolver.reduceCandidates(qualifiedAccess, reducedCandidates, reducedCandidates)
+            towerResolver.runResolver(
+                info,
+                resolutionContext,
+                collectorForNestedCall,
+                managerForNestedCall,
+            )
+        } else {
+            towerResolver.reset()
+            towerResolver.runResolver(info, resolutionContext, collector)
+        }
 
-        return ResolutionResult(info, applicability, reducedCandidates)
+        var [reducedCandidates, applicability] = reduceCandidates(resultCollector, resolutionContext)
+
+        if (LanguageFeature.EagerLambdaAnalysis.isDisabled()) {
+            @OptIn(OnlyForDefaultLanguageFeatureDisabled::class)
+            reducedCandidates = overloadByLambdaReturnTypeResolver.reduceCandidates(qualifiedAccess, reducedCandidates, reducedCandidates)
+        }
+
+        return ResolutionResult(
+            info,
+            applicability,
+            reducedCandidates,
+            resultCollector.forwardedDiagnostics(),
+            resultCollector.metInapplicableCandidate
+        )
     }
 
     /**
@@ -220,21 +360,21 @@ class FirCallResolver(
      */
     private fun reduceCandidates(
         collector: CandidateCollector,
-        explicitReceiver: FirExpression? = null,
         resolutionContext: ResolutionContext = transformer.resolutionContext,
     ): Pair<Set<Candidate>, CandidateApplicability> {
         fun chooseMostSpecific(list: List<Candidate>): Set<Candidate> {
-            val onSuperReference = (explicitReceiver as? FirQualifiedAccessExpression)?.calleeReference is FirSuperReference
-            return conflictResolver.chooseMaximallySpecificCandidates(list, discriminateAbstracts = onSuperReference)
+            list.singleOrNull()?.let { return setOf(it) }
+            return conflictResolver.chooseMaximallySpecificCandidates(list)
         }
 
         val candidates = collector.bestCandidates()
 
+        val currentApplicability = collector.currentApplicability
         if (collector.isSuccess) {
-            return chooseMostSpecific(candidates) to collector.currentApplicability
+            return chooseMostSpecific(candidates) to currentApplicability
         }
 
-        if (candidates.size > 1) {
+        if (candidates.isNotEmpty()) {
             // First, fully process all of them and group them by their worst applicability.
             val groupedByDiagnosticCount = candidates.groupBy {
                 components.resolutionStageRunner.fullyProcessCandidate(it, resolutionContext)
@@ -247,7 +387,7 @@ class FirCallResolver(
             }
         }
 
-        return candidates.toSet() to collector.currentApplicability
+        return candidates.toSet() to currentApplicability
     }
 
     fun resolveVariableAccessAndSelectCandidate(
@@ -256,23 +396,14 @@ class FirCallResolver(
         isUsedAsGetClassReceiver: Boolean,
         callSite: FirElement,
         resolutionMode: ResolutionMode,
-    ): FirExpression {
-        return resolveVariableAccessAndSelectCandidateImpl(
-            qualifiedAccess,
-            isUsedAsReceiver,
-            resolutionMode,
-            isUsedAsGetClassReceiver,
-            callSite
-        ) { true }
-    }
-
-    private fun resolveVariableAccessAndSelectCandidateImpl(
-        qualifiedAccess: FirQualifiedAccessExpression,
-        isUsedAsReceiver: Boolean,
-        resolutionMode: ResolutionMode,
-        isUsedAsGetClassReceiver: Boolean,
-        callSite: FirElement = qualifiedAccess,
-        acceptCandidates: (Collection<Candidate>) -> Boolean,
+        /**
+         * Might be `true` for CSR.
+         * Also, it seems like being always `true` doesn't change the semantics,
+         * but just helps to reuse TowerResolveManager/CandidateCollector.
+         *
+         * So, it's some sort of questionable performance optimization.
+         */
+        isNestedIntoOuterCallResolution: Boolean = false,
     ): FirExpression {
         val callee = qualifiedAccess.calleeReference as? FirSimpleNamedReference ?: return qualifiedAccess
 
@@ -286,14 +417,15 @@ class FirCallResolver(
                 callee.name,
                 isUsedAsGetClassReceiver = isUsedAsGetClassReceiver,
                 callSite = callSite,
-                resolutionMode = resolutionMode
+                resolutionMode = resolutionMode,
+                isNestedIntoOuterCallResolution = isNestedIntoOuterCallResolution,
             )
         }
 
         // Even if it's not receiver, it makes sense to continue qualifier if resolution is unsuccessful
         // just to try to resolve to package/class and then report meaningful error at FirStandaloneQualifierChecker
         @OptIn(ApplicabilityDetail::class)
-        if (isUsedAsReceiver || !basicResult.applicability.isSuccess) {
+        if (isUsedAsReceiver || !basicResult.isSuccess) {
             val explicitReceiver = qualifiedAccess.explicitReceiver?.unwrapSmartcastExpression() as? FirResolvedQualifier
             val diagnosticFromTypeArguments = if (explicitReceiver != null && explicitReceiver.typeArguments.isNotEmpty()) {
                 ConeTypeArgumentsForOuterClass(explicitReceiver.source!!)
@@ -306,8 +438,11 @@ class FirCallResolver(
                     session,
                     components
                 )
-                ?.takeIf { it.applicability == CandidateApplicability.RESOLVED || !basicResult.applicability.isSuccess }
-                ?.let { return it.qualifier }
+                ?.takeIf { it.applicability == CandidateApplicability.RESOLVED || !basicResult.isSuccess }
+                ?.let {
+                    explicitReceiver.markNotUsedAsExpression()
+                    return it.qualifier
+                }
         }
 
         var result = basicResult
@@ -326,18 +461,27 @@ class FirCallResolver(
             //     A.B // should be resolved to A.B
             // }
             @OptIn(ApplicabilityDetail::class)
-            if (!result.applicability.isSuccess || (isUsedAsReceiver && result.candidates.all { it.symbol is FirClassLikeSymbol })) {
+            if (!result.isSuccess || (isUsedAsReceiver && result.candidates.all { it.symbol is FirClassLikeSymbol })) {
                 components.resolveRootPartOfQualifier(
                     callee, qualifiedAccess, nonFatalDiagnosticFromExpression, isUsedAsReceiver
                 )
-                    ?.takeIf { it.applicability == CandidateApplicability.RESOLVED || !result.applicability.isSuccess }
+                    ?.takeIf { it.applicability == CandidateApplicability.RESOLVED || !result.isSuccess }
                     ?.let { return it.qualifier }
             }
         }
 
+        // Retry as function call and report FUNCTION_CALL_EXPECTED if it resolves.
         var functionCallExpected = false
-        if (result.candidates.isEmpty() && qualifiedAccess !is FirFunctionCall) {
-            val newResult = collectCandidates(qualifiedAccess, callee.name, CallKind.Function, resolutionMode = resolutionMode)
+        if (result.candidates.isEmpty() &&
+            qualifiedAccess !is FirFunctionCall &&
+            // Don't report FUNCTION_CALL_EXPECTED in name-based destructuring, it's not helpful.
+            qualifiedAccess.source?.kind != KtFakeSourceElementKind.DesugaredNameBasedDestructuring
+        ) {
+            val newResult = collectCandidates(
+                qualifiedAccess, callee.name, CallKind.Function,
+                resolutionMode = resolutionMode,
+                isNestedIntoOuterCallResolution = isNestedIntoOuterCallResolution,
+            )
             if (newResult.candidates.isNotEmpty()) {
                 result = newResult
                 functionCallExpected = true
@@ -345,7 +489,6 @@ class FirCallResolver(
         }
 
         val reducedCandidates = result.candidates
-        if (!acceptCandidates(reducedCandidates)) return qualifiedAccess
 
         val nameReference = createResolvedNamedReference(
             callee,
@@ -357,10 +500,10 @@ class FirCallResolver(
             expectedCallKind = if (functionCallExpected) CallKind.Function else null
         )
 
-        val referencedSymbol = when (nameReference) {
-            is FirResolvedNamedReference -> nameReference.resolvedSymbol
-            is FirNamedReferenceWithCandidate -> nameReference.candidateSymbol
-            else -> null
+        val [referencedSymbol, resolvedSymbolOrigin] = when (nameReference) {
+            is FirResolvedNamedReference -> nameReference.resolvedSymbol to nameReference.resolvedSymbolOrigin
+            is FirNamedReferenceWithCandidate -> nameReference.candidateSymbol to nameReference.candidate.originScope?.toResolvedSymbolOrigin()
+            else -> null to null
         }
 
         val diagnostic = when (nameReference) {
@@ -370,12 +513,14 @@ class FirCallResolver(
             else -> null
         }
 
-        (qualifiedAccess.explicitReceiver?.unwrapSmartcastExpression() as? FirResolvedQualifier)?.replaceResolvedToCompanionObject(
-            reducedCandidates.isNotEmpty() && reducedCandidates.all { it.isFromCompanionObjectTypeScope }
-        )
+        (qualifiedAccess.explicitReceiver?.unwrapSmartcastExpression() as? FirResolvedQualifier)?.run {
+            markNotUsedAsExpressionIf(
+                reducedCandidates.isEmpty() || !reducedCandidates.all { isUsedAsExpressionReceiverIn(it) }
+            )
+        }
 
-        when {
-            referencedSymbol is FirClassLikeSymbol<*> -> {
+        when (referencedSymbol) {
+            is FirClassLikeSymbol<*> -> {
                 val extraDiagnostic =
                     runIf(reducedCandidates.singleOrNull()?.doesResolutionResultOverrideOtherToPreserveCompatibility() == true) {
                         ConeResolutionResultOverridesOtherToPreserveCompatibility
@@ -384,6 +529,7 @@ class FirCallResolver(
                 return components.buildResolvedQualifierForClass(
                     referencedSymbol,
                     qualifiedAccess.source,
+                    explicitParent = qualifiedAccess.explicitReceiver as? FirResolvedQualifier,
                     qualifiedAccess.typeArguments,
                     diagnostic ?: extractNestedClassAccessDiagnostic(
                         nameReference.source,
@@ -391,16 +537,14 @@ class FirCallResolver(
                         referencedSymbol
                     ),
                     nonFatalDiagnostics = extractNonFatalDiagnostics(
-                        nameReference.source,
                         qualifiedAccess.explicitReceiver,
-                        referencedSymbol,
                         nonFatalDiagnosticFromExpressionWithExtra,
-                        session
                     ),
-                    annotations = qualifiedAccess.annotations
+                    annotations = qualifiedAccess.annotations,
+                    resolvedSymbolOrigin = resolvedSymbolOrigin,
                 )
             }
-            referencedSymbol is FirTypeParameterSymbol && referencedSymbol.fir.isReified && diagnostic == null -> {
+            is FirTypeParameterSymbol if referencedSymbol.fir.isReified && diagnostic == null -> {
                 return buildResolvedReifiedParameterReference {
                     source = nameReference.source
                     symbol = referencedSymbol
@@ -414,33 +558,47 @@ class FirCallResolver(
             val candidate = reducedCandidates.single()
             candidate.updateSourcesOfReceivers()
             qualifiedAccess.apply {
-                replaceDispatchReceiver(candidate.dispatchReceiverExpression())
+                val dispatchReceiverExpression = candidate.dispatchReceiverExpression()
+                replaceDispatchReceiver(dispatchReceiverExpression)
+                replaceExplicitReceiverIfNecessary(dispatchReceiverExpression, candidate)
                 replaceExtensionReceiver(candidate.chosenExtensionReceiverExpression())
-                replaceContextReceiverArguments(candidate.contextReceiverArguments())
-
-                if (CallToDeprecatedOverrideOfHidden in candidate.diagnostics) {
-                    addNonFatalDiagnostic(ConeCallToDeprecatedOverrideOfHidden)
-                }
+                replaceContextArguments(candidate.contextArguments())
+                addNonFatalDiagnostics(candidate)
             }
         }
         transformer.storeTypeFromCallee(qualifiedAccess, isLhsOfAssignment = callSite is FirVariableAssignment)
         return qualifiedAccess
     }
 
+    /**
+     *
+     * It should always change the [ConeResolvedCallableReferenceAtom.state]
+     * (either by calling [ConeResolvedCallableReferenceAtom.initializeResultingReference]
+     * or by setting it to POSTPONED_BECAUSE_OF_AMBIGUITY).
+     *
+     * Might be called twice on the same callable reference.
+     *
+     * @return The best [CandidateApplicability] and a [Boolean] indicating
+     *         whether the result is successful or can be successful in future (after another round of resolution)
+     *
+     * Thus, `false` would mean that this callable reference just doesn't have any chances to be resolved successfully
+     */
     fun resolveCallableReference(
         containingCallCandidate: Candidate,
         resolvedCallableReferenceAtom: ConeResolvedCallableReferenceAtom,
         hasSyntheticOuterCall: Boolean,
-    ): Pair<CandidateApplicability, Boolean> = components.context.inferenceSession.runCallableReferenceResolution(containingCallCandidate) {
-        val constraintSystemBuilder = containingCallCandidate.csBuilder
+    ): Pair<CandidateApplicability, Boolean> {
+        require(resolvedCallableReferenceAtom.needsResolution)
+
+        val containingCallCS = containingCallCandidate.csBuilder
         val callableReferenceAccess = resolvedCallableReferenceAtom.expression
         val calleeReference = callableReferenceAccess.calleeReference
-        val lhs = resolvedCallableReferenceAtom.lhs
-        val coneSubstitutor = constraintSystemBuilder.buildCurrentSubstitutor() as ConeSubstitutor
+        val lhs = resolvedCallableReferenceAtom.lhsAsType
+        val coneSubstitutor = containingCallCS.buildCurrentSubstitutor().asCone()
         val expectedType = resolvedCallableReferenceAtom.expectedType?.let(coneSubstitutor::substituteOrSelf)
 
         val info = createCallableReferencesInfoForLHS(
-            callableReferenceAccess, lhs, expectedType, constraintSystemBuilder, hasSyntheticOuterCall
+            callableReferenceAccess, lhs, expectedType, hasSyntheticOuterCall
         )
         // No reset here!
         val localCollector = CandidateCollector(components, components.resolutionStageRunner)
@@ -451,20 +609,25 @@ class FirCallResolver(
                 transformer.resolutionContext,
                 collector = localCollector,
                 manager = TowerResolveManager(localCollector),
+                candidateFactory = CandidateFactory.createForCallableReferences(
+                    transformer.resolutionContext, containingCallCandidate
+                )
             )
         }
 
-        val (reducedCandidates, applicability) = reduceCandidates(result, callableReferenceAccess.explicitReceiver)
-        val nonEmptyAndAllSuccessful = reducedCandidates.isNotEmpty() && reducedCandidates.all { it.isSuccessful }
+        val [reducedCandidates, applicability] = reduceCandidates(result)
 
-        (callableReferenceAccess.explicitReceiver?.unwrapSmartcastExpression() as? FirResolvedQualifier)?.replaceResolvedToCompanionObject(
-            reducedCandidates.isNotEmpty() && reducedCandidates.all { it.isFromCompanionObjectTypeScope }
-        )
-
-        resolvedCallableReferenceAtom.hasBeenResolvedOnce = true
+        if (reducedCandidates.isEmpty() || !reducedCandidates.all { it.isFromCompanionObjectTypeScope }) {
+            // When the callable reference is unambiguous, this diagnostic is redundant and doesn't do anything.
+            // When it's ambiguous between a companion member and a member, we use it to repeat the logic before KT-84299,
+            // and then use the information to downgrade deprecation/opt-in errors to warnings.
+            // The correct place to unset it is in completion.
+            (callableReferenceAccess.explicitReceiver?.unwrapSmartcastExpression() as? FirResolvedQualifier)
+                ?.appendNonFatalDiagnostics(ConeResolvedToCompanionObjectWasRecentlyFixed)
+        }
 
         when {
-            !nonEmptyAndAllSuccessful -> {
+            reducedCandidates.isEmpty() || reducedCandidates.any { !it.isSuccessful } -> {
                 val errorReference = buildReferenceWithErrorCandidate(
                     info,
                     when {
@@ -473,37 +636,46 @@ class FirCallResolver(
                                 reducedCandidates.firstOrNull()?.diagnostics?.firstOrNull() as? Unsupported
                             ConeUnsupported(unsupportedResolutionDiagnostic?.message ?: "", unsupportedResolutionDiagnostic?.source)
                         }
-                        reducedCandidates.size > 1 -> ConeAmbiguityError(info.name, applicability, reducedCandidates)
+                        reducedCandidates.size > 1 -> {
+                            val candidatesWithErrors = reducedCandidates.associateWith {
+                                createConeDiagnosticForCandidateWithError(it.applicability, it)
+                            }
+                            ConeAmbiguityError(info.name, applicability, candidatesWithErrors)
+                        }
                         reducedCandidates.size == 1 -> createConeDiagnosticForCandidateWithError(applicability, reducedCandidates.single())
                         else -> ConeUnresolvedReferenceError(info.name)
                     },
                     calleeReference.source
                 )
                 resolvedCallableReferenceAtom.initializeResultingReference(errorReference)
-                return@runCallableReferenceResolution applicability to false
+                return applicability to false
             }
             reducedCandidates.size > 1 -> {
-                if (resolvedCallableReferenceAtom.hasBeenPostponed) {
+                if (resolvedCallableReferenceAtom.isPostponedBecauseOfAmbiguity) {
                     val errorReference = buildReferenceWithErrorCandidate(
                         info,
-                        ConeAmbiguityError(info.name, applicability, reducedCandidates),
+                        ConeAmbiguityError(info.name, applicability, reducedCandidates.associateWith { null }),
                         calleeReference.source
                     )
                     resolvedCallableReferenceAtom.initializeResultingReference(errorReference)
-                    return@runCallableReferenceResolution applicability to false
+                    return applicability to false
                 }
-                resolvedCallableReferenceAtom.hasBeenPostponed = true
-                return@runCallableReferenceResolution applicability to true
+                resolvedCallableReferenceAtom.state = ConeResolvedCallableReferenceAtom.State.POSTPONED_BECAUSE_OF_AMBIGUITY
+                return applicability to true
             }
         }
 
         val chosenCandidate = reducedCandidates.single()
         chosenCandidate.updateSourcesOfReceivers()
 
-        constraintSystemBuilder.runTransaction {
-            chosenCandidate.outerConstraintBuilderEffect!!(this)
-            true
-        }
+        callableReferenceAccess.replaceContextArguments(chosenCandidate.contextArguments())
+
+        // Due to CandidateFactory.Companion.createForCallableReferenceCandidate, it's guaranteed that
+        // all callable reference candidates' CS are effectively clones of the containing call's constraint systems.
+        //
+        // And after we processed the reference candidate, its CS becomes a superset of the original one.
+        // Thus, we apply it back for the single successful chosen candidate
+        containingCallCS.replaceContentWith(chosenCandidate.system.currentStorage())
 
         val reference = createResolvedNamedReference(
             calleeReference,
@@ -516,7 +688,7 @@ class FirCallResolver(
         resolvedCallableReferenceAtom.initializeResultingReference(reference)
         resolvedCallableReferenceAtom.resultingTypeForCallableReference = chosenCandidate.resultingTypeForCallableReference
 
-        return@runCallableReferenceResolution applicability to true
+        return applicability to true
     }
 
     fun callInfoForDelegatingConstructorCall(
@@ -526,7 +698,7 @@ class FirCallResolver(
         val name = SpecialNames.INIT
         val symbol = constructedType?.lookupTag?.toSymbol(components.session)
         val typeArguments = constructedType?.typeArguments
-            ?.take((symbol?.fir as? FirRegularClass)?.typeParameters?.count { it is FirTypeParameter } ?: 0)
+            ?.take(symbol?.fir?.typeParameters?.count { it is FirTypeParameter } ?: 0)
             ?.map { it.toFirTypeProjection() }
             ?: emptyList()
 
@@ -536,20 +708,20 @@ class FirCallResolver(
             name,
             explicitReceiver = null,
             delegatedConstructorCall.argumentList,
-            isImplicitInvoke = false,
             isUsedAsGetClassReceiver = false,
             typeArguments = typeArguments,
             session,
             components.file,
             components.containingDeclarations,
             resolutionMode = ResolutionMode.ContextIndependent,
+            implicitInvokeMode = ImplicitInvokeMode.None,
         )
     }
 
     fun resolveDelegatingConstructorCall(
         delegatedConstructorCall: FirDelegatedConstructorCall,
         constructedType: ConeClassLikeType?,
-        derivedClassLookupTag: ConeClassLikeLookupTag
+        derivedClass: FirClassSymbol<*>
     ): FirDelegatedConstructorCall {
         val callInfo = callInfoForDelegatingConstructorCall(delegatedConstructorCall, constructedType)
         towerResolver.reset()
@@ -570,60 +742,63 @@ class FirCallResolver(
         val result = towerResolver.runResolverForDelegatingConstructor(
             callInfo,
             constructedType,
-            derivedClassLookupTag,
+            derivedClass,
             transformer.resolutionContext
         )
 
         return selectDelegatingConstructorCall(delegatedConstructorCall, callInfo.name, result, callInfo)
     }
 
-    private fun ConeTypeProjection.toFirTypeProjection(): FirTypeProjection = when (this) {
-        is ConeStarProjection -> buildStarProjection()
-        else -> {
-            val type = when (this) {
-                is ConeKotlinTypeProjectionIn -> type
-                is ConeKotlinTypeProjectionOut -> type
-                is ConeStarProjection -> throw IllegalStateException()
-                else -> this as ConeKotlinType
-            }
-            buildTypeProjectionWithVariance {
-                typeRef = buildResolvedTypeRef { this.coneType = type }
-                variance = when (kind) {
-                    ProjectionKind.IN -> Variance.IN_VARIANCE
-                    ProjectionKind.OUT -> Variance.OUT_VARIANCE
-                    ProjectionKind.INVARIANT -> Variance.INVARIANT
-                    ProjectionKind.STAR -> throw IllegalStateException()
-                }
+    private fun ConeTypeProjection.toFirTypeProjection(): FirTypeProjection = when (val type = type) {
+        null -> buildStarProjection()
+        else -> buildTypeProjectionWithVariance {
+            typeRef = buildResolvedTypeRef { this.coneType = type }
+            variance = when (kind) {
+                ProjectionKind.IN -> Variance.IN_VARIANCE
+                ProjectionKind.OUT -> Variance.OUT_VARIANCE
+                ProjectionKind.INVARIANT -> Variance.INVARIANT
+                ProjectionKind.STAR -> throw IllegalStateException()
             }
         }
     }
 
-    fun resolveAnnotationCall(annotation: FirAnnotationCall): FirAnnotationCall? {
-        val reference = annotation.calleeReference as? FirSimpleNamedReference ?: return null
+    fun resolveAnnotationCall(annotation: FirAnnotationCall): FirAnnotationCall {
+        val reference = annotation.calleeReference as FirSimpleNamedReference
         val annotationClassSymbol = annotation.getCorrespondingClassSymbolOrNull(session)
         val annotationTypeRef = annotation.annotationTypeRef
         val annotationConeType = annotationTypeRef.coneType
         val resolvedReference = if (annotationClassSymbol != null && annotationClassSymbol.fir.classKind == ClassKind.ANNOTATION_CLASS) {
             val constructorSymbol = getAnnotationConstructorSymbol(annotationConeType, annotationClassSymbol)
 
-            transformer.transformAnnotationCallArguments(annotation, constructorSymbol)
-
+            if (useArrayLiteralResolution()) {
+                // in CL resolution arguments are already transformed
+                @OptIn(ArrayLiteralResolution::class)
+                transformer.transformAnnotationCallArgumentsPreCollectionLiterals(annotation, constructorSymbol)
+            }
             val callInfo = toCallInfo(annotation, reference)
 
-            val resolutionResult = constructorSymbol
-                ?.let { runResolutionForGivenSymbol(callInfo, it) }
-                ?: ResolutionResult(callInfo, CandidateApplicability.HIDDEN, emptyList())
-            createResolvedNamedReference(
-                reference,
-                reference.name,
-                callInfo,
-                resolutionResult.candidates,
-                resolutionResult.applicability,
-                explicitReceiver = null
-            )
+            if (constructorSymbol != null) {
+                val resolutionResult = runResolutionForGivenSymbol(callInfo, constructorSymbol)
+                createResolvedNamedReference(
+                    reference,
+                    reference.name,
+                    callInfo,
+                    resolutionResult.candidates,
+                    resolutionResult.applicability,
+                    explicitReceiver = null
+                )
+            } else {
+                buildReferenceWithErrorCandidate(
+                    callInfo,
+                    if (annotationClassSymbol.isExpect) ConeNoImplicitDefaultConstructorOnExpectClass else ConeNoConstructorError,
+                    reference.source
+                )
+            }
         } else {
-            annotation.replaceArgumentList(annotation.argumentList.transform(transformer, ResolutionMode.ContextDependent))
-
+            if (useArrayLiteralResolution()) {
+                // in CL resolution arguments are already transformed
+                transformer.transformCallArguments(annotation, ResolutionMode.ContextDependent)
+            }
             val callInfo = toCallInfo(annotation, reference)
 
             buildReferenceWithErrorCandidate(
@@ -666,13 +841,13 @@ class FirCallResolver(
         name = reference.name,
         explicitReceiver = null,
         annotation.argumentList,
-        isImplicitInvoke = false,
         isUsedAsGetClassReceiver = false,
         typeArguments = annotation.typeArguments,
         session,
         components.file,
         components.containingDeclarations,
         resolutionMode = ResolutionMode.ContextIndependent,
+        implicitInvokeMode = ImplicitInvokeMode.None,
     )
 
     private fun runResolutionForGivenSymbol(callInfo: CallInfo, symbol: FirBasedSymbol<*>): ResolutionResult {
@@ -684,13 +859,16 @@ class FirCallResolver(
             scope = null
         )
         val applicability = components.resolutionStageRunner.processCandidate(candidate, transformer.resolutionContext)
-        return ResolutionResult(callInfo, applicability, listOf(candidate))
+        return ResolutionResult(
+            callInfo, applicability, candidates = listOf(candidate), forwardedDiagnostics = emptyList(),
+            metInapplicableCandidate = applicability == CandidateApplicability.INAPPLICABLE,
+        )
     }
 
     private fun selectDelegatingConstructorCall(
         call: FirDelegatedConstructorCall, name: Name, result: CandidateCollector, callInfo: CallInfo
     ): FirDelegatedConstructorCall {
-        val (reducedCandidates, applicability) = reduceCandidates(result)
+        val [reducedCandidates, applicability] = reduceCandidates(result)
 
         val nameReference = createResolvedNamedReference(
             call.calleeReference,
@@ -709,36 +887,27 @@ class FirCallResolver(
                 if (symbol is FirConstructorSymbol && symbol.fir.isInner) {
                     replaceDispatchReceiver(singleCandidate.dispatchReceiverExpression())
                 }
-                replaceContextReceiverArguments(singleCandidate.contextReceiverArguments())
+                replaceContextArguments(singleCandidate.contextArguments())
             }
         }
     }
 
     private fun createCallableReferencesInfoForLHS(
         callableReferenceAccess: FirCallableReferenceAccess,
-        lhs: DoubleColonLHS?,
+        lhsAsType: CallableReferenceLhsAsType?,
         expectedType: ConeKotlinType?,
-        outerConstraintSystemBuilder: ConstraintSystemBuilder?,
         hasSyntheticOuterCall: Boolean,
     ): CallInfo {
-        return CallInfo(
+        return CallableReferenceInfo(
             callableReferenceAccess,
-            CallKind.CallableReference,
             callableReferenceAccess.calleeReference.name,
             callableReferenceAccess.explicitReceiver,
-            FirEmptyArgumentList,
-            isImplicitInvoke = false,
-            isUsedAsGetClassReceiver = false,
-            emptyList(),
             session,
             components.file,
             transformer.components.containingDeclarations,
-            candidateForCommonInvokeReceiver = null,
-            resolutionMode = ResolutionMode.ContextIndependent,
             // Additional things for callable reference resolve
             expectedType,
-            outerConstraintSystemBuilder,
-            lhs,
+            lhsAsType,
             hasSyntheticOuterCall,
         )
     }
@@ -755,55 +924,8 @@ class FirCallResolver(
         expectedCandidates: Collection<Candidate>? = null
     ): FirNamedReference {
         val source = reference.source
-        val operatorToken = runIf(callInfo.origin == FirFunctionCallOrigin.Operator) {
-            OperatorNameConventions.TOKENS_BY_OPERATOR_NAME[name]
-        }
 
-        val diagnostic = when {
-            expectedCallKind != null -> {
-                fun isValueParametersNotEmpty(candidate: Candidate): Boolean {
-                    return (candidate.symbol.fir as? FirFunction)?.valueParameters?.size?.let { it > 0 } ?: false
-                }
-
-                when (expectedCallKind) {
-                    CallKind.Function -> ConeFunctionCallExpectedError(name, candidates.any { isValueParametersNotEmpty(it) }, candidates)
-                    else -> {
-                        val singleExpectedCandidate = expectedCandidates?.singleOrNull()
-
-                        var fir = singleExpectedCandidate?.symbol?.fir
-                        if (fir is FirTypeAlias) {
-                            fir = fir.expandedTypeRef.coneType.fullyExpandedType(session).toRegularClassSymbol(session)?.fir
-                        }
-
-                        when (fir) {
-                            is FirRegularClass -> {
-                                ConeResolutionToClassifierError(singleExpectedCandidate!!, fir.symbol)
-                            }
-                            else -> {
-                                val coneType = explicitReceiver?.resolvedType
-                                when {
-                                    coneType != null && !coneType.isUnit -> {
-                                        ConeFunctionExpectedError(
-                                            name.asString(),
-                                            (fir as? FirCallableDeclaration)?.let {
-                                                components.returnTypeCalculator.tryCalculateReturnType(it)
-                                            }?.coneType ?: coneType
-                                        )
-                                    }
-                                    singleExpectedCandidate != null && !singleExpectedCandidate.isSuccessful -> {
-                                        createConeDiagnosticForCandidateWithError(
-                                            singleExpectedCandidate.lowestApplicability,
-                                            singleExpectedCandidate
-                                        )
-                                    }
-                                    else -> ConeUnresolvedNameError(name, operatorToken)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
+        fun diagnosticOrNull() = when {
             candidates.isEmpty() -> {
                 when {
                     name.asString() == "invoke" && explicitReceiver is FirLiteralExpression ->
@@ -811,12 +933,27 @@ class FirCallResolver(
                             explicitReceiver.value?.toString() ?: "",
                             explicitReceiver.resolvedType,
                         )
-                    reference is FirSuperReference && (reference.superTypeRef.firClassLike(session) as? FirClass)?.isInterface == true -> ConeNoConstructorError
-                    else -> ConeUnresolvedNameError(name, operatorToken)
+                    else -> {
+                        val classLikeBySuperRef = (reference as? FirSuperReference)?.superTypeRef?.firClassLike(session) as? FirClass
+                        when {
+                            classLikeBySuperRef?.isInterface == true -> ConeNoConstructorError
+                            classLikeBySuperRef?.isExpect == true -> ConeNoImplicitDefaultConstructorOnExpectClass
+                            else -> ConeUnresolvedNameError(
+                                name = name,
+                                operatorToken = callInfo.operatorToken(),
+                                receiverInfo = explicitReceiver?.takeIf { it !is FirResolvedQualifier }?.toReceiverInfo(),
+                            )
+                        }
+                    }
                 }
             }
 
-            candidates.size > 1 -> ConeAmbiguityError(name, applicability, candidates)
+            candidates.size > 1 -> {
+                val candidatesWithErrors = candidates.associateWith {
+                    runIf(!it.isSuccessful) { createConeDiagnosticForCandidateWithError(it.applicability, it) }
+                }
+                ConeAmbiguityError(name, applicability, candidatesWithErrors)
+            }
 
             else -> {
                 val candidate = candidates.single()
@@ -824,6 +961,60 @@ class FirCallResolver(
                     createConeDiagnosticForCandidateWithError(applicability, candidate)
                 }
             }
+        }
+
+        val diagnostic = when {
+            expectedCallKind != null -> when (expectedCallKind) {
+                CallKind.Function -> {
+                    val hasValueParameters = candidates.any {
+                        (it.symbol as? FirFunctionSymbol<*>)?.valueParameterSymbols?.isNotEmpty() == true
+                    }
+                    ConeFunctionCallExpectedError(name, hasValueParameters, candidates, diagnosticOrNull())
+                }
+                else -> {
+                    val singleExpectedCandidate = expectedCandidates?.singleOrNull()
+                    var symbol = singleExpectedCandidate?.symbol
+                    if (symbol is FirTypeAliasSymbol) symbol = symbol.fullyExpandedClass(session) ?: symbol
+
+                    when (symbol) {
+                        is FirRegularClassSymbol -> {
+                            ConeResolutionToClassifierError(singleExpectedCandidate!!, symbol)
+                        }
+                        else -> {
+                            val receiverType = explicitReceiver?.resolvedType
+                            when {
+                                receiverType != null && !receiverType.isUnit -> {
+                                    val declarationType = (symbol as? FirCallableSymbol)
+                                        ?.let { components.returnTypeCalculator.tryCalculateReturnType(it).coneType }
+
+                                    // Doesn't cover the case of custom 'invoke',
+                                    // but it's difficult to implement without running the whole resolution again at this point.
+                                    if (singleExpectedCandidate?.isSuccessful == false && declarationType?.isSomeFunctionType(session) == true) {
+                                        createConeDiagnosticForCandidateWithError(
+                                            singleExpectedCandidate.lowestApplicability,
+                                            singleExpectedCandidate
+                                        )
+                                    } else {
+                                        ConeFunctionExpectedError(
+                                            name.asString(),
+                                            declarationType ?: receiverType
+                                        )
+                                    }
+                                }
+                                singleExpectedCandidate != null && !singleExpectedCandidate.isSuccessful -> {
+                                    createConeDiagnosticForCandidateWithError(
+                                        singleExpectedCandidate.lowestApplicability,
+                                        singleExpectedCandidate
+                                    )
+                                }
+                                else -> ConeUnresolvedNameError(name, callInfo.operatorToken())
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> diagnosticOrNull()
         }
 
         if (diagnostic != null) {
@@ -839,12 +1030,11 @@ class FirCallResolver(
             return buildBackingFieldReference {
                 this.source = source
                 resolvedSymbol = coneSymbol
+                resolvedSymbolOrigin = candidate.originScope?.toResolvedSymbolOrigin()
             }
         }
-        if ((coneSymbol as? FirPropertySymbol)?.hasExplicitBackingField == true) {
-            return FirPropertyWithExplicitBackingFieldResolvedNamedReference(
-                source, name, candidate.symbol, candidate.hasVisibleBackingField
-            )
+        if (candidate.isExplicitBackingFieldAccess) {
+            return buildExplicitBackingFieldReference(source, name, candidate)
         }
         /*
          * This `if` is an optimization for local variables and properties without type parameters.
@@ -871,6 +1061,7 @@ class FirCallResolver(
                 this.source = source
                 this.name = name
                 resolvedSymbol = coneSymbol
+                resolvedSymbolOrigin = candidate.originScope?.toResolvedSymbolOrigin()
             }
         }
         return FirNamedReferenceWithCandidate(source, name, candidate)
@@ -919,20 +1110,43 @@ class AllCandidatesCollector(
     resolutionStageRunner: ResolutionStageRunner
 ) : CandidateCollector(components, resolutionStageRunner) {
     private val allCandidatesMap = mutableMapOf<FirBasedSymbol<*>, Candidate>()
+    private var bestCandidates: List<Candidate>? = null
 
     override fun consumeCandidate(group: TowerGroup, candidate: Candidate, context: ResolutionContext): CandidateApplicability {
         // Filter duplicate symbols. In the case of typealias constructor calls, we consider the original constructor for uniqueness.
-        val key = (candidate.symbol.fir as? FirConstructor)?.originalConstructorIfTypeAlias?.symbol
+        val key = (candidate.symbol.fir as? FirConstructor)?.typeAliasConstructorInfo?.originalConstructor?.symbol
             ?: candidate.symbol
 
         // To preserve the behavior of a HashSet which keeps the first added item, we use getOrPut instead of put.
         // Changing this behavior breaks testData/components/callResolver/resolveCandidates/singleCandidate/functionTypeVariableCall_extensionReceiver.kt
-        allCandidatesMap.getOrPut(key) { candidate }
+        val _ = allCandidatesMap.getOrPut(key) { candidate }
         return super.consumeCandidate(group, candidate, context)
     }
 
     // We want to get candidates at all tower levels.
     override fun shouldStopAtTheGroup(group: TowerGroup): Boolean = false
+
+    /**
+     * `result.candidates` is computed via [AllCandidatesCollector], which never stops the tower walk
+     * (`shouldStopAtTheGroup == false`). Because of that, a candidate found on a higher-priority tower level that
+     * normal stop-early resolution would never reach can evict the candidate actually selected by the call.
+     *
+     * For example, for a qualifier call `C()` with a `companion operator fun C.invoke()` (KT-86685), the all-candidate
+     * walk reaches the companion `invoke` extension and reports it as the only best candidate, even though the call
+     * resolves to the constructor. To keep `isInBestCandidates` consistent with the actual resolution result, anchor
+     * the best candidate to the first resolved group.
+     */
+    override fun dropOldCandidates() {
+        if (currentApplicability.shouldStopResolve && bestCandidates == null) {
+            bestCandidates = super.bestCandidates().toList()
+        }
+
+        super.dropOldCandidates()
+    }
+
+    override fun bestCandidates(): List<Candidate> {
+        return bestCandidates ?: super.bestCandidates()
+    }
 
     val allCandidates: Collection<Candidate>
         get() = allCandidatesMap.values

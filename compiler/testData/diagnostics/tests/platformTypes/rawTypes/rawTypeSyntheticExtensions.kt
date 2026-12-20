@@ -1,5 +1,4 @@
-// SKIP_TXT
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: Generic.java
 import java.util.List;
 
@@ -22,3 +21,6 @@ fun main() {
 
     generic.child.children[0].foo[0].length // OK
 }
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, integerLiteral, javaFunction, javaProperty, localProperty,
+nullableType, propertyDeclaration, starProjection */

@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -15,7 +15,7 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
         }
 
         val annotationContainerBuilder by builder {
-            fields from annotationContainer
+            fields from annotationContainer without "source"
         }
 
         val expressionBuilder by builder {
@@ -46,7 +46,6 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             parents += typeParameterRefsOwnerBuilder
             defaultNull("companionObjectSymbol")
             openBuilder()
-            withCopy()
         }
 
         val qualifiedAccessExpressionBuilder by builder {
@@ -103,7 +102,6 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
 
         builder(constructor, "FirConstructorImpl") {
             openBuilder()
-            withCopy()
         }
 
         builder(typeParameter) {
@@ -117,8 +115,7 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
 
         builder(typeAlias) {
             parents += declarationBuilder
-            parents += typeParametersOwnerBuilder
-            withCopy()
+            parents += typeParameterRefsOwnerBuilder
         }
 
         builder(receiverParameter) {
@@ -149,7 +146,7 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             additionalImports(emptyArgumentListType, emptyAnnotationArgumentMappingType, firImplicitTypeWithoutSourceType)
         }
 
-        builder(arrayLiteral) {
+        builder(collectionLiteral) {
             parents += callBuilder
         }
 
@@ -161,13 +158,14 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
         builder(propertyAccessExpression) {
             parents += qualifiedAccessExpressionBuilder
             defaultNoReceivers()
+            withCopy()
         }
 
         builder(callableReferenceAccess) {
             parents += qualifiedAccessExpressionBuilder
             defaultNull("explicitReceiver")
             defaultNoReceivers()
-            defaultFalse("hasQuestionMarkAtLHS")
+            defaultFalse("hasQuestionMarkAtLhs")
         }
 
         builder(componentCall) {
@@ -221,6 +219,8 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             default("origin") {
                 value = "FirFunctionCallOrigin.Regular"
             }
+
+            withCopy()
         }
         builder(integerLiteralOperatorCall, config = configurationForFunctionCallBuilder)
         builder(implicitInvokeCall) {
@@ -230,6 +230,7 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
 
         builder(getClassCall) {
             parents += callBuilder
+            withCopy()
         }
 
         val variableBuilder by builder {
@@ -246,6 +247,12 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             withCopy()
         }
 
+        builder(errorProperty) {
+            parents += variableBuilder
+            parents += typeParametersOwnerBuilder
+            default("bodyResolveState", "FirPropertyBodyResolveState.NOTHING_RESOLVED")
+        }
+
         builder(field) {
             parents += variableBuilder
             default("resolvePhase", "FirResolvePhase.DECLARATIONS")
@@ -258,10 +265,6 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             default("resolvePhase", "FirResolvePhase.DECLARATIONS")
         }
 
-        builder(enumEntry) {
-            withCopy()
-        }
-
         builder(typeOperatorCall) {
             parents += callBuilder
             default("argumentList") {
@@ -272,6 +275,7 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
 
         builder(stringConcatenationCall) {
             parents += callBuilder
+            defaultFalse("isFoldedStrings")
         }
 
         builder(thisReceiverExpression) {
@@ -280,21 +284,19 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             withCopy()
         }
 
-        builder(thisReference, "FirExplicitThisReference") {
-            default("contextReceiverNumber", "-1")
-        }
-
-        builder(thisReference, "FirImplicitThisReference") {
-            default("contextReceiverNumber", "-1")
+        builder(superReceiverExpression) {
+            parents += qualifiedAccessExpressionBuilder
         }
 
         builder(anonymousFunction) {
             parents += functionBuilder
+            parents += typeParametersOwnerBuilder
             defaultNull("invocationKind", "label", "body", "controlFlowGraphReference", "contractDescription")
             default("inlineStatus", "InlineStatus.Unknown")
             default("status", "FirResolvedDeclarationStatusImpl.DEFAULT_STATUS_FOR_STATUSLESS_DECLARATIONS")
             default("typeRef", "FirImplicitTypeRefImplWithoutSource")
             additionalImports(resolvedDeclarationStatusImport, firImplicitTypeWithoutSourceType)
+            withCopy()
         }
 
         builder(propertyAccessor) {
@@ -309,8 +311,36 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             additionalImports(stubReferenceType)
         }
 
+        builder(resolvedNamedReference, "FirResolvedNamedReferenceImpl") {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
+        builder(resolvedNamedReference, "FirPropertyFromParameterResolvedNamedReference") {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
+        builder(resolvedErrorReference) {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
+        builder(resolvedCallableReference) {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
+        builder(delegateFieldReference) {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
+        builder(backingFieldReference) {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
+        builder(propertyWithExplicitBackingFieldResolvedNamedReference) {
+            defaultNull("resolvedSymbolOrigin")
+        }
+
         builder(resolvedTypeRef) {
-            defaultNull("delegatedTypeRef")
+            defaultNull("delegatedTypeRef", "resolvedSymbolOrigin")
             withCopy()
         }
 
@@ -326,22 +356,17 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             parents += loopJumpBuilder
         }
 
-        builder(contextReceiver) {
-            withCopy()
-        }
-
         builder(valueParameter, type = "FirValueParameterImpl") {
             openBuilder()
             withCopy()
+            defaultFalse("isCrossinline", "isNoinline", "isVararg")
+            default("valueParameterKind", "FirValueParameterKind.Regular")
         }
 
         builder(valueParameter, type = "FirDefaultSetterValueParameter") {
-            defaultNull("defaultValue", "initializer", "delegate", "receiverParameter", "getter", "setter")
-            defaultFalse("isCrossinline", "isNoinline", "isVararg", "isVar")
-            defaultTrue("isVal")
         }
 
-        builder(simpleFunction) {
+        builder(namedFunction) {
             parents += functionBuilder
             parents += typeParametersOwnerBuilder
             defaultNull("body", "contractDescription")
@@ -350,6 +375,11 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
         }
 
         builder(smartCastExpression) {
+            withCopy()
+        }
+
+        builder(inaccessibleReceiverExpression) {
+            withCopy()
         }
 
         builder(tryExpression) {
@@ -367,6 +397,11 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             additionalImports(stubReferenceType)
         }
 
+        builder(equalityOperatorCall) {
+            default("calleeReference", "FirStubReference")
+            additionalImports(stubReferenceType)
+        }
+
         builder(anonymousInitializer) {
             parents += declarationBuilder
             default("symbol", "FirAnonymousInitializerSymbol()")
@@ -374,6 +409,15 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
 
         builder(spreadArgumentExpression) {
             defaultFalse("isNamed", "isFakeSpread")
+            withCopy()
+        }
+
+        builder(namedArgumentExpression) {
+            withCopy()
+        }
+
+        builder(argumentList) {
+            withCopy()
         }
 
         val abstractWhenBranchBuilder by builder {
@@ -390,22 +434,17 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
             fields from resolvedQualifier
         }
 
-        builder(script) {
-            withCopy()
-        }
-
-        builder(codeFragment) {
-            withCopy()
-        }
-
         builder(resolvedQualifier) {
             parents += abstractResolvedQualifierBuilder
-            defaultFalse("isNullableLHSForCallableReference", "isFullyQualified", "canBeValue")
+            defaultFalse("isNullableLhsForCallableReference")
+            defaultNull("resolvedSymbolOrigin")
+            withCopy()
         }
 
         builder(errorResolvedQualifier) {
             parents += abstractResolvedQualifierBuilder
-            defaultFalse("isNullableLHSForCallableReference", "isFullyQualified", "canBeValue")
+            defaultFalse("isNullableLhsForCallableReference")
+            defaultNull("resolvedSymbolOrigin")
         }
 
 //        builder(safeCallExpression) {
@@ -415,14 +454,14 @@ class BuilderConfigurator(model: Model) : AbstractFirBuilderConfigurator<Abstrac
 //        builder(checkedSafeCallSubject) {
 //            useTypes(expressionType)
 //        }
-//
-//        builder(whenSubjectExpression) {
-//            useTypes(whenExpressionType)
-//        }
+
+        builder(whenSubjectExpression) {
+            parents += qualifiedAccessExpressionBuilder
+        }
 
         noBuilder(literalExpression)
 
-        builder(samConversionExpression) {
+        builder(functionTypeConversionExpression) {
             withCopy()
         }
 

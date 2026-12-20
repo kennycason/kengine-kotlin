@@ -1,7 +1,5 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ProperForInArrayLoopRangeVariableAssignmentSemantic
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VALUE
-// SKIP_TXT
 
 fun testObjectArray() {
     var xs = arrayOf("a", "b", "c")
@@ -18,3 +16,6 @@ fun testPrimitiveArray() {
         xs = intArrayOf(4, 5, 6)
     }
 }
+
+/* GENERATED_FIR_TAGS: assignment, forLoop, functionDeclaration, integerLiteral, localProperty, propertyDeclaration,
+stringLiteral */

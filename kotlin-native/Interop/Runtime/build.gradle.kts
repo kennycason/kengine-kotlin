@@ -6,19 +6,30 @@
 import org.jetbrains.kotlin.tools.lib
 import org.jetbrains.kotlin.tools.solib
 import org.jetbrains.kotlin.*
+import org.jetbrains.kotlin.cpp.CppUsage
+import org.jetbrains.kotlin.konan.target.HostManager
+import org.jetbrains.kotlin.konan.target.TargetWithSanitizer
+import org.jetbrains.kotlin.tools.ToolExecutionTask
 
 plugins {
+    id("common-configuration")
+    id("com.autonomousapps.dependency-analysis")
     id("org.jetbrains.kotlin.jvm")
     id("native")
     id("native-dependencies")
 }
 
+val library = solib("kotlinx", "cinterop", "jvmcallbacks")
+
 native {
     val isWindows = PlatformInfo.isWindows()
     val obj = if (isWindows) "obj" else "o"
     val lib = if (isWindows) "lib" else "a"
-    val cflags = mutableListOf("-I${nativeDependencies.libffiPath}/include",
-                               *hostPlatform.clangForJni.hostCompilerArgsForJni)
+    val cflags = listOf(
+            "-I${nativeDependencies.libffiPath}/include",
+            *hostPlatform.clangForJni.hostCompilerArgsForJni,
+            *reproducibilityCompilerFlags,
+    )
     suffixes {
         (".c" to ".$obj") {
             tool(*hostPlatform.clangForJni.clangC("").toTypedArray())
@@ -32,15 +43,24 @@ native {
     }
     val objSet = sourceSets["callbacks"]!!.transform(".c" to ".$obj")
 
-    target(solib("callbacks"), objSet) {
+    target(library, objSet) {
         tool(*hostPlatform.clangForJni.clangCXX("").toTypedArray())
         flags("-shared",
               "-o",ruleOut(), *ruleInAll(),
-              "-L${project(":kotlin-native:libclangext").layout.buildDirectory.get().asFile}",
+              "-L${project(":kotlin-native:libclangext").isolated.projectDirectory.dir("build").asFile}",
               "${nativeDependencies.libffiPath}/lib/libffi.$lib",
               "-lclangext")
+
+        if (HostManager.hostIsMac) {
+            // Set install_name to a non-absolute path.
+            flags("-Wl,-install_name,@rpath/$library")
+        }
+        if (HostManager.hostIsMingw) {
+            // Use binary hash as the timestamp in COFF headers.
+            flags("-Wl,/Brepro")
+        }
     }
-    tasks.named(solib("callbacks")).configure {
+    tasks.named(library).configure {
         dependsOn(":kotlin-native:libclangext:${lib("clangext")}")
         dependsOn(nativeDependencies.libffiDependency)
     }
@@ -48,15 +68,16 @@ native {
 
 dependencies {
     implementation(project(":compiler:util"))
+    implementation(project(":native:unsafe-mem"))
     implementation(project(":kotlin-stdlib"))
     implementation(commonDependency("org.jetbrains.kotlin:kotlin-reflect")) { isTransitive = false }
 }
 
-val prepareSharedSourcesForJvm by tasks.registering(Sync::class) {
+val prepareSharedSourcesForJvm = tasks.register("prepareSharedSourcesForJvm", Sync::class) {
     from("src/main/kotlin")
     into(project.layout.buildDirectory.dir("src/main/kotlin"))
 }
-val prepareKotlinIdeaImport by tasks.registering {
+val prepareKotlinIdeaImport = tasks.register("prepareKotlinIdeaImport") {
     dependsOn(prepareSharedSourcesForJvm)
 }
 
@@ -77,14 +98,40 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().con
                 )
         )
         freeCompilerArgs.add("-Xskip-prerelease-check")
+        freeCompilerArgs.add("-Xreturn-value-checker=full")
     }
 }
 
+val cppApiElements = configurations.create("cppApiElements") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+    attributes {
+        attribute(CppUsage.USAGE_ATTRIBUTE, objects.named(CppUsage.API))
+        attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, ArtifactTypeDefinition.DIRECTORY_TYPE)
+    }
+}
 
-val nativelibs = project.tasks.create<Copy>("nativelibs") {
-    val callbacksSolib = solib("callbacks")
-    dependsOn(callbacksSolib)
+val cppLinkElements = configurations.create("cppLinkElements") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+    attributes {
+        attribute(CppUsage.USAGE_ATTRIBUTE, objects.named(CppUsage.LIBRARY_LINK))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.DYNAMIC_LIB))
+        attribute(TargetWithSanitizer.TARGET_ATTRIBUTE, TargetWithSanitizer.host)
+    }
+}
 
-    from(layout.buildDirectory.dir(callbacksSolib))
-    into(layout.buildDirectory.dir("nativelibs"))
+val cppRuntimeElements = configurations.create("cppRuntimeElements") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+    attributes {
+        attribute(CppUsage.USAGE_ATTRIBUTE, objects.named(CppUsage.LIBRARY_RUNTIME))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.DYNAMIC_LIB))
+        attribute(TargetWithSanitizer.TARGET_ATTRIBUTE, TargetWithSanitizer.host)
+    }
+}
+
+artifacts {
+    add(cppLinkElements.name, tasks.named<ToolExecutionTask>(library).map { it.output })
+    add(cppRuntimeElements.name, tasks.named<ToolExecutionTask>(library).map { it.output })
 }

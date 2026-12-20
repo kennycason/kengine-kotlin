@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 internal abstract class Test</*0*/ in I> {
     private/*private to this*/ final fun foo(): I {
         throw Exception()
@@ -6,3 +6,6 @@ internal abstract class Test</*0*/ in I> {
 
     private/*private to this*/ final val i: I get() = foo()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, getter, in, nullableType, propertyDeclaration,
+typeParameter */

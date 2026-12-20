@@ -3,8 +3,6 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
-@file:Suppress("FunctionName")
-
 package org.jetbrains.kotlin.gradle.regressionTests
 
 import org.jetbrains.kotlin.gradle.dependencyResolutionTests.mavenCentralCacheRedirector
@@ -24,6 +22,7 @@ class KT62877ProjectMutationAfterEvaluation {
             kotlin {
                 jvm()
                 linuxX64(); linuxArm64()
+                @Suppress("DEPRECATION_ERROR") // fixme: KT-81704 Cleanup tests after apple x64 family deprecation
                 iosX64(); iosArm64()
 
                 targets.filterIsInstance<KotlinNativeTarget>().forEach { target ->
@@ -33,7 +32,6 @@ class KT62877ProjectMutationAfterEvaluation {
         }
 
         project.enableCInteropCommonization()
-        project.repositories.mavenLocal()
         project.repositories.mavenCentralCacheRedirector()
 
         project.evaluate()

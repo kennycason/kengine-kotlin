@@ -9,22 +9,17 @@ package org.jetbrains.kotlin.gradle.tasks
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.*
 import org.gradle.api.model.ObjectFactory
-import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
-import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.*
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
-import org.jetbrains.kotlin.gradle.plugin.cocoapods.asValidFrameworkName
 import org.jetbrains.kotlin.gradle.plugin.mpp.Framework
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.NativeOutputKind
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.ModuleMapGenerator
 import org.jetbrains.kotlin.gradle.utils.appendLine
 import org.jetbrains.kotlin.gradle.utils.getFile
-import org.jetbrains.kotlin.gradle.utils.listProperty
-import org.jetbrains.kotlin.gradle.utils.property
 import org.jetbrains.kotlin.konan.target.Architecture
 import org.jetbrains.kotlin.konan.target.Family
 import org.jetbrains.kotlin.konan.target.HostManager
@@ -170,18 +165,22 @@ internal constructor(
      * A parent directory for the fat framework.
      */
     @get:Internal
-    @Deprecated("please use destinationDirProperty", replaceWith = ReplaceWith("destinationDirProperty"))
+    @Deprecated(
+        "please use destinationDirProperty. Scheduled for removal in Kotlin 2.3.",
+        replaceWith = ReplaceWith("destinationDirProperty"),
+        level = DeprecationLevel.ERROR
+    )
     var destinationDir: File
         get() = destinationDirProperty.get().asFile
         set(value) = destinationDirProperty.set(value)
 
     @get:Internal
     val fatFrameworkName: String
-        get() = baseName.asValidFrameworkName()
+        get() = baseName.asValidFrameworkName
 
     @get:Internal
     val fatFramework: File
-        get() = destinationDirProperty.file(fatFrameworkName + ".framework").getFile()
+        get() = destinationDirProperty.file("$fatFrameworkName.framework").getFile()
 
     @get:Internal
     internal val frameworkLayout: FrameworkLayout
@@ -210,6 +209,7 @@ internal constructor(
         X64("__x86_64__"),
         X86("__i386__"),
         ARM32("__arm__"),
+
         // We need to distinguish between variants of aarch64, because there are two WatchOS ARM64 targets that we support
         // watchOsArm64 that compiles to arm64_32 architecture
         // watchOsDeviceArm64 that compiles to arm64 architecture
@@ -218,13 +218,14 @@ internal constructor(
         ARM64("__ARM64_ARCH_8__"),
     }
 
-    private val KonanTarget.appleArchitecture: AppleArchitecture get() =
-        when (architecture) {
-            Architecture.X64 -> AppleArchitecture.X64
-            Architecture.X86 -> AppleArchitecture.X86
-            Architecture.ARM64 -> if (this == WATCHOS_ARM64) AppleArchitecture.ARM64_32 else AppleArchitecture.ARM64
-            Architecture.ARM32 -> AppleArchitecture.ARM32
-        }
+    private val KonanTarget.appleArchitecture: AppleArchitecture
+        get() =
+            when (architecture) {
+                Architecture.X64 -> AppleArchitecture.X64
+                Architecture.X86 -> AppleArchitecture.X86
+                Architecture.ARM64 -> if (this == WATCHOS_ARM64) AppleArchitecture.ARM64_32 else AppleArchitecture.ARM64
+                Architecture.ARM32 -> AppleArchitecture.ARM32
+            }
 
     // region DSL methods.
     /**
@@ -302,7 +303,7 @@ internal constructor(
             is MACOS_X64, is MACOS_ARM64 -> "MacOSX"
             is IOS_ARM64, is IOS_X64, is IOS_SIMULATOR_ARM64 -> "iPhoneOS"
             is TVOS_ARM64, is TVOS_X64, is TVOS_SIMULATOR_ARM64 -> "AppleTVOS"
-            is WATCHOS_ARM32, is WATCHOS_ARM64, is WATCHOS_X64, is WATCHOS_SIMULATOR_ARM64, is WATCHOS_DEVICE_ARM64 -> "WatchOS"
+            is WATCHOS_ARM64, is WATCHOS_X64, is WATCHOS_SIMULATOR_ARM64, is WATCHOS_DEVICE_ARM64 -> "WatchOS"
             else -> error("Fat frameworks are not supported for platform `${target.visibleName}`")
         }
 
@@ -490,7 +491,7 @@ internal constructor(
     companion object {
         private val supportedTargets = listOf(
             IOS_ARM64, IOS_X64,
-            WATCHOS_ARM32, WATCHOS_ARM64, WATCHOS_X64, WATCHOS_DEVICE_ARM64,
+            WATCHOS_ARM64, WATCHOS_X64, WATCHOS_DEVICE_ARM64,
             TVOS_ARM64, TVOS_X64,
             MACOS_X64, MACOS_ARM64
         )

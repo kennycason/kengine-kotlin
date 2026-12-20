@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ExpectedTypeFromCast
+// RUN_PIPELINE_TILL: FRONTEND
 // CHECK_TYPE
 // Issue: KT-30405
 
@@ -14,3 +13,7 @@ fun test() {
     val safeFooCall = foo() as? String
     safeFooCall checkType { _<String?>() }
 }
+
+/* GENERATED_FIR_TAGS: asExpression, classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType,
+infix, inline, lambdaLiteral, localProperty, nullableType, propertyDeclaration, reified, typeParameter,
+typeWithExtension */

@@ -22,28 +22,33 @@ import androidx.compose.compiler.plugins.kotlin.analysis.knownUnstable
 import androidx.compose.compiler.plugins.kotlin.lower.ComposableFunctionBodyTransformer
 import androidx.compose.compiler.plugins.kotlin.lower.IrSourcePrinterVisitor
 import androidx.compose.compiler.plugins.kotlin.lower.isUnitOrNullableUnit
-import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.util.fileOrNull
 import org.jetbrains.kotlin.ir.util.fqNameForIrSerialization
-import org.jetbrains.kotlin.js.resolve.diagnostics.findPsi
+import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.psi.KtParameter
 import java.io.File
 
 @JvmDefaultWithCompatibility
 interface FunctionMetrics {
     val isEmpty: Boolean get() = false
-    val packageName: FqName
+    val fqName: FqName
     val name: String
     val composable: Boolean
     val skippable: Boolean
     val restartable: Boolean
     val readonly: Boolean
     val inline: Boolean
+    val open: Boolean
+    val abstract: Boolean
     val isLambda: Boolean
     val hasDefaults: Boolean
     val defaultsGroup: Boolean
@@ -58,7 +63,6 @@ interface FunctionMetrics {
 
     fun recordParameter(
         declaration: IrValueParameter,
-        type: IrType,
         stability: Stability,
         default: IrExpression?,
         defaultStatic: Boolean,
@@ -144,7 +148,7 @@ object EmptyModuleMetrics : ModuleMetrics {
 object EmptyFunctionMetrics : FunctionMetrics {
     private fun emptyMetricsAccessed(): Nothing = error("Empty metrics accessed")
     override val isEmpty: Boolean get() = true
-    override val packageName: FqName
+    override val fqName: FqName
         get() = emptyMetricsAccessed()
     override val name: String
         get() = emptyMetricsAccessed()
@@ -170,6 +174,10 @@ object EmptyFunctionMetrics : FunctionMetrics {
         get() = emptyMetricsAccessed()
     override val scheme: String
         get() = emptyMetricsAccessed()
+    override val abstract: Boolean
+        get() = emptyMetricsAccessed()
+    override val open: Boolean
+        get() = emptyMetricsAccessed()
 
     override fun recordGroup() {}
     override fun recordComposableCall(
@@ -180,7 +188,6 @@ object EmptyFunctionMetrics : FunctionMetrics {
 
     override fun recordParameter(
         declaration: IrValueParameter,
-        type: IrType,
         stability: Stability,
         default: IrExpression?,
         defaultStatic: Boolean,
@@ -206,7 +213,7 @@ object EmptyFunctionMetrics : FunctionMetrics {
 class ModuleMetricsImpl(
     var name: String,
     val featureFlags: FeatureFlags,
-    val stabilityOf: (IrType) -> Stability,
+    val stabilityOf: (IrType, fileContainingDependent: IrFile?) -> Stability,
 ) : ModuleMetrics {
     private var skippableComposables = 0
     private var restartableComposables = 0
@@ -252,7 +259,7 @@ class ModuleMetricsImpl(
         fun print(out: Appendable, src: IrSourcePrinterVisitor) = with(out) {
             append(stability.simpleHumanReadable())
             append(" class ")
-            append(declaration.name.asString())
+            append((declaration.fqNameWhenAvailable ?: declaration.name).toString())
             appendLine(" {")
             for (decl in declaration.declarations) {
                 val isVar = when (decl) {
@@ -265,9 +272,9 @@ class ModuleMetricsImpl(
                     is IrField -> decl
                     else -> continue
                 }
-                if (field.name == ComposeNames.STABILITY_FLAG) continue
+                if (field.name == ComposeNames.StabilityFlag) continue
                 append("  ")
-                val fieldStability = stabilityOf(field.type)
+                val fieldStability = stabilityOf(field.type, field.fileOrNull)
                 append(fieldStability.simpleHumanReadable())
                 append(if (isVar) " var " else " val ")
                 append(field.name.asString())
@@ -406,7 +413,7 @@ class ModuleMetricsImpl(
         }
         for (fn in composables) {
             row {
-                col(fn.packageName.asString())
+                col(fn.fqName.asString())
                 col(fn.name)
                 col(fn.composable)
                 col(fn.skippable)
@@ -479,13 +486,15 @@ class ModuleMetricsImpl(
 class FunctionMetricsImpl(
     val function: IrFunction,
 ) : FunctionMetrics {
-    override var packageName: FqName = function.fqNameForIrSerialization
+    override var fqName: FqName = function.fqNameForIrSerialization
     override var name: String = function.name.asString()
     override var composable: Boolean = false
     override var skippable: Boolean = false
     override var restartable: Boolean = false
     override var readonly: Boolean = false
     override var inline: Boolean = false
+    override var abstract: Boolean = function is IrSimpleFunction && function.modality == Modality.ABSTRACT
+    override val open: Boolean = function is IrSimpleFunction && function.modality == Modality.OPEN
     override var isLambda: Boolean = false
     override var hasDefaults: Boolean = false
     override var defaultsGroup: Boolean = false
@@ -495,13 +504,11 @@ class FunctionMetricsImpl(
 
     private class Param(
         val declaration: IrValueParameter,
-        val type: IrType,
         val stability: Stability,
         val default: IrExpression?,
         val defaultStatic: Boolean,
         val used: Boolean,
     ) {
-        @OptIn(ObsoleteDescriptorBasedAPI::class)
         fun print(out: Appendable, src: IrSourcePrinterVisitor) = with(out) {
             if (!used) append("unused ")
             when {
@@ -510,17 +517,16 @@ class FunctionMetricsImpl(
             }
             append(declaration.name.asString())
             append(": ")
-            append(src.printType(type))
+            append(src.printType(declaration.type))
             if (default != null) {
                 append(" = ")
                 if (defaultStatic) append("@static ")
                 else append("@dynamic ")
-                val psi = declaration.symbol.descriptor.findPsi() as? KtParameter
-                val str = psi?.defaultValue?.text
-                if (str != null) {
-                    append(str)
+
+                if (default is IrConst || default is IrGetValue) {
+                    default.acceptVoid(src)
                 } else {
-                    default.accept(src, null)
+                    append("<expression>")
                 }
             }
         }
@@ -559,7 +565,6 @@ class FunctionMetricsImpl(
 
     override fun recordParameter(
         declaration: IrValueParameter,
-        type: IrType,
         stability: Stability,
         default: IrExpression?,
         defaultStatic: Boolean,
@@ -568,7 +573,6 @@ class FunctionMetricsImpl(
         parameters.add(
             Param(
                 declaration,
-                type,
                 stability,
                 default,
                 defaultStatic,
@@ -586,9 +590,13 @@ class FunctionMetricsImpl(
         if (skippable) append("skippable ")
         if (readonly) append("readonly ")
         if (inline) append("inline ")
+        if (abstract) append("abstract ")
+        if (open) append("open ")
+
         scheme?.let { append("scheme(\"$it\") ") }
+
         append("fun ")
-        append(name)
+        append(fqName.asString())
         if (parameters.isEmpty()) {
             appendLine("()")
         } else {

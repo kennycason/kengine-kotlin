@@ -18,17 +18,15 @@ package androidx.compose.compiler.plugins.kotlin
 
 import androidx.compose.compiler.plugins.kotlin.analysis.FqNameMatcher
 import androidx.compose.compiler.plugins.kotlin.analysis.StabilityInferencer
-import androidx.compose.compiler.plugins.kotlin.k1.ComposeDescriptorSerializerContext
 import androidx.compose.compiler.plugins.kotlin.lower.*
 import androidx.compose.compiler.plugins.kotlin.lower.hiddenfromobjc.AddHiddenFromObjCLowering
-import org.jetbrains.kotlin.backend.common.IrValidatorConfig
+import com.intellij.openapi.progress.ProgressManager
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
-import org.jetbrains.kotlin.backend.common.validateIr
-import org.jetbrains.kotlin.cli.common.messages.MessageCollector
-import org.jetbrains.kotlin.config.IrVerificationMode
+import org.jetbrains.kotlin.descriptors.annotations.KotlinRetention
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
-import org.jetbrains.kotlin.ir.visitors.acceptVoid
+import org.jetbrains.kotlin.ir.util.getAnnotationRetention
 import org.jetbrains.kotlin.platform.isJs
 import org.jetbrains.kotlin.platform.isWasm
 import org.jetbrains.kotlin.platform.jvm.isJvm
@@ -37,19 +35,16 @@ import org.jetbrains.kotlin.platform.konan.isNative
 class ComposeIrGenerationExtension(
     @Suppress("unused") private val liveLiteralsEnabled: Boolean = false,
     @Suppress("unused") private val liveLiteralsV2Enabled: Boolean = false,
-    private val generateFunctionKeyMetaClasses: Boolean = false,
+    private val generateFunctionKeyMetaAnnotations: Boolean? = null,
     private val sourceInformationEnabled: Boolean = true,
     private val traceMarkersEnabled: Boolean = true,
     private val metricsDestination: String? = null,
     private val reportsDestination: String? = null,
-    private val irVerificationMode: IrVerificationMode = IrVerificationMode.NONE,
-    private val useK2: Boolean = false,
     private val stableTypeMatchers: Set<FqNameMatcher> = emptySet(),
     private val moduleMetricsFactory: ((StabilityInferencer, FeatureFlags) -> ModuleMetrics)? = null,
-    private val descriptorSerializerContext: ComposeDescriptorSerializerContext? = null,
     private val featureFlags: FeatureFlags,
     private val skipIfRuntimeNotFound: Boolean = false,
-    private val messageCollector: MessageCollector,
+    private val targetRuntimeVersion: ComposeRuntimeVersion? = null,
 ) : IrGenerationExtension {
     var metrics: ModuleMetrics = EmptyModuleMetrics
         private set
@@ -59,65 +54,51 @@ class ComposeIrGenerationExtension(
         pluginContext: IrPluginContext,
     ) {
         val isKlibTarget = !pluginContext.platform.isJvm()
-        if (VersionChecker(pluginContext, messageCollector).check(skipIfRuntimeNotFound) == VersionCheckerResult.NOT_FOUND) {
+        if (VersionChecker(pluginContext).check(skipIfRuntimeNotFound) == VersionCheckerResult.NOT_FOUND) {
             return
         }
 
         val stabilityInferencer = StabilityInferencer(
-            pluginContext.moduleDescriptor,
+            pluginContext.platform.isJvm(),
             stableTypeMatchers,
         )
 
-        val irValidatorConfig = IrValidatorConfig(
-            checkProperties = true,
-            checkTypes = false, // TODO: Re-enable checking types (KT-68663)
-        )
-
-        // Input check.  This should always pass, else something is horribly wrong upstream.
-        // Necessary because oftentimes the issue is upstream (compiler bug, prior plugin, etc)
-        validateIr(messageCollector, irVerificationMode) {
-            performBasicIrValidation(
-                moduleFragment,
-                pluginContext.irBuiltIns,
-                phaseName = "Before Compose Compiler Plugin",
-                irValidatorConfig,
-            )
-        }
-
-        if (useK2) {
-            moduleFragment.acceptVoid(ComposableLambdaAnnotator(pluginContext))
-        }
+        ComposableLambdaAnnotator(
+            pluginContext,
+            moduleFragment,
+            metrics,
+            stabilityInferencer,
+            featureFlags,
+        ).lower(moduleFragment)
 
         if (moduleMetricsFactory != null) {
             metrics = moduleMetricsFactory.invoke(stabilityInferencer, featureFlags)
         } else if (metricsDestination != null || reportsDestination != null) {
-            metrics = ModuleMetricsImpl(moduleFragment.name.asString(), featureFlags) {
-                stabilityInferencer.stabilityOf(it)
+            metrics = ModuleMetricsImpl(moduleFragment.name.asString(), featureFlags) { type, fileContainingDependent ->
+                stabilityInferencer.stabilityOf(type, fileContainingDependent)
             }
         }
 
         if (pluginContext.platform.isNative()) {
             AddHiddenFromObjCLowering(
                 pluginContext,
+                moduleFragment,
                 metrics,
-                descriptorSerializerContext?.hideFromObjCDeclarationsSet,
                 stabilityInferencer,
                 featureFlags,
             ).lower(moduleFragment)
         }
 
         ClassStabilityTransformer(
-            useK2,
             pluginContext,
+            moduleFragment,
             metrics,
             stabilityInferencer,
-            classStabilityInferredCollection = descriptorSerializerContext
-                ?.classStabilityInferredCollection?.takeIf {
-                    !pluginContext.platform.isJvm()
-                },
             featureFlags,
-            messageCollector
+            pluginContext.diagnosticReporter,
         ).lower(moduleFragment)
+
+        ProgressManager.checkCanceled()
 
         if (liveLiteralsEnabled || liveLiteralsV2Enabled) {
             LiveLiteralTransformer(
@@ -125,6 +106,7 @@ class ComposeIrGenerationExtension(
                 usePerFileEnabledFlag = liveLiteralsV2Enabled,
                 keyVisitor = DurableKeyVisitor(),
                 context = pluginContext,
+                irModule = moduleFragment,
                 metrics = metrics,
                 stabilityInferencer = stabilityInferencer,
                 featureFlags = featureFlags,
@@ -133,8 +115,11 @@ class ComposeIrGenerationExtension(
 
         ComposableFunInterfaceLowering(pluginContext).lower(moduleFragment)
 
+        ProgressManager.checkCanceled()
+
         val functionKeyTransformer = DurableFunctionKeyTransformer(
             pluginContext,
+            moduleFragment,
             metrics,
             stabilityInferencer,
             featureFlags,
@@ -142,40 +127,67 @@ class ComposeIrGenerationExtension(
 
         functionKeyTransformer.lower(moduleFragment)
 
-        if (!useK2) {
-            CopyDefaultValuesFromExpectLowering(pluginContext).lower(moduleFragment)
-        }
+        ProgressManager.checkCanceled()
+
+        ComposableVersionOverloadsLowering(pluginContext).lower(moduleFragment)
+
+        ProgressManager.checkCanceled()
 
         // Generate default wrappers for virtual functions
         ComposableDefaultParamLowering(
             pluginContext,
-            metrics,
-            stabilityInferencer,
-            featureFlags
-        ).lower(moduleFragment)
-
-        // Memoize normal lambdas and wrap composable lambdas
-        ComposerLambdaMemoization(
-            pluginContext,
+            moduleFragment,
             metrics,
             stabilityInferencer,
             featureFlags,
         ).lower(moduleFragment)
+
+        ProgressManager.checkCanceled()
+
+        // Strip the K-prefix from `KComposableFunctionN` static types of refs that
+        // ComposerParamTransformer will lower to adapted refs (runtime carrier:
+        // `AdaptedFunctionReference`, which doesn't implement `KFunction`). Must run before
+        // ComposerLambdaMemoization so the patched type propagates into `remember<T>` wrappers.
+        AdaptedComposableReferenceTypePatcher(
+            pluginContext,
+            moduleFragment,
+            metrics,
+            stabilityInferencer,
+            featureFlags,
+        ).lower(moduleFragment)
+
+        ProgressManager.checkCanceled()
+
+        // Memoize normal lambdas and wrap composable lambdas
+        ComposerLambdaMemoization(
+            pluginContext,
+            moduleFragment,
+            metrics,
+            stabilityInferencer,
+            featureFlags,
+        ).lower(moduleFragment)
+
+        ProgressManager.checkCanceled()
 
         // transform all composable functions to have an extra synthetic composer
         // parameter. this will also transform all types and calls to include the extra
         // parameter.
         ComposerParamTransformer(
             pluginContext,
+            moduleFragment,
             stabilityInferencer,
             metrics,
             featureFlags,
         ).lower(moduleFragment)
 
+        ProgressManager.checkCanceled()
+
         ComposableTargetAnnotationsTransformer(
             pluginContext,
+            moduleFragment,
             metrics,
             stabilityInferencer,
+            targetRuntimeVersion,
             featureFlags,
         ).lower(moduleFragment)
 
@@ -183,18 +195,25 @@ class ComposeIrGenerationExtension(
         // previous transform
         ComposerIntrinsicTransformer(pluginContext).lower(moduleFragment)
 
+        ProgressManager.checkCanceled()
+
         ComposableFunctionBodyTransformer(
             pluginContext,
+            moduleFragment,
             metrics,
             stabilityInferencer,
             sourceInformationEnabled,
             traceMarkersEnabled,
+            targetRuntimeVersion,
             featureFlags,
         ).lower(moduleFragment)
+
+        ComposableAnnotationRemover().lower(moduleFragment)
 
         if (isKlibTarget) {
             KlibAssignableParamTransformer(
                 pluginContext,
+                moduleFragment,
                 metrics,
                 stabilityInferencer,
                 featureFlags,
@@ -204,16 +223,17 @@ class ComposeIrGenerationExtension(
         if (pluginContext.platform.isJs() || pluginContext.platform.isWasm()) {
             WrapJsComposableLambdaLowering(
                 pluginContext,
+                moduleFragment,
                 metrics,
                 stabilityInferencer,
                 featureFlags,
             ).lower(moduleFragment)
         }
 
-        if (generateFunctionKeyMetaClasses) {
+        if (generateFunctionKeyMetaAnnotations == true ||
+            (generateFunctionKeyMetaAnnotations == null && !pluginContext.keyMetaAnnotation.hasRuntimeRetention())
+        ) {
             functionKeyTransformer.realizeKeyMetaAnnotations(moduleFragment)
-        } else {
-            functionKeyTransformer.removeKeyMetaClasses(moduleFragment)
         }
 
         if (metricsDestination != null) {
@@ -222,15 +242,12 @@ class ComposeIrGenerationExtension(
         if (reportsDestination != null) {
             metrics.saveReportsTo(reportsDestination)
         }
+    }
 
-        // Verify that our transformations didn't break something
-        validateIr(messageCollector, irVerificationMode) {
-            performBasicIrValidation(
-                moduleFragment,
-                pluginContext.irBuiltIns,
-                phaseName = "After Compose Compiler Plugin",
-                irValidatorConfig,
-            )
-        }
+    private val IrPluginContext.keyMetaAnnotation: IrClass?
+        get() = finderForBuiltins().findClass(ComposeClassIds.FunctionKeyMeta)?.owner
+
+    private fun IrClass?.hasRuntimeRetention(): Boolean {
+        return this?.getAnnotationRetention()?.let { it == KotlinRetention.RUNTIME } ?: true
     }
 }

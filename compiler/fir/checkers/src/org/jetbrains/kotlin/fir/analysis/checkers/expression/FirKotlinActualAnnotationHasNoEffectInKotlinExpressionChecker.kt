@@ -16,8 +16,6 @@ import org.jetbrains.kotlin.fir.expressions.FirExpression
 import org.jetbrains.kotlin.fir.expressions.FirFunctionCall
 import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
 import org.jetbrains.kotlin.fir.references.toResolvedConstructorSymbol
-import org.jetbrains.kotlin.fir.types.classId
-import org.jetbrains.kotlin.fir.types.resolvedType
 import org.jetbrains.kotlin.name.StandardClassIds
 
 /**
@@ -26,41 +24,32 @@ import org.jetbrains.kotlin.name.StandardClassIds
 sealed class FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker<T : FirExpression> :
     FirExpressionChecker<T>(MppCheckerKind.Common) {
     object ResolvedQualifier : FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker<FirResolvedQualifier>() {
-        override fun check(
-            expression: FirResolvedQualifier,
-            context: CheckerContext,
-            reporter: DiagnosticReporter,
-        ) {
-            if (expression.resolvedType.classId == StandardClassIds.Annotations.KotlinActual) {
-                reporter.reportOn(expression.source, FirErrors.KOTLIN_ACTUAL_ANNOTATION_HAS_NO_EFFECT_IN_KOTLIN, context)
+        context(context: CheckerContext, reporter: DiagnosticReporter)
+        override fun check(expression: FirResolvedQualifier) {
+            if (expression.qualifierSymbol?.classId == StandardClassIds.Annotations.KotlinActual) {
+                reporter.reportOn(expression.source, FirErrors.KOTLIN_ACTUAL_ANNOTATION_HAS_NO_EFFECT_IN_KOTLIN)
             }
         }
     }
 
     object CallableReference : FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker<FirCallableReferenceAccess>() {
-        override fun check(
-            expression: FirCallableReferenceAccess,
-            context: CheckerContext,
-            reporter: DiagnosticReporter,
-        ) {
+        context(context: CheckerContext, reporter: DiagnosticReporter)
+        override fun check(expression: FirCallableReferenceAccess) {
             if (expression.calleeReference.toResolvedConstructorSymbol()
                     ?.containingClassLookupTag()?.classId == StandardClassIds.Annotations.KotlinActual
             ) {
-                reporter.reportOn(expression.source, FirErrors.KOTLIN_ACTUAL_ANNOTATION_HAS_NO_EFFECT_IN_KOTLIN, context)
+                reporter.reportOn(expression.source, FirErrors.KOTLIN_ACTUAL_ANNOTATION_HAS_NO_EFFECT_IN_KOTLIN)
             }
         }
     }
 
     object FunctionCall : FirKotlinActualAnnotationHasNoEffectInKotlinExpressionChecker<FirFunctionCall>() {
-        override fun check(
-            expression: FirFunctionCall,
-            context: CheckerContext,
-            reporter: DiagnosticReporter,
-        ) {
+        context(context: CheckerContext, reporter: DiagnosticReporter)
+        override fun check(expression: FirFunctionCall) {
             if (expression.calleeReference.toResolvedConstructorSymbol()
                     ?.containingClassLookupTag()?.classId == StandardClassIds.Annotations.KotlinActual
             ) {
-                reporter.reportOn(expression.source, FirErrors.KOTLIN_ACTUAL_ANNOTATION_HAS_NO_EFFECT_IN_KOTLIN, context)
+                reporter.reportOn(expression.source, FirErrors.KOTLIN_ACTUAL_ANNOTATION_HAS_NO_EFFECT_IN_KOTLIN)
             }
         }
     }

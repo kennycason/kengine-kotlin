@@ -1,3 +1,4 @@
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -8,7 +9,7 @@ expect fun foo(): String
 fun g(f: () -> String): String = f()
 
 fun test() {
-    g(::<!DEPRECATION{JVM}!>foo<!>)
+    g(::foo)
 }
 
 // MODULE: m2-jvm()()(m1-common)
@@ -18,3 +19,5 @@ package test
 
 @Deprecated("To check that ::foo is resolved to actual fun foo when compiling common+jvm")
 actual fun foo(): String = ""
+
+/* GENERATED_FIR_TAGS: actual, callableReference, expect, functionDeclaration, functionalType, stringLiteral */

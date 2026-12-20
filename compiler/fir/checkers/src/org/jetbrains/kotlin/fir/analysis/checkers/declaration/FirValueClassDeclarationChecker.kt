@@ -14,36 +14,45 @@ import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.*
+import org.jetbrains.kotlin.fir.analysis.checkers.RecursionType.*
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.declarations.utils.*
 import org.jetbrains.kotlin.fir.expressions.toResolvedCallableSymbol
+import org.jetbrains.kotlin.fir.isDisabled
+import org.jetbrains.kotlin.fir.isEnabled
 import org.jetbrains.kotlin.fir.resolve.defaultType
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.resolve.getContainingClassSymbol
 import org.jetbrains.kotlin.fir.resolve.lookupSuperTypes
-import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.*
 import org.jetbrains.kotlin.fir.types.*
 import org.jetbrains.kotlin.fir.types.impl.FirImplicitAnyTypeRef
 import org.jetbrains.kotlin.fir.unwrapFakeOverrides
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.lexer.KtTokens.VALUE_KEYWORD
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.util.capitalizeDecapitalize.capitalizeAsciiOnly
 
 sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegularClassChecker(mppKind) {
     object Regular : FirValueClassDeclarationChecker(MppCheckerKind.Platform) {
-        override fun check(declaration: FirRegularClass, context: CheckerContext, reporter: DiagnosticReporter) {
+        context(context: CheckerContext, reporter: DiagnosticReporter)
+        override fun check(declaration: FirRegularClass) {
             if (declaration.isExpect) return
-            super.check(declaration, context, reporter)
+            super.check(declaration)
         }
     }
 
     object ForExpectClass : FirValueClassDeclarationChecker(MppCheckerKind.Common) {
-        override fun check(declaration: FirRegularClass, context: CheckerContext, reporter: DiagnosticReporter) {
+        context(context: CheckerContext, reporter: DiagnosticReporter)
+        override fun check(declaration: FirRegularClass) {
             if (!declaration.isExpect) return
-            super.check(declaration, context, reporter)
+            super.check(declaration)
         }
     }
 
@@ -52,114 +61,130 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
         private val equalsAndHashCodeNames = setOf("equals", "hashCode")
         private val javaLangFqName = FqName("java.lang")
         private val cloneableFqName = FqName("Cloneable")
+        private val recordFqName = FqName("Record")
     }
 
-    override fun check(declaration: FirRegularClass, context: CheckerContext, reporter: DiagnosticReporter) {
-        if (!declaration.symbol.isInlineOrValueClass()) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(declaration: FirRegularClass) {
+        if (!declaration.symbol.isInlineOrValue) {
+            return
+        }
+        val supportsFullValueClasses = LanguageFeature.FullValueClasses.isEnabled()
+        if (declaration.classKind != ClassKind.CLASS && !(declaration.classKind == ClassKind.OBJECT && supportsFullValueClasses)) {
             return
         }
 
+        val valueModifierPrefix = if (supportsFullValueClasses) "@JvmInline value" else "Value"
+        val isFullValueClass = declaration.symbol.isFullValueClass
+
         if (declaration.isInner || declaration.isLocal) {
-            reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_NOT_TOP_LEVEL, context)
+            reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_NOT_TOP_LEVEL)
         }
 
-        if (declaration.modality != Modality.FINAL) {
-            reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_NOT_FINAL, context)
+        if (isFullValueClass) {
+            if (declaration.modality == Modality.OPEN) {
+                reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_OPEN)
+            }
+        } else if (declaration.modality != Modality.FINAL) {
+            reporter.reportOn(
+                declaration.source,
+                FirErrors.VALUE_CLASS_NOT_FINAL,
+                valueModifierPrefix,
+            )
         }
-
-        if (declaration.contextReceivers.isNotEmpty()) {
-            reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_CANNOT_HAVE_CONTEXT_RECEIVERS, context)
-        }
-
 
         for (supertypeEntry in declaration.superTypeRefs) {
             if (supertypeEntry is FirImplicitAnyTypeRef || supertypeEntry is FirErrorTypeRef) continue
-            if (supertypeEntry.toRegularClassSymbol(context.session)?.isInterface == true) continue
-            reporter.reportOn(supertypeEntry.source, FirErrors.VALUE_CLASS_CANNOT_EXTEND_CLASSES, context)
+            val supertypeSymbol = supertypeEntry.toRegularClassSymbol(context.session) ?: continue
+            if (supertypeSymbol.isInterface) continue
+            if (!isFullValueClass) {
+                reporter.reportOn(
+                    supertypeEntry.source,
+                    FirErrors.VALUE_CLASS_CANNOT_EXTEND_CLASSES,
+                    valueModifierPrefix,
+                )
+            } else if (!supertypeSymbol.isFullValueClass && !supertypeSymbol.classId.isRecordId()) {
+                reporter.reportOn(supertypeEntry.source, FirErrors.VALUE_CLASS_CANNOT_EXTEND_IDENTITY_CLASSES)
+            }
         }
 
         if (declaration.isSubtypeOfCloneable(context.session)) {
-            reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_CANNOT_BE_CLONEABLE, context)
+            reporter.reportOn(declaration.source, FirErrors.VALUE_CLASS_CANNOT_BE_CLONEABLE)
         }
 
-        var primaryConstructor: FirConstructor? = null
-        var primaryConstructorParametersByName = mapOf<Name, FirValueParameter>()
-        val primaryConstructorPropertiesByName = mutableMapOf<Name, FirProperty>()
+        var primaryConstructor: FirConstructorSymbol? = null
+        var primaryConstructorParametersByName = mapOf<Name, FirValueParameterSymbol>()
+        val primaryConstructorPropertiesByName = hashMapOf<Name, FirPropertySymbol>()
         var primaryConstructorParametersSymbolsSet = setOf<FirValueParameterSymbol>()
-        val isCustomEqualsSupported = context.languageVersionSettings.supportsFeature(LanguageFeature.CustomEqualsInValueClasses)
+        val isCustomEqualsSupported = !isFullValueClass && LanguageFeature.CustomEqualsInValueClasses.isEnabled()
 
-        for (innerDeclaration in declaration.declarations) {
+        declaration.constructors(context.session).forEach { innerDeclaration ->
+            when {
+                innerDeclaration.isPrimary -> {
+                    primaryConstructor = innerDeclaration
+                    primaryConstructorParametersByName = innerDeclaration.valueParameterSymbols.associateBy { it.name }
+                    primaryConstructorParametersSymbolsSet = primaryConstructorParametersByName.values.toSet()
+                }
+            }
+        }
+        declaration.processAllDeclarations(context.session) { innerDeclaration ->
             when (innerDeclaration) {
-                is FirConstructor -> {
-                    when {
-                        innerDeclaration.isPrimary -> {
-                            primaryConstructor = innerDeclaration
-                            primaryConstructorParametersByName = innerDeclaration.valueParameters.associateBy { it.name }
-                            primaryConstructorParametersSymbolsSet =
-                                primaryConstructorParametersByName.map { (_, parameter) -> parameter.symbol }.toSet()
-                        }
-
-                        innerDeclaration.body != null && !context.languageVersionSettings.supportsFeature(LanguageFeature.ValueClassesSecondaryConstructorWithBody) -> {
-                            val body = innerDeclaration.body!!
-                            reporter.reportOn(
-                                body.source, FirErrors.SECONDARY_CONSTRUCTOR_WITH_BODY_INSIDE_VALUE_CLASS, context
-                            )
-                        }
-                    }
-                }
-
-                is FirRegularClass -> {
-                    if (innerDeclaration.isInner) {
-                        reporter.reportOn(innerDeclaration.source, FirErrors.INNER_CLASS_INSIDE_VALUE_CLASS, context)
-                    }
-                }
-
-                is FirField -> {
-                    if (innerDeclaration.isSynthetic) {
-                        val symbol = innerDeclaration.initializer?.toResolvedCallableSymbol(context.session)
-                        if (context.languageVersionSettings.supportsFeature(LanguageFeature.InlineClassImplementationByDelegation) &&
-                            symbol != null && symbol in primaryConstructorParametersSymbolsSet
-                        ) {
-                            continue
-                        }
-                        val delegatedTypeRefSource = (innerDeclaration.returnTypeRef as FirResolvedTypeRef).delegatedTypeRef?.source
+                is FirRegularClassSymbol -> {
+                    if (innerDeclaration.isInner && !isFullValueClass) {
                         reporter.reportOn(
-                            delegatedTypeRefSource,
-                            FirErrors.VALUE_CLASS_CANNOT_IMPLEMENT_INTERFACE_BY_DELEGATION,
-                            context
+                            innerDeclaration.source,
+                            FirErrors.INNER_CLASS_INSIDE_VALUE_CLASS,
+                            valueModifierPrefix,
                         )
                     }
                 }
 
-                is FirProperty -> {
-                    if (innerDeclaration.isRelatedToParameter(primaryConstructorParametersByName[innerDeclaration.name])) {
-                        primaryConstructorPropertiesByName[innerDeclaration.name] = innerDeclaration
-                    } else {
-                        when {
-                            innerDeclaration.delegate != null ->
-                                reporter.reportOn(
-                                    innerDeclaration.delegate!!.source,
-                                    FirErrors.DELEGATED_PROPERTY_INSIDE_VALUE_CLASS,
-                                    context
-                                )
+                is FirPropertySymbol -> when {
+                    // Companion block members are static, so they aren't a part of the value class representation.
+                    innerDeclaration.isCompanionBlockMember -> return@processAllDeclarations
 
-                            innerDeclaration.hasBackingField &&
-                                    innerDeclaration.source?.kind !is KtFakeSourceElementKind -> {
-                                reporter.reportOn(
-                                    innerDeclaration.source, FirErrors.PROPERTY_WITH_BACKING_FIELD_INSIDE_VALUE_CLASS,
-                                    context
-                                )
-                            }
-                        }
+                    innerDeclaration.isRelatedToParameter(primaryConstructorParametersByName[innerDeclaration.name]) -> {
+                        primaryConstructorPropertiesByName[innerDeclaration.name] = innerDeclaration
+                    }
+
+                    innerDeclaration.delegate != null ->
+                        reporter.reportOn(
+                            innerDeclaration.delegate!!.source,
+                            FirErrors.DELEGATED_PROPERTY_INSIDE_VALUE_CLASS
+                        )
+
+                    innerDeclaration.hasBackingField &&
+                            innerDeclaration.source?.kind !is KtFakeSourceElementKind -> {
+                        reporter.reportOn(
+                            innerDeclaration.source, FirErrors.PROPERTY_WITH_BACKING_FIELD_INSIDE_VALUE_CLASS
+                        )
                     }
                 }
 
                 else -> {}
             }
         }
+        // Separate handling of delegate fields
+        @OptIn(DirectDeclarationsAccess::class)
+        declaration.declarations.forEach { innerDeclaration ->
+            if (innerDeclaration !is FirField || !innerDeclaration.isSynthetic) return@forEach
+            val symbol = innerDeclaration.initializer?.toResolvedCallableSymbol(context.session)
+            if (symbol != null && symbol in primaryConstructorParametersSymbolsSet) {
+                return@forEach
+            }
+            val delegatedTypeRefSource = (innerDeclaration.returnTypeRef as FirResolvedTypeRef).delegatedTypeRef?.source
+            reporter.reportOn(
+                delegatedTypeRefSource,
+                FirErrors.VALUE_CLASS_CANNOT_IMPLEMENT_INTERFACE_BY_DELEGATION
+            )
+        }
 
-        val reservedNames = boxAndUnboxNames + if (isCustomEqualsSupported) emptySet() else equalsAndHashCodeNames
-        val classScope = declaration.unsubstitutedScope(context)
+        val reservedNames = when {
+            isFullValueClass -> emptySet()
+            isCustomEqualsSupported -> boxAndUnboxNames
+            else -> boxAndUnboxNames + equalsAndHashCodeNames
+        }
+        val classScope = declaration.unsubstitutedScope()
         for (reservedName in reservedNames) {
             classScope.processFunctionsByName(Name.identifier(reservedName)) {
                 val functionSymbol = it.unwrapFakeOverrides()
@@ -171,7 +196,6 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
                             functionSymbol.source,
                             FirErrors.RESERVED_MEMBER_INSIDE_VALUE_CLASS,
                             reservedName,
-                            context
                         )
                     }
                 } else if (containingClassSymbol.classKind == ClassKind.INTERFACE) {
@@ -180,82 +204,111 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
                         FirErrors.RESERVED_MEMBER_FROM_INTERFACE_INSIDE_VALUE_CLASS,
                         containingClassSymbol.name.asString(),
                         reservedName,
-                        context
                     )
                 }
             }
         }
 
-        if (primaryConstructor?.source?.kind !is KtRealSourceElementKind) {
-            reporter.reportOn(declaration.source, FirErrors.ABSENCE_OF_PRIMARY_CONSTRUCTOR_FOR_VALUE_CLASS, context)
-            return
+        val finalOrInlineClassPrefix = when {
+            !supportsFullValueClasses -> "value"
+            isFullValueClass -> "final value"
+            else -> "@JvmInline value"
         }
-
-        if (context.languageVersionSettings.supportsFeature(LanguageFeature.ValueClasses)) {
-            if (primaryConstructorParametersByName.isEmpty()) {
-                reporter.reportOn(primaryConstructor.source, FirErrors.VALUE_CLASS_EMPTY_CONSTRUCTOR, context)
+        if (declaration.classKind == ClassKind.OBJECT) {
+            // A value object has no primary constructor, and nothing is required from it.
+        } else if (primaryConstructor?.source?.kind is KtRealSourceElementKind) {
+            if (isFullValueClass) {
+                if (primaryConstructorParametersByName.isEmpty() && declaration.isFinal) {
+                    reporter.reportOn(
+                        primaryConstructor.source,
+                        FirErrors.VALUE_CLASS_EMPTY_CONSTRUCTOR,
+                        finalOrInlineClassPrefix.capitalizeAsciiOnly(),
+                    )
+                    return
+                }
+            } else if (primaryConstructorParametersByName.size != 1) {
+                val jvmInlineAnnotation = context.session.annotationPlatformSupport.jvmInlineAnnotationClassId
+                val hasJvmInlineAnnotation = jvmInlineAnnotation != null && declaration.hasAnnotation(jvmInlineAnnotation, context.session)
+                val valueModifier = declaration.getModifier(VALUE_KEYWORD)
+                if (
+                    primaryConstructorParametersByName.size > 1 && !hasJvmInlineAnnotation && valueModifier != null && !declaration.isInline
+                ) {
+                    reporter.reportOn(
+                        valueModifier.source, FirErrors.UNSUPPORTED_FEATURE, LanguageFeature.FullValueClasses to context.languageVersionSettings
+                    )
+                } else {
+                    reporter.reportOn(
+                        primaryConstructor.source, FirErrors.INLINE_CLASS_CONSTRUCTOR_WRONG_PARAMETERS_SIZE, valueModifierPrefix
+                    )
+                }
                 return
             }
-        } else if (primaryConstructorParametersByName.size != 1) {
-            reporter.reportOn(primaryConstructor.source, FirErrors.INLINE_CLASS_CONSTRUCTOR_WRONG_PARAMETERS_SIZE, context)
+        } else if (!isFullValueClass || declaration.isFinal) {
+            if (!declaration.isExpect || LanguageFeature.AllowExpectValueClassesWithNoPrimaryConstructor.isDisabled()) {
+                reporter.reportOn(
+                    declaration.source, FirErrors.ABSENCE_OF_PRIMARY_CONSTRUCTOR_FOR_VALUE_CLASS, finalOrInlineClassPrefix
+                )
+            } else {
+                declaration.constructors(context.session).filter { !it.isPrimary }.forEach { constructor ->
+                    reporter.reportOn(
+                        constructor.source,
+                        FirErrors.EXPECT_VALUE_CLASS_WITH_NO_PRIMARY_CONSTRUCTOR_HAS_SECONDARY,
+                        finalOrInlineClassPrefix,
+                    )
+                }
+            }
             return
         }
 
-        for ((name, primaryConstructorParameter) in primaryConstructorParametersByName) {
+        for ([name, primaryConstructorParameter] in primaryConstructorParametersByName) {
+            val parameterTypeRef = primaryConstructorParameter.resolvedReturnTypeRef
+            val recursionType = parameterTypeRef.coneType.getValueClassTypeRecursionType(context.session)
             when {
-                primaryConstructorParameter.isNotFinalReadOnly(primaryConstructorPropertiesByName[name]) ->
+                declaration.isFinal && primaryConstructorParameter.isNotFinalReadOnly(primaryConstructorPropertiesByName[name]) ->
                     reporter.reportOn(
                         primaryConstructorParameter.source,
                         FirErrors.VALUE_CLASS_CONSTRUCTOR_NOT_FINAL_READ_ONLY_PARAMETER,
-                        context
+                        if (supportsFullValueClasses) "Final value" else "Value",
                     )
+                isFullValueClass && declaration.isAbstract && primaryConstructorPropertiesByName[name] != null -> reporter.reportOn(
+                    primaryConstructorParameter.source,
+                    FirErrors.ABSTRACT_VALUE_CLASS_CONSTRUCTOR_PROPERTY_PARAMETER
+                )
 
-                !context.languageVersionSettings.supportsFeature(LanguageFeature.GenericInlineClassParameter) &&
-                        primaryConstructorParameter.returnTypeRef.coneType.let {
-                            it is ConeTypeParameterType || it.isGenericArrayOfTypeParameter()
-                        } -> {
-                    reporter.reportOn(
-                        primaryConstructorParameter.returnTypeRef.source,
-                        FirErrors.UNSUPPORTED_FEATURE,
-                        LanguageFeature.GenericInlineClassParameter to context.languageVersionSettings,
-                        context
-                    )
-                }
+                isFullValueClass && declaration.isSealed && primaryConstructorPropertiesByName[name] != null -> reporter.reportOn(
+                    primaryConstructorParameter.source,
+                    FirErrors.SEALED_VALUE_CLASS_CONSTRUCTOR_PROPERTY_PARAMETER
+                )
 
-                primaryConstructorParameter.returnTypeRef.isInapplicableParameterType(context.session) -> {
+                !isFullValueClass && parameterTypeRef.isInapplicableParameterType(context.session) -> {
                     reporter.reportOn(
-                        primaryConstructorParameter.returnTypeRef.source,
+                        parameterTypeRef.source,
                         FirErrors.VALUE_CLASS_HAS_INAPPLICABLE_PARAMETER_TYPE,
-                        primaryConstructorParameter.returnTypeRef.coneType,
-                        context
+                        parameterTypeRef.coneType,
+                        valueModifierPrefix,
                     )
                 }
 
-                primaryConstructorParameter.returnTypeRef.coneType.isRecursiveValueClassType(context.session) -> {
-                    reporter.reportOn(
-                        primaryConstructorParameter.returnTypeRef.source, FirErrors.VALUE_CLASS_CANNOT_BE_RECURSIVE,
-                        context
-                    )
-                }
-
-                declaration.multiFieldValueClassRepresentation != null && primaryConstructorParameter.defaultValue != null -> {
-                    // TODO, KT-50113: Fix when inline arguments are supported.
-                    reporter.reportOn(
-                        primaryConstructorParameter.defaultValue!!.source,
-                        FirErrors.MULTI_FIELD_VALUE_CLASS_PRIMARY_CONSTRUCTOR_DEFAULT_PARAMETER,
-                        context
+                // Currently, it is decided to forbid recursive value classes even for full value classes because they require implementation on non-JVM platforms.
+                // As they can be expressed in Java, the prohibition creates a subtle difference between Java's and Kotlin's recursive unconstructible value classes.
+                // Also, there appears a minor inconsistency between unconstructible value and non-value classes in Kotlin.
+                // Neither of the issues affects any meaningful code.
+                recursionType != null -> when (recursionType) {
+                    Plain -> reporter.reportOn(parameterTypeRef.source, FirErrors.VALUE_CLASS_CANNOT_BE_RECURSIVE)
+                    ViaTypeParameters -> reporter.reportOn(
+                        parameterTypeRef.source, FirErrors.VALUE_CLASS_CANNOT_BE_RECURSIVE_VIA_TYPE_PARAMETERS,
                     )
                 }
             }
         }
 
         if (isCustomEqualsSupported) {
-            val (equalsFromAnyOverriding, typedEquals) = run {
-                var equalsFromAnyOverriding: FirSimpleFunction? = null
-                var typedEquals: FirSimpleFunction? = null
-                declaration.declarations.forEach {
-                    if (it !is FirSimpleFunction) {
-                        return@forEach
+            val [equalsFromAnyOverriding, typedEquals] = run {
+                var equalsFromAnyOverriding: FirNamedFunctionSymbol? = null
+                var typedEquals: FirNamedFunctionSymbol? = null
+                declaration.processAllDeclarations(context.session) {
+                    if (it !is FirNamedFunctionSymbol) {
+                        return@processAllDeclarations
                     }
                     if (it.isEquals(context.session)) equalsFromAnyOverriding = it
                     if (it.isTypedEqualsInValueClass(context.session)) typedEquals = it
@@ -263,16 +316,15 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
                 equalsFromAnyOverriding to typedEquals
             }
             if (typedEquals != null) {
-                if (typedEquals.typeParameters.isNotEmpty()) {
+                if (typedEquals.typeParameterSymbols.isNotEmpty()) {
                     reporter.reportOn(
                         typedEquals.source,
-                        FirErrors.TYPE_PARAMETERS_NOT_ALLOWED,
-                        context
+                        FirErrors.TYPE_PARAMETERS_NOT_ALLOWED
                     )
                 }
-                val singleParameterReturnTypeRef = typedEquals.valueParameters.single().returnTypeRef
+                val singleParameterReturnTypeRef = typedEquals.valueParameterSymbols.single().resolvedReturnTypeRef
                 if (singleParameterReturnTypeRef.coneType.typeArguments.any { !it.isStarProjection }) {
-                    reporter.reportOn(singleParameterReturnTypeRef.source, FirErrors.TYPE_ARGUMENT_ON_TYPED_VALUE_CLASS_EQUALS, context)
+                    reporter.reportOn(singleParameterReturnTypeRef.source, FirErrors.TYPE_ARGUMENT_ON_TYPED_VALUE_CLASS_EQUALS)
                 }
             }
 
@@ -280,17 +332,16 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
                 reporter.reportOn(
                     equalsFromAnyOverriding.source,
                     FirErrors.INEFFICIENT_EQUALS_OVERRIDING_IN_VALUE_CLASS,
-                    declaration.defaultType().replaceArgumentsWithStarProjections(),
-                    context
+                    declaration.defaultType().replaceArgumentsWithStarProjections()
                 )
             }
         }
     }
 
-    private fun FirProperty.isRelatedToParameter(parameter: FirValueParameter?) =
+    private fun FirPropertySymbol.isRelatedToParameter(parameter: FirValueParameterSymbol?): Boolean =
         name == parameter?.name && source?.kind is KtFakeSourceElementKind
 
-    private fun FirValueParameter.isNotFinalReadOnly(primaryConstructorProperty: FirProperty?): Boolean {
+    private fun FirValueParameterSymbol.isNotFinalReadOnly(primaryConstructorProperty: FirPropertySymbol?): Boolean {
         if (primaryConstructorProperty == null) return true
 
         val isOpen = hasModifier(KtTokens.OPEN_KEYWORD)
@@ -302,7 +353,7 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
         coneType.fullyExpandedType(session).let { it.isUnit || it.isNothing }
 
     private fun ConeKotlinType.isGenericArrayOfTypeParameter(): Boolean {
-        if (this.typeArguments.firstOrNull() is ConeStarProjection || !isPotentiallyArray())
+        if (this.typeArguments.firstOrNull() is ConeStarProjection || !isArrayOrPrimitiveArray())
             return false
 
         val arrayElementType = arrayElementType() ?: return false
@@ -322,4 +373,7 @@ sealed class FirValueClassDeclarationChecker(mppKind: MppCheckerKind) : FirRegul
     private fun ClassId.isCloneableId(): Boolean =
         relativeClassName == cloneableFqName &&
                 (packageFqName == StandardClassIds.BASE_KOTLIN_PACKAGE || packageFqName == javaLangFqName)
+
+    private fun ClassId.isRecordId(): Boolean =
+        relativeClassName == recordFqName && packageFqName == javaLangFqName
 }

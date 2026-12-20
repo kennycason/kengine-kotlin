@@ -7,48 +7,80 @@ package org.jetbrains.kotlin.fir.analysis.checkers.expression
 
 import org.jetbrains.kotlin.config.LanguageFeature
 import org.jetbrains.kotlin.diagnostics.DiagnosticReporter
+import org.jetbrains.kotlin.diagnostics.KtDiagnostic
 import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.analysis.checkers.*
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
+import org.jetbrains.kotlin.fir.analysis.diagnostics.createOn
 import org.jetbrains.kotlin.fir.expressions.*
-import org.jetbrains.kotlin.fir.firPlatformSpecificCastChecker
+import org.jetbrains.kotlin.fir.analysis.checkers.firPlatformSpecificCastChecker
+import org.jetbrains.kotlin.fir.isDisabled
+import org.jetbrains.kotlin.fir.isEnabled
+import org.jetbrains.kotlin.fir.isPrimitiveNumberOrUnsignedNumberType
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.types.*
 
 object FirCastOperatorsChecker : FirTypeOperatorCallChecker(MppCheckerKind.Common) {
-    override fun check(expression: FirTypeOperatorCall, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirTypeOperatorCall) {
         val arguments = expression.argumentList.arguments
         require(arguments.size == 1) { "Type operator call with non-1 arguments" }
 
-        val l = arguments[0].toArgumentInfo(context)
+        val l = arguments[0].toArgumentInfo()
         val r = expression.conversionTypeRef.coneType
-            .fullyExpandedType(context.session)
-            .finalApproximationOrSelf(context)
-            .toTypeInfo(context.session)
+            .fullyExpandedType()
+            .finalApproximationOrSelf()
 
-        if (expression.operation in FirOperation.TYPES && r.directType is ConeDynamicType) {
-            reporter.reportOn(expression.conversionTypeRef.source, FirErrors.DYNAMIC_NOT_ALLOWED, context)
+        if (expression.operation in FirOperation.TYPES && r is ConeDynamicType) {
+            reporter.reportOn(expression.conversionTypeRef.source, FirErrors.DYNAMIC_NOT_ALLOWED)
         }
 
-        val checkApplicability = when (expression.operation) {
-            FirOperation.IS, FirOperation.NOT_IS -> ::checkIsApplicability
-            FirOperation.AS, FirOperation.SAFE_AS -> ::checkAsApplicability
-            else -> error("Invalid operator of FirTypeOperatorCall")
+        val rUserType = expression.conversionTypeRef.coneType.finalApproximationOrSelf()
+
+        when (val it = context.session.firPlatformSpecificCastChecker.runApplicabilityCheck(expression, l.originalType, r, this)) {
+            Applicability.APPLICABLE -> {}
+            // CAST_ERASED may not be the case if we factor in the smartcast data.
+            Applicability.CAST_ERASED if l.argument is FirSmartCastExpression -> {}
+            // An upcast may be useful for "canceling" a smartcast.
+            Applicability.USELESS_CAST if l.argument is FirSmartCastExpression -> {}
+            else -> return reporter.reportInapplicabilityDiagnostic(expression, it, l, r, rUserType)
         }
 
-        val rUserType = expression.conversionTypeRef.coneType.finalApproximationOrSelf(context)
+        if (l.argument !is FirSmartCastExpression) {
+            return
+        }
 
-        // No need to check original types separately from smartcast types, because we only report warnings
-        checkApplicability(l.smartCastTypeInfo, r, expression, context).ifInapplicable {
-            return reporter.reportInapplicabilityDiagnostic(expression, it, l.originalTypeInfo, r.type, l.userType, rUserType, context)
+        context.session.firPlatformSpecificCastChecker.runApplicabilityCheck(
+            expression,
+            l.smartCastType,
+            r,
+            this
+        ).ifInapplicable {
+            return reporter.reportInapplicabilityDiagnostic(expression, it, l, r, rUserType, forceWarning = true)
         }
     }
 
-    private fun checkIsApplicability(l: TypeInfo, r: TypeInfo, expression: FirTypeOperatorCall, context: CheckerContext): Applicability =
-        checkAnyApplicability(l, r, expression, Applicability.IMPOSSIBLE_IS_CHECK, Applicability.USELESS_IS_CHECK, context)
+    // checks applicability with no platform-specific rules
+    context(context: CheckerContext)
+    fun checkGeneralApplicability(expression: FirTypeOperatorCall, l: TypeInfo, r: TypeInfo) : Applicability = when (expression.operation) {
+        FirOperation.IS, FirOperation.NOT_IS -> checkIsApplicability(l, r, expression)
+        FirOperation.AS, FirOperation.SAFE_AS -> checkAsApplicability(l, r, expression)
+        else -> error("Invalid operator of FirTypeOperatorCall")
+    }
 
-    private fun checkAsApplicability(l: TypeInfo, r: TypeInfo, expression: FirTypeOperatorCall, context: CheckerContext): Applicability {
+    context(context: CheckerContext)
+    private fun checkIsApplicability(l: TypeInfo, r: TypeInfo, expression: FirTypeOperatorCall): Applicability = checkCastErased(l, r)
+        .orIfApplicable {
+            checkAnyApplicability(
+                l, r, expression,
+                Applicability.IMPOSSIBLE_IS_CHECK,
+                Applicability.USELESS_IS_CHECK,
+            )
+        }
+
+    context(context: CheckerContext)
+    private fun checkAsApplicability(l: TypeInfo, r: TypeInfo, expression: FirTypeOperatorCall): Applicability {
         val isNullableNothingWithNotNull = !l.type.isMarkedOrFlexiblyNullable && r.type.isNullableNothing
                 || l.type.isNullableNothing && !r.type.isMarkedOrFlexiblyNullable
 
@@ -60,28 +92,36 @@ object FirCastOperatorsChecker : FirTypeOperatorCallChecker(MppCheckerKind.Commo
                 FirOperation.SAFE_AS -> Applicability.USELESS_CAST
                 else -> Applicability.IMPOSSIBLE_CAST
             }
-            else -> checkAnyApplicability(l, r, expression, Applicability.IMPOSSIBLE_CAST, Applicability.USELESS_CAST, context)
+            // For `as`-casts, `CAST_ERASED` is an error and is more important, whereas
+            // for `is`-checks, usually, diagnostics for useless checks are more useful.
+            else -> checkAnyApplicability(
+                l, r, expression,
+                Applicability.IMPOSSIBLE_CAST,
+                Applicability.USELESS_CAST,
+            ).orIfApplicable { checkCastErased(l, r) }
         }
     }
 
+    context(context: CheckerContext)
+    private fun checkCastErased(l: TypeInfo, r: TypeInfo): Applicability = when {
+        !(context.isContractBody
+                && LanguageFeature.AllowCheckForErasedTypesInContracts.isEnabled()
+                ) && isCastErased(l.directType, r.directType) -> {
+            Applicability.CAST_ERASED
+        }
+        else -> Applicability.APPLICABLE
+    }
+
+    context(context: CheckerContext)
     private fun checkAnyApplicability(
         l: TypeInfo, r: TypeInfo,
         expression: FirTypeOperatorCall,
         impossible: Applicability,
         useless: Applicability,
-        context: CheckerContext,
-    ): Applicability {
-        val oneIsNotNull = !l.type.isMarkedOrFlexiblyNullable || !r.type.isMarkedOrFlexiblyNullable
-
-        return when {
-            isRefinementUseless(context, l.directType.upperBoundIfFlexible(), r.directType, expression) -> useless
-            shouldReportAsPerRules1(l, r, context) -> when {
-                oneIsNotNull -> impossible
-                else -> useless
-            }
-            isCastErased(l.directType, r.directType, context) -> Applicability.CAST_ERASED
-            else -> Applicability.APPLICABLE
-        }
+    ): Applicability = when {
+        isRefinementUseless(l.directType.upperBoundIfFlexible(), r.directType, expression) -> useless
+        shouldReportAsPerRules1(l, r) -> impossible
+        else -> Applicability.APPLICABLE
     }
 
     /**
@@ -93,7 +133,7 @@ object FirCastOperatorsChecker : FirTypeOperatorCallChecker(MppCheckerKind.Commo
      * the proper version will be picked later
      * when reporting the diagnostic.
      */
-    private enum class Applicability {
+    enum class Applicability {
         APPLICABLE,
         IMPOSSIBLE_CAST,
         IMPOSSIBLE_IS_CHECK,
@@ -102,51 +142,131 @@ object FirCastOperatorsChecker : FirTypeOperatorCallChecker(MppCheckerKind.Commo
         CAST_ERASED,
     }
 
-    private inline fun Applicability.ifInapplicable(block: (Applicability) -> Unit) = when (this) {
-        Applicability.APPLICABLE -> {}
-        else -> block(this)
-    }
-
-    private fun DiagnosticReporter.reportInapplicabilityDiagnostic(
-        expression: FirTypeOperatorCall,
-        applicability: Applicability,
-        l: TypeInfo,
-        r: ConeKotlinType,
-        lUserType: ConeKotlinType,
-        rUserType: ConeKotlinType,
-        context: CheckerContext,
-    ) {
-        when (applicability) {
-            Applicability.IMPOSSIBLE_CAST -> getImpossibilityDiagnostic(l, r, context)?.let {
-                reportOn(expression.source, it, context)
-            }
-            Applicability.USELESS_CAST -> getUselessCastDiagnostic(context)?.let {
-                reportOn(expression.source, it, context)
-            }
-            Applicability.IMPOSSIBLE_IS_CHECK -> reportOn(
-                expression.source, FirErrors.USELESS_IS_CHECK, expression.operation != FirOperation.IS, context,
-            )
-            Applicability.USELESS_IS_CHECK -> reportOn(
-                expression.source, FirErrors.USELESS_IS_CHECK, expression.operation == FirOperation.IS, context,
-            )
-            Applicability.CAST_ERASED -> when {
-                expression.operation == FirOperation.AS || expression.operation == FirOperation.SAFE_AS -> {
-                    reportOn(expression.source, FirErrors.UNCHECKED_CAST, lUserType, rUserType, context)
-                }
-                else -> reportOn(expression.conversionTypeRef.source, FirErrors.CANNOT_CHECK_FOR_ERASED, rUserType, context)
-            }
-            else -> error("Shouldn't be here")
+    inline fun Applicability.ifInapplicable(block: (Applicability) -> Unit) {
+        when (this) {
+            Applicability.APPLICABLE -> {}
+            else -> block(this)
         }
     }
 
-    private fun getImpossibilityDiagnostic(l: TypeInfo, rType: ConeKotlinType, context: CheckerContext) = when {
-        !context.languageVersionSettings.supportsFeature(LanguageFeature.EnableDfaWarningsInK2) -> null
-        context.session.firPlatformSpecificCastChecker.shouldSuppressImpossibleCast(context.session, l.type, rType) -> null
-        else -> FirErrors.CAST_NEVER_SUCCEEDS
+    private inline fun Applicability.orIfApplicable(other: () -> Applicability): Applicability {
+        return when {
+            this == Applicability.APPLICABLE -> other()
+            else -> this
+        }
     }
 
-    private fun getUselessCastDiagnostic(context: CheckerContext) = when {
-        !context.languageVersionSettings.supportsFeature(LanguageFeature.EnableDfaWarningsInK2) -> null
-        else -> FirErrors.USELESS_CAST
+
+    context(context: CheckerContext)
+    private fun DiagnosticReporter.reportInapplicabilityDiagnostic(
+        expression: FirTypeOperatorCall,
+        applicability: Applicability,
+        l: ArgumentInfo,
+        r: ConeKotlinType,
+        rUserType: ConeKotlinType,
+        forceWarning: Boolean = false,
+    ) {
+        val areBothTypesNullable = l.smartCastType.canBeNull() && r.canBeNull()
+
+        val diagnostic = when (applicability) {
+            Applicability.IMPOSSIBLE_CAST -> getImpossibilityDiagnostic(l, r, areBothTypesNullable, expression)
+            Applicability.USELESS_CAST -> reportUselessCastDiagnosticIfNeeded(l, r, expression)
+            Applicability.IMPOSSIBLE_IS_CHECK -> getImpossibleIsCheckDiagnostic(forceWarning, areBothTypesNullable, expression)
+            Applicability.USELESS_IS_CHECK -> when {
+                !isLastBranchOfExhaustiveWhen(l) -> FirErrors.USELESS_IS_CHECK.createOn(
+                    expression.source,
+                    expression.operation == FirOperation.IS,
+                    context.session,
+                )
+                else -> null
+            }
+            Applicability.CAST_ERASED -> when {
+                expression.operation == FirOperation.AS || expression.operation == FirOperation.SAFE_AS -> {
+                    FirErrors.UNCHECKED_CAST.createOn(expression.source, l.userType, rUserType, context.session)
+                }
+                else -> FirErrors.CANNOT_CHECK_FOR_ERASED.createOn(expression.conversionTypeRef.source, rUserType, context.session)
+            }
+            else -> error("Shouldn't be here")
+        }
+
+        report(diagnostic, context)
+    }
+
+    context(context: CheckerContext)
+    private fun isLastBranchOfExhaustiveWhen(l: ArgumentInfo): Boolean {
+        if (context.containingElements.size < 2) {
+            return false
+        }
+
+        val [whenExpression, whenBranch] = context.containingElements.dropLast(1).takeLast(2)
+
+        return whenExpression is FirWhenExpression && whenBranch is FirWhenBranch
+                && whenExpression.isExhaustive && whenBranch == whenExpression.branches.lastOrNull()
+                // Ensures it's not redundantly exhaustive
+                && !l.argument.resolvedType.isNothing
+                // Having an exhaustive `when` with only one branch is useless in general
+                && whenExpression.branches.size > 1
+    }
+
+    context(context: CheckerContext)
+    private fun getImpossibilityDiagnostic(
+        l: ArgumentInfo,
+        rType: ConeKotlinType,
+        areBothTypesNullable: Boolean,
+        expression: FirTypeOperatorCall,
+    ): KtDiagnostic? = when {
+        LanguageFeature.EnableDfaWarningsInK2.isDisabled() -> null
+        areBothTypesNullable -> when (expression.operation) {
+            FirOperation.SAFE_AS -> FirErrors.SAFE_CAST_RELYING_ON_NULL.createOn(expression.source, context.session)
+            else -> FirErrors.UNSAFE_CAST_RELYING_ON_NULL.createOn(expression.source, context.session)
+        }
+        ((l.userType as? ConeClassLikeType)?.isPrimitiveNumberOrUnsignedNumberType() == true &&
+                (rType as? ConeClassLikeType)?.isPrimitiveNumberOrUnsignedNumberType() == true) -> {
+            FirErrors.NUMERIC_CAST_NEVER_SUCCEEDS_BUT_CAN_BE_REPLACED_WITH_TO_CALL.createOn(expression.source, rType, context.session)
+        }
+        else -> FirErrors.CAST_NEVER_SUCCEEDS.createOn(expression.source, context.session)
+    }
+
+    context(context: CheckerContext)
+    private fun reportUselessCastDiagnosticIfNeeded(
+        l: ArgumentInfo,
+        rType: ConeKotlinType,
+        expression: FirTypeOperatorCall
+    ): KtDiagnostic? = when {
+        LanguageFeature.EnableDfaWarningsInK2.isDisabled() -> null
+        l.argument.hasIntegerLiteralTypeAmbiguity() -> FirErrors.INTEGER_LITERAL_CAST_INSTEAD_OF_TO_CALL
+            .createOn(expression.source, rType, context.session)
+        else -> FirErrors.USELESS_CAST.createOn(expression.source, context.session)
+    }
+
+    context(context: CheckerContext)
+    private fun getImpossibleIsCheckDiagnostic(
+        forceWarning: Boolean,
+        areBothTypesNullable: Boolean,
+        expression: FirTypeOperatorCall,
+    ): KtDiagnostic? {
+        val isAlwaysTrue = expression.operation != FirOperation.IS
+
+        val valueToWarnAbout = when {
+            areBothTypesNullable -> !isAlwaysTrue
+            else -> isAlwaysTrue
+        }
+
+        val factory = when {
+            forceWarning -> when {
+                areBothTypesNullable -> FirErrors.IMPOSSIBLE_IS_CHECK_RELYING_ON_NULL_WARNING
+                else -> FirErrors.IMPOSSIBLE_IS_CHECK_WARNING
+            }
+            context.languageVersionSettings.supportsFeature(LanguageFeature.TurnTypeCheckWarningsIntoErrors) -> when {
+                areBothTypesNullable -> FirErrors.IMPOSSIBLE_IS_CHECK_RELYING_ON_NULL_ERROR
+                else -> FirErrors.IMPOSSIBLE_IS_CHECK_ERROR
+            }
+            else -> when {
+                areBothTypesNullable -> FirErrors.IMPOSSIBLE_IS_CHECK_RELYING_ON_NULL_DEPRECATION.warningFactory
+                else -> FirErrors.IMPOSSIBLE_IS_CHECK_DEPRECATION.warningFactory
+            }
+        }
+
+        return factory.createOn(expression.source, valueToWarnAbout, context.session)
     }
 }

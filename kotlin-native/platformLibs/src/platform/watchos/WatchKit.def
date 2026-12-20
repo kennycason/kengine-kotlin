@@ -1,7 +1,8 @@
-depends = CFCGTypes CoreFoundation CoreFoundationBase CoreGraphics CoreLocation CoreText Foundation HomeKit MapKit SceneKit Security UIKit darwin posix
+depends = CFCGTypes CoreFoundation CoreFoundationBase CoreGraphics CoreLocation CoreMotion CoreText CoreVideo Foundation HomeKit MapKit QuartzCore SceneKit Security Symbols UIKit UIUtilities UserNotifications _LocationEssentials darwin posix
 language = Objective-C
 package = platform.WatchKit
 modules = WatchKit
+apiNotesSwiftName = true
 
 compilerOpts = -framework WatchKit
 linkerOpts = -framework WatchKit

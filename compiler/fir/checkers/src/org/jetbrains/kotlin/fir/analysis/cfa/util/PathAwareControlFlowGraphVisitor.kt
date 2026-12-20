@@ -24,14 +24,15 @@ private val EMPTY_NORMAL_PATH_INFO: PathAwareControlFlowInfo<Nothing, Nothing> =
 fun <K : Any, V : Any> emptyNormalPathInfo(): PathAwareControlFlowInfo<K, V> =
     EMPTY_NORMAL_PATH_INFO as PathAwareControlFlowInfo<K, V>
 
-abstract class PathAwareControlFlowGraphVisitor<K : Any, V : Any> :
-    ControlFlowGraphVisitor<PathAwareControlFlowInfo<K, V>, PathAwareControlFlowInfo<K, V>>() {
+abstract class PathAwareControlFlowGraphVisitor<K : Any, V : Any>(
+    val direction: CfgTraverseDirection = CfgTraverseDirection.Forward,
+) : ControlFlowGraphVisitor<PathAwareControlFlowInfo<K, V>, PathAwareControlFlowInfo<K, V>>() {
 
     abstract fun mergeInfo(a: ControlFlowInfo<K, V>, b: ControlFlowInfo<K, V>, node: CFGNode<*>): ControlFlowInfo<K, V>
 
     @JvmName("mergePathAwareInfo")
     fun mergeInfo(a: PathAwareControlFlowInfo<K, V>, b: PathAwareControlFlowInfo<K, V>, node: CFGNode<*>): PathAwareControlFlowInfo<K, V> =
-        a.merge(b) { left, right -> mergeInfo(left, right, node) }
+        a.merging(b) { left, right -> mergeInfo(left, right, node) }
 
     open fun visitSubGraph(node: CFGNodeWithSubgraphs<*>, graph: ControlFlowGraph): Boolean =
         true // false to skip
@@ -50,8 +51,8 @@ abstract class PathAwareControlFlowGraphVisitor<K : Any, V : Any> :
             from is FinallyBlockExitNode -> {
                 if (label == UncaughtExceptionPath) {
                     data.mutate {
-                        for (other in from.followingNodes) {
-                            val otherLabel = from.edgeTo(other).label
+                        for (other in direction.next(from)) {
+                            val otherLabel = direction.edge(from, other).label
                             if (otherLabel != UncaughtExceptionPath) {
                                 it.remove(otherLabel)
                             }
@@ -78,12 +79,12 @@ abstract class PathAwareControlFlowGraphVisitor<K : Any, V : Any> :
     ): PathAwareControlFlowInfo<K, V> = data
 }
 
-inline fun <K, V> PersistentMap<K, V>.merge(other: PersistentMap<K, V>, block: (V, V) -> V): PersistentMap<K, V> =
+inline fun <K, V> PersistentMap<K, V>.merging(other: PersistentMap<K, V>, block: (V, V) -> V): PersistentMap<K, V> =
     mutate {
-        other.mapValuesTo(it) { (label, rightValue) ->
+        other.mapValuesTo(it) { [label, rightValue] ->
             this[label]?.let { leftValue -> block(leftValue, rightValue) } ?: rightValue
         }
     }
 
-inline fun <K, V> PersistentMap<K, V>.transformValues(block: (V) -> V): PersistentMap<K, V> =
-    mutate { mapValuesTo(it) { (_, values) -> block(values) } }
+inline fun <K, V> PersistentMap<K, V>.transformingValues(block: (V) -> V): PersistentMap<K, V> =
+    mutate { mapValuesTo(it) { [_, values] -> block(values) } }

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // MODULE: m1-common
 // FILE: common.kt
 // ISSUE: KT-68734
@@ -19,3 +19,5 @@ actual enum class MMKVMode {
 
     abstract val rawValue: String
 }
+
+/* GENERATED_FIR_TAGS: actual, enumDeclaration, enumEntry, expect, propertyDeclaration */

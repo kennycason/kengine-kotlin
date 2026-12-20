@@ -1,4 +1,4 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 
 interface OutBase<out E>
@@ -19,7 +19,7 @@ fun <X> InvBase<X>.myLastInv(): X = TODO()
 
 fun <T> fooInv(x: InvBase<T>) {
     if (x is InvDerived<*>) {
-        val l: T = <!TYPE_MISMATCH!>x.<!TYPE_MISMATCH!>myLastInv()<!><!> // required T, found Cap(*). Only in NI
+        val l: T = x.myLastInv() // required T, found Cap(*). Only in NI
     }
 }
 
@@ -39,3 +39,7 @@ fun main(b: Base<out Number>) {
         b.baz().length
     }
 }
+
+/* GENERATED_FIR_TAGS: capturedType, funWithExtensionReceiver, functionDeclaration, ifExpression, interfaceDeclaration,
+intersectionType, isExpression, localProperty, nullableType, out, outProjection, propertyDeclaration, smartcast,
+starProjection, typeConstraint, typeParameter */

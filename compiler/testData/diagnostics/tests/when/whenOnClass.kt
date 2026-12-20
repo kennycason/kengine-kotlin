@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // FULL_JDK
 // WITH_STDLIB
 // WITH_REFLECT
@@ -30,3 +30,6 @@ fun test2(f: Foo) {
         Any::class.java -> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, classReference, equalityExpression, functionDeclaration, interfaceDeclaration,
+whenExpression, whenWithSubject */

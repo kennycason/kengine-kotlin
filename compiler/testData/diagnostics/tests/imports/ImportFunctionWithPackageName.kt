@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 //FILE:a.kt
 package a.foo
 
@@ -11,3 +11,5 @@ fun foo() = 2
 package c
 
 import a.foo
+
+/* GENERATED_FIR_TAGS: functionDeclaration, integerLiteral */

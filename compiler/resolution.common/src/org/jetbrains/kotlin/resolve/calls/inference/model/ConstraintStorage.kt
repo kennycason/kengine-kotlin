@@ -7,6 +7,7 @@ package org.jetbrains.kotlin.resolve.calls.inference.model
 
 import org.jetbrains.kotlin.resolve.calls.inference.ForkPointData
 import org.jetbrains.kotlin.types.AbstractTypeChecker
+import org.jetbrains.kotlin.types.TypeApproximatorCachesPerConfiguration
 import org.jetbrains.kotlin.types.model.KotlinTypeMarker
 import org.jetbrains.kotlin.types.model.TypeCheckerProviderContext
 import org.jetbrains.kotlin.types.model.TypeConstructorMarker
@@ -37,7 +38,6 @@ import org.jetbrains.kotlin.types.model.TypeVariableMarker
 interface ConstraintStorage {
     val allTypeVariables: Map<TypeConstructorMarker, TypeVariableMarker>
     val notFixedTypeVariables: Map<TypeConstructorMarker, VariableWithConstraints>
-    val missedConstraints: List<Pair<IncorporationConstraintPosition, List<Pair<TypeVariableMarker, Constraint>>>>
     val initialConstraints: List<InitialConstraint>
     val maxTypeDepthFromInitialConstraints: Int
     val errors: List<ConstraintSystemError>
@@ -60,6 +60,8 @@ interface ConstraintStorage {
      */
     val typeVariableDependencies: Map<TypeConstructorMarker, Set<TypeConstructorMarker>>
 
+    val approximatorCaches: TypeApproximatorCachesPerConfiguration
+
     /**
      *  Outer system for a call means some set of variables defined beside it/its arguments
      *
@@ -81,7 +83,6 @@ interface ConstraintStorage {
     object Empty : ConstraintStorage {
         override val allTypeVariables: Map<TypeConstructorMarker, TypeVariableMarker> get() = emptyMap()
         override val notFixedTypeVariables: Map<TypeConstructorMarker, VariableWithConstraints> get() = emptyMap()
-        override val missedConstraints: List<Pair<IncorporationConstraintPosition, List<Pair<TypeVariableMarker, Constraint>>>> get() = emptyList()
         override val initialConstraints: List<InitialConstraint> get() = emptyList()
         override val maxTypeDepthFromInitialConstraints: Int get() = 1
         override val errors: List<ConstraintSystemError> get() = emptyList()
@@ -97,6 +98,9 @@ interface ConstraintStorage {
         override val outerSystemVariablesPrefixSize: Int get() = 0
 
         override val usesOuterCs: Boolean get() = false
+
+        override val approximatorCaches: TypeApproximatorCachesPerConfiguration
+            get() = mutableMapOf()
     }
 }
 
@@ -109,6 +113,12 @@ enum class ConstraintKind {
     fun isUpper(): Boolean = this == UPPER
     fun isEqual(): Boolean = this == EQUALITY
 
+    // For EQUALITY, we effectively have both directions
+    fun impliesLower(): Boolean = !isUpper() // this == LOWER || this == EQUALITY
+
+    // For EQUALITY, we effectively have both directions
+    fun impliesUpper(): Boolean = !isLower() // this == UPPER || this == EQUALITY
+
     fun opposite() = when (this) {
         LOWER -> UPPER
         UPPER -> LOWER
@@ -118,16 +128,41 @@ enum class ConstraintKind {
 
 class Constraint(
     val kind: ConstraintKind,
-    val type: KotlinTypeMarker, // flexible types here is allowed
+    val type: KotlinTypeMarker, // flexible types are allowed here
     val position: IncorporationConstraintPosition,
     val typeHashCode: Int = type.hashCode(),
+    // Collection of all \alpha variables which led to the creation of this constraint via
+    // incorporation of a form "\alpha <: Number, \beta <: Inv<\alpha> => \beta <: Inv<out Number>".
+    // (see `org.jetbrains.kotlin.resolve.calls.inference.components.ConstraintIncorporator.insideOtherConstraint`)
+    //
+    // For all cases of incorporation, it's a union of `derivedFrom` for the original constraints.
+    // This property is used to avoid infinitely recursive constraint creation.
     val derivedFrom: Set<TypeVariableMarker>,
     // This value is true for constraints of the form `Nothing? <: Tv`
-    // that have been created during incorporation phase of the constraint of the form `Kv? <: Tv` (where `Kv` another type variable).
-    // The main idea behind that parameter is that we don't consider such constraints as proper (signifying that variable is ready for completion).
+    // that has been created during the incorporation phase for the constraint of the form `Kv? <: Tv` (where `Kv` is another type variable).
+    // The main idea behind that parameter is that we don't consider such constraints as proper (signifying that the variable is ready for completion).
     // And also, there is additional logic in K1 that doesn't allow to fix variable into `Nothing?` if we had only that kind of lower constraints
     val isNullabilityConstraint: Boolean,
-    val inputTypePositionBeforeIncorporation: OnlyInputTypeConstraintPosition? = null
+    // Can only be true in K2
+    val isNoInfer: Boolean,
+    val inputTypePositionBeforeIncorporation: OnlyInputTypeConstraintPosition? = null,
+    /**
+     * For the case like `T! <: SomeType` which is currently simplified to `T <: SomeType!` ONLY generated from the direct incorporation
+     * of two non-trivial constraints of a type variable.
+     * For example, `MyComparable <: X <: Comparable<in T!>!` we incorporate `MyComparable <: Comparable<in T!>!` which eventually
+     * reduces to `T! <: MyComparable` if `interface MyComparable : Comparable<MyComparable>`, and further it becomes `T <: MyComparable!`
+     * which is arguably correct (see KT-88593).
+     *
+     * We use this flag to reproduce second-kind incorporation behavior which allowed eagerly rejecting some candidates due to nullability
+     * mismatch: namely, we would remove the flexibility once using such constraint in another incorporation cycle.
+     * Previously, it was working due to `insideOtherConstraints` (see the "Inconsistency 1" section at KT-88593)
+     *
+     * For the case above, if we have `T <: MyComparable!` with the flag set to true, and there's new `Nothing? <: T` constraint
+     * instead of the usual `Nothing? <: MyComparable!`, we would run more strict subtyping `Nothing? <: MyComparable` leading to CS error.
+     *
+     * TODO: Remove it once KT-88593 is addressed, thus we always would reduce `T! <: SomeType` to `T <: SomeType`
+     */
+    val forceInflexibilityForUpperTypeAtDirectIncorporation: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -183,14 +218,12 @@ class InitialConstraint(
 //    return checkConstraint(newB as KotlinTypeMarker, constraintKind, newA as KotlinTypeMarker)
 //}
 
+context(context: TypeCheckerProviderContext)
 fun checkConstraint(
-    context: TypeCheckerProviderContext,
     constraintType: KotlinTypeMarker,
     constraintKind: ConstraintKind,
     resultType: KotlinTypeMarker
 ): Boolean {
-
-
     val typeChecker = AbstractTypeChecker
     return when (constraintKind) {
         ConstraintKind.EQUALITY -> typeChecker.equalTypes(context, constraintType, resultType)
@@ -198,6 +231,3 @@ fun checkConstraint(
         ConstraintKind.UPPER -> typeChecker.isSubtypeOf(context, resultType, constraintType)
     }
 }
-
-fun Constraint.replaceType(newType: KotlinTypeMarker) =
-    Constraint(kind, newType, position, typeHashCode, derivedFrom, isNullabilityConstraint, inputTypePositionBeforeIncorporation)

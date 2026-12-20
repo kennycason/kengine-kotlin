@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-36188
 
 interface A {
@@ -12,3 +12,5 @@ class Impl : A, B {
 }
 
 fun box(): String = Impl().foo()
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, interfaceDeclaration, override, stringLiteral */

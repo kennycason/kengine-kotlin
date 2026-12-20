@@ -1,3 +1,4 @@
+// TARGET_BACKEND: JVM
 // MODULE: lib
 // FILE: lib.kt
 import org.jetbrains.kotlin.plugin.sandbox.AllOpen2
@@ -16,6 +17,7 @@ public abstract class Base_ShouldBeOpen {
 }
 
 // MODULE: main(lib)
+// FILE: main.kt
 open class BaseImpl : Base_ShouldBeOpen() {
     fun baseImplMethod_ShouldBeOpen() {}
 }

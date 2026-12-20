@@ -14,13 +14,16 @@ import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.ide.IdeDependencyResolver
 import org.jetbrains.kotlin.gradle.plugin.ide.IdeaKotlinProjectCoordinates
 import org.jetbrains.kotlin.gradle.plugin.mpp.MetadataDependencyResolution
-import org.jetbrains.kotlin.gradle.plugin.mpp.internal.resolvableMetadataConfigurationForEachSourSet
+import org.jetbrains.kotlin.gradle.plugin.mpp.internal.interprojectUklibManifestView
+import org.jetbrains.kotlin.gradle.plugin.mpp.internal.psmArtifactsForAllDependenciesFromSharedSourceSets
 import org.jetbrains.kotlin.gradle.plugin.mpp.projectDependency
 import org.jetbrains.kotlin.gradle.plugin.sources.DefaultKotlinSourceSet
+import org.jetbrains.kotlin.gradle.utils.future
 
 internal object IdeVisibleMultiplatformSourceDependencyResolver : IdeDependencyResolver, IdeDependencyResolver.WithBuildDependencies {
     override fun resolve(sourceSet: KotlinSourceSet): Set<IdeaKotlinDependency> {
         if (sourceSet !is DefaultKotlinSourceSet) return emptySet()
+
         return sourceSet.resolveMetadata<MetadataDependencyResolution.ChooseVisibleSourceSets>()
             /*
             Check if resolved dependency is pointing to the project that contains the Source Set
@@ -51,6 +54,11 @@ internal object IdeVisibleMultiplatformSourceDependencyResolver : IdeDependencyR
     }
 
     override fun dependencies(project: Project): Iterable<Any> {
-        return resolvableMetadataConfigurationForEachSourSet(project)
+        return project.future {
+            buildList {
+                add(project.psmArtifactsForAllDependenciesFromSharedSourceSets())
+                project.interprojectUklibManifestView()?.let { add(it) }
+            }
+        }.getOrThrow()
     }
 }

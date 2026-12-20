@@ -18,23 +18,13 @@ package org.jetbrains.kotlin.incremental
 
 import com.intellij.util.io.DataExternalizer
 import org.jetbrains.annotations.TestOnly
-import org.jetbrains.kotlin.build.GeneratedFile
 import org.jetbrains.kotlin.incremental.js.IncrementalResultsConsumerImpl
+import org.jetbrains.kotlin.incremental.js.IrInlineFunctionRepresentation
 import org.jetbrains.kotlin.incremental.js.IrTranslationResultValue
 import org.jetbrains.kotlin.incremental.js.TranslationResultValue
 import org.jetbrains.kotlin.incremental.storage.*
-import org.jetbrains.kotlin.library.metadata.KlibMetadataProtoBuf
-import org.jetbrains.kotlin.library.metadata.KlibMetadataSerializerProtocol
-import org.jetbrains.kotlin.metadata.ProtoBuf
-import org.jetbrains.kotlin.metadata.deserialization.NameResolverImpl
-import org.jetbrains.kotlin.metadata.deserialization.getExtensionOrNull
-import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.name.Name
-import org.jetbrains.kotlin.name.parentOrNull
 import org.jetbrains.kotlin.serialization.SerializerExtensionProtocol
-import org.jetbrains.kotlin.serialization.deserialization.getClassId
-import org.jetbrains.kotlin.util.capitalizeDecapitalize.capitalizeAsciiOnly
 import java.io.DataInput
 import java.io.DataOutput
 import java.io.File
@@ -48,11 +38,7 @@ open class IncrementalJsCache(
         private const val TRANSLATION_RESULT_MAP = "translation-result"
         private const val IR_TRANSLATION_RESULT_MAP = "ir-translation-result"
         private const val INLINE_FUNCTIONS = "inline-functions"
-        private const val HEADER_FILE_NAME = "header.meta"
-        private const val PACKAGE_META_FILE = "packages-meta"
-        private const val SOURCE_TO_JS_OUTPUT = "source-to-js-output"
-
-        fun hasHeaderFile(cachesDir: File) = File(cachesDir, HEADER_FILE_NAME).exists()
+        private const val INLINE_FUNCTIONS_REPRESENTATION = "inline-functions-representation"
     }
 
     private val protoData = ProtoDataProvider(serializerProtocol)
@@ -61,35 +47,18 @@ open class IncrementalJsCache(
     override val dirtyOutputClassesMap = registerMap(DirtyClassesFqNameMap(DIRTY_OUTPUT_CLASSES.storageFile, icContext))
     private val translationResults = registerMap(TranslationResultMap(TRANSLATION_RESULT_MAP.storageFile, protoData, icContext))
     private val irTranslationResults = registerMap(IrTranslationResultMap(IR_TRANSLATION_RESULT_MAP.storageFile, icContext))
-    private val inlineFunctions = registerMap(InlineFunctionsMap(INLINE_FUNCTIONS.storageFile, icContext))
-    private val packageMetadata = registerMap(PackageMetadataMap(PACKAGE_META_FILE.storageFile, icContext))
-    private val sourceToJsOutputsMap = registerMap(SourceToJsOutputMap(SOURCE_TO_JS_OUTPUT.storageFile, icContext))
+    private val irInlineTranslationResults = registerMap(IrTranslationResultMap(INLINE_FUNCTIONS.storageFile, icContext))
+    private val irInlineFunctionRepresentationMap = registerMap(IrInlineIdsMap(INLINE_FUNCTIONS_REPRESENTATION.storageFile, icContext))
 
     private val dirtySources = hashSetOf<File>()
 
-    private val headerFile: File
-        get() = File(cachesDir, HEADER_FILE_NAME)
-
-    var header: ByteArray
-        get() = headerFile.readBytes()
-        set(value) {
-            icContext.transaction.writeBytes(headerFile.toPath(), value)
-        }
-
     override fun markDirty(removedAndCompiledSources: Collection<File>) {
-        removedAndCompiledSources.forEach { sourceFile ->
-            sourceToJsOutputsMap.remove(sourceFile)
-            // The common prefix of all FQN parents has to be the file package
-            sourceToClassesMap[sourceFile].orEmpty().map { it.parentOrNull()?.asString() ?: "" }.minByOrNull { it.length }?.let {
-                packageMetadata.remove(it)
-            }
-        }
         super.markDirty(removedAndCompiledSources)
         dirtySources.addAll(removedAndCompiledSources)
     }
 
     fun compare(translatedFiles: Map<File, TranslationResultValue>, changesCollector: ChangesCollector) {
-        for ((srcFile, data) in translatedFiles) {
+        for ([srcFile, data] in translatedFiles) {
             val oldProtoMap = translationResults[srcFile]?.metadata?.let { protoData(srcFile, it) } ?: emptyMap()
             val newProtoMap = protoData(srcFile, data.metadata)
 
@@ -99,21 +68,13 @@ open class IncrementalJsCache(
         }
     }
 
-    fun getOutputsBySource(sourceFile: File): Collection<File> {
-        return sourceToJsOutputsMap[sourceFile].orEmpty()
-    }
-
     fun compareAndUpdate(incrementalResults: IncrementalResultsConsumerImpl, changesCollector: ChangesCollector) {
-        val translatedFiles = incrementalResults.packageParts
-
-        for ((srcFile, data) in translatedFiles) {
+        for ([srcFile, newData] in incrementalResults.packageParts) {
             dirtySources.remove(srcFile)
-            val (binaryMetadata, binaryAst, inlineData) = data
-
             val oldProtoMap = translationResults[srcFile]?.metadata?.let { protoData(srcFile, it) } ?: emptyMap()
-            val newProtoMap = protoData(srcFile, binaryMetadata)
+            val newProtoMap = protoData(srcFile, newData.metadata)
 
-            for ((classId, protoData) in newProtoMap) {
+            for ([classId, protoData] in newProtoMap) {
                 registerOutputForFile(srcFile, classId.asSingleFqName())
 
                 if (protoData is ClassProtoData) {
@@ -125,21 +86,46 @@ open class IncrementalJsCache(
                 changesCollector.collectProtoChanges(oldProtoMap[classId], newProtoMap[classId])
             }
 
-            translationResults.put(srcFile, binaryMetadata, binaryAst, inlineData)
+            translationResults.put(srcFile, newData.metadata)
         }
 
-        for ((srcFile, inlineDeclarations) in incrementalResults.inlineFunctions) {
-            inlineFunctions.process(srcFile, inlineDeclarations, changesCollector)
+        for ([srcFile, newIrData] in incrementalResults.irFileData) {
+            val (fileData, types, signatures, strings, declarations, bodies, fqn, debugInfos = debugInfo, fileEntries) = newIrData
+            irTranslationResults.put(
+                srcFile, fileData, types, signatures, strings, declarations, bodies, fqn, debugInfos, fileEntries
+            )
         }
 
-        for ((packageName, metadata) in incrementalResults.packageMetadata) {
-            packageMetadata[packageName] = metadata
+        for ([srcFile, newIrData] in incrementalResults.irInlineFileData) {
+            val (fileData, types, signatures, strings, declarations, bodies, fqn, debugInfos = debugInfo, fileEntries) = newIrData
+            irInlineTranslationResults.put(
+                srcFile, fileData, types, signatures, strings, declarations, bodies, fqn, debugInfos, fileEntries
+            )
         }
 
-        for ((srcFile, irData) in incrementalResults.irFileData) {
-            val (fileData, types, signatures, strings, declarations, bodies, fqn, fileMetadata, debugInfos) = irData
-            irTranslationResults.put(srcFile, fileData, types, signatures, strings, declarations, bodies, fqn, fileMetadata, debugInfos)
+        // If all inline functions from a file were deleted, then there will be no data associated with this file in `incrementalResults.irInlineFileData`.
+        // But we still would like to precess it and mark old inline functions as deleted.
+        for (srcFile in incrementalResults.irFileData.keys) {
+            val newIrInlineFunctionRepresentations = compareInlineFunctions(srcFile, incrementalResults, changesCollector)
+            irInlineFunctionRepresentationMap.put(srcFile, newIrInlineFunctionRepresentations)
         }
+    }
+
+    private fun compareInlineFunctions(
+        srcFile: File,
+        incrementalResults: IncrementalResultsConsumerImpl,
+        changesCollector: ChangesCollector,
+    ): List<IrInlineFunctionRepresentation> {
+        val oldRepresentation = irInlineFunctionRepresentationMap[srcFile]?.associate { it.callableId to it.hashes } ?: emptyMap()
+        val newRepresentation = incrementalResults.inlineFunctionRepresentationData[srcFile]?.associate { it.callableId to it.hashes } ?: emptyMap()
+
+        (newRepresentation + oldRepresentation).forEach { [callableId, _] ->
+            val scope = callableId.classId?.asSingleFqName() ?: callableId.packageName
+            val name = callableId.callableName.asString()
+            changesCollector.collectMemberIfValueWasChanged(scope, name, oldRepresentation[callableId], newRepresentation[callableId])
+        }
+
+        return newRepresentation.entries.map { IrInlineFunctionRepresentation(it.key, it.value) }
     }
 
     private fun registerOutputForFile(srcFile: File, name: FqName) {
@@ -151,7 +137,8 @@ open class IncrementalJsCache(
         dirtySources.forEach {
             translationResults.remove(it, changesCollector)
             irTranslationResults.remove(it)
-            inlineFunctions.remove(it)
+            irInlineTranslationResults.remove(it)
+            irInlineFunctionRepresentationMap.remove(it)
         }
         removeAllFromClassStorage(dirtyOutputClassesMap.getDirtyOutputClasses(), changesCollector)
         dirtySources.clear()
@@ -159,7 +146,7 @@ open class IncrementalJsCache(
     }
 
     fun nonDirtyPackageParts(): Map<File, TranslationResultValue> =
-        hashMapOf<File, TranslationResultValue>().apply {
+        buildMap {
             for (file in translationResults.keys) {
 
                 if (file !in dirtySources) {
@@ -168,14 +155,8 @@ open class IncrementalJsCache(
             }
         }
 
-    fun packageMetadata(): Map<String, ByteArray> = hashMapOf<String, ByteArray>().apply {
-        for (fqNameString in packageMetadata.keys()) {
-            put(fqNameString, packageMetadata[fqNameString]!!)
-        }
-    }
-
     fun nonDirtyIrParts(): Map<File, IrTranslationResultValue> =
-        hashMapOf<File, IrTranslationResultValue>().apply {
+        buildMap {
             for (file in irTranslationResults.keys) {
 
                 if (file !in dirtySources) {
@@ -184,28 +165,21 @@ open class IncrementalJsCache(
             }
         }
 
-    fun updateSourceToOutputMap(
-        generatedFiles: Iterable<GeneratedFile>,
-    ) {
-        for (generatedFile in generatedFiles) {
-            for (source in generatedFile.sourceFiles) {
-                if (dirtySources.contains(source))
-                    sourceToJsOutputsMap.append(source, generatedFile.outputFile)
+    fun nonDirtyIrInlineParts(): Map<File, IrTranslationResultValue> =
+        buildMap {
+            for (file in irInlineTranslationResults.keys) {
+
+                if (file !in dirtySources) {
+                    put(file, irInlineTranslationResults[file]!!)
+                }
             }
         }
-    }
 }
 
 private object TranslationResultValueExternalizer : DataExternalizer<TranslationResultValue> {
     override fun save(output: DataOutput, value: TranslationResultValue) {
         output.writeInt(value.metadata.size)
         output.write(value.metadata)
-
-        output.writeInt(value.binaryAst.size)
-        output.write(value.binaryAst)
-
-        output.writeInt(value.inlineData.size)
-        output.write(value.inlineData)
     }
 
     override fun read(input: DataInput): TranslationResultValue {
@@ -213,15 +187,7 @@ private object TranslationResultValueExternalizer : DataExternalizer<Translation
         val metadata = ByteArray(metadataSize)
         input.readFully(metadata)
 
-        val binaryAstSize = input.readInt()
-        val binaryAst = ByteArray(binaryAstSize)
-        input.readFully(binaryAst)
-
-        val inlineDataSize = input.readInt()
-        val inlineData = ByteArray(inlineDataSize)
-        input.readFully(inlineData)
-
-        return TranslationResultValue(metadata = metadata, binaryAst = binaryAst, inlineData = inlineData)
+        return TranslationResultValue(metadata = metadata)
     }
 }
 
@@ -238,12 +204,12 @@ private class TranslationResultMap(
 
     @TestOnly
     override fun dumpValue(value: TranslationResultValue): String =
-        "Metadata: ${value.metadata.md5()}, Binary AST: ${value.binaryAst.md5()}, InlineData: ${value.inlineData.md5()}"
+        "Metadata: ${value.metadata.md5()}"
 
     @Synchronized
-    fun put(sourceFile: File, newMetadata: ByteArray, newBinaryAst: ByteArray, newInlineData: ByteArray) {
+    fun put(sourceFile: File, newMetadata: ByteArray) {
         this[sourceFile] =
-            TranslationResultValue(metadata = newMetadata, binaryAst = newBinaryAst, inlineData = newInlineData)
+            TranslationResultValue(metadata = newMetadata)
     }
 
     @Synchronized
@@ -251,7 +217,7 @@ private class TranslationResultMap(
         val protoBytes = this[sourceFile]!!.metadata
         val protoMap = protoData(sourceFile, protoBytes)
 
-        for ((_, protoData) in protoMap) {
+        for ([_, protoData] in protoMap) {
             changesCollector.collectProtoChanges(oldData = protoData, newData = null)
         }
         remove(sourceFile)
@@ -267,13 +233,21 @@ private object IrTranslationResultValueExternalizer : DataExternalizer<IrTransla
         output.writeArray(value.declarations)
         output.writeArray(value.bodies)
         output.writeArray(value.fqn)
-        output.writeArray(value.fileMetadata)
-        value.debugInfo?.let { output.writeArray(it) }
+        output.writeOptionalArray(value.debugInfo)
+        output.writeOptionalArray(value.fileEntries)
     }
 
     private fun DataOutput.writeArray(array: ByteArray) {
         writeInt(array.size)
         write(array)
+    }
+
+    private fun DataOutput.writeOptionalArray(array: ByteArray?) {
+        if (array != null)
+            writeArray(array)
+        else {
+            writeInt(-1)
+        }
     }
 
     private fun DataInput.readArray(): ByteArray {
@@ -283,14 +257,14 @@ private object IrTranslationResultValueExternalizer : DataExternalizer<IrTransla
         return filedata
     }
 
-    private fun DataInput.readArrayOrNull(): ByteArray? {
-        try {
-            val dataSize = readInt()
+    private fun DataInput.readOptionalArray(): ByteArray? {
+        val dataSize = readInt()
+        return if (dataSize == -1)
+            null
+        else {
             val filedata = ByteArray(dataSize)
             readFully(filedata)
-            return filedata
-        } catch (e: Throwable) {
-            return null
+            filedata
         }
     }
 
@@ -302,10 +276,12 @@ private object IrTranslationResultValueExternalizer : DataExternalizer<IrTransla
         val declarations = input.readArray()
         val bodies = input.readArray()
         val fqn = input.readArray()
-        val fileMetadata = input.readArray()
-        val debugInfos = input.readArrayOrNull()
+        val debugInfos = input.readOptionalArray()
+        val fileEntries = input.readOptionalArray()
 
-        return IrTranslationResultValue(fileData, types, signatures, strings, declarations, bodies, fqn, fileMetadata, debugInfos)
+        return IrTranslationResultValue(
+            fileData, types, signatures, strings, declarations, bodies, fqn, debugInfos, fileEntries
+        )
     }
 }
 
@@ -338,112 +314,51 @@ private class IrTranslationResultMap(
         newDeclarations: ByteArray,
         newBodies: ByteArray,
         fqn: ByteArray,
-        newFileMetadata: ByteArray,
         debugInfos: ByteArray?,
+        fileEntries: ByteArray?,
     ) {
         this[sourceFile] =
-            IrTranslationResultValue(newFiledata, newTypes, newSignatures, newStrings, newDeclarations, newBodies, fqn, newFileMetadata, debugInfos)
+            IrTranslationResultValue(
+                newFiledata, newTypes, newSignatures, newStrings, newDeclarations, newBodies, fqn, debugInfos, fileEntries
+            )
     }
 }
 
-private class ProtoDataProvider(private val serializerProtocol: SerializerExtensionProtocol) {
-    operator fun invoke(sourceFile: File, metadata: ByteArray): Map<ClassId, ProtoData> {
-        val classes = hashMapOf<ClassId, ProtoData>()
-        val proto = ProtoBuf.PackageFragment.parseFrom(metadata, serializerProtocol.extensionRegistry)
-        val nameResolver = NameResolverImpl(proto.strings, proto.qualifiedNames)
-
-        proto.class_List.forEach {
-            val classId = nameResolver.getClassId(it.fqName)
-            classes[classId] = ClassProtoData(it, nameResolver)
-        }
-
-        proto.`package`.apply {
-            val packageNameId = getExtensionOrNull(serializerProtocol.packageFqName)
-            val packageFqName = packageNameId?.let { FqName(nameResolver.getPackageFqName(it)) } ?: FqName.ROOT
-            val packagePartClassId = ClassId(packageFqName, Name.identifier(sourceFile.nameWithoutExtension.capitalizeAsciiOnly() + "Kt"))
-            classes[packagePartClassId] = PackagePartProtoData(this, nameResolver, packageFqName)
-        }
-
-        return classes
-    }
-}
-
-// TODO: remove this method once AbstractJsProtoComparisonTest is fixed
-fun getProtoData(sourceFile: File, metadata: ByteArray): Map<ClassId, ProtoData> {
-    val classes = hashMapOf<ClassId, ProtoData>()
-    val proto = ProtoBuf.PackageFragment.parseFrom(metadata, KlibMetadataSerializerProtocol.extensionRegistry)
-    val nameResolver = NameResolverImpl(proto.strings, proto.qualifiedNames)
-
-    proto.class_List.forEach {
-        val classId = nameResolver.getClassId(it.fqName)
-        classes[classId] = ClassProtoData(it, nameResolver)
-    }
-
-    proto.`package`.apply {
-        val packageFqName = getExtensionOrNull(KlibMetadataProtoBuf.packageFqName)?.let(nameResolver::getPackageFqName)?.let(::FqName) ?: FqName.ROOT
-        val packagePartClassId = ClassId(packageFqName, Name.identifier(sourceFile.nameWithoutExtension.capitalizeAsciiOnly() + "Kt"))
-        classes[packagePartClassId] = PackagePartProtoData(this, nameResolver, packageFqName)
-    }
-
-    return classes
-}
-
-private class InlineFunctionsMap(
+private class IrInlineIdsMap(
     storageFile: File,
     icContext: IncrementalCompilationContext,
-) : AbstractBasicMap<File, Map<String, Long>>(
+) : AbstractBasicMap<File, List<IrInlineFunctionRepresentation>>(
     storageFile,
     icContext.fileDescriptorForSourceFiles,
-    StringToLongMapExternalizer,
+    ListExternalizer(IrInlineFunctionRepresentationExternalizer),
     icContext
 ) {
 
-    @Synchronized
-    fun process(srcFile: File, newMap: Map<String, Long>, changesCollector: ChangesCollector) {
-        val oldMap = this[srcFile] ?: emptyMap()
-
-        if (newMap.isNotEmpty()) {
-            this[srcFile] = newMap
-        } else {
-            remove(srcFile)
-        }
-
-        for (fn in oldMap.keys + newMap.keys) {
-            val fqNameSegments = fn.removePrefix("<get>").removePrefix("<set>").split(".")
-            val fqName = FqName.fromSegments(fqNameSegments)
-            changesCollector.collectMemberIfValueWasChanged(fqName.parent(), fqName.shortName().asString(), oldMap[fn], newMap[fn])
-        }
-    }
-
     @TestOnly
-    override fun dumpValue(value: Map<String, Long>): String =
-        value.dumpMap { java.lang.Long.toHexString(it) }
-}
-
-private object ByteArrayExternalizer : DataExternalizer<ByteArray> {
-    override fun save(output: DataOutput, value: ByteArray) {
-        output.writeInt(value.size)
-        output.write(value)
+    override fun dumpValue(value: List<IrInlineFunctionRepresentation>): String {
+        return "IrInlineFunctionRepresentation: ${value.joinToString().toByteArray().md5()}"
     }
 
-    override fun read(input: DataInput): ByteArray {
-        val size = input.readInt()
-        val array = ByteArray(size)
-        input.readFully(array)
-        return array
+    @Synchronized
+    fun put(
+        sourceFile: File,
+        irInlineFunctionRepresentations: List<IrInlineFunctionRepresentation>,
+    ) {
+        this[sourceFile] = irInlineFunctionRepresentations
     }
 }
 
-
-private class PackageMetadataMap(
-    storageFile: File,
-    icContext: IncrementalCompilationContext,
-) : BasicStringMap<ByteArray>(storageFile, ByteArrayExternalizer, icContext) {
-    fun put(packageName: String, newMetadata: ByteArray) {
-        storage[packageName] = newMetadata
+private object IrInlineFunctionRepresentationExternalizer : DataExternalizer<IrInlineFunctionRepresentation> {
+    override fun save(output: DataOutput, value: IrInlineFunctionRepresentation) {
+        CallableIdExternalizer.save(output, value.callableId)
+        ListExternalizer(LongExternalizer).save(output, value.hashes)
     }
 
-    fun keys() = storage.keys
+    override fun read(input: DataInput): IrInlineFunctionRepresentation {
+        val callableId = CallableIdExternalizer.read(input)
+        val hash = ListExternalizer(LongExternalizer).read(input)
 
-    override fun dumpValue(value: ByteArray): String = "Package metadata: ${value.md5()}"
+        return IrInlineFunctionRepresentation(callableId, hash)
+    }
 }
+

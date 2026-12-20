@@ -9,10 +9,7 @@
 package org.jetbrains.kotlin.fir.visitors
 
 import org.jetbrains.kotlin.fir.FirTargetElement
-import org.jetbrains.kotlin.fir.contracts.FirEffectDeclaration
-import org.jetbrains.kotlin.fir.contracts.FirLegacyRawContractDescription
-import org.jetbrains.kotlin.fir.contracts.FirRawContractDescription
-import org.jetbrains.kotlin.fir.contracts.FirResolvedContractDescription
+import org.jetbrains.kotlin.fir.contracts.*
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.references.*
@@ -74,6 +71,9 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
     override fun visitLiteralExpression(literalExpression: FirLiteralExpression, data: D): R =
         visitExpression(literalExpression, data)
 
+    override fun visitNumericClassConversion(numericClassConversion: FirNumericClassConversion, data: D): R =
+        visitExpression(numericClassConversion, data)
+
     override fun visitIntegerLiteralOperatorCall(integerLiteralOperatorCall: FirIntegerLiteralOperatorCall, data: D): R =
         visitFunctionCall(integerLiteralOperatorCall, data)
 
@@ -95,6 +95,9 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
     override fun visitAnonymousObjectExpression(anonymousObjectExpression: FirAnonymousObjectExpression, data: D): R =
         visitExpression(anonymousObjectExpression, data)
 
+    override fun visitTypeAlias(typeAlias: FirTypeAlias, data: D): R =
+        visitClassLikeDeclaration(typeAlias, data)
+
     override fun visitAnonymousFunctionExpression(anonymousFunctionExpression: FirAnonymousFunctionExpression, data: D): R =
         visitExpression(anonymousFunctionExpression, data)
 
@@ -114,7 +117,7 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
         visitDelegatedConstructorCall(multiDelegatedConstructorCall, data)
 
     override fun visitReceiverParameter(receiverParameter: FirReceiverParameter, data: D): R =
-        visitAnnotationContainer(receiverParameter, data)
+        visitDeclaration(receiverParameter, data)
 
     override fun visitScriptReceiverParameter(scriptReceiverParameter: FirScriptReceiverParameter, data: D): R =
         visitReceiverParameter(scriptReceiverParameter, data)
@@ -124,6 +127,21 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
 
     override fun visitCodeFragment(codeFragment: FirCodeFragment, data: D): R =
         visitDeclaration(codeFragment, data)
+
+    override fun visitReplSnippet(replSnippet: FirReplSnippet, data: D): R =
+        visitDeclaration(replSnippet, data)
+
+    override fun visitReplDeclarationReference(replDeclarationReference: FirReplDeclarationReference, data: D): R =
+        visitStatement(replDeclarationReference, data)
+
+    override fun visitReplExpressionReference(replExpressionReference: FirReplExpressionReference, data: D): R =
+        visitExpression(replExpressionReference, data)
+
+    override fun visitReplPropertyInitializer(replPropertyInitializer: FirReplPropertyInitializer, data: D): R =
+        visitStatement(replPropertyInitializer, data)
+
+    override fun visitReplPropertyDelegate(replPropertyDelegate: FirReplPropertyDelegate, data: D): R =
+        visitStatement(replPropertyDelegate, data)
 
     override fun visitResolvedImport(resolvedImport: FirResolvedImport, data: D): R =
         visitImport(resolvedImport, data)
@@ -167,8 +185,8 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
     override fun visitVarargArgumentsExpression(varargArgumentsExpression: FirVarargArgumentsExpression, data: D): R =
         visitExpression(varargArgumentsExpression, data)
 
-    override fun visitSamConversionExpression(samConversionExpression: FirSamConversionExpression, data: D): R =
-        visitExpression(samConversionExpression, data)
+    override fun visitFunctionTypeConversionExpression(functionTypeConversionExpression: FirFunctionTypeConversionExpression, data: D): R =
+        visitExpression(functionTypeConversionExpression, data)
 
     override fun visitResolvedQualifier(resolvedQualifier: FirResolvedQualifier, data: D): R =
         visitExpression(resolvedQualifier, data)
@@ -183,7 +201,7 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
         visitStatement(variableAssignment, data)
 
     override fun visitWhenSubjectExpression(whenSubjectExpression: FirWhenSubjectExpression, data: D): R =
-        visitExpression(whenSubjectExpression, data)
+        visitPropertyAccessExpression(whenSubjectExpression, data)
 
     override fun visitDesugaredAssignmentValueReferenceExpression(desugaredAssignmentValueReferenceExpression: FirDesugaredAssignmentValueReferenceExpression, data: D): R =
         visitExpression(desugaredAssignmentValueReferenceExpression, data)
@@ -205,6 +223,9 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
 
     override fun visitResolvedNamedReference(resolvedNamedReference: FirResolvedNamedReference, data: D): R =
         visitNamedReference(resolvedNamedReference, data)
+
+    override fun visitPropertyWithExplicitBackingFieldResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference: FirPropertyWithExplicitBackingFieldResolvedNamedReference, data: D): R =
+        visitResolvedNamedReference(propertyWithExplicitBackingFieldResolvedNamedReference, data)
 
     override fun visitResolvedCallableReference(resolvedCallableReference: FirResolvedCallableReference, data: D): R =
         visitResolvedNamedReference(resolvedCallableReference, data)
@@ -230,17 +251,17 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
     override fun visitResolvedTypeRef(resolvedTypeRef: FirResolvedTypeRef, data: D): R =
         visitTypeRef(resolvedTypeRef, data)
 
-    override fun visitTypeRefWithNullability(typeRefWithNullability: FirTypeRefWithNullability, data: D): R =
-        visitTypeRef(typeRefWithNullability, data)
+    override fun visitUnresolvedTypeRef(unresolvedTypeRef: FirUnresolvedTypeRef, data: D): R =
+        visitTypeRef(unresolvedTypeRef, data)
 
     override fun visitUserTypeRef(userTypeRef: FirUserTypeRef, data: D): R =
-        visitTypeRefWithNullability(userTypeRef, data)
+        visitUnresolvedTypeRef(userTypeRef, data)
 
     override fun visitFunctionTypeRef(functionTypeRef: FirFunctionTypeRef, data: D): R =
-        visitTypeRefWithNullability(functionTypeRef, data)
+        visitUnresolvedTypeRef(functionTypeRef, data)
 
     override fun visitDynamicTypeRef(dynamicTypeRef: FirDynamicTypeRef, data: D): R =
-        visitTypeRefWithNullability(dynamicTypeRef, data)
+        visitUnresolvedTypeRef(dynamicTypeRef, data)
 
     override fun visitImplicitTypeRef(implicitTypeRef: FirImplicitTypeRef, data: D): R =
         visitTypeRef(implicitTypeRef, data)
@@ -249,10 +270,16 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
         visitResolvedNamedReference(resolvedErrorReference, data)
 
     override fun visitIntersectionTypeRef(intersectionTypeRef: FirIntersectionTypeRef, data: D): R =
-        visitTypeRefWithNullability(intersectionTypeRef, data)
+        visitUnresolvedTypeRef(intersectionTypeRef, data)
+
+    override fun visitUnionTypeRef(unionTypeRef: FirUnionTypeRef, data: D): R =
+        visitUnresolvedTypeRef(unionTypeRef, data)
 
     override fun visitThisReceiverExpression(thisReceiverExpression: FirThisReceiverExpression, data: D): R =
         visitQualifiedAccessExpression(thisReceiverExpression, data)
+
+    override fun visitSuperReceiverExpression(superReceiverExpression: FirSuperReceiverExpression, data: D): R =
+        visitQualifiedAccessExpression(superReceiverExpression, data)
 
     override fun visitTypeProjectionWithVariance(typeProjectionWithVariance: FirTypeProjectionWithVariance, data: D): R =
         visitTypeProjection(typeProjectionWithVariance, data)
@@ -274,4 +301,10 @@ abstract class FirDefaultVisitor<out R, in D> : FirVisitor<R, D>() {
 
     override fun visitLegacyRawContractDescription(legacyRawContractDescription: FirLegacyRawContractDescription, data: D): R =
         visitContractDescription(legacyRawContractDescription, data)
+
+    override fun visitLazyContractDescription(lazyContractDescription: FirLazyContractDescription, data: D): R =
+        visitLegacyRawContractDescription(lazyContractDescription, data)
+
+    override fun visitErrorContractDescription(errorContractDescription: FirErrorContractDescription, data: D): R =
+        visitContractDescription(errorContractDescription, data)
 }

@@ -1,7 +1,8 @@
 // SKIP_KT_DUMP
-// TARGET_BACKEND: JVM_IR
+// TARGET_BACKEND: JVM
 // WITH_STDLIB
 // FULL_JDK
+// DISABLE_JAVA_FACADE
 
 // FILE: Base.java
 import org.jetbrains.annotations.NotNull;

@@ -5,20 +5,17 @@
 
 package kotlin
 
-import kotlin.internal.ActualizeByJvmBuiltinProvider
 
 /**
  * Returns a string representation of the object. Can be called with a null receiver, in which case
  * it returns the string "null".
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun Any?.toString(): String
 
 /**
  * Concatenates this string with the string representation of the given [other] object. If either the receiver
  * or the [other] object are null, they are represented as the string "null".
  */
-@ActualizeByJvmBuiltinProvider
 public expect operator fun String?.plus(other: Any?): String
 
 /**
@@ -27,73 +24,91 @@ public expect operator fun String?.plus(other: Any?): String
  * @throws RuntimeException if the specified [size] is negative.
  */
 @Suppress("REIFIED_TYPE_PARAMETER_NO_INLINE")
-@ActualizeByJvmBuiltinProvider
 public expect fun <reified T> arrayOfNulls(size: Int): Array<T?>
 
 /**
  * Returns an array containing the specified elements.
+ *
+ * @sample samples.collections.Arrays.Constructors.arrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect inline fun <reified T> arrayOf(vararg elements: T): Array<T>
 
 /**
  * Returns an array containing the specified [Double] numbers.
+ *
+ * @sample samples.collections.Arrays.Constructors.doubleArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun doubleArrayOf(vararg elements: Double): DoubleArray
 
 /**
  * Returns an array containing the specified [Float] numbers.
+ *
+ * @sample samples.collections.Arrays.Constructors.floatArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun floatArrayOf(vararg elements: Float): FloatArray
 
 /**
  * Returns an array containing the specified [Long] numbers.
+ *
+ * @sample samples.collections.Arrays.Constructors.longArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun longArrayOf(vararg elements: Long): LongArray
 
 /**
  * Returns an array containing the specified [Int] numbers.
+ *
+ * @sample samples.collections.Arrays.Constructors.intArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun intArrayOf(vararg elements: Int): IntArray
 
 /**
  * Returns an array containing the specified characters.
+ *
+ * @sample samples.collections.Arrays.Constructors.charArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun charArrayOf(vararg elements: Char): CharArray
 
 /**
  * Returns an array containing the specified [Short] numbers.
+ *
+ * @sample samples.collections.Arrays.Constructors.shortArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun shortArrayOf(vararg elements: Short): ShortArray
 
 /**
  * Returns an array containing the specified [Byte] numbers.
+ *
+ * @sample samples.collections.Arrays.Constructors.byteArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun byteArrayOf(vararg elements: Byte): ByteArray
 
 /**
  * Returns an array containing the specified boolean values.
+ *
+ * @sample samples.collections.Arrays.Constructors.booleanArrayOfSample
  */
-@ActualizeByJvmBuiltinProvider
 public expect fun booleanArrayOf(vararg elements: Boolean): BooleanArray
 
 /**
- * Returns an array containing enum T entries.
+ * Returns an array containing enum entries of the enum type [T].
+ *
+ * The function returns a new instance of the array on every call.
+ * The array could be mutated, so working with it may also require defensive copying.
+ * Consider using [kotlin.enums.enumEntries] as a more efficient alternative
+ * returning an immutable list of enum entries.
+ *
+ * @see kotlin.enums.enumEntries
  */
 @SinceKotlin("1.1")
-@ActualizeByJvmBuiltinProvider
 public expect inline fun <reified T : Enum<T>> enumValues(): Array<T>
 
 /**
- * Returns an enum entry with specified name.
+ * Returns the enum entry of type [T] with the specified [name].
+ *
+ * The [name] must exactly match an existing enum constant of type [T] (case-sensitive).
+ *
+ * @throws IllegalArgumentException if no enum constant with the specified [name] exists in [T].
+ * @sample samples.misc.Enums.enumValueOfSample
  */
 @SinceKotlin("1.1")
-@ActualizeByJvmBuiltinProvider
 public expect inline fun <reified T : Enum<T>> enumValueOf(name: String): T

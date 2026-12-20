@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -20,16 +20,30 @@ sealed class FirDeclarationOrigin(
     object Precompiled : FirDeclarationOrigin() // currently used for incremental compilation
     object BuiltIns : FirDeclarationOrigin()
     object BuiltInsFallback : FirDeclarationOrigin()
-    sealed class Java(displayName: String, fromSource: Boolean = false) : FirDeclarationOrigin(displayName, fromSource = fromSource) {
+    sealed class Java(
+        displayName: String,
+        fromSource: Boolean = false,
+        generated: Boolean = false,
+    ) : FirDeclarationOrigin(displayName, fromSource = fromSource, generated = generated) {
         object Source : Java("Java(Source)", fromSource = true)
         object Library : Java("Java(Library)")
+        class Plugin(val key: GeneratedDeclarationKey) : Java(displayName = "Java(Plugin[$key])", generated = true) {
+            override fun equals(other: Any?): Boolean {
+                if (this === other) return true
+                if (other !is Plugin) return false
+                return key == other.key
+            }
+
+            override fun hashCode(): Int = key.hashCode()
+        }
     }
 
     val isBuiltIns: Boolean get() = this == BuiltIns || this == BuiltInsFallback
 
     sealed class Synthetic(generatedAnyMethod: Boolean = false) : FirDeclarationOrigin(generatedAnyMethod = generatedAnyMethod) {
         object DataClassMember : Synthetic(generatedAnyMethod = true)
-        object ValueClassMember : Synthetic(generatedAnyMethod = true)
+        object InlineClassMember : Synthetic(generatedAnyMethod = true)
+        object FullValueClassMember : Synthetic(generatedAnyMethod = true)
         object JavaProperty : Synthetic()
         object DelegateField : Synthetic()
         object PluginFile : Synthetic()
@@ -40,6 +54,11 @@ sealed class FirDeclarationOrigin(
         object ForwardDeclaration : Synthetic()
         object ScriptTopLevelDestructuringDeclarationContainer : Synthetic()
         object FakeHiddenInPreparationForNewJdk : Synthetic()
+        object ImplicitWhenSubject : Synthetic()
+
+        // REPL synthetic constructs.
+        object ReplContainerClass : Synthetic()
+        object ReplEvalFunction : Synthetic()
     }
 
     object DynamicScope : FirDeclarationOrigin()
@@ -62,7 +81,18 @@ sealed class FirDeclarationOrigin(
         object ParameterFromBaseClass : ScriptCustomization(FirScriptCustomizationKind.PARAMETER_FROM_BASE_CLASS)
     }
 
-    class Plugin(val key: GeneratedDeclarationKey) : FirDeclarationOrigin(displayName = "Plugin[$key]", generated = true)
+    object FromOtherReplSnippet : FirDeclarationOrigin(fromSource = false)
+    object ForeignValue : FirDeclarationOrigin(fromSource = false)
+
+    class Plugin(val key: GeneratedDeclarationKey) : FirDeclarationOrigin(displayName = "Plugin[$key]", generated = true) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Plugin) return false
+            return key == other.key
+        }
+
+        override fun hashCode(): Int = key.hashCode()
+    }
 
     override fun toString(): String {
         return displayName ?: this::class.simpleName!!
@@ -86,6 +116,11 @@ val FirDeclarationOrigin.isLazyResolvable: Boolean
         is FirDeclarationOrigin.WrappedIntegerOperator,
         is FirDeclarationOrigin.IntersectionOverride,
         is FirDeclarationOrigin.ScriptCustomization,
-        -> true
+
+            // Synthetic Java declarations (like fake overrides) might have an implicit return type,
+            // so lazy resolution is required to calculate it
+        is FirDeclarationOrigin.Enhancement,
+            -> true
+
         else -> false
     }

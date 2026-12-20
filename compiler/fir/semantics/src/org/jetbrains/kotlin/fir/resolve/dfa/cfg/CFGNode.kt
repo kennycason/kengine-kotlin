@@ -1,5 +1,5 @@
 /*
- * Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
  */
 
@@ -10,17 +10,16 @@ package org.jetbrains.kotlin.fir.resolve.dfa.cfg
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.StandardTypes
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.expressions.*
 import org.jetbrains.kotlin.fir.resolve.dfa.FlowPath
 import org.jetbrains.kotlin.fir.resolve.dfa.PersistentFlow
 import org.jetbrains.kotlin.fir.resolve.dfa.controlFlowGraph
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
-import org.jetbrains.kotlin.fir.types.constructClassLikeType
 import org.jetbrains.kotlin.fir.types.isNothing
 import org.jetbrains.kotlin.fir.visitors.FirTransformer
 import org.jetbrains.kotlin.fir.visitors.FirVisitor
-import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.utils.SmartList
 
 @RequiresOptIn
@@ -45,8 +44,8 @@ sealed class CFGNode<out E : FirElement>(val owner: ControlFlowGraph, val level:
             propagateDeadness: Boolean,
             label: EdgeLabel = NormalPath
         ) {
-            from._followingNodes += to
-            to._previousNodes += from
+            from.followingNodes += to
+            to.previousNodes += from
             if (kind != EdgeKind.Forward || label != NormalPath) {
                 to.insertIncomingEdge(from, Edge.create(label, kind))
             }
@@ -69,28 +68,27 @@ sealed class CFGNode<out E : FirElement>(val owner: ControlFlowGraph, val level:
 
         @CfgInternals
         fun removeAllOutgoingEdges(from: CFGNode<*>) {
-            for (to in from._followingNodes) {
-                to._previousNodes.remove(from)
+            for (to in from.followingNodes) {
+                to.previousNodes.remove(from)
                 to._incomingEdges?.remove(from)
             }
-            from._followingNodes.clear()
+            from.followingNodes.clear()
         }
 
         @CfgInternals
         fun removeAllIncomingEdges(to: CFGNode<*>) {
-            for (from in to._previousNodes) {
-                from._followingNodes.remove(to)
+            for (from in to.previousNodes) {
+                from.followingNodes.remove(to)
             }
-            to._previousNodes.clear()
+            to.previousNodes.clear()
             to._incomingEdges?.clear()
         }
     }
 
-    private val _previousNodes: MutableList<CFGNode<*>> = SmartList()
-    private val _followingNodes: MutableList<CFGNode<*>> = SmartList()
-
-    val previousNodes: List<CFGNode<*>> get() = _previousNodes
-    val followingNodes: List<CFGNode<*>> get() = _followingNodes
+    val previousNodes: List<CFGNode<*>>
+        field = SmartList()
+    val followingNodes: List<CFGNode<*>>
+        field = SmartList()
 
     private var _incomingEdges: MutableMap<CFGNode<*>, Edge>? = null
 
@@ -159,6 +157,47 @@ sealed class CFGNode<out E : FirElement>(val owner: ControlFlowGraph, val level:
             _incomingEdges?.let { map -> map.size == previousNodes.size && map.values.all { it.kind.isDead || !it.kind.usedInCfa } } == true
     }
 
+    /**
+     * Copies relation data from the [from] node.
+     * The [mapper] must provide nodes of the same type that belong to the [owner].
+     */
+    @CfgInternals
+    open fun copyData(from: CFGNode<*>, mapper: ControlFlowNodeMapper) {
+        from.previousNodes.forEach { previousNodes += mapper[it] }
+        from.followingNodes.forEach { followingNodes += mapper[it] }
+
+        val incomingEdges = from._incomingEdges
+        if (incomingEdges != null) {
+            for ([node, edge] in incomingEdges) {
+                val mappedEdge = mapLabelOwner(edge, edge.label, mapper) { Edge(it, edge.kind) }
+                insertIncomingEdge(mapper[node], mappedEdge)
+            }
+        }
+
+        if (fir !is FirStub) {
+            _flow = from._flow
+        }
+
+        isDead = from.isDead
+
+        from._alternateFlows?.forEach { [flowPath, flow] ->
+            val mappedFlowPath = when (flowPath) {
+                is FlowPath.CfgEdge -> mapLabelOwner(flowPath, flowPath.label, mapper) { FlowPath.CfgEdge(it, flowPath.fir) }
+                FlowPath.Default -> flowPath
+            }
+            addAlternateFlow(mappedFlowPath, flow)
+        }
+    }
+
+    @CfgInternals
+    private inline fun <T> mapLabelOwner(owner: T, label: EdgeLabel, mapper: ControlFlowNodeMapper, factory: (EdgeLabel) -> T): T {
+        return if (label is CFGNode<*>) {
+            factory(mapper[label])
+        } else {
+            owner
+        }
+    }
+
     abstract fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R
 
     fun accept(visitor: ControlFlowGraphVisitorVoid) {
@@ -166,19 +205,47 @@ sealed class CFGNode<out E : FirElement>(val owner: ControlFlowGraph, val level:
     }
 }
 
+/**
+ * Provides mapping between the original control flow graph and its copy.
+ * Used during [ControlFlowGraph] snapshot building.
+ */
+@CfgInternals
+interface ControlFlowNodeMapper {
+    /** Returns a transformed node for the original [node]. */
+    operator fun <E : FirElement, N : CFGNode<E>> get(node: N): N
+
+    /** Returns the transformed graph for the original [graph]. */
+    operator fun get(graph: ControlFlowGraph): ControlFlowGraph
+}
+
 val CFGNode<*>.firstPreviousNode: CFGNode<*> get() = previousNodes[0]
 val CFGNode<*>.lastPreviousNode: CFGNode<*> get() = previousNodes.last()
-fun CFGNode<*>.usedInDfa(edge: Edge) = if (isDead) edge.kind.usedInDeadDfa else edge.kind.usedInDfa
+fun CFGNode<*>.usedInDfa(edge: Edge): Boolean = if (isDead) edge.kind.usedInDeadDfa else edge.kind.usedInDfa
 val CFGNode<*>.previousLiveNodes: List<CFGNode<*>>
     get() = when  {
         this.isDead -> previousNodes
         else -> previousNodes.filter { !it.isDead }
     }
 
-interface EnterNodeMarker
-interface ExitNodeMarker
+interface EnterNodeMarker : AlwaysReachableNodeMarker
+interface ExitNodeMarker : AlwaysReachableNodeMarker
 interface GraphEnterNodeMarker : EnterNodeMarker
 interface GraphExitNodeMarker : ExitNodeMarker
+interface TailrecExitNodeMarker
+
+/**
+ * Marks nodes which should never be considered unreachable when reporting diagnostics.
+ * This usually indicates they are a synthetic node to create a proper control-flow graph,
+ * or they correspond more with the syntax of the code and not the execution.
+ */
+interface AlwaysReachableNodeMarker
+
+/**
+ * Marks nodes which must always be reachable when reporting diagnostics.
+ * This overrides the [AlwaysReachableNodeMarker] interface
+ * and any source kind or source element type checks.
+ */
+interface MustBeReachableNodeMarker
 
 // ----------------------------------- EnterNode for declaration with CFG -----------------------------------
 
@@ -186,9 +253,33 @@ sealed class CFGNodeWithSubgraphs<out E : FirElement>(owner: ControlFlowGraph, l
     abstract val subGraphs: List<ControlFlowGraph>
 }
 
+sealed class CFGNodeWithExplicitSubgraphs<out E : FirElement>(owner: ControlFlowGraph, level: Int) : CFGNodeWithSubgraphs<E>(owner, level) {
+    @set:CfgInternals
+    final override lateinit var subGraphs: List<ControlFlowGraph>
+
+    @CfgInternals
+    override fun copyData(from: CFGNode<*>, mapper: ControlFlowNodeMapper) {
+        from as CFGNodeWithExplicitSubgraphs
+        super.copyData(from, mapper)
+        if (from::subGraphs.isInitialized) {
+            subGraphs = from.subGraphs.map(mapper::get)
+        }
+    }
+}
+
 sealed class CFGNodeWithCfgOwner<out E : FirControlFlowGraphOwner>(owner: ControlFlowGraph, level: Int) : CFGNodeWithSubgraphs<E>(owner, level) {
     final override val subGraphs: List<ControlFlowGraph>
         get() = listOfNotNull(fir.controlFlowGraphReference?.controlFlowGraph)
+
+    @CfgInternals
+    override fun copyData(from: CFGNode<*>, mapper: ControlFlowNodeMapper) {
+        from as CFGNodeWithCfgOwner<*>
+        super.copyData(from, mapper)
+
+        // Even though we do not set the new subgraph here, we still need to feed up the mapper,
+        // so later it will be possible to patch CFG references
+        subGraphs.forEach { mapper[it] }
+    }
 }
 
 // ----------------------------------- Named function -----------------------------------
@@ -246,8 +337,12 @@ class ExitValueParameterNode(owner: ControlFlowGraph, override val fir: FirValue
 
 // ----------------------------------- Anonymous function -----------------------------------
 
-class SplitPostponedLambdasNode(owner: ControlFlowGraph, override val fir: FirStatement, val lambdas: List<FirAnonymousFunction>, level: Int)
-    : CFGNodeWithSubgraphs<FirStatement>(owner, level) {
+class SplitPostponedLambdasNode(
+    owner: ControlFlowGraph,
+    override val fir: FirStatement,
+    val lambdas: List<FirAnonymousFunction>,
+    level: Int,
+) : CFGNodeWithSubgraphs<FirStatement>(owner, level), AlwaysReachableNodeMarker {
 
     override val subGraphs: List<ControlFlowGraph>
         get() = lambdas.mapNotNull { it.controlFlowGraphReference?.controlFlowGraph }
@@ -255,15 +350,23 @@ class SplitPostponedLambdasNode(owner: ControlFlowGraph, override val fir: FirSt
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitSplitPostponedLambdasNode(this, data)
     }
+
+    @CfgInternals
+    override fun copyData(from: CFGNode<*>, mapper: ControlFlowNodeMapper) {
+        // No need for a custom 'copyData' as the subgraph is taken from the FIR on-demand
+        super.copyData(from, mapper)
+    }
 }
 
-class PostponedLambdaExitNode(owner: ControlFlowGraph, override val fir: FirAnonymousFunctionExpression, level: Int) : CFGNode<FirAnonymousFunctionExpression>(owner, level) {
+class PostponedLambdaExitNode(owner: ControlFlowGraph, override val fir: FirAnonymousFunctionExpression, level: Int) :
+    CFGNode<FirAnonymousFunctionExpression>(owner, level), AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitPostponedLambdaExitNode(this, data)
     }
 }
 
-class MergePostponedLambdaExitsNode(owner: ControlFlowGraph, override val fir: FirElement, level: Int) : CFGNode<FirElement>(owner, level) {
+class MergePostponedLambdaExitsNode(owner: ControlFlowGraph, override val fir: FirElement, level: Int) :
+    CFGNode<FirElement>(owner, level), TailrecExitNodeMarker, AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitMergePostponedLambdaExitsNode(this, data)
     }
@@ -283,14 +386,18 @@ class AnonymousFunctionExpressionNode(owner: ControlFlowGraph, override val fir:
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitAnonymousFunctionExpressionNode(this, data)
     }
+
+    @CfgInternals
+    override fun copyData(from: CFGNode<*>, mapper: ControlFlowNodeMapper) {
+        // No need for a custom 'copyData' as the subgraph is taken from the FIR on-demand
+        super.copyData(from, mapper)
+    }
 }
 
 // ----------------------------------- Files ------------------------------------------
 
-class FileEnterNode(owner: ControlFlowGraph, override val fir: FirFile, level: Int) : CFGNodeWithSubgraphs<FirFile>(owner, level),
+class FileEnterNode(owner: ControlFlowGraph, override val fir: FirFile, level: Int) : CFGNodeWithExplicitSubgraphs<FirFile>(owner, level),
     GraphEnterNodeMarker {
-    @set:CfgInternals
-    override lateinit var subGraphs: List<ControlFlowGraph>
 
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitFileEnterNode(this, data)
@@ -305,33 +412,70 @@ class FileExitNode(owner: ControlFlowGraph, override val fir: FirFile, level: In
 
 // ----------------------------------- Classes -----------------------------------
 
-class ClassEnterNode(owner: ControlFlowGraph, override val fir: FirClass, level: Int) : CFGNodeWithSubgraphs<FirClass>(owner, level),
+class ClassEnterNode(owner: ControlFlowGraph, override val fir: FirClass, level: Int) : CFGNodeWithExplicitSubgraphs<FirClass>(owner, level),
     GraphEnterNodeMarker {
-    @set:CfgInternals
-    override lateinit var subGraphs: List<ControlFlowGraph>
 
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitClassEnterNode(this, data)
     }
 }
 
-class ClassExitNode(owner: ControlFlowGraph, override val fir: FirClass, level: Int) : CFGNodeWithSubgraphs<FirClass>(owner, level),
+class ClassExitNode(owner: ControlFlowGraph, override val fir: FirClass, level: Int) : CFGNodeWithExplicitSubgraphs<FirClass>(owner, level),
     GraphExitNodeMarker {
 
     override val isUnion: Boolean
-        get() = fir is FirAnonymousObject && fir.classKind != ClassKind.ENUM_ENTRY
-
-    @set:CfgInternals
-    override lateinit var subGraphs: List<ControlFlowGraph>
+        get() = fir is FirAnonymousObject
 
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitClassExitNode(this, data)
     }
 }
 
+class StaticEnterNode(
+    owner: ControlFlowGraph,
+    override val fir: FirClass,
+    level: Int,
+) : CFGNodeWithExplicitSubgraphs<FirClass>(owner, level), GraphEnterNodeMarker {
+
+    override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
+        return visitor.visitStaticEnterNode(this, data)
+    }
+}
+
+class StaticExitNode(
+    owner: ControlFlowGraph,
+    override val fir: FirClass,
+    level: Int,
+) : CFGNodeWithExplicitSubgraphs<FirClass>(owner, level), GraphExitNodeMarker {
+
+    override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
+        return visitor.visitStaticExitNode(this, data)
+    }
+}
+
 class LocalClassExitNode(owner: ControlFlowGraph, override val fir: FirRegularClass, level: Int) : CFGNodeWithCfgOwner<FirRegularClass>(owner, level) {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitLocalClassExitNode(this, data)
+    }
+}
+
+class EnumEntryEnterNode(
+    owner: ControlFlowGraph,
+    override val fir: FirEnumEntry,
+    level: Int,
+) : CFGNode<FirEnumEntry>(owner, level), GraphEnterNodeMarker {
+    override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
+        return visitor.visitEnumEntryEnterNode(this, data)
+    }
+}
+
+class EnumEntryExitNode(
+    owner: ControlFlowGraph,
+    override val fir: FirEnumEntry,
+    level: Int,
+) : CFGNode<FirEnumEntry>(owner, level), GraphExitNodeMarker {
+    override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
+        return visitor.visitEnumEntryExitNode(this, data)
     }
 }
 
@@ -350,11 +494,8 @@ class AnonymousObjectExpressionExitNode(owner: ControlFlowGraph, override val fi
 // ----------------------------------- Scripts ------------------------------------------
 
 class ScriptEnterNode(owner: ControlFlowGraph, override val fir: FirScript, level: Int)
-    : CFGNodeWithSubgraphs<FirScript>(owner, level), GraphEnterNodeMarker
+    : CFGNodeWithExplicitSubgraphs<FirScript>(owner, level), GraphEnterNodeMarker
 {
-    @set:CfgInternals
-    override lateinit var subGraphs: List<ControlFlowGraph>
-
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitScriptEnterNode(this, data)
     }
@@ -379,6 +520,7 @@ class CodeFragmentExitNode(owner: ControlFlowGraph, override val fir: FirCodeFra
         return visitor.visitCodeFragmentExitNode(this, data)
     }
 }
+
 // ----------------------------------- Property -----------------------------------
 
 class PropertyInitializerEnterNode(owner: ControlFlowGraph, override val fir: FirProperty, level: Int) : CFGNode<FirProperty>(owner, level),
@@ -447,7 +589,7 @@ class BlockEnterNode(owner: ControlFlowGraph, override val fir: FirBlock, level:
     }
 }
 class BlockExitNode(owner: ControlFlowGraph, override val fir: FirBlock, level: Int) : CFGNode<FirBlock>(owner, level),
-    ExitNodeMarker {
+    ExitNodeMarker, TailrecExitNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitBlockExitNode(this, data)
     }
@@ -462,7 +604,7 @@ class WhenEnterNode(owner: ControlFlowGraph, override val fir: FirWhenExpression
     }
 }
 class WhenExitNode(owner: ControlFlowGraph, override val fir: FirWhenExpression, level: Int) : CFGNode<FirWhenExpression>(owner, level),
-    ExitNodeMarker {
+    ExitNodeMarker, TailrecExitNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitWhenExitNode(this, data)
     }
@@ -479,17 +621,23 @@ class WhenBranchConditionExitNode(owner: ControlFlowGraph, override val fir: Fir
         return visitor.visitWhenBranchConditionExitNode(this, data)
     }
 }
-class WhenBranchResultEnterNode(owner: ControlFlowGraph, override val fir: FirWhenBranch, level: Int) : CFGNode<FirWhenBranch>(owner, level) {
+
+class WhenBranchResultEnterNode(owner: ControlFlowGraph, override val fir: FirWhenBranch, level: Int) :
+    CFGNode<FirWhenBranch>(owner, level), AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitWhenBranchResultEnterNode(this, data)
     }
 }
-class WhenBranchResultExitNode(owner: ControlFlowGraph, override val fir: FirWhenBranch, level: Int) : CFGNode<FirWhenBranch>(owner, level) {
+
+class WhenBranchResultExitNode(owner: ControlFlowGraph, override val fir: FirWhenBranch, level: Int) :
+    CFGNode<FirWhenBranch>(owner, level), TailrecExitNodeMarker, AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitWhenBranchResultExitNode(this, data)
     }
 }
-class WhenSyntheticElseBranchNode(owner: ControlFlowGraph, override val fir: FirWhenExpression, level: Int) : CFGNode<FirWhenExpression>(owner, level) {
+
+class WhenSyntheticElseBranchNode(owner: ControlFlowGraph, override val fir: FirWhenExpression, level: Int) :
+    CFGNode<FirWhenExpression>(owner, level), AlwaysReachableNodeMarker {
     init {
         assert(!fir.isProperlyExhaustive)
     }
@@ -501,14 +649,15 @@ class WhenSyntheticElseBranchNode(owner: ControlFlowGraph, override val fir: Fir
 
 // ----------------------------------- Loop -----------------------------------
 
-class LoopEnterNode(owner: ControlFlowGraph, override val fir: FirLoop, level: Int) : CFGNode<FirLoop>(owner, level),
-    EnterNodeMarker {
+class LoopEnterNode(owner: ControlFlowGraph, override val fir: FirLoop, level: Int) :
+    CFGNode<FirLoop>(owner, level), EnterNodeMarker, MustBeReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitLoopEnterNode(this, data)
     }
 }
-class LoopBlockEnterNode(owner: ControlFlowGraph, override val fir: FirLoop, level: Int) : CFGNode<FirLoop>(owner, level),
-    EnterNodeMarker {
+
+class LoopBlockEnterNode(owner: ControlFlowGraph, override val fir: FirLoop, level: Int) :
+    CFGNode<FirLoop>(owner, level), EnterNodeMarker, MustBeReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitLoopBlockEnterNode(this, data)
     }
@@ -546,8 +695,8 @@ class LoopExitNode(owner: ControlFlowGraph, override val fir: FirLoop, level: In
 
 // ----------------------------------- Try-catch-finally -----------------------------------
 
-class TryExpressionEnterNode(owner: ControlFlowGraph, override val fir: FirTryExpression, level: Int) : CFGNode<FirTryExpression>(owner, level),
-    EnterNodeMarker {
+class TryExpressionEnterNode(owner: ControlFlowGraph, override val fir: FirTryExpression, level: Int) :
+    CFGNode<FirTryExpression>(owner, level), EnterNodeMarker, MustBeReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitTryExpressionEnterNode(this, data)
     }
@@ -582,8 +731,12 @@ class FinallyBlockEnterNode(owner: ControlFlowGraph, override val fir: FirTryExp
         return visitor.visitFinallyBlockEnterNode(this, data)
     }
 }
-class FinallyBlockExitNode(owner: ControlFlowGraph, override val fir: FirTryExpression, level: Int) : CFGNode<FirTryExpression>(owner, level),
-    ExitNodeMarker {
+class FinallyBlockExitNode(
+    owner: ControlFlowGraph,
+    override val fir: FirTryExpression,
+    val enterNode: FinallyBlockEnterNode,
+    level: Int,
+) : CFGNode<FirTryExpression>(owner, level), ExitNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitFinallyBlockExitNode(this, data)
     }
@@ -605,13 +758,15 @@ class BooleanOperatorEnterNode(owner: ControlFlowGraph, override val fir: FirBoo
     }
 }
 
-class BooleanOperatorExitLeftOperandNode(owner: ControlFlowGraph, override val fir: FirBooleanOperatorExpression, level: Int) : CFGNode<FirBooleanOperatorExpression>(owner, level) {
+class BooleanOperatorExitLeftOperandNode(owner: ControlFlowGraph, override val fir: FirBooleanOperatorExpression, level: Int) :
+    CFGNode<FirBooleanOperatorExpression>(owner, level), AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitBooleanOperatorExitLeftOperandNode(this, data)
     }
 }
 
-class BooleanOperatorEnterRightOperandNode(owner: ControlFlowGraph, override val fir: FirBooleanOperatorExpression, level: Int) : CFGNode<FirBooleanOperatorExpression>(owner, level) {
+class BooleanOperatorEnterRightOperandNode(owner: ControlFlowGraph, override val fir: FirBooleanOperatorExpression, level: Int) :
+    CFGNode<FirBooleanOperatorExpression>(owner, level), AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitBooleanOperatorEnterRightOperandNode(this, data)
     }
@@ -623,7 +778,7 @@ class BooleanOperatorExitNode(
     val leftOperandNode: CFGNode<*>,
     val rightOperandNode: CFGNode<*>,
     level: Int,
-) : CFGNode<FirBooleanOperatorExpression>(owner, level), ExitNodeMarker {
+) : CFGNode<FirBooleanOperatorExpression>(owner, level), ExitNodeMarker, TailrecExitNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitBooleanOperatorExitNode(this, data)
     }
@@ -644,6 +799,9 @@ class ComparisonExpressionNode(owner: ControlFlowGraph, override val fir: FirCom
 }
 
 class EqualityOperatorCallNode(owner: ControlFlowGraph, override val fir: FirEqualityOperatorCall, level: Int) : CFGNode<FirEqualityOperatorCall>(owner, level) {
+    override val isUnion: Boolean
+        get() = true
+
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitEqualityOperatorCallNode(this, data)
     }
@@ -651,7 +809,8 @@ class EqualityOperatorCallNode(owner: ControlFlowGraph, override val fir: FirEqu
 
 // ----------------------------------- Jump -----------------------------------
 
-class JumpNode(owner: ControlFlowGraph, override val fir: FirJump<*>, level: Int) : CFGNode<FirJump<*>>(owner, level) {
+class JumpNode(owner: ControlFlowGraph, override val fir: FirJump<*>, level: Int) : CFGNode<FirJump<*>>(owner, level),
+    TailrecExitNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitJumpNode(this, data)
     }
@@ -696,8 +855,41 @@ class ResolvedQualifierNode(
     }
 }
 
-class FunctionCallArgumentsEnterNode(owner: ControlFlowGraph, override val fir: FirFunctionCall, level: Int) :
-    CFGNode<FirFunctionCall>(owner, level), EnterNodeMarker {
+sealed class CFGNodeWithRevisableFunctionCall(
+    owner: ControlFlowGraph,
+    fir: FirCall,
+    level: Int,
+) : CFGNode<FirCall>(owner, level) {
+    private var _fir = fir.also {
+        require(it is FirFunctionCall || it is FirCollectionLiteral) {
+            "${CFGNodeWithRevisableFunctionCall::class.simpleName} should be used only for function call and collection literal"
+        }
+    }
+
+    override val fir: FirCall
+        get() = _fir
+
+    @CfgInternals
+    fun setResolvedFunctionCall(updatedFir: FirFunctionCall) {
+        require(_fir !is FirFunctionCall) {
+            "Resolved function call is already set."
+        }
+        _fir = updatedFir
+    }
+
+    /**
+     * In green code, [firAsFunctionCallOrNull] should always return non-`null` after body resolve.
+     * However, there are cases where CL might never get resolved, e.g., in
+     * RHS of an ambigous assign (`+=`) operator.
+     *
+     * In this case, the corresponding CFG nodes will still contain unresolved CLs as well.
+     */
+    val firAsFunctionCallOrNull: FirFunctionCall?
+        get() = _fir as? FirFunctionCall
+}
+
+class FunctionCallArgumentsEnterNode(owner: ControlFlowGraph, fir: FirCall, level: Int) :
+    CFGNodeWithRevisableFunctionCall(owner, fir, level), EnterNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitFunctionCallArgumentsEnterNode(this, data)
     }
@@ -705,24 +897,24 @@ class FunctionCallArgumentsEnterNode(owner: ControlFlowGraph, override val fir: 
 
 class FunctionCallArgumentsExitNode(
     owner: ControlFlowGraph,
-    override val fir: FirFunctionCall,
+    fir: FirCall,
     var explicitReceiverExitNode: CFGNode<*>,
     level: Int,
-) : CFGNode<FirFunctionCall>(owner, level), ExitNodeMarker {
+) : CFGNodeWithRevisableFunctionCall(owner, fir, level), ExitNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitFunctionCallArgumentsExitNode(this, data)
     }
 }
 
-class FunctionCallEnterNode(owner: ControlFlowGraph, override val fir: FirFunctionCall, level: Int)
-    : CFGNode<FirFunctionCall>(owner, level) {
+class FunctionCallEnterNode(owner: ControlFlowGraph, fir: FirCall, level: Int)
+    : CFGNodeWithRevisableFunctionCall(owner, fir, level) {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitFunctionCallEnterNode(this, data)
     }
 }
 
-class FunctionCallExitNode(owner: ControlFlowGraph, override val fir: FirFunctionCall, level: Int)
-    : CFGNode<FirFunctionCall>(owner, level) {
+class FunctionCallExitNode(owner: ControlFlowGraph, fir: FirCall, level: Int) :
+    CFGNodeWithRevisableFunctionCall(owner, fir, level), AlwaysReachableNodeMarker {
     override val isUnion: Boolean
         get() = true
 
@@ -779,7 +971,8 @@ class ThrowExceptionNode(
     }
 }
 
-class StubNode(owner: ControlFlowGraph, level: Int) : CFGNode<FirStub>(owner, level) {
+class StubNode(owner: ControlFlowGraph, level: Int) :
+    CFGNode<FirStub>(owner, level), AlwaysReachableNodeMarker {
     init {
         isDead = true
     }
@@ -809,11 +1002,18 @@ class StubNode(owner: ControlFlowGraph, level: Int) : CFGNode<FirStub>(owner, le
     }
 }
 
-class VariableDeclarationNode(owner: ControlFlowGraph, override val fir: FirProperty, level: Int) : CFGNode<FirProperty>(owner, level) {
+class VariableDeclarationEnterNode(owner: ControlFlowGraph, override val fir: FirProperty, level: Int) : CFGNodeWithCfgOwner<FirProperty>(owner, level) {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
-        return visitor.visitVariableDeclarationNode(this, data)
+        return visitor.visitVariableDeclarationEnterNode(this, data)
     }
 }
+
+class VariableDeclarationExitNode(owner: ControlFlowGraph, override val fir: FirProperty, level: Int) : CFGNode<FirProperty>(owner, level) {
+    override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
+        return visitor.visitVariableDeclarationExitNode(this, data)
+    }
+}
+
 class VariableAssignmentNode(owner: ControlFlowGraph, override val fir: FirVariableAssignment, level: Int) : CFGNode<FirVariableAssignment>(owner, level) {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitVariableAssignmentNode(this, data)
@@ -825,7 +1025,8 @@ class EnterSafeCallNode(owner: ControlFlowGraph, override val fir: FirSafeCallEx
         return visitor.visitEnterSafeCallNode(this, data)
     }
 }
-class ExitSafeCallNode(owner: ControlFlowGraph, override val fir: FirSafeCallExpression, level: Int) : CFGNode<FirSafeCallExpression>(owner, level) {
+class ExitSafeCallNode(owner: ControlFlowGraph, override val fir: FirSafeCallExpression, level: Int) :
+    CFGNode<FirSafeCallExpression>(owner, level), TailrecExitNodeMarker, AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitExitSafeCallNode(this, data)
     }
@@ -833,13 +1034,15 @@ class ExitSafeCallNode(owner: ControlFlowGraph, override val fir: FirSafeCallExp
 
 // ----------------------------------- Elvis -----------------------------------
 
-class ElvisLhsExitNode(owner: ControlFlowGraph, override val fir: FirElvisExpression, level: Int) : CFGNode<FirElvisExpression>(owner, level) {
+class ElvisLhsExitNode(owner: ControlFlowGraph, override val fir: FirElvisExpression, level: Int) :
+    CFGNode<FirElvisExpression>(owner, level), AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitElvisLhsExitNode(this, data)
     }
 }
 
-class ElvisLhsIsNotNullNode(owner: ControlFlowGraph, override val fir: FirElvisExpression, level: Int) : CFGNode<FirElvisExpression>(owner, level) {
+class ElvisLhsIsNotNullNode(owner: ControlFlowGraph, override val fir: FirElvisExpression, level: Int) :
+    CFGNode<FirElvisExpression>(owner, level), AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitElvisLhsIsNotNullNode(this, data)
     }
@@ -851,7 +1054,8 @@ class ElvisRhsEnterNode(owner: ControlFlowGraph, override val fir: FirElvisExpre
     }
 }
 
-class ElvisExitNode(owner: ControlFlowGraph, override val fir: FirElvisExpression, level: Int) : CFGNode<FirElvisExpression>(owner, level) {
+class ElvisExitNode(owner: ControlFlowGraph, override val fir: FirElvisExpression, level: Int) :
+    CFGNode<FirElvisExpression>(owner, level), TailrecExitNodeMarker, AlwaysReachableNodeMarker {
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
         return visitor.visitElvisExitNode(this, data)
     }
@@ -868,7 +1072,7 @@ class WhenSubjectExpressionExitNode(owner: ControlFlowGraph, override val fir: F
 object FirStub : FirExpression() {
     override val source: KtSourceElement? get() = null
     @UnresolvedExpressionTypeAccess
-    override val coneTypeOrNull: ConeKotlinType = StandardClassIds.Nothing.constructClassLikeType()
+    override val coneTypeOrNull: ConeKotlinType = StandardTypes.Nothing
     override val annotations: List<FirAnnotation> get() = listOf()
 
     override fun <R, D> acceptChildren(visitor: FirVisitor<R, D>, data: D) {}
@@ -878,13 +1082,14 @@ object FirStub : FirExpression() {
     override fun replaceConeTypeOrNull(newConeTypeOrNull: ConeKotlinType?) { assert(newConeTypeOrNull?.isNothing == true) }
 }
 
-class FakeExpressionEnterNode(owner: ControlFlowGraph, level: Int) : CFGNode<FirStub>(owner, level), GraphEnterNodeMarker, GraphExitNodeMarker {
+// common node to denote both enter and exit nodes for fake expressions
+class FakeExpressionTerminalNode(owner: ControlFlowGraph, level: Int) : CFGNode<FirStub>(owner, level), GraphEnterNodeMarker, GraphExitNodeMarker {
     init { isDead = true }
 
-    override val fir: FirStub = FirStub
+    override val fir: FirStub get() = FirStub
 
     override fun <R, D> accept(visitor: ControlFlowGraphVisitor<R, D>, data: D): R {
-        throw IllegalStateException("fake expressions should not appear in graphs")
+        return visitor.visitFakeExpressionEnterNode(this, data)
     }
 }
 

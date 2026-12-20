@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.diagnostics.reportOn
 import org.jetbrains.kotlin.fir.analysis.checkers.MppCheckerKind
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.analysis.diagnostics.FirErrors
+import org.jetbrains.kotlin.fir.declarations.fullyExpandedClass
 import org.jetbrains.kotlin.fir.declarations.utils.isEnumClass
 import org.jetbrains.kotlin.fir.declarations.utils.isExpect
 import org.jetbrains.kotlin.fir.declarations.utils.modality
@@ -23,75 +24,84 @@ import org.jetbrains.kotlin.fir.expressions.ExhaustivenessStatus
 import org.jetbrains.kotlin.fir.expressions.FirWhenExpression
 import org.jetbrains.kotlin.fir.expressions.impl.FirElseIfTrueCondition
 import org.jetbrains.kotlin.fir.expressions.impl.FirEmptyExpressionBlock
-import org.jetbrains.kotlin.fir.expressions.isExhaustive
-import org.jetbrains.kotlin.fir.languageVersionSettings
-import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.isDisabled
+import org.jetbrains.kotlin.fir.isJavaNonAbstractSealed
+import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.fir.resolve.toSymbol
+import org.jetbrains.kotlin.fir.symbols.SymbolInternals
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.types.isBooleanOrNullableBoolean
-import org.jetbrains.kotlin.fir.types.lowerBoundIfFlexible
-import org.jetbrains.kotlin.fir.types.resolvedType
-import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.name.ClassId
 
 object FirExhaustiveWhenChecker : FirWhenExpressionChecker(MppCheckerKind.Common) {
-    override fun check(expression: FirWhenExpression, context: CheckerContext, reporter: DiagnosticReporter) {
-        reportNotExhaustive(expression, context, reporter)
-        reportElseMisplaced(expression, reporter, context)
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    override fun check(expression: FirWhenExpression) {
+        reportNotExhaustive(expression)
+        reportElseMisplaced(expression)
+        reportRedundantElse(expression)
     }
 
-    private fun reportEmptyThenInExpression(whenExpression: FirWhenExpression, context: CheckerContext, reporter: DiagnosticReporter) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun reportEmptyThenInExpression(
+        whenExpression: FirWhenExpression,
+    ) {
         val source = whenExpression.source ?: return
 
         if (source.isIfExpression && whenExpression.usedAsExpression) {
             val thenBranch = whenExpression.branches.firstOrNull()
             if (thenBranch == null || thenBranch.result is FirEmptyExpressionBlock) {
-                reporter.reportOn(source, FirErrors.INVALID_IF_AS_EXPRESSION, context)
+                reporter.reportOn(source, FirErrors.INVALID_IF_AS_EXPRESSION)
             }
         }
     }
 
-    private fun reportNotExhaustive(whenExpression: FirWhenExpression, context: CheckerContext, reporter: DiagnosticReporter) {
-        if (whenExpression.isExhaustive) {
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun reportNotExhaustive(whenExpression: FirWhenExpression) {
+        val exhaustivenessStatus = whenExpression.exhaustivenessStatus ?: return
+        if (exhaustivenessStatus !is ExhaustivenessStatus.NotExhaustive) {
             // whenExpression.isExhaustive is checked as otherwise the constraint is checked below
-            reportEmptyThenInExpression(whenExpression, context, reporter)
+            reportEmptyThenInExpression(whenExpression)
             return
         }
 
         val source = whenExpression.source ?: return
 
-        val subjectType = whenExpression.subject?.resolvedType?.fullyExpandedType(context.session)?.lowerBoundIfFlexible()
-        val subjectClassSymbol = subjectType?.toRegularClassSymbol(context.session)
+        val subjectType = exhaustivenessStatus.subjectType
+        val subjectClassSymbol = subjectType?.toRegularClassSymbol()
 
         if (whenExpression.usedAsExpression) {
             if (source.isIfExpression) {
-                reporter.reportOn(source, FirErrors.INVALID_IF_AS_EXPRESSION, context)
+                reporter.reportOn(source, FirErrors.INVALID_IF_AS_EXPRESSION)
                 return
             } else if (source.isWhenExpression) {
-                reportNoElseInWhen(reporter, source, whenExpression, subjectClassSymbol, context)
+                reportNoElseInWhen(source, whenExpression, subjectClassSymbol)
             }
         } else {
             if (subjectClassSymbol == null) return
-            val kind = when {
-                subjectClassSymbol.modality == Modality.SEALED -> AlgebraicTypeKind.Sealed
-                subjectClassSymbol.classKind == ClassKind.ENUM_CLASS -> AlgebraicTypeKind.Enum
-                subjectType.isBooleanOrNullableBoolean -> AlgebraicTypeKind.Boolean
-                else -> return
-            }
-
-            if (context.session.languageVersionSettings.supportsFeature(LanguageFeature.ProhibitNonExhaustiveWhenOnAlgebraicTypes)) {
-                reportNoElseInWhen(reporter, source, whenExpression, subjectClassSymbol, context)
-            } else {
-                reporter.reportOn(source, FirErrors.NON_EXHAUSTIVE_WHEN_STATEMENT, kind.displayName, whenExpression.missingCases, context)
-            }
+            if (subjectClassSymbol.modality != Modality.SEALED &&
+                subjectClassSymbol.classKind != ClassKind.ENUM_CLASS &&
+                !subjectType.isBooleanOrNullableBoolean
+            ) return
+            reportNoElseInWhen(source, whenExpression, subjectClassSymbol)
         }
     }
 
+    context(reporter: DiagnosticReporter, context: CheckerContext)
     private fun reportNoElseInWhen(
-        reporter: DiagnosticReporter,
         source: KtSourceElement,
         whenExpression: FirWhenExpression,
         subjectClassSymbol: FirRegularClassSymbol?,
-        context: CheckerContext,
     ) {
+        val missingCases = whenExpression.missingCases
+
+        if (missingCases.all { it is WhenMissingCase.IsTypeCheckIsMissing && it.classId.isJavaNonAbstractSealed() }
+            && LanguageFeature.ProperExhaustivenessCheckForJavaOpenSealedClass.isDisabled()
+        ) {
+            reporter.reportOn(source, FirErrors.MISSING_BRANCH_FOR_NON_ABSTRACT_SEALED_CLASS, missingCases)
+            return
+        }
+
         val description = when (subjectClassSymbol?.isExpect) {
             true -> {
                 val declarationType = if (subjectClassSymbol.isEnumClass) "enum" else "sealed"
@@ -99,28 +109,40 @@ object FirExhaustiveWhenChecker : FirWhenExpressionChecker(MppCheckerKind.Common
             }
             else -> ""
         }
-        reporter.reportOn(source, FirErrors.NO_ELSE_IN_WHEN, whenExpression.missingCases, description, context)
+        reporter.reportOn(source, FirErrors.NO_ELSE_IN_WHEN, missingCases, description)
+    }
+
+    context(context: CheckerContext)
+    private fun ClassId.isJavaNonAbstractSealed(): Boolean {
+        val symbol = toSymbol() as? FirClassLikeSymbol ?: return false
+        val fullyExpandedClassSymbol = symbol.fullyExpandedClass() ?: return false
+
+        @OptIn(SymbolInternals::class)
+        return fullyExpandedClassSymbol.fir.isJavaNonAbstractSealed == true
     }
 
     private val FirWhenExpression.missingCases: List<WhenMissingCase>
         get() = (exhaustivenessStatus as ExhaustivenessStatus.NotExhaustive).reasons
 
-    private enum class AlgebraicTypeKind(val displayName: String) {
-        Sealed("sealed class/interface"),
-        Enum("enum"),
-        Boolean("Boolean")
-    }
-
+    context(reporter: DiagnosticReporter, context: CheckerContext)
     private fun reportElseMisplaced(
         expression: FirWhenExpression,
-        reporter: DiagnosticReporter,
-        context: CheckerContext
     ) {
         val branchesCount = expression.branches.size
         for (indexedValue in expression.branches.withIndex()) {
             val branch = indexedValue.value
             if (branch.condition is FirElseIfTrueCondition && indexedValue.index < branchesCount - 1) {
-                reporter.reportOn(branch.source, FirErrors.ELSE_MISPLACED_IN_WHEN, context)
+                reporter.reportOn(branch.source, FirErrors.ELSE_MISPLACED_IN_WHEN)
+            }
+        }
+    }
+
+    context(context: CheckerContext, reporter: DiagnosticReporter)
+    private fun reportRedundantElse(whenExpression: FirWhenExpression) {
+        if (whenExpression.exhaustivenessStatus == ExhaustivenessStatus.RedundantlyExhaustive) {
+            for (branch in whenExpression.branches) {
+                if (branch.source == null || branch.condition !is FirElseIfTrueCondition) continue
+                reporter.reportOn(branch.source, FirErrors.REDUNDANT_ELSE_IN_WHEN)
             }
         }
     }

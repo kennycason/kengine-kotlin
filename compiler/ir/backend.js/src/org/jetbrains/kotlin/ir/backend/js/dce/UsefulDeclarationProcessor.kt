@@ -7,6 +7,7 @@ package org.jetbrains.kotlin.ir.backend.js.dce
 
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.backend.js.JsCommonBackendContext
+import org.jetbrains.kotlin.ir.backend.js.objectGetInstanceFunction
 import org.jetbrains.kotlin.ir.backend.js.utils.hasJsPolyfill
 import org.jetbrains.kotlin.ir.backend.js.utils.isAssociatedObjectAnnotatedAnnotation
 import org.jetbrains.kotlin.ir.declarations.*
@@ -14,14 +15,16 @@ import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.types.classifierOrNull
 import org.jetbrains.kotlin.ir.util.*
-import org.jetbrains.kotlin.ir.visitors.IrElementVisitor
+import org.jetbrains.kotlin.ir.visitors.IrVisitor
+import org.jetbrains.kotlin.js.config.dceUnusedProperties
 import java.io.File
 import java.util.*
 
 abstract class UsefulDeclarationProcessor(
     private val printReachabilityInfo: Boolean,
     protected val removeUnusedAssociatedObjects: Boolean,
-    private val dumpReachabilityInfoToFile: String? = null
+    private val dumpReachabilityInfoToFile: String? = null,
+    private val ignoreFieldWrites: Boolean = false,
 ) {
     abstract val context: JsCommonBackendContext
 
@@ -32,7 +35,7 @@ abstract class UsefulDeclarationProcessor(
     protected abstract fun isExported(declaration: IrDeclaration): Boolean
     protected abstract val bodyVisitor: BodyVisitorBase
 
-    protected abstract inner class BodyVisitorBase : IrElementVisitor<Unit, IrDeclaration> {
+    protected abstract inner class BodyVisitorBase : IrVisitor<Unit, IrDeclaration>() {
         override fun visitValueAccess(expression: IrValueAccessExpression, data: IrDeclaration) {
             visitDeclarationReference(expression, data)
             expression.symbol.owner.enqueue(data, "variable access")
@@ -54,11 +57,18 @@ abstract class UsefulDeclarationProcessor(
 
         override fun visitInlinedFunctionBlock(inlinedBlock: IrInlinedFunctionBlock, data: IrDeclaration) {
             super.visitInlinedFunctionBlock(inlinedBlock, data)
-            inlinedBlock.inlineFunctionSymbol?.owner?.addToUsefulPolyfilledDeclarations()
+            inlinedBlock.inlinedFunctionSymbol?.owner?.addToUsefulPolyfilledDeclarations()
         }
 
         override fun visitFieldAccess(expression: IrFieldAccessExpression, data: IrDeclaration) {
             super.visitFieldAccess(expression, data)
+
+            if (context.configuration.dceUnusedProperties && ignoreFieldWrites && expression is IrSetField) {
+                // keep writes to fields of value classes so that the classes are kept
+                val parent = expression.symbol.owner.parent
+                if (parent !is IrClass || !parent.isValue)
+                    return
+            }
 
             val field = expression.symbol.owner.apply { enqueue(data, "field access") }
             val correspondingProperty = field.correspondingPropertySymbol?.owner ?: return
@@ -101,8 +111,7 @@ abstract class UsefulDeclarationProcessor(
         addReachabilityInfoIfNeeded(from, this, description, isContagiousOverridableDeclaration)
 
         if (isContagiousOverridableDeclaration) {
-            @Suppress("USELESS_CAST") // K2 warning suppression, TODO: KT-62472
-            contagiousReachableDeclarations.add(this as IrOverridableDeclaration<*>)
+            contagiousReachableDeclarations.add(this)
         }
 
         if (!isReachable()) {
@@ -146,12 +155,12 @@ abstract class UsefulDeclarationProcessor(
         processSuperTypes(irClass)
 
         if (irClass.isObject && isExported(irClass)) {
-            context.mapping.objectToGetInstanceFunction[irClass]
+            irClass.objectGetInstanceFunction
                 ?.enqueue(irClass, "Exported object getInstance function")
         }
 
         irClass.annotations.forEach {
-            val annotationClass = it.symbol.owner.constructedClass
+            val annotationClass = it.classSymbol.owner
             if (annotationClass.isAssociatedObjectAnnotatedAnnotation) {
                 classesWithObjectAssociations += irClass
                 annotationClass.enqueue(irClass, "@AssociatedObject annotated annotation class")
@@ -170,6 +179,9 @@ abstract class UsefulDeclarationProcessor(
             irFunction.overriddenSymbols.forEach {
                 it.owner.enqueue(irFunction, "overridden by a useful fake override", isContagious = false)
             }
+        }
+        if (irFunction.isEffectivelyExternal()) {
+            irFunction.correspondingPropertySymbol?.owner?.enqueue(irFunction, "(accessor) for external property")
         }
     }
 
@@ -248,6 +260,8 @@ abstract class UsefulDeclarationProcessor(
                     is IrConstructor -> processConstructor(declaration)
                     is IrField -> processField(declaration)
                 }
+
+                if (declaration.isEffectivelyExternal()) continue
 
                 val body = when (declaration) {
                     is IrFunction -> declaration.body

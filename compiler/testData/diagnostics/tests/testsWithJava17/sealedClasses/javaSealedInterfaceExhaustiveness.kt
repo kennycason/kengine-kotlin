@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_VARIABLE
 // ISSUE: KT-41215, KT-43551
 
@@ -82,3 +82,6 @@ fun test_error_4(sameFile: SameFile) {
         is SameFile.A -> 1
     }
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, integerLiteral, isExpression, javaProperty, javaType,
+localProperty, propertyDeclaration, smartcast, whenExpression, whenWithSubject */

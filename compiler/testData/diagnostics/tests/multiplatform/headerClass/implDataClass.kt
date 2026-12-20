@@ -1,4 +1,6 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
+// LANGUAGE: -StrictEquals
+//  ^^^ KT-88389
 // MODULE: m1-common
 // FILE: common.kt
 
@@ -30,3 +32,6 @@ actual data class Foo actual constructor(actual val x: Int, actual val y: String
 actual data class Bar actual constructor(val z: Double)
 
 actual data class Baz actual constructor(actual val w: List<String>)
+
+/* GENERATED_FIR_TAGS: actual, classDeclaration, data, expect, functionDeclaration, nullableType, operator, override,
+primaryConstructor, propertyDeclaration */

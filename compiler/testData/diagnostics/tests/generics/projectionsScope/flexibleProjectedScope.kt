@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_ANONYMOUS_PARAMETER
 // CHECK_TYPE
 
@@ -15,3 +15,7 @@ fun test(clazz: Clazz<out Any>) {
     val result = java.util.ArrayList<Any>()
     clazz.foo().filterTo(result) { x -> true }
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, flexibleType, funWithExtensionReceiver, functionDeclaration, functionalType,
+inProjection, infix, javaFunction, javaType, lambdaLiteral, localProperty, nullableType, outProjection,
+propertyDeclaration, typeConstraint, typeParameter, typeWithExtension */

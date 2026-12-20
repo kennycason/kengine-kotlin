@@ -1,9 +1,8 @@
 // ISSUE: KT-55759
-// TARGET_BACKEND: JVM_IR
+// TARGET_BACKEND: JVM
 // WITH_STDLIB
 
 // MODULE: lib
-// TARGET_PLATFORM: JVM
 // FILE: lib.kt
 
 import kotlinx.serialization.*
@@ -12,7 +11,6 @@ import kotlinx.serialization.*
 class Test
 
 // MODULE: jvm(lib)()()
-// TARGET_PLATFORM: JVM
 // FILE: main.kt
 
 import kotlinx.serialization.*

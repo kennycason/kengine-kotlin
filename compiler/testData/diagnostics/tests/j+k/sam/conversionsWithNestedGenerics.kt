@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 
 // FILE: Listener.java
 public interface Listener<T> {
@@ -20,3 +20,5 @@ fun test(w: Derived) {
 }
 
 fun call() {}
+
+/* GENERATED_FIR_TAGS: flexibleType, functionDeclaration, javaType, lambdaLiteral, samConversion */

@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER -UNUSED_EXPRESSION
 // KT-9601 Chose maximally specific function in callable reference
 
@@ -15,3 +15,5 @@ fun test() {
     B::foo
     B::fas
 }
+
+/* GENERATED_FIR_TAGS: callableReference, classDeclaration, functionDeclaration */

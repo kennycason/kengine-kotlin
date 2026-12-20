@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +ProhibitInvisibleAbstractMethodsInSuperclasses
+// RUN_PIPELINE_TILL: FRONTEND
 // FILE: base/Base.java
 package base;
 
@@ -20,3 +19,5 @@ import base.*
 fun foo() {
     Impl().foo()
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, functionDeclaration, javaFunction, javaType */

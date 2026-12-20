@@ -1,5 +1,4 @@
-// FIR_IDENTICAL
-// LANGUAGE: +VariableDeclarationInWhenSubject
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_VARIABLE -UNUSED_PARAMETER
 
 fun test(x: Any) {
@@ -7,3 +6,6 @@ fun test(x: Any) {
         is String -> {}
     }
 }
+
+/* GENERATED_FIR_TAGS: functionDeclaration, isExpression, localProperty, propertyDeclaration, whenExpression,
+whenWithSubject */

@@ -5,8 +5,9 @@
 
 package org.jetbrains.kotlin.fir
 
-import org.jetbrains.kotlin.fir.declarations.FirSimpleFunction
-import org.jetbrains.kotlin.fir.declarations.utils.isLocal
+import org.jetbrains.kotlin.descriptors.Visibilities
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
+import org.jetbrains.kotlin.fir.declarations.utils.isCompanionExtension
 import org.jetbrains.kotlin.fir.types.ConeKotlinType
 import org.jetbrains.kotlin.fir.types.arrayElementType
 import org.jetbrains.kotlin.fir.types.coneType
@@ -29,11 +30,11 @@ import org.jetbrains.kotlin.types.Variance
  * by the original one, so by itself it may return true for some "incorrect" candidates. Some additional checks, like belonging
  * to a singleton, should be checked externally.
  */
-fun FirSimpleFunction.isMaybeMainFunction(
-    getPlatformName: FirSimpleFunction.() -> String?,
-    isPlatformStatic: FirSimpleFunction.() -> Boolean,
+fun FirNamedFunction.isMaybeMainFunction(
+    getPlatformName: FirNamedFunction.() -> String?,
+    isPlatformStatic: FirNamedFunction.() -> Boolean,
 ): Boolean {
-    if (isLocal) return false
+    if (status.visibility == Visibilities.Local) return false
     if (typeParameters.isNotEmpty()) return false
     if (!returnTypeRef.coneType.isUnit) return false
 
@@ -41,9 +42,12 @@ fun FirSimpleFunction.isMaybeMainFunction(
 
     if ((getPlatformName() ?: name.asString()) != "main") return false
 
-    val valueParametersTypes = valueParameters.map { it.returnTypeRef } +
-            // Support for "extension main", which in fact compiles to a correct (from JVM point of view) main method. See #KTIJ-7949
-            listOfNotNull(receiverParameter?.typeRef)
+    val valueParametersTypes = buildList {
+        valueParameters.mapTo(this) { it.returnTypeRef }
+        // Support for "extension main", which in fact compiles to a correct (from JVM point of view) main method. See #KTIJ-7949
+        receiverParameter?.takeUnless { isCompanionExtension }?.typeRef?.let { add(it) }
+        contextParameters.mapTo(this) { it.returnTypeRef }
+    }
 
     val hasValidParameters =
         when (valueParametersTypes.size) {
@@ -57,7 +61,7 @@ fun FirSimpleFunction.isMaybeMainFunction(
     return hasValidParameters && (isTopLevel || isPlatformStatic())
 }
 
-private fun ConeKotlinType.isValidMainFunctionParameter() =
+private fun ConeKotlinType.isValidMainFunctionParameter(): Boolean =
     isArrayType &&
             arrayElementType()?.isString == true &&
             this.variance != Variance.IN_VARIANCE

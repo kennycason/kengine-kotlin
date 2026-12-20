@@ -1,6 +1,5 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: FRONTEND
 // DIAGNOSTICS: -UNUSED_PARAMETER
-// NI_EXPECTED_FILE
 
 interface Base {
     fun base() {}
@@ -20,3 +19,7 @@ fun smartCastAfterIntersection(a: One, b: Two) = run {
 fun test(one: One, two: Two) {
     smartCastAfterIntersection(one, two)<!UNNECESSARY_SAFE_CALL!>?.<!><!UNRESOLVED_REFERENCE!>base<!>()
 }
+
+/* GENERATED_FIR_TAGS: equalityExpression, functionDeclaration, ifExpression, interfaceDeclaration, intersectionType,
+lambdaLiteral, localProperty, nullableType, propertyDeclaration, safeCall, smartcast, typeConstraint, typeParameter,
+vararg */

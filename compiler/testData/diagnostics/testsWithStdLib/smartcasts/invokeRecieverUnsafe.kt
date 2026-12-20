@@ -1,10 +1,10 @@
-// SKIP_TXT
+// RUN_PIPELINE_TILL: FRONTEND
 // ISSUE: KT-63709
 
 operator fun Int.invoke(unused: Int) {}
 
 fun test1(a: Int?) {
-    <!UNSAFE_CALL!>a<!>(a!!)
+    <!UNSAFE_IMPLICIT_INVOKE_CALL!>a<!>(a!!)
 }
 
 fun test2(a: Int?) {
@@ -12,3 +12,6 @@ fun test2(a: Int?) {
         <!UNSAFE_CALL!>invoke<!>(this!!)
     }
 }
+
+/* GENERATED_FIR_TAGS: checkNotNullCall, funWithExtensionReceiver, functionDeclaration, lambdaLiteral, nullableType,
+operator, thisExpression */

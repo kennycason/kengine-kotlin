@@ -5,22 +5,27 @@
 
 package org.jetbrains.kotlin.backend.konan.objcexport
 
-import org.jetbrains.kotlin.backend.common.reportCompilationWarning
 import org.jetbrains.kotlin.backend.konan.*
 import org.jetbrains.kotlin.backend.konan.descriptors.isInterface
-import org.jetbrains.kotlin.backend.konan.driver.PhaseContext
+import org.jetbrains.kotlin.backend.konan.driver.NativeBackendPhaseContext
 import org.jetbrains.kotlin.backend.konan.llvm.CodeGenerator
 import org.jetbrains.kotlin.backend.konan.llvm.objcexport.ObjCExportBlockCodeGenerator
 import org.jetbrains.kotlin.backend.konan.llvm.objcexport.ObjCExportCodeGenerator
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.cli.common.messages.MessageUtil
+import org.jetbrains.kotlin.config.nativeBinaryOptions.BinaryOptions
 import org.jetbrains.kotlin.descriptors.*
+import org.jetbrains.kotlin.io.deleteOnExit
+import org.jetbrains.kotlin.konan.config.NativeConfigurationKeys
+import org.jetbrains.kotlin.konan.config.objcGenerics
 import org.jetbrains.kotlin.konan.exec.Command
-import org.jetbrains.kotlin.konan.file.File
-import org.jetbrains.kotlin.konan.file.createTempFile
 import org.jetbrains.kotlin.konan.target.CompilerOutputKind
 import org.jetbrains.kotlin.renderer.DescriptorRenderer
 import org.jetbrains.kotlin.resolve.source.getPsi
+import java.nio.file.Path
+import kotlin.io.path.absolutePathString
+import kotlin.io.path.createTempFile
+import kotlin.io.path.name
+import kotlin.io.path.writeLines
 
 internal class ObjCExportedInterface(
         val generatedClasses: Set<ClassDescriptor>,
@@ -32,9 +37,8 @@ internal class ObjCExportedInterface(
 )
 
 internal fun produceObjCExportInterface(
-        context: PhaseContext,
-        moduleDescriptor: ModuleDescriptor,
-        frontendServices: FrontendServices,
+    context: NativeBackendPhaseContext,
+    moduleDescriptor: ModuleDescriptor,
 ): ObjCExportedInterface {
     val config = context.config
     require(config.target.family.isAppleFamily)
@@ -47,17 +51,26 @@ internal fun produceObjCExportInterface(
     //   and can't do this per-module, e.g. due to global name conflict resolution.
 
     val unitSuspendFunctionExport = config.unitSuspendFunctionObjCExport
-    val entryPoints = config.objcEntryPoints
-    val mapper = ObjCExportMapper(
-            frontendServices.deprecationResolver,
-            unitSuspendFunctionExport = unitSuspendFunctionExport,
-            entryPoints = entryPoints)
     val moduleDescriptors = listOf(moduleDescriptor) + moduleDescriptor.getExportedDependencies(config)
-    val objcGenerics = config.configuration.getBoolean(KonanConfigKeys.OBJC_GENERICS)
+    val entryPoints = config.objcEntryPoints
+    val expandEntryPoints = config.configuration.getBoolean(BinaryOptions.objcExportExpandEntryPoints)
+    val effectiveEntryPoints = if (entryPoints != ObjCEntryPoints.ALL && expandEntryPoints) {
+        ObjCEntryPoints.create(computeDownwardClosure(entryPoints, moduleDescriptors))
+    } else {
+        entryPoints
+    }
+
+    val mapper = ObjCExportMapper(
+            config.languageVersionSettings,
+            unitSuspendFunctionExport = unitSuspendFunctionExport,
+            entryPoints = effectiveEntryPoints)
+    val objcGenerics = config.configuration.objcGenerics
     val disableSwiftMemberNameMangling = config.configuration.getBoolean(BinaryOptions.objcExportDisableSwiftMemberNameMangling)
     val ignoreInterfaceMethodCollisions = config.configuration.getBoolean(BinaryOptions.objcExportIgnoreInterfaceMethodCollisions)
     val reportNameCollisions = config.configuration.getBoolean(BinaryOptions.objcExportReportNameCollisions)
     val errorOnNameCollisions = config.configuration.getBoolean(BinaryOptions.objcExportErrorOnNameCollisions)
+    val explicitMethodFamily = config.configuration.getBoolean(BinaryOptions.objcExportExplicitMethodFamily)
+    val objcExportBlockExplicitParameterNames = config.configuration.get(BinaryOptions.objcExportBlockExplicitParameterNames, false)
 
     val problemCollector = ObjCExportCompilerProblemCollector(context)
 
@@ -75,23 +88,24 @@ internal fun produceObjCExportInterface(
                 errorOnNameCollisions -> ObjCExportNameCollisionMode.ERROR
                 reportNameCollisions -> ObjCExportNameCollisionMode.WARNING
                 else -> ObjCExportNameCollisionMode.NONE
-            }
+            },
+            explicitMethodFamily = explicitMethodFamily,
     )
     val shouldExportKDoc = context.shouldExportKDoc()
-    val additionalImports = context.config.configuration.getNotNull(KonanConfigKeys.FRAMEWORK_IMPORT_HEADERS)
+    val additionalImports = context.config.configuration.getNotNull(NativeConfigurationKeys.FRAMEWORK_IMPORT_HEADERS)
     val headerGenerator = ObjCExportHeaderGenerator.createInstance(
-            moduleDescriptors, mapper, namer, problemCollector, objcGenerics, shouldExportKDoc = shouldExportKDoc,
+            moduleDescriptors, mapper, namer, problemCollector, objcGenerics, objcExportBlockExplicitParameterNames, shouldExportKDoc = shouldExportKDoc,
             additionalImports = additionalImports)
     headerGenerator.translateModule()
     return headerGenerator.buildInterface()
 }
 
-private class ObjCExportCompilerProblemCollector(val context: PhaseContext) : ObjCExportProblemCollector {
+private class ObjCExportCompilerProblemCollector(val context: NativeBackendPhaseContext) : ObjCExportProblemCollector {
     private val DeclarationDescriptor.psiLocation
         get() = (this@psiLocation as? DeclarationDescriptorWithSource)?.source?.getPsi()?.let { MessageUtil.psiElementToMessageLocation(it) }
 
     override fun reportWarning(text: String) {
-        context.reportCompilationWarning(text)
+        context.diagnosticReporter.report(NativeBackendDiagnostics.OBJC_EXPORT_WARNING, text)
     }
 
     override fun reportWarning(declaration: DeclarationDescriptor, text: String) {
@@ -99,11 +113,11 @@ private class ObjCExportCompilerProblemCollector(val context: PhaseContext) : Ob
                 "$text\n    (at ${DescriptorRenderer.COMPACT_WITH_SHORT_TYPES.render(declaration)})"
         )
 
-        context.messageCollector.report(CompilerMessageSeverity.WARNING, text, location)
+        context.diagnosticReporter.report(NativeBackendDiagnostics.OBJC_EXPORT_WARNING, text, location)
     }
 
     override fun reportError(text: String) {
-        context.messageCollector.report(CompilerMessageSeverity.ERROR, text, null)
+        context.diagnosticReporter.report(NativeBackendDiagnostics.NATIVE_BACKEND_ERROR, text, null)
     }
 
     override fun reportError(declaration: DeclarationDescriptor, text: String) {
@@ -111,7 +125,7 @@ private class ObjCExportCompilerProblemCollector(val context: PhaseContext) : Ob
                 "$text\n    (at ${DescriptorRenderer.COMPACT_WITH_SHORT_TYPES.render(declaration)})"
         )
 
-        context.messageCollector.report(CompilerMessageSeverity.ERROR, text, location)
+        context.diagnosticReporter.report(NativeBackendDiagnostics.NATIVE_BACKEND_ERROR, text, location)
     }
 
     override fun reportException(throwable: Throwable) {
@@ -123,10 +137,10 @@ private class ObjCExportCompilerProblemCollector(val context: PhaseContext) : Ob
  * Populate framework directory with headers, module and info.plist.
  */
 internal fun createObjCFramework(
-    config: KonanConfig,
-    moduleDescriptor: ModuleDescriptor,
-    exportedInterface: ObjCExportedInterface,
-    frameworkDirectory: File
+        config: NativeSecondStageCompilationConfig,
+        moduleDescriptor: ModuleDescriptor,
+        exportedInterface: ObjCExportedInterface,
+        frameworkDirectory: Path
 ) {
     val frameworkName = frameworkDirectory.name.removeSuffix(CompilerOutputKind.FRAMEWORK.suffix())
     val frameworkBuilder = FrameworkBuilder(
@@ -146,9 +160,9 @@ internal fun createObjCFramework(
 }
 
 internal fun createTestBundle(
-        config: KonanConfig,
+        config: NativeSecondStageCompilationConfig,
         moduleDescriptor: ModuleDescriptor,
-        bundleDirectory: File
+        bundleDirectory: Path
 ) {
     val name = bundleDirectory.name.removeSuffix(CompilerOutputKind.TEST_BUNDLE.suffix())
     BundleBuilder(
@@ -180,7 +194,7 @@ internal class ObjCExport(
 
         if (!config.isFinalBinary) return // TODO: emit RTTI to the same modules as classes belong to.
 
-        val mapper = exportedInterface?.mapper ?: ObjCExportMapper(unitSuspendFunctionExport = config.unitSuspendFunctionObjCExport)
+        val mapper = exportedInterface?.mapper ?: ObjCExportMapper(config.languageVersionSettings, unitSuspendFunctionExport = config.unitSuspendFunctionObjCExport)
         namer = exportedInterface?.namer ?: ObjCExportNamerImpl(
                 setOf(moduleDescriptor),
                 moduleDescriptor.builtIns,
@@ -219,27 +233,29 @@ private fun ObjCExportedInterface.generateWorkaroundForSwiftSR10177(generationSt
             "}"
     )
 
-    val source = createTempFile("protocols", ".m").deleteOnExit()
+    val source = createTempFile("protocols", ".m").apply { deleteOnExit() }
     source.writeLines(headerLines + protocolsStub)
 
-    val bitcode = createTempFile("protocols", ".bc").deleteOnExit()
+    val bitcode = createTempFile("protocols", ".bc").apply { deleteOnExit() }
 
     val clangCommand = generationState.config.clang.clangC(
-            source.absolutePath,
+            source.absolutePathString(),
             "-O2",
             "-emit-llvm",
-            "-c", "-o", bitcode.absolutePath
+            "-c", "-o", bitcode.absolutePathString()
     )
 
     val result = Command(clangCommand).getResult(withErrors = true)
 
     if (result.exitCode == 0) {
-        generationState.llvm.additionalProducedBitcodeFiles += bitcode.absolutePath
+        generationState.llvm.additionalProducedBitcodeFiles += bitcode.absolutePathString()
     } else {
         // Note: ignoring compile errors intentionally.
         // In this case resulting framework will likely be unusable due to compile errors when importing it.
     }
 }
 
-internal val PhaseContext.objCExportTopLevelNamePrefix: String
+internal val NativeBackendPhaseContext.objCExportTopLevelNamePrefix: String
     get() = abbreviate(config.fullExportedNamePrefix)
+
+

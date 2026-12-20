@@ -7,6 +7,7 @@ package org.jetbrains.kotlin.gradle.mpp
 
 import org.gradle.util.GradleVersion
 import org.jetbrains.kotlin.gradle.testbase.*
+import org.jetbrains.kotlin.test.TestMetadata
 import org.junit.jupiter.api.DisplayName
 import kotlin.io.path.appendText
 import kotlin.io.path.readText
@@ -35,6 +36,7 @@ class BrokenLazyConfigurationIT : KGPBaseTest() {
     @MppGradlePluginTests
     @GradleTest
     @DisplayName("works in JS")
+    @TestMetadata("kotlin-js-browser-project")
     fun testBrokenTcaInJs(gradleVersion: GradleVersion) {
         project("kotlin-js-browser-project", gradleVersion) {
             val subprojects = listOf("app", "base", "lib")
@@ -51,7 +53,10 @@ class BrokenLazyConfigurationIT : KGPBaseTest() {
                     )
                 }
             }
-            build("build")
+            build(
+                "build",
+                buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
+            )
         }
     }
 
@@ -60,17 +65,21 @@ class BrokenLazyConfigurationIT : KGPBaseTest() {
     @DisplayName("works in MPP") // aka KT-56131
     fun testBrokenTcaInMpp(gradleVersion: GradleVersion) {
         project("new-mpp-lib-with-tests", gradleVersion) {
-            assert("apply plugin: 'kotlin-multiplatform'" in buildGradle.readText())
+            assert("id(\"org.jetbrains.kotlin.multiplatform\")" in buildGradle.readText())
+            assert(("group = 'com.example'") in buildGradle.readText())
             buildGradle.modify {
                 it.replace(
-                    "apply plugin: 'kotlin-multiplatform'",
+                    "group = 'com.example'",
                     """
                         tasks.whenTaskAdded {} // break lazy initialization of all tasks
-                        apply plugin: 'kotlin-multiplatform'
+                        group = 'com.example'
                     """.trimIndent()
                 )
             }
-            build("build")
+            build(
+                "build",
+                buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
+            )
         }
     }
 
@@ -86,7 +95,11 @@ class BrokenLazyConfigurationIT : KGPBaseTest() {
                     project.layout.buildDirectory.set(project.layout.projectDirectory.dir("build2"))
                 """.trimIndent()
             )
-            build("build") {
+            build(
+                "build",
+                buildOptions = defaultBuildOptions.disableIsolatedProjectsBecauseOfJsAndWasmKT75899()
+                    .copy(nativeOptions = defaultBuildOptions.nativeOptions.copy(incremental = false))
+            ) {
                 assertDirectoryInProjectDoesNotExist("build")
 
                 assertDirectoryInProjectExists("build2")

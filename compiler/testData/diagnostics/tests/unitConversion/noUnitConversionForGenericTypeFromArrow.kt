@@ -1,4 +1,4 @@
-// FIR_IDENTICAL
+// RUN_PIPELINE_TILL: CODEGEN
 // DIAGNOSTICS: -UNUSED_PARAMETER
 
 class Either
@@ -10,3 +10,6 @@ fun unsafeRunAsync(cb: (Either) -> Unit) {}
 fun runAsync(cb: (Either) -> Unit) {
     unsafeRunAsync(cb.andThen { })
 }
+
+/* GENERATED_FIR_TAGS: classDeclaration, funWithExtensionReceiver, functionDeclaration, functionalType, infix,
+lambdaLiteral, nullableType, typeParameter */

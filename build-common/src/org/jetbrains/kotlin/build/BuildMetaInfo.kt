@@ -103,7 +103,6 @@ abstract class BuildMetaInfo {
         "extraHelp",
         "freeArgs",
         "help",
-        "intellijPluginRoot",
         "kotlinHome",
         "listPhases",
         "phasesToDump",
@@ -116,7 +115,8 @@ abstract class BuildMetaInfo {
         "script",
         "verbose",
         "verbosePhases",
-        "version"
+        "version",
+        "configurator",
     )
 
     open val argumentsListForSpecialCheck = listOf(
